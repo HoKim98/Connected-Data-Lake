@@ -43,7 +43,7 @@ pub(crate) struct Config {
 impl Config {
     pub(crate) fn get() -> Result<Self, E> {
         fn n(k: &str, d: usize) -> Result<usize, E> {
-            Ok(example_runner::setting(k)
+            Ok(wasm_direct_example_base::setting(k)
                 .map(|s| s.parse())
                 .unwrap_or(Ok(d))?)
         }
@@ -238,7 +238,7 @@ fn server(
         }
     }
 }
-#[derive(Default, Debug, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct Answer {
     pub(crate) rows: u64,
     pub(crate) groups: BTreeMap<u64, (u64, i128)>,
@@ -316,7 +316,7 @@ fn run(c: &Config, check: bool) -> Result<Vec<String>, E> {
     let order_text = if check {
         "pull,offload,sync".to_string()
     } else {
-        example_runner::setting("PLACEMENT_ORDER")
+        wasm_direct_example_base::setting("PLACEMENT_ORDER")
             .unwrap_or_else(|_| "pull,offload,sync".to_string())
     };
     let order: Vec<_> = order_text.split(',').collect();
@@ -484,8 +484,9 @@ pub fn run_from_environment() -> Result<(), E> {
     let c = Config::get()?;
     let records =
         run(&c, false).inspect_err(|e| eprintln!("placement-cost: {e}"))?;
-    let output =
-        PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
+    let output = PathBuf::from(wasm_direct_example_base::setting(
+        "PLACEMENT_OUTPUT_DIR",
+    )?);
     fs::create_dir_all(&output)?;
     let mut i = 0;
     loop {
@@ -514,13 +515,14 @@ pub fn run_from_environment() -> Result<(), E> {
     Ok(())
 }
 pub fn command() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<_> = example_runner::arguments().into_iter().collect();
+    let args: Vec<_> =
+        wasm_direct_example_base::arguments().into_iter().collect();
     command_args(&args)
 }
 pub fn command_args(args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     match args.get(1).map(String::as_str){
         Some("check")=>{let c=Config{left:257,right:83,keys:31,cycles:9,changed:31,batch:7};let result=run(&c,true).map_err(|e|invalid(e.to_string()))?;println!("PASS: {} exact-checked TCP strategy/cycle observations; timing not published",result.len());},
-        Some("bench") | Some("bench-durable") | Some("bench-spill") | Some("bench-disk")=>{if args.len()<5{return Err(invalid("usage: placement-cost-runner bench WASM_DIRECT GUEST OUTPUT_DIR [bench flags]").into());}
+        Some("bench") | Some("bench-durable") | Some("bench-spill") | Some("bench-disk")=>{if args.len()<5{return Err(invalid("usage: wasm-direct-example-placement-cost bench WASM_DIRECT GUEST OUTPUT_DIR [bench flags]").into());}
             fs::create_dir_all(&args[4])?;
             let status=Command::new(&args[2]).arg("bench").arg(&args[3]).args(["--namespace","placement","--name",if args[1]=="bench-disk"{"disk-join-update"}else if args[1]=="bench-durable"{"durable-join-update"}else if args[1]=="bench-spill"{"spill-join"}else{"join-update"}]).args(&args[5..]).env("PLACEMENT_OUTPUT_DIR",&args[4]).status()?;
             if !status.success(){return Err(invalid(format!("wasm-direct bench failed: {status}")).into());}

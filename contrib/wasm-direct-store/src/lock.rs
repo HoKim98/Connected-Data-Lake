@@ -14,8 +14,7 @@ use wasm_direct_core::{
 use wasm_direct_fs::Filesystem;
 
 use crate::Volume;
-
-const LEASE: i64 = 120_000;
+use crate::consts::lock::LEASE;
 
 async fn now() -> Result<i64> {
     Ok(builtins::clock::wall_clock_now().await?.as_millisecond())
@@ -37,9 +36,17 @@ enum Holder {
     Owned(String),
 }
 
-async fn holder(fs: Filesystem, name: &str, token: &str, now: i64) -> Result<Holder> {
+async fn holder(
+    fs: Filesystem,
+    name: &str,
+    token: &str,
+    now: i64,
+) -> Result<Holder> {
     let (lease, object): (Value, String) = match fs.read_keyed(name).await {
-        Ok((bytes, object)) => (serde_json::from_slice(&bytes).unwrap_or(Value::Null), object),
+        Ok((bytes, object)) => (
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+            object,
+        ),
         Err(error) if missing(&error) => return Ok(Holder::Free(None)),
         Err(error) => return Err(error),
     };
@@ -72,7 +79,11 @@ impl Lock {
         Self::acquire_with_retries(volume, path, 0).await
     }
 
-    async fn acquire_with_retries(volume: &Volume, path: &str, maximum: usize) -> Result<Self> {
+    async fn acquire_with_retries(
+        volume: &Volume,
+        path: &str,
+        maximum: usize,
+    ) -> Result<Self> {
         let lock = Self {
             fs: volume.filesystem(),
             name: format!("locks/{}", volume.name(path)),
@@ -81,13 +92,19 @@ impl Lock {
         let mut retries = 0;
         loop {
             let now = now().await?;
-            if let Holder::Free(expected) = holder(lock.fs, &lock.name, &lock.token, now).await? {
+            if let Holder::Free(expected) =
+                holder(lock.fs, &lock.name, &lock.token, now).await?
+            {
                 let body = format!(
                     "{{\"token\":\"{}\",\"expires\":{}}}",
                     lock.token,
                     now + LEASE
                 );
-                match lock.fs.write_if(&lock.name, body.as_bytes(), expected.as_deref()).await {
+                match lock
+                    .fs
+                    .write_if(&lock.name, body.as_bytes(), expected.as_deref())
+                    .await
+                {
                     Ok(_) => return Ok(lock),
                     Err(error) if *error.kind() == ErrorKind::ResourceBusy => {}
                     Err(error) => return Err(error),
@@ -105,10 +122,17 @@ impl Lock {
     pub async fn release(self) -> Result<()> {
         let now = now().await?;
         match holder(self.fs, &self.name, &self.token, now).await? {
-            Holder::Owned(object) => match self.fs.delete_if(&self.name, &object).await {
-                Err(error) if missing(&error) || *error.kind() == ErrorKind::ResourceBusy => Ok(()),
-                other => other,
-            },
+            Holder::Owned(object) => {
+                match self.fs.delete_if(&self.name, &object).await {
+                    Err(error)
+                        if missing(&error)
+                            || *error.kind() == ErrorKind::ResourceBusy =>
+                    {
+                        Ok(())
+                    }
+                    other => other,
+                }
+            }
             Holder::Free(_) | Holder::Held => Ok(()),
         }
     }

@@ -5,13 +5,7 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-include = [
-    "Cargo.toml",
-    "benches/**/*.rs",
-    "fixtures/**/*.ll",
-    "src/**/*.rs",
-    "tests/**/*.rs",
-]
+include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
@@ -26,37 +20,14 @@ workspace = true
 [features]
 default = []
 std = ["polytime-backend-jit/std", "polytime-core/std", "wasm-direct-core/std"]
-
-# Gates no item here. This crate's own instrumentation is unconditional,
-# because `DESIGN.md` leaves the one `cfg` branch to the facade, so this forwards to
-# the crates below and decides nothing of its own. It stays so the facade can
-# still spell tracing across the whole graph through this dependency.
-tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
-
-# Gates no item here, for the reason `tracing` gives.
-tracing-debug = [
-    "tracing",
-    "polytime-core/tracing-debug",
-    "wasm-direct-core/tracing-debug",
-]
+tracing = ["wasm-direct-core/tracing"]
+tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
+clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-backend-jit = { workspace = true, features = ["clap"] }
 polytime-core = { workspace = true }
-tracing = { workspace = true, optional = true, features = ["attributes"] }
-# `clap` below is not optional and links `std`, which owns `panic_impl` and the
-# global allocator, so there is no configuration of this crate in which those
-# lang items lack an owner. `foreign-lang-items` hands them over. It is named
-# here rather than behind a feature because a feature would leave the empty
-# default this crate declares refusing to compile with E0152.
+# `clap` links `std`, which owns `panic_impl` and the global allocator in every
+# configuration of this crate, so `foreign-lang-items` hands both over here.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
-
-clap = { workspace = true, features = ["derive", "env", "std"] }
-
-[dev-dependencies]
-criterion = { workspace = true }
-
-[[bench]]
-harness = false
-name = "scenarios"

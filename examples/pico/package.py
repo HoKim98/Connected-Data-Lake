@@ -8,7 +8,7 @@ import tarfile
 root = Path(__file__).resolve().parents[2]
 output = root / 'examples/pico'
 target = Path(os.environ.get('CARGO_TARGET_DIR', str(root / 'target')))
-image = (root / 'target-llvm-guest/polyasm32-unknown-unknown/nostd/pico_http_guest.poly').read_bytes()
+image = (root / 'target-llvm-guest/polyasm32-unknown-unknown/nostd/wasm_direct_example_pico_guest.poly').read_bytes()
 magic, payload, memory, entry, functions, sources = struct.unpack_from('<4sIQIII', image)
 position = 28
 for _ in range(sources):
@@ -27,7 +27,7 @@ shutil.copy2(target / 'armv7-unknown-linux-gnueabihf/production/wasm-direct', ou
 metadata = {
     'board': {'name': 'HongOU PI Pico', 'soc': 'HI3516CV610 · Cortex-A7 MP2', 'firmware': 'HongOUPI_PICO ROOTFS V1.2'},
     'guest': {
-        'package': 'pico-http-guest', 'package_release': '0.1.0', 'rustc': '1.99.0-nightly',
+        'package': 'wasm-direct-example-pico-guest', 'package_release': '0.1.0', 'rustc': '1.99.0-nightly',
         'compiler_host': 'x86_64-unknown-linux-gnu', 'toolchain': 'polyasm-gui',
         'backend': 'LLVM', 'backend_release': '21.1.2', 'target': 'polyasm32-unknown-unknown',
         'profile': 'nostd · optimized · panic=abort · debuginfo=0', 'standard_library': 'core + alloc · LLVM bitcode rlib',

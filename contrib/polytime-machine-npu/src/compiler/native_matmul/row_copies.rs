@@ -14,76 +14,29 @@
 //! row run has its own input and output transfers. Every transfer of a
 //! batch carries its own DMA tag and WAIT.
 
-use crate::compiler::isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width};
+use crate::compiler::isa::{
+    Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
+};
 
-use super::stationary::{clear_descriptor, destination_stride, fragment, fused, limit,
-    run_fragment, slots, source_stride, tagged_slots, B_MAIN, B_SCALARS, B_TRF};
-use super::{cache_lines, globalize, MAX_PES, phase_start, phase_stop, preamble, publish_span,
-    publish_span_register, region_address, submit, CacheOperation, OUTPUTS, REGION, ROWS,
-    SCALAR_BYTES, SLICE_WINDOW, W_BASE, W_STRIDE, X_BASE, X_STRIDE, Y_BASE, MAIN_BYTES};
-
-/// Slice SRAM offsets of the stationary block's images.
-const WEIGHTS: u64 = 0x0_0000;
-const GATHER: u64 = 0x1_0000;
-const COMMIT: u64 = 0x2_0000;
-const INPUT: u64 = 0x2_8000;
-const SLICE_STRIDE: u64 = 0x40_0000;
-/// Copies run when each PE's channels fill at most this many slices.
-const MAX_SLICES: u64 = 32;
-
-// Frame words in the resident schedule's scalar area (exclusive per call).
-const ROW0: u32 = 256;
-const PASS_ROWS: u32 = 264;
-const COPY_ROWS: u32 = 272;
-const FULL_COPIES: u32 = 280;
-const TAIL_ROWS: u32 = 288;
-const SLICES: u32 = 296;
-const COPIES: u32 = 304;
-const PE_CHANNELS: u32 = 312;
-const ROW_BYTES: u32 = 320;
-const MAIN_COPY: u32 = 328;
-const FRAG_X: u32 = 336;
-const FRAG_W: u32 = 344;
-const Y_ROW: u32 = 352;
-const PIECE: u32 = 360;
-const GATHER_ROW: u32 = 368;
-const BLOCK: u32 = 376;
-const SL_WEIGHT: u32 = 384;
-const SL_IN: u32 = 416;
-const SL_IN_TAIL: u32 = 448;
-const SL_GATHER: u32 = 480;
-const SL_OUT: u32 = 512;
-const SL_OUT_TAIL: u32 = 544;
-const COPY_STRIDE: u32 = 576;
-const MAX_COPY_ROWS: u32 = 584;
-const ELEMENT: u32 = 592;
-/// 1 when the PEs split the rows (every PE holds all channels), 0 when they
-/// split the channels.
-const PE_ROWS: u32 = 600;
-/// Per fused PE: its full copies of the pass and whether it holds the
-/// short last copy.
-const PE_FULL: u32 = 608;
-const PE_TAIL: u32 = 664;
-/// Per-PE steps: first row (rows split), weight row bytes and Y bytes
-/// (channels split).
-const ROW_STEP: u32 = 696;
-const W_PE_STEP: u32 = 704;
-const Y_PE_STEP: u32 = 712;
-
-// Region offsets: one 256-byte descriptor per fused PE and kind.
-const R_WEIGHT: u64 = 0x0000;
-const R_IN: u64 = 0x0400;
-const R_IN_TAIL: u64 = 0x0800;
-const R_GATHER: u64 = 0x0c00;
-const R_OUT: u64 = 0x1000;
-const R_OUT_TAIL: u64 = 0x1400;
-const R_MAIN: u64 = 0x1800;
-
-/// Main image patch offsets for the copy row count.
-const FETCH_ROWS: u32 = 0x26;
-const FETCH_FLITS: u32 = 0x50;
-const ITER_ROWS: u32 = 0xa6;
-const COMMIT_ROWS: u32 = 0x112;
+use super::stationary::{
+    B_MAIN, B_SCALARS, B_TRF, clear_descriptor, destination_stride, fragment,
+    fused, limit, run_fragment, slots, source_stride, tagged_slots,
+};
+use super::{
+    CacheOperation, MAIN_BYTES, MAX_PES, OUTPUTS, REGION, ROWS, SCALAR_BYTES,
+    SLICE_WINDOW, W_BASE, W_STRIDE, X_BASE, X_STRIDE, Y_BASE, cache_lines,
+    globalize, phase_start, phase_stop, preamble, publish_span,
+    publish_span_register, region_address, submit,
+};
+use crate::consts::compiler::native_matmul::row_copies::{
+    BLOCK, COMMIT, COMMIT_ROWS, COPIES, COPY_ROWS, COPY_STRIDE, ELEMENT,
+    FETCH_FLITS, FETCH_ROWS, FRAG_W, FRAG_X, FULL_COPIES, GATHER, GATHER_ROW,
+    INPUT, ITER_ROWS, MAIN_COPY, MAX_COPY_ROWS, MAX_SLICES, PASS_ROWS,
+    PE_CHANNELS, PE_FULL, PE_ROWS, PE_TAIL, PIECE, R_GATHER, R_IN, R_IN_TAIL,
+    R_MAIN, R_OUT, R_OUT_TAIL, R_WEIGHT, ROW_BYTES, ROW_STEP, ROW0, SL_GATHER,
+    SL_IN, SL_IN_TAIL, SL_OUT, SL_OUT_TAIL, SL_WEIGHT, SLICE_STRIDE, SLICES,
+    TAIL_ROWS, W_PE_STEP, WEIGHTS, Y_PE_STEP, Y_ROW,
+};
 
 /// X{dst} = frame word WORD. Uses nothing else.
 fn word(a: &mut RngdAssembler, dst: u8, word: u32) -> Result<(), String> {
@@ -103,8 +56,13 @@ fn open(a: &mut RngdAssembler, table: u64, pe: usize) -> Result<(), String> {
 
 /// Axis INDEX of the descriptor at X22 from registers BOUND, SOURCE and
 /// DESTINATION.
-fn axis(a: &mut RngdAssembler, index: u32, bound: u8, source: u8, destination: u8)
-    -> Result<(), String> {
+fn axis(
+    a: &mut RngdAssembler,
+    index: u32,
+    bound: u8,
+    source: u8,
+    destination: u8,
+) -> Result<(), String> {
     limit(a, index, bound)?;
     source_stride(a, index, source)?;
     destination_stride(a, index, destination)
@@ -112,7 +70,11 @@ fn axis(a: &mut RngdAssembler, index: u32, bound: u8, source: u8, destination: u
 
 /// Axes 0 and 1: fragments of frame word FRAG over frame word BYTES. Uses
 /// X1, X3.
-fn fragments(a: &mut RngdAssembler, frag: u32, bytes: u32) -> Result<(), String> {
+fn fragments(
+    a: &mut RngdAssembler,
+    frag: u32,
+    bytes: u32,
+) -> Result<(), String> {
     word(a, 1, frag)?;
     for index in 0..2 {
         source_stride(a, index, 1)?;
@@ -324,10 +286,21 @@ fn output_descriptors(a: &mut RngdAssembler, pes: usize) -> Result<(), String> {
 /// Calls whose channels fill more than MAX_SLICES slices per PE, whose rows
 /// fit one stationary block, or outside the alignment continue at
 /// STATIONARY with X21 and X22 intact.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: usize, fill: Label,
-    stationary: Label, done: Label, returned: Label, phases: Option<u64>)
-    -> Result<(), String> {
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent input of this step, and a \
+              bundle of them would only rename them"
+)]
+pub(super) fn emit(
+    a: &mut RngdAssembler,
+    element: super::ElementSource,
+    pes: usize,
+    fill: Label,
+    stationary: Label,
+    done: Label,
+    returned: Label,
+    phases: Option<u64>,
+) -> Result<(), String> {
     let reject = a.label();
     let admitted = a.label();
     // Rows beyond one stationary block.
@@ -361,7 +334,11 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.b_cond(Condition::Eq, reject)?;
     a.cmp_imm64(3, MAX_SLICES as u16)?;
     a.b_cond(Condition::Hi, reject)?;
-    for (base, stride) in [(X_BASE, Some(X_STRIDE)), (W_BASE, Some(W_STRIDE)), (Y_BASE, None)] {
+    for (base, stride) in [
+        (X_BASE, Some(X_STRIDE)),
+        (W_BASE, Some(W_STRIDE)),
+        (Y_BASE, None),
+    ] {
         word(a, 1, base)?;
         if let Some(stride) = stride {
             word(a, 2, stride)?;
@@ -441,7 +418,9 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.cmp_imm64(3, 0)?;
     a.b_cond(Condition::Ne, copy)?;
     // Fragments: 256 bytes for whole-fragment rows on 256-byte bases.
-    for (base, stride, frag) in [(X_BASE, X_STRIDE, FRAG_X), (W_BASE, W_STRIDE, FRAG_W)] {
+    for (base, stride, frag) in
+        [(X_BASE, X_STRIDE, FRAG_X), (W_BASE, W_STRIDE, FRAG_W)]
+    {
         word(a, 2, base)?;
         word(a, 3, stride)?;
         a.orr_reg64(2, 2, 3)?;
@@ -450,7 +429,9 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
         a.store(Width::Dword, 1, 31, frag)?;
     }
     // Inputs in lead SCM reach the DMA engines through a cache clean.
-    for (base, stride, rows) in [(X_BASE, X_STRIDE, ROWS), (W_BASE, W_STRIDE, OUTPUTS)] {
+    for (base, stride, rows) in
+        [(X_BASE, X_STRIDE, ROWS), (W_BASE, W_STRIDE, OUTPUTS)]
+    {
         let far = a.label();
         word(a, 24, base)?;
         a.mov_imm64(1, SLICE_WINDOW)?;
@@ -474,29 +455,47 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     let pass_batch = |variant: usize| -> Vec<(TucCommand, [TucOperand; 4])> {
         let (first, tail) = (variant & 1 != 0, variant & 2 != 0);
         let mut batch = Vec::new();
-        if first { batch.push((dma, fused(SL_WEIGHT))); }
+        if first {
+            batch.push((dma, fused(SL_WEIGHT)));
+        }
         batch.push((dma, fused(SL_IN)));
-        if tail { batch.push((dma, fused(SL_IN_TAIL))); }
-        if first { batch.push(wait_tag(0)); }
+        if tail {
+            batch.push((dma, fused(SL_IN_TAIL)));
+        }
+        if first {
+            batch.push(wait_tag(0));
+        }
         batch.push(wait_tag(1));
-        if tail { batch.push(wait_tag(2)); }
+        if tail {
+            batch.push(wait_tag(2));
+        }
         if first {
             for register in 5..=8 {
-                batch.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
+                batch.push((
+                    op4,
+                    [TucOperand::Register(register), imm(0), imm(0), imm(0)],
+                ));
             }
-            batch.extend([(TucCommand::execute(true, 0, 0x141), empty),
-                (TucCommand::wait(true, 0, 0), empty)]);
+            batch.extend([
+                (TucCommand::execute(true, 0, 0x141), empty),
+                (TucCommand::wait(true, 0, 0), empty),
+            ]);
         }
         batch.extend([
             (op4, [TucOperand::Register(9), imm(0), imm(0), imm(0)]),
             (TucCommand::execute(false, 0, 0x27), empty),
             (TucCommand::wait(false, 0, 0), empty),
-            (dma, fused(SL_GATHER)), wait_tag(0),
+            (dma, fused(SL_GATHER)),
+            wait_tag(0),
             (dma, fused(SL_OUT)),
         ]);
-        if tail { batch.push((dma, fused(SL_OUT_TAIL))); }
+        if tail {
+            batch.push((dma, fused(SL_OUT_TAIL)));
+        }
         batch.push(wait_tag(0));
-        if tail { batch.push(wait_tag(1)); }
+        if tail {
+            batch.push(wait_tag(1));
+        }
         batch
     };
 

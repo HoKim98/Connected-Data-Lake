@@ -4,8 +4,8 @@ use crate::doomdef::SCREENHEIGHT;
 use crate::doomdef::SCREENWIDTH;
 use crate::doomgeneric::DOOMGENERIC_RESX;
 use crate::doomgeneric::DOOMGENERIC_RESY;
-use crate::i_input::get_event;
 use crate::i_input::IInputState;
+use crate::i_input::get_event;
 use crate::i_system::error;
 use crate::index::ToIndex;
 use crate::m_fixed::INT_MAX;
@@ -49,7 +49,7 @@ impl Default for IVideoState {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct FBScreenInfo {
     pub xres: u32,
     pub yres: u32,
@@ -86,12 +86,12 @@ impl FBScreenInfo {
         },
     };
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct FBBitField {
     pub offset: u32,
     pub length: u32,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Color {
     pub b_g_r_a: [u8; 4],
 }
@@ -99,29 +99,36 @@ impl Color {
     pub fn r(self) -> u8 {
         self.b_g_r_a[2]
     }
+
     pub fn g(self) -> u8 {
         self.b_g_r_a[1]
     }
+
     pub fn b(self) -> u8 {
         self.b_g_r_a[0]
     }
+
     pub fn a(self) -> u8 {
         self.b_g_r_a[3]
     }
+
     pub fn set_r(&mut self, value: u32) {
         self.b_g_r_a[2] = value as u8;
     }
+
     pub fn set_g(&mut self, value: u32) {
         self.b_g_r_a[1] = value as u8;
     }
+
     pub fn set_b(&mut self, value: u32) {
         self.b_g_r_a[0] = value as u8;
     }
+
     pub fn set_a(&mut self, value: u32) {
         self.b_g_r_a[3] = value as u8;
     }
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Column {
     pub r: u8,
     pub g: u8,
@@ -171,7 +178,8 @@ pub fn init_graphics(
         i_video.s_fb.yres_virtual,
         i_video.s_fb.bits_per_pixel,
     );
-    doom_println!(platform,
+    doom_println!(
+        platform,
         "I_InitGraphics: framebuffer: RGBA: {}{}{}{}, red_off: {}, green_off: {}, blue_off: {}, transp_off: {}",
         i_video.s_fb.red.length,
         i_video.s_fb.green.length,
@@ -196,10 +204,13 @@ pub fn init_graphics(
             i_video.fb_scaling
         );
     } else {
-        i_video.fb_scaling = i_video.s_fb.xres.wrapping_div(SCREENWIDTH as u32) as i32;
-        if i_video.s_fb.yres.wrapping_div(SCREENHEIGHT as u32) < i_video.fb_scaling.cast_unsigned()
+        i_video.fb_scaling =
+            i_video.s_fb.xres.wrapping_div(SCREENWIDTH as u32) as i32;
+        if i_video.s_fb.yres.wrapping_div(SCREENHEIGHT as u32)
+            < i_video.fb_scaling.cast_unsigned()
         {
-            i_video.fb_scaling = i_video.s_fb.yres.wrapping_div(SCREENHEIGHT as u32) as i32;
+            i_video.fb_scaling =
+                i_video.s_fb.yres.wrapping_div(SCREENHEIGHT as u32) as i32;
         }
         doom_println!(
             platform,
@@ -217,10 +228,13 @@ pub fn start_tic(
 ) {
     get_event(d_event, i_input, &mut *platform);
 }
-pub fn finish_update(i_video: &mut IVideoState, platform: &mut dyn DoomPlatform) {
-    let palette = i_video
-        .colors
-        .map(|c| (u32::from(c.r()) << 16) | (u32::from(c.g()) << 8) | u32::from(c.b()));
+pub fn finish_update(
+    i_video: &mut IVideoState,
+    platform: &mut dyn DoomPlatform,
+) {
+    let palette = i_video.colors.map(|c| {
+        (u32::from(c.r()) << 16) | (u32::from(c.g()) << 8) | u32::from(c.b())
+    });
     if platform.draw_indexed_frame(&i_video.i_video_buffer, &palette) {
         return;
     }
@@ -263,14 +277,17 @@ fn convert_frame_rgb32(i_video: &mut IVideoState) {
             .cast_unsigned()
     });
     for row in 0..SCREENHEIGHT as usize {
-        let source = &i_video.i_video_buffer[row * SCREENWIDTH as usize..][..SCREENWIDTH as usize];
+        let source = &i_video.i_video_buffer[row * SCREENWIDTH as usize..]
+            [..SCREENWIDTH as usize];
         let first_line = row * scaling;
         if first_line >= lines {
             break;
         }
         let first = first_line * width;
-        let out = &mut i_video.dg_screen_buffer[first..first + width][x_offset..];
-        for (&index, pixels) in source.iter().zip(out.chunks_exact_mut(scaling)) {
+        let out =
+            &mut i_video.dg_screen_buffer[first..first + width][x_offset..];
+        for (&index, pixels) in source.iter().zip(out.chunks_exact_mut(scaling))
+        {
             pixels.fill(palette[usize::from(index)]);
         }
         for copy in 1..scaling.min(lines - first_line) {
@@ -289,7 +306,8 @@ fn convert_frame_rgb565(i_video: &mut IVideoState) {
     let mut frame = vec![0u8; line_bytes * SCREENHEIGHT as usize * scaling];
     let mut line_out = 0usize;
     for row in 0..SCREENHEIGHT as usize {
-        let source = &i_video.i_video_buffer[row * SCREENWIDTH as usize..][..SCREENWIDTH as usize];
+        let source = &i_video.i_video_buffer[row * SCREENWIDTH as usize..]
+            [..SCREENWIDTH as usize];
         let first_line = &mut frame[line_out * line_bytes..][..line_bytes];
         let mut out = x_offset;
         for &index in source {
@@ -335,15 +353,23 @@ pub fn set_palette(i_video: &mut IVideoState, palette: &[u8]) {
         color.set_b(u32::from(gamma[rgb[2] as usize]));
     }
 }
-pub fn get_palette_index(platform: &mut dyn DoomPlatform, r: i32, g: i32, b: i32) -> i32 {
+pub fn get_palette_index(
+    platform: &mut dyn DoomPlatform,
+    r: i32,
+    g: i32,
+    b: i32,
+) -> i32 {
     let mut color: Column = Column { r: 0, g: 0, b: 0 };
     doom_println!(platform, "I_GetPaletteIndex");
     let mut best: i32 = 0;
     let mut best_diff: i32 = INT_MAX;
     for i in 0..256 {
-        color.r = ((0xf800 & i32::from(RGB565_PALETTE[i.idx()])) >> 11).cast_unsigned() as u8;
-        color.g = ((0x7e0 & i32::from(RGB565_PALETTE[i.idx()])) >> 5).cast_unsigned() as u8;
-        color.b = (0x1f & i32::from(RGB565_PALETTE[i.idx()])).cast_unsigned() as u8;
+        color.r = ((0xf800 & i32::from(RGB565_PALETTE[i.idx()])) >> 11)
+            .cast_unsigned() as u8;
+        color.g = ((0x7e0 & i32::from(RGB565_PALETTE[i.idx()])) >> 5)
+            .cast_unsigned() as u8;
+        color.b =
+            (0x1f & i32::from(RGB565_PALETTE[i.idx()])).cast_unsigned() as u8;
         let diff: i32 = (r - i32::from(color.r)) * (r - i32::from(color.r))
             + (g - i32::from(color.g)) * (g - i32::from(color.g))
             + (b - i32::from(color.b)) * (b - i32::from(color.b));
@@ -360,4 +386,3 @@ pub fn get_palette_index(platform: &mut dyn DoomPlatform, r: i32, g: i32, b: i32
 pub fn i_set_window_title(platform: &mut dyn DoomPlatform, title: &str) {
     platform.set_window_title(title);
 }
-pub fn set_grab_mouse_callback() {}

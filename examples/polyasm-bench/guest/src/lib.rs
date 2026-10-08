@@ -281,7 +281,7 @@ pub async fn malloc_4kib_zeroed_1000x() -> Result<()> {
 
 #[export(namespace = "yield", name = "regex-stage-1")]
 pub async fn regex_stage_1() -> Result<()> {
-    // check performance regressions of `3rd/contrib/regex-*`
+    // check performance regressions of `3rd/regex`
     let re = black_box(::regex::Regex::new(r"polytime")?);
     let _ = re;
     Ok(())
@@ -289,7 +289,7 @@ pub async fn regex_stage_1() -> Result<()> {
 
 #[export(namespace = "yield", name = "regex-stage-2")]
 pub async fn regex_stage_2() -> Result<()> {
-    // check performance regressions of `3rd/contrib/regex-*`
+    // check performance regressions of `3rd/regex`
     let re = black_box(::regex::Regex::new(r"polytime")?);
 
     const SRC: &str = include_str!("../../../../Cargo.toml");

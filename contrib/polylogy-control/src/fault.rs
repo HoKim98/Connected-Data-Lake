@@ -1,15 +1,15 @@
 //! The error of polylogy-control: the core error kind plus the sentence that
-//! names the function, file or lease the refusal concerns.
+//! names the function, file or lease the failure concerns.
 //!
 //! A guest build drops the core error's message, so every
-//! refusal here keeps its words in the value and the works print them.
+//! failure here keeps its words in the value and the works print them.
 
 use alloc::{format, string::String};
 use core::fmt;
 
 use wasm_direct_core::error::{Error, ErrorKind};
 
-/// A refusal with its kind and its words.
+/// A failure with its kind and its words.
 #[derive(Clone, Debug)]
 pub struct Fault {
     kind: ErrorKind,
@@ -20,7 +20,7 @@ pub struct Fault {
 pub type Result<T, E = Fault> = core::result::Result<T, E>;
 
 impl Fault {
-    /// A refusal of one kind with its words.
+    /// A failure of one kind with its words.
     pub const fn new(kind: ErrorKind, message: String) -> Self {
         Self { kind, message }
     }
@@ -30,7 +30,7 @@ impl Fault {
         &self.kind
     }
 
-    /// The words of the refusal.
+    /// The words of the failure.
     pub fn message(&self) -> &str {
         &self.message
     }

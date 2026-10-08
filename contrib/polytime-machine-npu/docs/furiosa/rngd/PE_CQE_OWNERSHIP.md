@@ -4,13 +4,13 @@
 
 PE는 host coherent CQ에 `tail:u32`(byte 0), `head:u32`(byte 4), 8B record 255개(byte 8)를 기록한다. Header bit 0..31은 request ID, bit 48..55는 payload record 수, bit 56..63은 opcode다. PE `receive`는 SQ head/tail u32 레지스터를 비교하고 wrap 구간에 127을 더해 가용 record 수를 계산한다. `poll_one`은 `(tail+255-head)%255`개의 CQ record를 읽고 `(head+count+1)%255`를 head로 쓴다. Opcode 0은 signed status 한 word, opcode 1은 요청 소유 reply byte, opcode `0x80`은 PE 발행 DMA `{source,destination,length}` 세 word를 운반한다([PE_PEER_HBM.md](PE_PEER_HBM.md)).
 
-| 단계 | 소유자와 접근 |
-|---|---|
-| 제출 | `node_uring_cmd`가 user 주소·용량을 16B descriptor로 받고 `pe.rs::Pending`이 command pointer·ID·opcode를 소유한다 |
-| CQ 소비 | `poll_pe_tasks`가 coherent tail/head·peer DMA count를 읽고 IPC gate를 획득한다; `poll_one`이 ID를 `pending[id%256]`에 결합한다 |
-| reply 보관 | `poll_one`이 payload를 `Pending.output[2032]`에 복사하고 head와 pending slot을 갱신한다 |
-| task callback | `finish_pending`이 result·byte 수·Release 완료값을 게시하고 `__io_uring_cmd_do_in_task`를 호출한다 |
-| user 응답 | `uring_done_in_task`가 제출 태스크에서 `copy_to_user`와 `__io_uring_cmd_done(command,result,0,1,false)`를 호출한다 |
+| 단계          | 소유자와 접근                                                                                                                  |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| 제출          | `node_uring_cmd`가 user 주소·용량을 16B descriptor로 받고 `pe.rs::Pending`이 command pointer·ID·opcode를 소유한다              |
+| CQ 소비       | `poll_pe_tasks`가 coherent tail/head·peer DMA count를 읽고 IPC gate를 획득한다; `poll_one`이 ID를 `pending[id%256]`에 결합한다 |
+| reply 보관    | `poll_one`이 payload를 `Pending.output[2032]`에 복사하고 head와 pending slot을 갱신한다                                        |
+| task callback | `finish_pending`이 result·byte 수·Release 완료값을 게시하고 `__io_uring_cmd_do_in_task`를 호출한다                             |
+| user 응답     | `uring_done_in_task`가 제출 태스크에서 `copy_to_user`와 `__io_uring_cmd_done(command,result,0,1,false)`를 호출한다             |
 
 Capacity 초과는 `-90`, user copy 오류는 `-14`, pending 만료는 `-110`을 결과로 쓴다. `command+24`의 PDU word는 task callback에 `Pending` pointer를 전달한다. 원형 C의 대응 객체는 `npu_pe_ncdev.c::npu_pe_ncdev_uring_cmd`의 request context와 `pe_ipc.c::pe_ipc_handler`의 CQ 소비다. Linux 7의 `io_uring/tw.c`는 task-work callback을 제출 태스크 문맥에서 실행한다.
 

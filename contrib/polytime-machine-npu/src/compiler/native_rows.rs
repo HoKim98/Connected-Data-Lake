@@ -8,13 +8,13 @@
 //! ascending slots move as one transfer; other slots (descending runs,
 //! scattered rows) move up to 32 rows on one indirect transfer whose table
 //! side reads row byte deltas from the descriptor tail; a negative run of a
-//! gather copies a 256-byte zero block with a zero row stride. A gather spreads its
-//! transfers over the four DMA engines of the fused group, one DMA_W per
+//! gather copies a 256-byte zero block with a zero row stride. A gather spreads
+//! its transfers over the four DMA engines of the fused group, one DMA_W per
 //! four transfers; a scatter posts on the lead PE's engine, which retires
 //! them in posting order, so a repeated slot keeps the last write as the
-//! source order does. Every DMA_W of a batch has its own tag and WAIT. Tables in the PE-local window, rows or
-//! tables off 32-byte boundaries and rows wider than 64 KiB fragments take
-//! the core loop.
+//! source order does. Every DMA_W of a batch has its own tag and WAIT. Tables
+//! in the PE-local window, rows or tables off 32-byte boundaries and rows wider
+//! than 64 KiB fragments take the core loop.
 //!
 //! `fill_rows(row, rows, row_bytes, count)` copies one row into `count`
 //! consecutive rows: the fused group's four engines each write a run of the
@@ -29,49 +29,66 @@ use crate::compiler::{
     device::NativeDeviceTask,
     isa::{Condition, Label, RngdAssembler, Width},
 };
-
-/// TUC commands per batch: a DMA_W and a WAIT each in the 64-entry ring.
-const COMMANDS: u64 = 30;
-/// Frame: 96 bytes of saved registers, then the 256-byte aligned zero block
-/// and descriptors, each with its alignment room.
-const ZERO: u32 = 96;
-const DESCRIPTORS: u32 = ZERO + 512;
+use crate::consts::compiler::native_rows::{
+    COMMANDS, DC_CIVAC, DC_CVAC, DC_IVAC, DESCRIPTORS, EMPTY_CELL,
+    INDIRECT_ROWS, LOCAL_WINDOW, POLL_LIMIT, TIMEOUT_STATUS, TUC, ZERO,
+};
 /// Transfers of one batch on `pes` engines: `pes` per DMA_W, at most 60
 /// operand cells.
-const fn transfers(pes: u64) -> u64 { if pes == 1 { COMMANDS } else { 60 } }
-const fn frame(pes: u64) -> u32 { DESCRIPTORS + 256 + 256 * transfers(pes) as u32 }
-const LOCAL_WINDOW: u64 = 0x1000_0000;
-const TUC: u64 = 0x0c00_0000;
-const POLL_LIMIT: u64 = 0x10_0000;
-const TIMEOUT_STATUS: u64 = 37;
-/// Operand cell holding the empty DMA_W slot value.
-const EMPTY_CELL: u32 = 63;
+const fn transfers(pes: u64) -> u64 {
+    if pes == 1 { COMMANDS } else { 60 }
+}
+const fn frame(pes: u64) -> u32 {
+    DESCRIPTORS + 256 + 256 * transfers(pes) as u32
+}
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Direction { Gather, Scatter, Fill, Copy }
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Direction {
+    Gather,
+    Scatter,
+    Fill,
+    Copy,
+}
 
 /// Register-file slots of the source signature `(a, slots, b, count,
 /// row_bytes)`: `a` is the table of a gather and the rows of a scatter. A
 /// fill reads `(row, rows, row_bytes, count)`: `a` the row, `b` the rows. A
 /// copy reads `(source, source_stride, rows, row_stride, row_bytes, count)`:
 /// `slots` names the source stride and `stride` the row stride.
-#[derive(Clone, Copy)]
-struct RowArguments { first: u32, slots: u32, second: u32, count: u32, row_bytes: u32,
-    stride: u32 }
+#[derive(Copy, Clone)]
+struct RowArguments {
+    first: u32,
+    slots: u32,
+    second: u32,
+    count: u32,
+    row_bytes: u32,
+    stride: u32,
+}
 
 fn ldrsw_index(a: &mut RngdAssembler, t: u8, n: u8, m: u8) {
     // ldrsw xT, [xN, xM, lsl #2]
-    a.emit_word(0xb8a0_7800 | (u32::from(m) << 16) | (u32::from(n) << 5) | u32::from(t));
+    a.emit_word(
+        0xb8a0_7800 | (u32::from(m) << 16) | (u32::from(n) << 5) | u32::from(t),
+    );
 }
 
-fn branch_negative(a: &mut RngdAssembler, register: u8, target: Label) -> Result<(), String> {
+fn branch_negative(
+    a: &mut RngdAssembler,
+    register: u8,
+    target: Label,
+) -> Result<(), String> {
     a.cmp_imm64(register, 0)?;
     a.b_cond(Condition::Lt, target)
 }
 
 /// Apply one data-cache operation to the 64-byte lines of [X{base},
 /// X{base}+X{bytes}). Uses X4..X6.
-fn lines(a: &mut RngdAssembler, base: u8, bytes: u8, word: u32) -> Result<(), String> {
+fn lines(
+    a: &mut RngdAssembler,
+    base: u8,
+    bytes: u8,
+    word: u32,
+) -> Result<(), String> {
     let (next, done) = (a.label(), a.label());
     a.lsr_imm64(4, base, 6)?;
     a.lsl_imm64(4, 4, 6)?;
@@ -88,10 +105,6 @@ fn lines(a: &mut RngdAssembler, base: u8, bytes: u8, word: u32) -> Result<(), St
     Ok(())
 }
 
-const DC_CVAC: u32 = 0xd50b_7a20;
-const DC_CIVAC: u32 = 0xd50b_7e20;
-const DC_IVAC: u32 = 0xd508_7620;
-
 /// X{register} += X29 (the lead window of fused PE X2 > 0) when it names a
 /// lead SCM address.
 fn globalize(a: &mut RngdAssembler, register: u8) -> Result<(), String> {
@@ -105,9 +118,6 @@ fn globalize(a: &mut RngdAssembler, register: u8) -> Result<(), String> {
     a.bind(keep)
 }
 
-/// Rows of one indirect transfer: the descriptor tail holds 32 byte deltas.
-const INDIRECT_ROWS: u64 = 32;
-
 /// A lone row (X13 = 1, slot X12 >= 0 at row X0) opens a group of up to
 /// [`INDIRECT_ROWS`] rows on one indirect transfer: the table address of
 /// group row k is the table base plus tail word k, `slot·row_bytes`, with
@@ -118,9 +128,12 @@ const INDIRECT_ROWS: u64 = 32;
 /// order. A group of two or more rows continues at `positive` with
 /// X19 = 1 (source indirect, gather) or 2 (destination indirect, scatter);
 /// one row continues at `direct`. Uses X5 and X14..X18.
-fn indirect_group(a: &mut RngdAssembler, direction: Direction, direct: Label, positive: Label)
-    -> Result<(), String>
-{
+fn indirect_group(
+    a: &mut RngdAssembler,
+    direction: Direction,
+    direct: Label,
+    positive: Label,
+) -> Result<(), String> {
     let (grow, grown, lone) = (a.label(), a.label(), a.label());
     a.cmp_imm64(13, 1)?;
     a.b_cond(Condition::Ne, direct)?;
@@ -174,7 +187,14 @@ fn indirect_group(a: &mut RngdAssembler, direction: Direction, direct: Label, po
     a.bind(grown)?;
     a.cmp_imm64(13, 1)?;
     a.b_cond(Condition::Eq, direct)?;
-    a.mov_imm64(19, if direction == Direction::Scatter { 2 } else { 1 })?;
+    a.mov_imm64(
+        19,
+        if direction == Direction::Scatter {
+            2
+        } else {
+            1
+        },
+    )?;
     a.mul_reg64(15, 0, 25)?;
     a.add_reg64(15, 23, 15)?;
     a.mov_reg64(16, 25)?;
@@ -194,29 +214,47 @@ fn indirect_group(a: &mut RngdAssembler, direction: Direction, direct: Label, po
 /// index, X1 batch transfers, X3 fragments per row, X9 TUC base, X10 tail,
 /// X19 the gather's or scatter's indirect mode; the batch post builds its
 /// command words in X6.
-fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<NativeDeviceTask, String> {
+fn emit(
+    arguments: RowArguments,
+    direction: Direction,
+    pes: u64,
+) -> Result<NativeDeviceTask, String> {
     let frame = frame(pes);
     let batch = transfers(pes);
     let mut a = RngdAssembler::new();
-    let (done, core, finished, timed_out) = (a.label(), a.label(), a.label(), a.label());
+    let (done, core, finished, timed_out) =
+        (a.label(), a.label(), a.label(), a.label());
     a.reserve_stack(frame)?;
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
     let (table, rows) = match direction {
-        Direction::Gather | Direction::Fill | Direction::Copy => (arguments.first, arguments.second),
+        Direction::Gather | Direction::Fill | Direction::Copy => {
+            (arguments.first, arguments.second)
+        }
         Direction::Scatter => (arguments.second, arguments.first),
     };
     // A copy holds its source stride in X22 and, past the argument loads,
     // its row stride in X19.
     let copy = direction == Direction::Copy;
-    for (slot, register, base) in [(table, 21_u8, true), (arguments.slots, 22, !copy),
-        (rows, 23, true), (arguments.count, 24, false), (arguments.row_bytes, 25, false),
-        (arguments.stride, 19, false)] {
-        if direction == Direction::Fill && register == 22 { continue; }
-        if !copy && register == 19 { continue; }
+    for (slot, register, base) in [
+        (table, 21_u8, true),
+        (arguments.slots, 22, !copy),
+        (rows, 23, true),
+        (arguments.count, 24, false),
+        (arguments.row_bytes, 25, false),
+        (arguments.stride, 19, false),
+    ] {
+        if direction == Direction::Fill && register == 22 {
+            continue;
+        }
+        if !copy && register == 19 {
+            continue;
+        }
         a.load(Width::Dword, register, 19, slot * 8)?;
-        if base { a.add_reg64(register, 20, register)?; }
+        if base {
+            a.add_reg64(register, 20, register)?;
+        }
     }
     a.cmp_imm64(24, 0)?;
     a.b_cond(Condition::Eq, done)?;
@@ -262,7 +300,16 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
     a.cmp_reg64(23, 2)?;
     a.b_cond(Condition::Cs, rows_global)?;
     a.mul_reg64(7, 24, if copy { 19 } else { 25 })?;
-    lines(&mut a, 23, 7, if direction == Direction::Scatter { DC_CVAC } else { DC_CIVAC })?;
+    lines(
+        &mut a,
+        23,
+        7,
+        if direction == Direction::Scatter {
+            DC_CVAC
+        } else {
+            DC_CIVAC
+        },
+    )?;
     a.bind(rows_global)?;
     if matches!(direction, Direction::Fill | Direction::Copy) {
         // A source in the PE-local window reaches the engines cleaned.
@@ -283,11 +330,14 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
     if direction == Direction::Gather {
         a.add_imm64(28, 31, (ZERO + 255) as u16)?;
         a.align_down_256(28, 28)?;
-        for offset in (0..256).step_by(8) { a.store(Width::Dword, 31, 28, offset)?; }
+        for offset in (0..256).step_by(8) {
+            a.store(Width::Dword, 31, 28, offset)?;
+        }
         a.mov_imm64(7, 256)?;
         lines(&mut a, 28, 7, DC_CVAC)?;
     }
-    // Fused PEs reach lead SCM through ((([0xfffe0]+0x80)<<3) + ([0xfffe8]&3)) << 29.
+    // Fused PEs reach lead SCM through ((([0xfffe0]+0x80)<<3) + ([0xfffe8]&3))
+    // << 29.
     a.mov_imm64(29, 0)?;
     if pes > 1 {
         a.mov_imm64(4, 0xfffe0)?;
@@ -317,7 +367,8 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
     a.mov_imm64(12, 0xffff_ffff)?;
     a.store(Width::Dword, 12, 9, 0x200 + 8 * EMPTY_CELL)?;
 
-    let (next, flush, after_flush, row_done) = (a.label(), a.label(), a.label(), a.label());
+    let (next, flush, after_flush, row_done) =
+        (a.label(), a.label(), a.label(), a.label());
     let positive = a.label();
     if matches!(direction, Direction::Fill | Direction::Copy) {
         // X28 = rows per engine: ceil(count / pes), at most a u16 limit.
@@ -387,9 +438,13 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
     a.mov_reg64(16, 25)?;
     match direction {
         Direction::Gather | Direction::Fill | Direction::Copy => {
-            a.mov_reg64(17, 14)?; a.mov_reg64(18, 15)?;
+            a.mov_reg64(17, 14)?;
+            a.mov_reg64(18, 15)?;
         }
-        Direction::Scatter => { a.mov_reg64(17, 15)?; a.mov_reg64(18, 14)?; }
+        Direction::Scatter => {
+            a.mov_reg64(17, 15)?;
+            a.mov_reg64(18, 14)?;
+        }
     }
     a.b(positive)?;
     a.bind(negative)?;
@@ -477,7 +532,16 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
         a.store(Width::Dword, 19, 5, 0x00)?;
         a.mov_imm64(4, 2 | (1 << 32))?;
         a.store(Width::Dword, 4, 5, 0x08)?;
-        a.store(Width::Dword, 31, 5, if direction == Direction::Scatter { 0x68 } else { 0x38 })?;
+        a.store(
+            Width::Dword,
+            31,
+            5,
+            if direction == Direction::Scatter {
+                0x68
+            } else {
+                0x38
+            },
+        )?;
         for line in [128_u16, 192] {
             a.add_imm64(6, 5, line)?;
             a.dc_cvac(6)?;
@@ -523,14 +587,18 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
                 let (empty, stored) = (a.label(), a.label());
                 // X11 = transfer index, X12 = its cell value.
                 a.lsl_imm64(11, 8, pes.trailing_zeros() as u8)?;
-                if p > 0 { a.add_imm64(11, 11, p as u16)?; }
+                if p > 0 {
+                    a.add_imm64(11, 11, p as u16)?;
+                }
                 a.lsl_imm64(4, 11, field)?;
                 a.orr_reg64(6, 6, 4)?;
                 a.cmp_reg64(11, 1)?;
                 a.b_cond(Condition::Cs, empty)?;
                 a.lsl_imm64(12, 11, 8)?;
                 a.add_reg64(12, 27, 12)?;
-                if p > 0 { a.add_reg64(12, 12, 29)?; }
+                if p > 0 {
+                    a.add_reg64(12, 12, 29)?;
+                }
                 a.lsl_imm64(4, 8, 40)?;
                 a.orr_reg64(12, 12, 4)?;
                 a.b(stored)?;
@@ -608,9 +676,13 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
     let (byte, bytes_done) = (a.label(), a.label());
     match direction {
         Direction::Gather | Direction::Fill | Direction::Copy => {
-            a.mov_reg64(17, 14)?; a.mov_reg64(18, 15)?;
+            a.mov_reg64(17, 14)?;
+            a.mov_reg64(18, 15)?;
         }
-        Direction::Scatter => { a.mov_reg64(17, 15)?; a.mov_reg64(18, 14)?; }
+        Direction::Scatter => {
+            a.mov_reg64(17, 15)?;
+            a.mov_reg64(18, 14)?;
+        }
     }
     a.mov_reg64(16, 25)?;
     a.bind(byte)?;
@@ -652,7 +724,10 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
     }
     a.release_stack(frame)?;
     a.ret(30)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 /// Leaf lowering of the table gathers, table scatters, row fills and
@@ -660,29 +735,67 @@ fn emit(arguments: RowArguments, direction: Direction, pes: u64) -> Result<Nativ
 pub struct RowLeaves;
 
 impl LeafLowering for RowLeaves {
-    fn name(&self) -> &str { "source table rows" }
+    fn name(&self) -> &str {
+        "source table rows"
+    }
 
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String> {
         use crate::compiler::native_codegen::{Composite, composite};
         let mut bodies = Vec::new();
         for &record in context.closure {
-            let table = RowArguments { first: 0, slots: 1, second: 2, count: 3, row_bytes: 4,
-                stride: 0 };
-            let (direction, arguments) = match composite(context.image, record) {
+            let table = RowArguments {
+                first: 0,
+                slots: 1,
+                second: 2,
+                count: 3,
+                row_bytes: 4,
+                stride: 0,
+            };
+            let (direction, arguments) = match composite(context.image, record)
+            {
                 Some(Composite::Gather) => (Direction::Gather, table),
                 Some(Composite::Scatter) => (Direction::Scatter, table),
-                Some(Composite::Fill) => (Direction::Fill, RowArguments { first: 0, slots: 0,
-                    second: 1, count: 3, row_bytes: 2, stride: 0 }),
-                Some(Composite::Copy) => (Direction::Copy, RowArguments { first: 0, slots: 1,
-                    second: 2, count: 5, row_bytes: 4, stride: 3 }),
+                Some(Composite::Fill) => (
+                    Direction::Fill,
+                    RowArguments {
+                        first: 0,
+                        slots: 0,
+                        second: 1,
+                        count: 3,
+                        row_bytes: 2,
+                        stride: 0,
+                    },
+                ),
+                Some(Composite::Copy) => (
+                    Direction::Copy,
+                    RowArguments {
+                        first: 0,
+                        slots: 1,
+                        second: 2,
+                        count: 5,
+                        row_bytes: 4,
+                        stride: 3,
+                    },
+                ),
                 _ => continue,
             };
             // Gathers and fills write disjoint rows on the four engines of
             // the fused group; scatters keep source order on the lead engine.
-            let pes = if direction == Direction::Scatter { 1 } else { 4 };
+            let pes = if direction == Direction::Scatter {
+                1
+            } else {
+                4
+            };
             let task = emit(arguments, direction, pes)?;
-            bodies.push(LeafBody { record, task, native_stack_bytes: frame(pes) as usize });
+            bodies.push(LeafBody {
+                record,
+                task,
+                native_stack_bytes: frame(pes) as usize,
+            });
         }
-        Ok(LeafLowered { bodies, workspace_bytes: 0 })
+        Ok(LeafLowered {
+            bodies,
+            workspace_bytes: 0,
+        })
     }
 }

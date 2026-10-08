@@ -20,7 +20,10 @@ use wasm_direct_core::fs::{File, FileOptions};
 use wasm_direct_core::math::{kernel::code, op::View};
 use wasm_direct_core::path::{Path, PathBuf};
 
-use crate::{config::Config, consts::SERVED_CONTEXT, engine::Refusal, model, tokenizer::OfficialTokenizer};
+use crate::{
+    config::Config, consts::SERVED_CONTEXT, engine::Refusal, model,
+    tokenizer::OfficialTokenizer,
+};
 
 /// Checkpoint directory: the published release, or the directory the build
 /// names in `GPT_OSS_CHECKPOINT`.
@@ -48,11 +51,19 @@ static HELD: AtomicPtr<Placement> = AtomicPtr::new(ptr::null_mut());
 
 async fn host_resident_budget() -> Option<u64> {
     let path = PathBuf::try_from("/proc/meminfo").ok()?;
-    let file = File::open(&path, FileOptions::default().read_only()).await.ok()?;
+    let file = File::open(&path, FileOptions::default().read_only())
+        .await
+        .ok()?;
     // Procfs supplies live counters through reads while its stat size is zero.
     let mut bytes = Vec::with_capacity(8192);
     let read = wasm_direct_core::builtins::pipe::pread(
-        file.fd.as_raw_fd(), 0, &mut bytes, 8192, false).await;
+        file.fd.as_raw_fd(),
+        0,
+        &mut bytes,
+        8192,
+        false,
+    )
+    .await;
     file.close().await.ok()?;
     read.ok()?;
     let text = core::str::from_utf8(&bytes).ok()?;
@@ -66,7 +77,9 @@ async fn host_resident_budget() -> Option<u64> {
 /// The decoder shape of the checkpoint in `directory`.
 async fn read_config(directory: &Path) -> Option<Config> {
     let path = directory.to_path_buf().join(CONFIG_FILE);
-    let file = File::open(&path, FileOptions::default().read_only()).await.ok()?;
+    let file = File::open(&path, FileOptions::default().read_only())
+        .await
+        .ok()?;
     let bytes = file.read().await;
     file.close().await.ok()?;
     Config::parse(&serde_json::from_slice::<Value>(&bytes.ok()?).ok()?)
@@ -97,16 +110,24 @@ async fn load_and_hold(directory: &Path) -> Result<(), Refusal> {
     let tokenizer = OfficialTokenizer::load(directory)
         .await
         .map_err(|_| Refusal::CheckpointRejected)?;
-    let required = inventory.payload_bytes().checked_add(1 << 30)
+    let required = inventory
+        .payload_bytes()
+        .checked_add(1 << 30)
         .ok_or(Refusal::CheckpointRejected)?;
-    if host_resident_budget().await.is_none_or(|budget| budget < required) {
+    if host_resident_budget()
+        .await
+        .is_none_or(|budget| budget < required)
+    {
         return Err(Refusal::CheckpointAbsent);
     }
-    let config = read_config(directory).await.ok_or(Refusal::CheckpointRejected)?;
+    let config = read_config(directory)
+        .await
+        .ok_or(Refusal::CheckpointRejected)?;
     let mut placed: model::Tensors = BTreeMap::new();
     let names: Vec<String> = inventory.names().map(String::from).collect();
     for name in names {
-        let tensor = inventory.tensor(&name).ok_or(Refusal::CheckpointRejected)?;
+        let tensor =
+            inventory.tensor(&name).ok_or(Refusal::CheckpointRejected)?;
         let encoding = match tensor.dtype.as_str() {
             "BF16" => code::BF16,
             "F16" => code::F16,
@@ -116,16 +137,37 @@ async fn load_and_hold(directory: &Path) -> Result<(), Refusal> {
             _ => continue,
         };
         let shape = tensor.shape.clone();
-        let bytes = inventory.read_tensor(&name).await
+        let bytes = inventory
+            .read_tensor(&name)
+            .await
             .map_err(|_| Refusal::CheckpointRejected)?;
         // The resident payload lives as long as the published placement.
         let resident: &'static [u8] = Box::leak(bytes.into_boxed_slice());
-        placed.insert(name, View::dense(resident.as_ptr() as usize as u64, encoding, &shape));
+        placed.insert(
+            name,
+            View::dense(resident.as_ptr() as usize as u64, encoding, &shape),
+        );
     }
-    inventory.close().await.map_err(|_| Refusal::CheckpointRejected)?;
-    let model = model::Model::bind(&placed, config).ok_or(Refusal::CheckpointRejected)?;
-    let raw = Box::into_raw(Box::new(Placement { model, tokenizer, context: SERVED_CONTEXT }));
-    if HELD.compare_exchange(ptr::null_mut(), raw, Ordering::AcqRel, Ordering::Acquire).is_err() {
+    inventory
+        .close()
+        .await
+        .map_err(|_| Refusal::CheckpointRejected)?;
+    let model = model::Model::bind(&placed, config)
+        .ok_or(Refusal::CheckpointRejected)?;
+    let raw = Box::into_raw(Box::new(Placement {
+        model,
+        tokenizer,
+        context: SERVED_CONTEXT,
+    }));
+    if HELD
+        .compare_exchange(
+            ptr::null_mut(),
+            raw,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        )
+        .is_err()
+    {
         // SAFETY: the failed publication leaves this allocation private.
         drop(unsafe { Box::from_raw(raw) });
         return Err(Refusal::CheckpointRejected);
@@ -136,8 +178,11 @@ async fn load_and_hold(directory: &Path) -> Result<(), Refusal> {
 /// Starts the single checkpoint placement on the first decoding request.
 /// Concurrent arrivals receive a service-unavailable value while it loads.
 pub async fn ensure_loaded() -> Result<(), Refusal> {
-    if held().is_some() { return Ok(()); }
-    match INIT_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire) {
+    if held().is_some() {
+        return Ok(());
+    }
+    match INIT_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+    {
         Ok(_) => {}
         Err(1) => return Err(Refusal::CheckpointAbsent),
         Err(_) => return Err(Refusal::CheckpointRejected),

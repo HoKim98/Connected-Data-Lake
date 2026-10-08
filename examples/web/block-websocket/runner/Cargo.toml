@@ -1,13 +1,12 @@
 [package]
-name = "block-websocket-runner"
-version.workspace = true
+name = "wasm-direct-example-web-block-websocket"
 edition.workspace = true
-[dependencies]
-example-runner = { workspace = true }
-clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
-block-websocket-guest = { path = "../guest" }
-example-web = { path = "../../base" }
-libc = { workspace = true }
+version.workspace = true
 
-[dev-dependencies]
-tempfile = { workspace = true }
+[dependencies]
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+libc = { workspace = true }
+wasm-direct-core = { workspace = true }
+wasm-direct-example-base = { workspace = true }
+wasm-direct-example-web = { workspace = true }
+wasm-direct-example-web-block-websocket-guest = { workspace = true }

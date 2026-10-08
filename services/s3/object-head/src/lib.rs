@@ -1,8 +1,10 @@
+//! The `HeadObject` guest of the S3 service.
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
 use cdl::prelude::*;
 
+/// Answers the metadata of the target object (`HeadObject`).
 #[cfg_attr(
     feature = "export",
     offload(

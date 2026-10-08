@@ -9,25 +9,23 @@ use crate::d_player::CheatFlags;
 use crate::d_player::PlayerId;
 use crate::d_player::PowerType;
 use crate::d_player::{AmmoType, NUMAMMO};
-use crate::d_player::{WeaponType, NUMWEAPONS};
+use crate::d_player::{NUMWEAPONS, WeaponType};
 use crate::doomdef::MAXPLAYERS;
-use crate::doomdef::SCREENHEIGHT;
-use crate::doomdef::SCREENWIDTH;
-use crate::doomdef::TICRATE;
-use crate::g_game::defered_init_new;
 use crate::g_game::GGameState;
+use crate::g_game::defered_init_new;
 use crate::game_state::GameState;
 use crate::i_video::set_palette;
 use crate::index::ToIndex;
-use crate::m_cheat::cht_check_cheat;
 use crate::m_cheat::CheatSeq;
+use crate::m_cheat::cht_check_cheat;
 use crate::m_random::m_random;
-use crate::p_inter::give_power;
 use crate::p_inter::NUMCARDS;
+use crate::p_inter::give_power;
 use crate::p_mobj::PMobjState;
 use crate::r_main::point_to_angle2;
 use crate::s_sound::change_music;
 use crate::sounds::MusicName;
+use crate::st_lib::StDigitSet;
 use crate::st_lib::stlib_init;
 use crate::st_lib::stlib_init_bin_icon;
 use crate::st_lib::stlib_init_mult_icon;
@@ -37,21 +35,35 @@ use crate::st_lib::stlib_update_bin_icon;
 use crate::st_lib::stlib_update_mult_icon;
 use crate::st_lib::stlib_update_num;
 use crate::st_lib::stlib_update_percent;
-use crate::st_lib::StDigitSet;
 use crate::st_lib::{StBinIcon, StMultiIcon, StNumber, StPercent};
 use crate::v_video::Screen;
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
-use crate::tables::Angle;
-use crate::tables::ANG180;
+use crate::consts::st_stuff::{
+    AMMO_WIDGETS, KEYBOX_POSITIONS, MAXAMMO_WIDGETS,
+};
+pub use crate::consts::st_stuff::{
+    DEH_GOD_MODE_HEALTH, DEH_IDFA_ARMOR, DEH_IDFA_ARMOR_CLASS, DEH_IDKFA_ARMOR,
+    DEH_IDKFA_ARMOR_CLASS, NUMBONUSPALS, NUMREDPALS, RADIATIONPAL,
+    ST_AMMOWIDTH, ST_AMMOX, ST_AMMOY, ST_ARMORX, ST_ARMORY, ST_ARMSBGX,
+    ST_ARMSBGY, ST_ARMSX, ST_ARMSXSPACE, ST_ARMSY, ST_ARMSYSPACE, ST_DEADFACE,
+    ST_EVILGRINCOUNT, ST_EVILGRINOFFSET, ST_FACESTRIDE, ST_FACESX, ST_FACESY,
+    ST_FRAGSWIDTH, ST_FRAGSX, ST_FRAGSY, ST_FX, ST_GODFACE, ST_HEALTHX,
+    ST_HEALTHY, ST_HEIGHT, ST_MUCHPAIN, ST_NUMPAINFACES, ST_NUMSTRAIGHTFACES,
+    ST_OUCHOFFSET, ST_RAMPAGEDELAY, ST_RAMPAGEOFFSET, ST_STRAIGHTFACECOUNT,
+    ST_TURNCOUNT, ST_TURNOFFSET, ST_WIDTH, ST_X, ST_Y, STARTBONUSPALS,
+    STARTREDPALS,
+};
 use crate::tables::ANG45;
+use crate::tables::ANG180;
+use crate::tables::Angle;
 use crate::v_video::cache_loaded_patch;
 use crate::v_video::copy_rect;
 use crate::v_video::draw_patch;
+use crate::w_wad::LumpNum;
 use crate::w_wad::get_num_for_name;
 use crate::w_wad::lump_bytes;
-use crate::w_wad::LumpNum;
 
 pub struct StStuffState {
     pub st_backing_screen: Vec<u8>,
@@ -276,104 +288,20 @@ impl StStuffState {
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum StStateEnum {
     AutomapState,
     FirstPersonState,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum StChatStateEnum {
     Start,
     WaitDest,
     Get,
 }
-/// Called for every graphic of a screen: loads it and returns its lump number, or (when the screen
-/// is being torn down) releases it and returns `None`.
+/// Called for every graphic of a screen: loads it and returns its lump number,
+/// or (when the screen is being torn down) releases it and returns `None`.
 pub type LoadCallback = fn(&mut GameState, &str) -> Option<LumpNum>;
-pub const DEH_DEFAULT_GOD_MODE_HEALTH: i32 = 100;
-pub const DEH_DEFAULT_IDFA_ARMOR: i32 = 200;
-pub const DEH_DEFAULT_IDFA_ARMOR_CLASS: i32 = 2;
-pub const DEH_DEFAULT_IDKFA_ARMOR: i32 = 200;
-pub const DEH_DEFAULT_IDKFA_ARMOR_CLASS: i32 = 2;
-pub const DEH_GOD_MODE_HEALTH: i32 = DEH_DEFAULT_GOD_MODE_HEALTH;
-pub const DEH_IDFA_ARMOR: i32 = DEH_DEFAULT_IDFA_ARMOR;
-pub const DEH_IDFA_ARMOR_CLASS: i32 = DEH_DEFAULT_IDFA_ARMOR_CLASS;
-pub const DEH_IDKFA_ARMOR: i32 = DEH_DEFAULT_IDKFA_ARMOR;
-pub const DEH_IDKFA_ARMOR_CLASS: i32 = DEH_DEFAULT_IDKFA_ARMOR_CLASS;
-pub const ST_HEIGHT: i32 = 32;
-pub const ST_WIDTH: i32 = SCREENWIDTH;
-pub const ST_Y: i32 = SCREENHEIGHT - ST_HEIGHT;
-pub const STARTREDPALS: i32 = 1;
-pub const STARTBONUSPALS: i32 = 9;
-pub const NUMREDPALS: i32 = 8;
-pub const NUMBONUSPALS: i32 = 4;
-pub const RADIATIONPAL: i32 = 13;
-pub const ST_X: i32 = 0;
-pub const ST_FX: i32 = 143;
-pub const ST_NUMPAINFACES: i32 = 5;
-pub const ST_NUMSTRAIGHTFACES: i32 = 3;
-pub const ST_NUMTURNFACES: i32 = 2;
-pub const ST_NUMSPECIALFACES: i32 = 3;
-pub const ST_FACESTRIDE: i32 = ST_NUMSTRAIGHTFACES + ST_NUMTURNFACES + ST_NUMSPECIALFACES;
-pub const ST_TURNOFFSET: i32 = 3;
-pub const ST_OUCHOFFSET: i32 = ST_TURNOFFSET + ST_NUMTURNFACES;
-pub const ST_EVILGRINOFFSET: i32 = ST_OUCHOFFSET + 1;
-pub const ST_RAMPAGEOFFSET: i32 = ST_EVILGRINOFFSET + 1;
-pub const ST_GODFACE: i32 = ST_NUMPAINFACES * ST_FACESTRIDE;
-pub const ST_DEADFACE: i32 = ST_GODFACE + 1;
-pub const ST_FACESX: i32 = 143;
-pub const ST_FACESY: i32 = 168;
-pub const ST_EVILGRINCOUNT: i32 = 2 * TICRATE;
-pub const ST_STRAIGHTFACECOUNT: i32 = TICRATE / 2;
-pub const ST_TURNCOUNT: i32 = TICRATE;
-pub const ST_RAMPAGEDELAY: i32 = 2 * TICRATE;
-pub const ST_MUCHPAIN: i32 = 20;
-pub const ST_AMMOWIDTH: i32 = 3;
-pub const ST_AMMOX: i32 = 44;
-pub const ST_AMMOY: i32 = 171;
-pub const ST_HEALTHX: i32 = 90;
-pub const ST_HEALTHY: i32 = 171;
-pub const ST_ARMSX: i32 = 111;
-pub const ST_ARMSY: i32 = 172;
-pub const ST_ARMSBGX: i32 = 104;
-pub const ST_ARMSBGY: i32 = 168;
-pub const ST_ARMSXSPACE: i32 = 12;
-pub const ST_ARMSYSPACE: i32 = 10;
-pub const ST_FRAGSX: i32 = 138;
-pub const ST_FRAGSY: i32 = 171;
-pub const ST_FRAGSWIDTH: i32 = 2;
-pub const ST_ARMORX: i32 = 221;
-pub const ST_ARMORY: i32 = 171;
-pub const ST_KEY0X: i32 = 239;
-pub const ST_KEY0Y: i32 = 171;
-pub const ST_KEY1X: i32 = 239;
-pub const ST_KEY1Y: i32 = 181;
-pub const ST_KEY2X: i32 = 239;
-pub const ST_KEY2Y: i32 = 191;
-pub const ST_AMMO0WIDTH: i32 = 3;
-pub const ST_AMMO0X: i32 = 288;
-pub const ST_AMMO0Y: i32 = 173;
-pub const ST_AMMO1WIDTH: i32 = ST_AMMO0WIDTH;
-pub const ST_AMMO1X: i32 = 288;
-pub const ST_AMMO1Y: i32 = 179;
-pub const ST_AMMO2WIDTH: i32 = ST_AMMO0WIDTH;
-pub const ST_AMMO2X: i32 = 288;
-pub const ST_AMMO2Y: i32 = 191;
-pub const ST_AMMO3WIDTH: i32 = ST_AMMO0WIDTH;
-pub const ST_AMMO3X: i32 = 288;
-pub const ST_AMMO3Y: i32 = 185;
-pub const ST_MAXAMMO0WIDTH: i32 = 3;
-pub const ST_MAXAMMO0X: i32 = 314;
-pub const ST_MAXAMMO0Y: i32 = 173;
-pub const ST_MAXAMMO1WIDTH: i32 = ST_MAXAMMO0WIDTH;
-pub const ST_MAXAMMO1X: i32 = 314;
-pub const ST_MAXAMMO1Y: i32 = 179;
-pub const ST_MAXAMMO2WIDTH: i32 = ST_MAXAMMO0WIDTH;
-pub const ST_MAXAMMO2X: i32 = 314;
-pub const ST_MAXAMMO2Y: i32 = 191;
-pub const ST_MAXAMMO3WIDTH: i32 = ST_MAXAMMO0WIDTH;
-pub const ST_MAXAMMO3X: i32 = 314;
-pub const ST_MAXAMMO3Y: i32 = 185;
 pub fn refresh_background(state: &mut GameState) {
     if state.ui.st_stuff.st_statusbaron {
         let st_backing_screen = Screen::StatusBar;
@@ -407,7 +335,8 @@ pub fn refresh_background(state: &mut GameState) {
 }
 /// `IDDQD`: toggles god mode.
 fn cheat_god_mode(state: &mut GameState) {
-    state.game.g_game.player_mut(state.ui.st_stuff.plyr).cheats ^= CheatFlags::GODMODE;
+    state.game.g_game.player_mut(state.ui.st_stuff.plyr).cheats ^=
+        CheatFlags::GODMODE;
     if state
         .game
         .g_game
@@ -415,10 +344,13 @@ fn cheat_god_mode(state: &mut GameState) {
         .cheats
         .contains(CheatFlags::GODMODE)
     {
-        if let Some(mo_id) = state.game.g_game.player_mut(state.ui.st_stuff.plyr).mo {
+        if let Some(mo_id) =
+            state.game.g_game.player_mut(state.ui.st_stuff.plyr).mo
+        {
             state.world.p_mobj.mo_mut(mo_id).health = 100;
         }
-        state.game.g_game.player_mut(state.ui.st_stuff.plyr).health = DEH_GOD_MODE_HEALTH;
+        state.game.g_game.player_mut(state.ui.st_stuff.plyr).health =
+            DEH_GOD_MODE_HEALTH;
         state.game.g_game.player_mut(state.ui.st_stuff.plyr).message =
             Some("Degreelessness Mode On".to_string());
     } else {
@@ -486,7 +418,8 @@ fn cheat_ammo_with_keys(state: &mut GameState) {
 
 /// `IDMUSxy`: plays another music track.
 fn cheat_change_music(state: &mut GameState) {
-    state.game.g_game.player_mut(state.ui.st_stuff.plyr).message = Some("Music Change".to_string());
+    state.game.g_game.player_mut(state.ui.st_stuff.plyr).message =
+        Some("Music Change".to_string());
     let buf: [u8; 2] = [
         state.ui.st_stuff.cheat_mus.param()[0],
         state.ui.st_stuff.cheat_mus.param()[1],
@@ -494,11 +427,15 @@ fn cheat_change_music(state: &mut GameState) {
     if state.game.doomstat.gamemode == GameMode::Commercial
         || !state.game.doomstat.gameversion.is_ultimate_or_higher()
     {
-        let musnum: i32 =
-            MusicName::Runnin as i32 + (i32::from(buf[0]) - '0' as i32) * 10 + i32::from(buf[1])
-                - '0' as i32
-                - 1;
-        if (i32::from(buf[0]) - '0' as i32) * 10 + i32::from(buf[1]) - '0' as i32 > 35 {
+        let musnum: i32 = MusicName::Runnin as i32
+            + (i32::from(buf[0]) - '0' as i32) * 10
+            + i32::from(buf[1])
+            - '0' as i32
+            - 1;
+        if (i32::from(buf[0]) - '0' as i32) * 10 + i32::from(buf[1])
+            - '0' as i32
+            > 35
+        {
             state.game.g_game.player_mut(state.ui.st_stuff.plyr).message =
                 Some("IMPOSSIBLE SELECTION".to_string());
         } else {
@@ -508,7 +445,9 @@ fn cheat_change_music(state: &mut GameState) {
         let musnum: i32 = MusicName::E1m1 as i32
             + (i32::from(buf[0]) - '1' as i32) * 9
             + (i32::from(buf[1]) - '1' as i32);
-        if (i32::from(buf[0]) - '1' as i32) * 9 + i32::from(buf[1]) - '1' as i32 > 31 {
+        if (i32::from(buf[0]) - '1' as i32) * 9 + i32::from(buf[1]) - '1' as i32
+            > 31
+        {
             state.game.g_game.player_mut(state.ui.st_stuff.plyr).message =
                 Some("IMPOSSIBLE SELECTION".to_string());
         } else {
@@ -519,7 +458,8 @@ fn cheat_change_music(state: &mut GameState) {
 
 /// IDCLIP / IDSPISPOPD: toggles walking through walls.
 fn cheat_noclip(state: &mut GameState) {
-    state.game.g_game.player_mut(state.ui.st_stuff.plyr).cheats ^= CheatFlags::NOCLIP;
+    state.game.g_game.player_mut(state.ui.st_stuff.plyr).cheats ^=
+        CheatFlags::NOCLIP;
     if state
         .game
         .g_game
@@ -568,14 +508,16 @@ fn cheat_choppers(state: &mut GameState) {
 
 /// `IDMYPOS`: shows where the player is.
 fn cheat_show_position(state: &mut GameState) {
-    let cp_mo_id = state.game.g_game.players[state.game.g_game.consoleplayer].mobj();
+    let cp_mo_id =
+        state.game.g_game.players[state.game.g_game.consoleplayer].mobj();
     let cp_mo = state.world.p_mobj.mo(cp_mo_id);
-    state.game.g_game.player_mut(state.ui.st_stuff.plyr).message = Some(format!(
-        "ang=0x{:x};x,y=(0x{:x},0x{:x})",
-        cp_mo.angle.to_bits(),
-        cp_mo.x.to_bits(),
-        cp_mo.y.to_bits(),
-    ));
+    state.game.g_game.player_mut(state.ui.st_stuff.plyr).message =
+        Some(format!(
+            "ang=0x{:x};x,y=(0x{:x},0x{:x})",
+            cp_mo.angle.to_bits(),
+            cp_mo.x.to_bits(),
+            cp_mo.y.to_bits(),
+        ));
 }
 
 /// `IDCLEVxy`: starts another level, if it exists in this game.
@@ -584,17 +526,19 @@ fn cheat_change_level(state: &mut GameState) {
         state.ui.st_stuff.cheat_clev.param()[0],
         state.ui.st_stuff.cheat_clev.param()[1],
     ];
-    let (episode, map): (i32, i32) = if state.game.doomstat.gamemode == GameMode::Commercial {
-        (
-            1,
-            (i32::from(digits[0]) - '0' as i32) * 10 + i32::from(digits[1]) - '0' as i32,
-        )
-    } else {
-        (
-            i32::from(digits[0]) - '0' as i32,
-            i32::from(digits[1]) - '0' as i32,
-        )
-    };
+    let (episode, map): (i32, i32) =
+        if state.game.doomstat.gamemode == GameMode::Commercial {
+            (
+                1,
+                (i32::from(digits[0]) - '0' as i32) * 10 + i32::from(digits[1])
+                    - '0' as i32,
+            )
+        } else {
+            (
+                i32::from(digits[0]) - '0' as i32,
+                i32::from(digits[1]) - '0' as i32,
+            )
+        };
     let epsd: i32 = if state.game.doomstat.gameversion == GameVersion::Chex {
         1
     } else {
@@ -606,16 +550,23 @@ fn cheat_change_level(state: &mut GameState) {
     if map < 1 {
         return;
     }
-    if state.game.doomstat.gamemode == GameMode::Retail && (epsd > 4 || map > 9) {
+    if state.game.doomstat.gamemode == GameMode::Retail && (epsd > 4 || map > 9)
+    {
         return;
     }
-    if state.game.doomstat.gamemode == GameMode::Registered && (epsd > 3 || map > 9) {
+    if state.game.doomstat.gamemode == GameMode::Registered
+        && (epsd > 3 || map > 9)
+    {
         return;
     }
-    if state.game.doomstat.gamemode == GameMode::Shareware && (epsd > 1 || map > 9) {
+    if state.game.doomstat.gamemode == GameMode::Shareware
+        && (epsd > 1 || map > 9)
+    {
         return;
     }
-    if state.game.doomstat.gamemode == GameMode::Commercial && (epsd > 1 || map > 40) {
+    if state.game.doomstat.gamemode == GameMode::Commercial
+        && (epsd > 1 || map > 40)
+    {
         return;
     }
     state.game.g_game.player_mut(state.ui.st_stuff.plyr).message =
@@ -625,7 +576,9 @@ fn cheat_change_level(state: &mut GameState) {
 }
 
 pub fn st_responder(state: &mut GameState, ev: &Event) -> bool {
-    if ev.kind == EvType::Keyup && ev.data1.cast_unsigned() & 0xffff0000 == AM_MSGHEADER as u32 {
+    if ev.kind == EvType::Keyup
+        && ev.data1.cast_unsigned() & 0xffff0000 == AM_MSGHEADER as u32
+    {
         match ev.data1 {
             AM_MSGENTERED => {
                 state.ui.st_stuff.st_gamestate = StStateEnum::AutomapState;
@@ -637,7 +590,9 @@ pub fn st_responder(state: &mut GameState, ev: &Event) -> bool {
             _ => {}
         }
     } else if ev.kind == EvType::Keydown {
-        if !state.game.g_game.netgame && state.game.g_game.gameskill != SkillType::Nightmare {
+        if !state.game.g_game.netgame
+            && state.game.g_game.gameskill != SkillType::Nightmare
+        {
             if cht_check_cheat(
                 &mut state.ui.st_stuff.cheat_god,
                 ev.data2.cast_unsigned() as u8,
@@ -658,7 +613,8 @@ pub fn st_responder(state: &mut GameState, ev: &Event) -> bool {
                 ev.data2.cast_unsigned() as u8,
             ) {
                 cheat_change_music(state);
-            } else if state.game.doomstat.gamemission.base() == GameMission::Doom
+            } else if state.game.doomstat.gamemission.base()
+                == GameMission::Doom
                 && cht_check_cheat(
                     &mut state.ui.st_stuff.cheat_noclip,
                     ev.data2.cast_unsigned() as u8,
@@ -684,7 +640,10 @@ pub fn st_responder(state: &mut GameState, ev: &Event) -> bool {
                 ev.data2.cast_unsigned() as u8,
             ) {
                 state.game.g_game.player_mut(state.ui.st_stuff.plyr).message =
-                    Some("inVuln, Str, Inviso, Rad, Allmap, or Lite-amp".to_string());
+                    Some(
+                        "inVuln, Str, Inviso, Rad, Allmap, or Lite-amp"
+                            .to_string(),
+                    );
             } else if cht_check_cheat(
                 &mut state.ui.st_stuff.cheat_choppers,
                 ev.data2.cast_unsigned() as u8,
@@ -708,7 +667,10 @@ pub fn st_responder(state: &mut GameState, ev: &Event) -> bool {
     }
     false
 }
-pub fn calc_pain_offset(g_game: &mut GGameState, st_stuff: &mut StStuffState) -> i32 {
+pub fn calc_pain_offset(
+    g_game: &mut GGameState,
+    st_stuff: &mut StStuffState,
+) -> i32 {
     let health: i32 = if g_game.player_mut(st_stuff.plyr).health > 100 {
         100
     } else {
@@ -723,24 +685,30 @@ pub fn calc_pain_offset(g_game: &mut GGameState, st_stuff: &mut StStuffState) ->
 }
 /// The face grins when the player picks up a weapon.
 fn face_evil_grin(g_game: &mut GGameState, st_stuff: &mut StStuffState) {
-    if st_stuff.st_updatefacewidget_priority < 9 && g_game.player_mut(st_stuff.plyr).bonuscount != 0
+    if st_stuff.st_updatefacewidget_priority < 9
+        && g_game.player_mut(st_stuff.plyr).bonuscount != 0
     {
         let mut doevilgrin: bool = false;
         for i in 0..NUMWEAPONS {
-            if st_stuff.oldweaponsowned[i] != g_game.player_mut(st_stuff.plyr).weaponowned[i] {
+            if st_stuff.oldweaponsowned[i]
+                != g_game.player_mut(st_stuff.plyr).weaponowned[i]
+            {
                 doevilgrin = true;
-                st_stuff.oldweaponsowned[i] = g_game.player_mut(st_stuff.plyr).weaponowned[i];
+                st_stuff.oldweaponsowned[i] =
+                    g_game.player_mut(st_stuff.plyr).weaponowned[i];
             }
         }
         if doevilgrin {
             st_stuff.st_updatefacewidget_priority = 8;
             st_stuff.st_facecount = ST_EVILGRINCOUNT;
-            st_stuff.st_faceindex = calc_pain_offset(g_game, st_stuff) + ST_EVILGRINOFFSET;
+            st_stuff.st_faceindex =
+                calc_pain_offset(g_game, st_stuff) + ST_EVILGRINOFFSET;
         }
     }
 }
 
-/// The face looks at whoever just hurt the player, or winces when the hit was heavy.
+/// The face looks at whoever just hurt the player, or winces when the hit was
+/// heavy.
 fn face_reacts_to_attacker(
     g_game: &mut GGameState,
     p_mobj: &PMobjState,
@@ -754,22 +722,29 @@ fn face_reacts_to_attacker(
         }) {
             st_stuff.st_updatefacewidget_priority = 7;
             let plyr_mo = p_mobj.mo(g_game.player_mut(st_stuff.plyr).mobj());
-            let (plyr_mo_x, plyr_mo_y, plyr_mo_angle) = (plyr_mo.x, plyr_mo.y, plyr_mo.angle);
-            if g_game.player_mut(st_stuff.plyr).health - st_stuff.st_oldhealth > ST_MUCHPAIN {
+            let (plyr_mo_x, plyr_mo_y, plyr_mo_angle) =
+                (plyr_mo.x, plyr_mo.y, plyr_mo.angle);
+            if g_game.player_mut(st_stuff.plyr).health - st_stuff.st_oldhealth
+                > ST_MUCHPAIN
+            {
                 st_stuff.st_facecount = ST_TURNCOUNT;
-                st_stuff.st_faceindex = calc_pain_offset(g_game, st_stuff) + ST_OUCHOFFSET;
+                st_stuff.st_faceindex =
+                    calc_pain_offset(g_game, st_stuff) + ST_OUCHOFFSET;
             } else {
                 let plyr_attacker = p_mobj.mo(attacker_id);
-                let (attacker_x, attacker_y) = (plyr_attacker.x, plyr_attacker.y);
-                let badguyangle: Angle =
-                    point_to_angle2(plyr_mo_x, plyr_mo_y, attacker_x, attacker_y);
-                let (diffang, turn_right): (Angle, bool) = if badguyangle > plyr_mo_angle {
-                    let diffang = badguyangle - plyr_mo_angle;
-                    (diffang, diffang > ANG180)
-                } else {
-                    let diffang = plyr_mo_angle - badguyangle;
-                    (diffang, diffang <= ANG180)
-                };
+                let (attacker_x, attacker_y) =
+                    (plyr_attacker.x, plyr_attacker.y);
+                let badguyangle: Angle = point_to_angle2(
+                    plyr_mo_x, plyr_mo_y, attacker_x, attacker_y,
+                );
+                let (diffang, turn_right): (Angle, bool) =
+                    if badguyangle > plyr_mo_angle {
+                        let diffang = badguyangle - plyr_mo_angle;
+                        (diffang, diffang > ANG180)
+                    } else {
+                        let diffang = plyr_mo_angle - badguyangle;
+                        (diffang, diffang <= ANG180)
+                    };
                 st_stuff.st_facecount = ST_TURNCOUNT;
                 st_stuff.st_faceindex = calc_pain_offset(g_game, st_stuff);
                 if diffang < ANG45 {
@@ -789,7 +764,9 @@ pub fn update_face_widget(
     p_mobj: &PMobjState,
     st_stuff: &mut StStuffState,
 ) {
-    if st_stuff.st_updatefacewidget_priority < 10 && g_game.player_mut(st_stuff.plyr).health == 0 {
+    if st_stuff.st_updatefacewidget_priority < 10
+        && g_game.player_mut(st_stuff.plyr).health == 0
+    {
         st_stuff.st_updatefacewidget_priority = 9;
         st_stuff.st_faceindex = ST_DEADFACE;
         st_stuff.st_facecount = 1;
@@ -799,26 +776,35 @@ pub fn update_face_widget(
     if st_stuff.st_updatefacewidget_priority < 7
         && g_game.player_mut(st_stuff.plyr).damagecount != 0
     {
-        if g_game.player_mut(st_stuff.plyr).health - st_stuff.st_oldhealth > ST_MUCHPAIN {
+        if g_game.player_mut(st_stuff.plyr).health - st_stuff.st_oldhealth
+            > ST_MUCHPAIN
+        {
             st_stuff.st_updatefacewidget_priority = 7;
             st_stuff.st_facecount = ST_TURNCOUNT;
-            st_stuff.st_faceindex = calc_pain_offset(g_game, st_stuff) + ST_OUCHOFFSET;
+            st_stuff.st_faceindex =
+                calc_pain_offset(g_game, st_stuff) + ST_OUCHOFFSET;
         } else {
             st_stuff.st_updatefacewidget_priority = 6;
             st_stuff.st_facecount = ST_TURNCOUNT;
-            st_stuff.st_faceindex = calc_pain_offset(g_game, st_stuff) + ST_RAMPAGEOFFSET;
+            st_stuff.st_faceindex =
+                calc_pain_offset(g_game, st_stuff) + ST_RAMPAGEOFFSET;
         }
     }
     if st_stuff.st_updatefacewidget_priority < 6 {
         if g_game.player_mut(st_stuff.plyr).attackdown {
             match st_stuff.st_updatefacewidget_lastattackdown {
-                None => st_stuff.st_updatefacewidget_lastattackdown = Some(ST_RAMPAGEDELAY),
+                None => {
+                    st_stuff.st_updatefacewidget_lastattackdown =
+                        Some(ST_RAMPAGEDELAY)
+                }
                 Some(tics) => {
-                    st_stuff.st_updatefacewidget_lastattackdown = Some(tics - 1);
+                    st_stuff.st_updatefacewidget_lastattackdown =
+                        Some(tics - 1);
                     if tics - 1 == 0 {
                         st_stuff.st_updatefacewidget_priority = 5;
                         st_stuff.st_faceindex =
-                            calc_pain_offset(g_game, st_stuff) + ST_RAMPAGEOFFSET;
+                            calc_pain_offset(g_game, st_stuff)
+                                + ST_RAMPAGEOFFSET;
                         st_stuff.st_facecount = 1;
                         st_stuff.st_updatefacewidget_lastattackdown = Some(1);
                     }
@@ -833,31 +819,40 @@ pub fn update_face_widget(
             .player_mut(st_stuff.plyr)
             .cheats
             .contains(CheatFlags::GODMODE)
-            || g_game.player_mut(st_stuff.plyr).powers[PowerType::Invulnerability as usize] != 0)
+            || g_game.player_mut(st_stuff.plyr).powers
+                [PowerType::Invulnerability as usize]
+                != 0)
     {
         st_stuff.st_updatefacewidget_priority = 4;
         st_stuff.st_faceindex = ST_GODFACE;
         st_stuff.st_facecount = 1;
     }
     if st_stuff.st_facecount == 0 {
-        st_stuff.st_faceindex = calc_pain_offset(g_game, st_stuff) + st_stuff.st_randomnumber % 3;
+        st_stuff.st_faceindex =
+            calc_pain_offset(g_game, st_stuff) + st_stuff.st_randomnumber % 3;
         st_stuff.st_facecount = ST_STRAIGHTFACECOUNT;
         st_stuff.st_updatefacewidget_priority = 0;
     }
     st_stuff.st_facecount -= 1;
 }
-pub fn update_widgets(g_game: &mut GGameState, p_mobj: &PMobjState, st_stuff: &mut StStuffState) {
+pub fn update_widgets(
+    g_game: &mut GGameState,
+    p_mobj: &PMobjState,
+    st_stuff: &mut StStuffState,
+) {
     st_stuff.w_ready.data = g_game.player_mut(st_stuff.plyr).readyweapon as i32;
     for i in 0..6 {
-        st_stuff.w_arms_owned[i.idx()] =
-            i32::from(g_game.player_mut(st_stuff.plyr).weaponowned[(i + 1).idx()]);
+        st_stuff.w_arms_owned[i.idx()] = i32::from(
+            g_game.player_mut(st_stuff.plyr).weaponowned[(i + 1).idx()],
+        );
     }
     for i in 0..3 {
-        st_stuff.keyboxes[i.idx()] = if g_game.player_mut(st_stuff.plyr).cards[i.idx()] {
-            i
-        } else {
-            -1
-        };
+        st_stuff.keyboxes[i.idx()] =
+            if g_game.player_mut(st_stuff.plyr).cards[i.idx()] {
+                i
+            } else {
+                -1
+            };
         if g_game.player_mut(st_stuff.plyr).cards[(i + 3).idx()] {
             st_stuff.keyboxes[i.idx()] = i + 3;
         }
@@ -887,7 +882,8 @@ pub fn st_ticker(state: &mut GameState) {
         &state.world.p_mobj,
         &mut state.ui.st_stuff,
     );
-    state.ui.st_stuff.st_oldhealth = state.game.g_game.player_mut(state.ui.st_stuff.plyr).health;
+    state.ui.st_stuff.st_oldhealth =
+        state.game.g_game.player_mut(state.ui.st_stuff.plyr).health;
 }
 pub fn do_palette_stuff(state: &mut GameState) {
     let mut cnt: i32 = state
@@ -895,7 +891,10 @@ pub fn do_palette_stuff(state: &mut GameState) {
         .g_game
         .player_mut(state.ui.st_stuff.plyr)
         .damagecount;
-    if state.game.g_game.player_mut(state.ui.st_stuff.plyr).powers[PowerType::Strength] != 0 {
+    if state.game.g_game.player_mut(state.ui.st_stuff.plyr).powers
+        [PowerType::Strength]
+        != 0
+    {
         let bzc: i32 = 12
             - (state.game.g_game.player_mut(state.ui.st_stuff.plyr).powers
                 [PowerType::Strength as usize]
@@ -924,7 +923,10 @@ pub fn do_palette_stuff(state: &mut GameState) {
     } else if state.game.g_game.player_mut(state.ui.st_stuff.plyr).powers
         [PowerType::Ironfeet as usize]
         > 4 * 32
-        || state.game.g_game.player_mut(state.ui.st_stuff.plyr).powers[PowerType::Ironfeet] & 8 != 0
+        || state.game.g_game.player_mut(state.ui.st_stuff.plyr).powers
+            [PowerType::Ironfeet]
+            & 8
+            != 0
     {
         RADIATIONPAL
     } else {
@@ -961,22 +963,26 @@ pub fn draw_widgets(state: &mut GameState, refresh: bool) {
     let ready_ammo_num = if ready_weapon_ammo == AmmoType::Noammo {
         1994
     } else {
-        state.game.g_game.player_mut(state.ui.st_stuff.plyr).ammo[ready_weapon_ammo]
+        state.game.g_game.player_mut(state.ui.st_stuff.plyr).ammo
+            [ready_weapon_ammo]
     };
     let mut w_ready = state.ui.st_stuff.w_ready;
     stlib_update_num(state, &mut w_ready, ready_ammo_num, statusbaron);
     state.ui.st_stuff.w_ready = w_ready;
     for i in 0..4 {
-        let ammo_num = state.game.g_game.player_mut(state.ui.st_stuff.plyr).ammo[i];
+        let ammo_num =
+            state.game.g_game.player_mut(state.ui.st_stuff.plyr).ammo[i];
         let mut w_ammo = state.ui.st_stuff.w_ammo[i];
         stlib_update_num(state, &mut w_ammo, ammo_num, statusbaron);
         state.ui.st_stuff.w_ammo[i] = w_ammo;
-        let maxammo_num = state.game.g_game.player_mut(state.ui.st_stuff.plyr).maxammo[i];
+        let maxammo_num =
+            state.game.g_game.player_mut(state.ui.st_stuff.plyr).maxammo[i];
         let mut w_maxammo = state.ui.st_stuff.w_maxammo[i];
         stlib_update_num(state, &mut w_maxammo, maxammo_num, statusbaron);
         state.ui.st_stuff.w_maxammo[i] = w_maxammo;
     }
-    let health_num = state.game.g_game.player_mut(state.ui.st_stuff.plyr).health;
+    let health_num =
+        state.game.g_game.player_mut(state.ui.st_stuff.plyr).health;
     let mut w_health = state.ui.st_stuff.w_health;
     stlib_update_percent(
         state,
@@ -1002,7 +1008,13 @@ pub fn draw_widgets(state: &mut GameState, refresh: bool) {
     state.ui.st_stuff.w_armor = w_armor;
     let notdeathmatch = state.ui.st_stuff.st_notdeathmatch;
     let mut w_armsbg = state.ui.st_stuff.w_armsbg;
-    stlib_update_bin_icon(state, &mut w_armsbg, notdeathmatch, statusbaron, refresh);
+    stlib_update_bin_icon(
+        state,
+        &mut w_armsbg,
+        notdeathmatch,
+        statusbaron,
+        refresh,
+    );
     state.ui.st_stuff.w_armsbg = w_armsbg;
     let armson = state.ui.st_stuff.st_armson;
     for i in 0..6 {
@@ -1013,12 +1025,24 @@ pub fn draw_widgets(state: &mut GameState, refresh: bool) {
     }
     let faceindex = state.ui.st_stuff.st_faceindex;
     let mut w_faces = state.ui.st_stuff.w_faces;
-    stlib_update_mult_icon(state, &mut w_faces, faceindex, statusbaron, refresh);
+    stlib_update_mult_icon(
+        state,
+        &mut w_faces,
+        faceindex,
+        statusbaron,
+        refresh,
+    );
     state.ui.st_stuff.w_faces = w_faces;
     for i in 0..3 {
         let keybox = state.ui.st_stuff.keyboxes[i];
         let mut w_keyboxes = state.ui.st_stuff.w_keyboxes[i];
-        stlib_update_mult_icon(state, &mut w_keyboxes, keybox, statusbaron, refresh);
+        stlib_update_mult_icon(
+            state,
+            &mut w_keyboxes,
+            keybox,
+            statusbaron,
+            refresh,
+        );
         state.ui.st_stuff.w_keyboxes[i] = w_keyboxes;
     }
     let fragscount = state.ui.st_stuff.st_fragscount;
@@ -1036,7 +1060,8 @@ pub fn diff_draw(state: &mut GameState) {
     draw_widgets(state, false);
 }
 pub fn st_drawer(state: &mut GameState, fullscreen: bool, refresh: bool) {
-    state.ui.st_stuff.st_statusbaron = !fullscreen || state.ui.am_map.automapactive;
+    state.ui.st_stuff.st_statusbaron =
+        !fullscreen || state.ui.am_map.automapactive;
     state.ui.st_stuff.st_firsttime = state.ui.st_stuff.st_firsttime || refresh;
     do_palette_stuff(state);
     if state.ui.st_stuff.st_firsttime {
@@ -1056,7 +1081,8 @@ fn load_unload_graphics(state: &mut GameState, callback: LoadCallback) {
     }
     state.ui.st_stuff.armsbg = callback(state, "STARMS");
     for i in 0..6_usize {
-        state.ui.st_stuff.arms[i][0] = callback(state, &format!("STGNUM{}", i + 2));
+        state.ui.st_stuff.arms[i][0] =
+            callback(state, &format!("STGNUM{}", i + 2));
         state.ui.st_stuff.arms[i][1] = state.ui.st_stuff.shortnum[i + 2];
     }
     state.ui.st_stuff.faceback =
@@ -1065,7 +1091,8 @@ fn load_unload_graphics(state: &mut GameState, callback: LoadCallback) {
     let mut facenum = 0_usize;
     for i in 0..ST_NUMPAINFACES {
         for j in 0..ST_NUMSTRAIGHTFACES {
-            state.ui.st_stuff.faces[facenum] = callback(state, &format!("STFST{i}{j}"));
+            state.ui.st_stuff.faces[facenum] =
+                callback(state, &format!("STFST{i}{j}"));
             facenum += 1;
         }
         for name in [
@@ -1092,7 +1119,8 @@ pub fn load_graphics(state: &mut GameState) {
     load_unload_graphics(state, st_load_callback);
 }
 pub fn st_load_data(state: &mut GameState) {
-    state.ui.st_stuff.lu_palette = get_num_for_name(&state.assets.w_wad, "PLAYPAL");
+    state.ui.st_stuff.lu_palette =
+        get_num_for_name(&state.assets.w_wad, "PLAYPAL");
     load_graphics(state);
 }
 pub fn st_init_data(state: &mut GameState) {
@@ -1124,26 +1152,6 @@ pub fn st_init_data(state: &mut GameState) {
         &mut state.assets.w_wad,
     );
 }
-/// Where the three key boxes go on the status bar.
-const KEYBOX_POSITIONS: [(i32, i32); 3] = [
-    (ST_KEY0X, ST_KEY0Y),
-    (ST_KEY1X, ST_KEY1Y),
-    (ST_KEY2X, ST_KEY2Y),
-];
-/// Position and width of the current-ammo number of each ammo type.
-const AMMO_WIDGETS: [(i32, i32, i32); 4] = [
-    (ST_AMMO0X, ST_AMMO0Y, ST_AMMO0WIDTH),
-    (ST_AMMO1X, ST_AMMO1Y, ST_AMMO1WIDTH),
-    (ST_AMMO2X, ST_AMMO2Y, ST_AMMO2WIDTH),
-    (ST_AMMO3X, ST_AMMO3Y, ST_AMMO3WIDTH),
-];
-/// Position and width of the maximum-ammo number of each ammo type.
-const MAXAMMO_WIDGETS: [(i32, i32, i32); 4] = [
-    (ST_MAXAMMO0X, ST_MAXAMMO0Y, ST_MAXAMMO0WIDTH),
-    (ST_MAXAMMO1X, ST_MAXAMMO1Y, ST_MAXAMMO1WIDTH),
-    (ST_MAXAMMO2X, ST_MAXAMMO2Y, ST_MAXAMMO2WIDTH),
-    (ST_MAXAMMO3X, ST_MAXAMMO3Y, ST_MAXAMMO3WIDTH),
-];
 
 pub fn create_widgets(g_game: &mut GGameState, st_stuff: &mut StStuffState) {
     stlib_init_num(
@@ -1195,13 +1203,17 @@ pub fn create_widgets(g_game: &mut GGameState, st_stuff: &mut StStuffState) {
         StDigitSet::TallNum,
         st_stuff.tallpercent,
     );
-    for (keybox, (x, y)) in st_stuff.w_keyboxes.iter_mut().zip(KEYBOX_POSITIONS) {
+    for (keybox, (x, y)) in st_stuff.w_keyboxes.iter_mut().zip(KEYBOX_POSITIONS)
+    {
         stlib_init_mult_icon(keybox, x, y, StDigitSet::Keys);
     }
-    for (widget, (x, y, width)) in st_stuff.w_ammo.iter_mut().zip(AMMO_WIDGETS) {
+    for (widget, (x, y, width)) in st_stuff.w_ammo.iter_mut().zip(AMMO_WIDGETS)
+    {
         stlib_init_num(widget, x, y, StDigitSet::ShortNum, width);
     }
-    for (widget, (x, y, width)) in st_stuff.w_maxammo.iter_mut().zip(MAXAMMO_WIDGETS) {
+    for (widget, (x, y, width)) in
+        st_stuff.w_maxammo.iter_mut().zip(MAXAMMO_WIDGETS)
+    {
         stlib_init_num(widget, x, y, StDigitSet::ShortNum, width);
     }
 }
@@ -1227,5 +1239,6 @@ pub fn st_stop(state: &mut GameState) {
 }
 pub fn st_init(state: &mut GameState) {
     st_load_data(state);
-    state.ui.st_stuff.st_backing_screen = vec![0u8; (ST_WIDTH * ST_HEIGHT) as usize];
+    state.ui.st_stuff.st_backing_screen =
+        vec![0u8; (ST_WIDTH * ST_HEIGHT) as usize];
 }

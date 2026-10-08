@@ -1,20 +1,39 @@
 //! Token transitions for the served Harmony assistant grammar.
 
-use wasm_direct_core::math::{kernel::code, op::{self, View}};
+use wasm_direct_core::math::{
+    kernel::code,
+    op::{self, View},
+};
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Phase {
-    ChannelMarker, Channel, CommentarySuffix, CommentaryTail,
-    RecipientEquals, RecipientName, FunctionStart, FunctionName,
-    Format, Message, Body, Start, Assistant,
+    ChannelMarker,
+    Channel,
+    CommentarySuffix,
+    CommentaryTail,
+    RecipientEquals,
+    RecipientName,
+    FunctionStart,
+    FunctionName,
+    Format,
+    Message,
+    Body,
+    Start,
+    Assistant,
 }
 
 /// The position of the next assistant token in the Harmony grammar.
-pub struct Harmony { phase: Phase }
+pub struct Harmony {
+    phase: Phase,
+}
 
 impl Harmony {
     /// The grammar position before the first assistant token.
-    pub fn new() -> Self { Self { phase: Phase::ChannelMarker } }
+    pub fn new() -> Self {
+        Self {
+            phase: Phase::ChannelMarker,
+        }
+    }
 
     /// The tokens the grammar allows next: every id below the first bound
     /// (the ordinary text tokens) and the listed special tokens.
@@ -60,7 +79,13 @@ impl Harmony {
         }
         if count > 0 {
             let ones = [true; 3];
-            op::index_copy(allowed, 0, View::of(&held[..count], code::I64), View::of(&ones[..count], code::BOOL8)).ok()?;
+            op::index_copy(
+                allowed,
+                0,
+                View::of(&held[..count], code::I64),
+                View::of(&ones[..count], code::BOOL8),
+            )
+            .ok()?;
         }
         Some(())
     }
@@ -82,7 +107,9 @@ impl Harmony {
             Phase::FunctionName => Phase::FunctionName,
             Phase::Format => Phase::Message,
             Phase::Message => Phase::Body,
-            Phase::Body if matches!(token, 200_007 | 200_002 | 200_012) => Phase::Start,
+            Phase::Body if matches!(token, 200_007 | 200_002 | 200_012) => {
+                Phase::Start
+            }
             Phase::Body => Phase::Body,
             Phase::Start => Phase::Assistant,
             Phase::Assistant => Phase::ChannelMarker,

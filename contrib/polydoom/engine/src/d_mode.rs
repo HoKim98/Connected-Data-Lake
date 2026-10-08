@@ -1,6 +1,6 @@
-/// The difficulty levels. The values 0..=4 are what demo files, savegames and net game settings
-/// store, so `Baby = 0` is spelled out.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// The difficulty levels. The values 0..=4 are what demo files, savegames and
+/// net game settings store, so `Baby = 0` is spelled out.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum SkillType {
     Baby = 0,
     Easy,
@@ -10,9 +10,10 @@ pub enum SkillType {
 }
 
 impl SkillType {
-    /// The level a stored or typed value stands for, `None` for anything outside 0..=4. That
-    /// includes vanilla's `sk_noitems = -1` "no skill": it existed but no path let it reach the
-    /// game (only `-skill 0` produced it, which then shifted by a negative amount).
+    /// The level a stored or typed value stands for, `None` for anything
+    /// outside 0..=4. That includes vanilla's `sk_noitems = -1` "no skill":
+    /// it existed but no path let it reach the game (only `-skill 0`
+    /// produced it, which then shifted by a negative amount).
     pub const fn from_raw(value: i32) -> Option<Self> {
         Some(match value {
             0 => Self::Baby,
@@ -25,12 +26,12 @@ impl SkillType {
     }
 }
 
-/// [`SkillType::from_raw`] for a value that must be a level (savegame, demo header, menu, net
-/// settings): anything else is fatal.
+/// [`SkillType::from_raw`] for a value that must be a level (savegame, demo
+/// header, menu, net settings): anything else is fatal.
 pub fn skill_from_raw(v: i32) -> SkillType {
     SkillType::from_raw(v).unwrap_or_else(|| panic!("invalid skill level {v}"))
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum GameMission {
     Doom,
     Doom2,
@@ -45,7 +46,8 @@ pub enum GameMission {
 }
 
 impl GameMission {
-    /// The game whose rules a mission pack plays by: Chex Quest is Doom, Hacx is Doom II.
+    /// The game whose rules a mission pack plays by: Chex Quest is Doom, Hacx
+    /// is Doom II.
     pub const fn base(self) -> Self {
         match self {
             Self::PackChex => Self::Doom,
@@ -54,7 +56,7 @@ impl GameMission {
         }
     }
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum GameMode {
     Shareware,
     Registered,
@@ -63,7 +65,7 @@ pub enum GameMode {
     Indetermined,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum GameVersion {
     Doom12,
     Doom1666,
@@ -102,7 +104,11 @@ impl GameVersion {
 
     pub(crate) fn below_1_9(self) -> bool {
         match self {
-            Self::Doom12 | Self::Doom1666 | Self::Doom17 | Self::Doom18 | Self::Doom19 => true,
+            Self::Doom12
+            | Self::Doom1666
+            | Self::Doom17
+            | Self::Doom18
+            | Self::Doom19 => true,
             Self::Hacx
             | Self::Ultimate
             | Self::Final

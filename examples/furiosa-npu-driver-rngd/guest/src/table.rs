@@ -43,11 +43,15 @@ unsafe impl<T: Sync> Sync for Table<T> {}
 
 impl<T> Table<T> {
     pub const fn new(init: fn() -> T) -> Self {
-        Self { init, pages: [const { AtomicPtr::new(ptr::null_mut()) }; PAGES] }
+        Self {
+            init,
+            pages: [const { AtomicPtr::new(ptr::null_mut()) }; PAGES],
+        }
     }
 
     fn split(index: u32) -> Option<(usize, usize)> {
-        let index = usize::try_from(index).ok().filter(|index| *index < SPAN)?;
+        let index =
+            usize::try_from(index).ok().filter(|index| *index < SPAN)?;
         Some((index / PAGE, index % PAGE))
     }
 
@@ -65,7 +69,9 @@ impl<T> Table<T> {
         let (page, entry) = Self::split(index).ok_or(NO_DEVICE)?;
         let mut base = self.pages[page].load(Ordering::Acquire);
         if base.is_null() {
-            let bytes = core::mem::size_of::<T>().checked_mul(PAGE).ok_or(NO_MEMORY)?;
+            let bytes = core::mem::size_of::<T>()
+                .checked_mul(PAGE)
+                .ok_or(NO_MEMORY)?;
             // SAFETY: the helper answers zeroed memory of `bytes` or null.
             let fresh = unsafe { furiosa_table_page(bytes.max(1)) }.cast::<T>();
             if fresh.is_null() {
@@ -76,7 +82,10 @@ impl<T> Table<T> {
                 unsafe { fresh.add(slot).write((self.init)()) };
             }
             base = match self.pages[page].compare_exchange(
-                ptr::null_mut(), fresh, Ordering::AcqRel, Ordering::Acquire,
+                ptr::null_mut(),
+                fresh,
+                Ordering::AcqRel,
+                Ordering::Acquire,
             ) {
                 Ok(_) => fresh,
                 Err(published) => {
@@ -98,7 +107,9 @@ impl<T> Table<T> {
                 continue;
             }
             for entry in 0..PAGE {
-                let Ok(index) = u32::try_from(page * PAGE + entry) else { return };
+                let Ok(index) = u32::try_from(page * PAGE + entry) else {
+                    return;
+                };
                 // SAFETY: as in `get`.
                 work(index, unsafe { &*base.add(entry) });
             }

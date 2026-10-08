@@ -1,20 +1,26 @@
 //! AArch64 native entry stubs.
 
-extern crate alloc;
-
 use ::alloc::vec::Vec;
 use ::core::mem;
+#[cfg(target_arch = "aarch64")]
 use ::polyasm_format::{
     register::Register as GuestRegister, syscall::PointerWidth, work::Role,
 };
-use ::wasm_direct_core::{error::error, result::Result};
+use ::wasm_direct_core::{
+    error::error,
+    primitive::{SplitPrimitive, U64Primitive},
+    result::Result,
+};
 
 use super::emitter::Emission;
 use super::{Immediate, Register};
+#[cfg(target_arch = "aarch64")]
 use crate::native::{
-    NativeEntryStub, NativeIndirectStub, NativeManifestLengthStub,
-    NativeManifestPointerStub, NativeRefusalStub, NativeStub,
-    NativeStubRelocation, NativeStubTarget,
+    NativeEntryStub, NativeManifestLengthStub, NativeManifestPointerStub,
+    NativeTrapStub,
+};
+use crate::native::{
+    NativeIndirectStub, NativeStub, NativeStubRelocation, NativeStubTarget,
 };
 
 #[derive(Default)]
@@ -23,13 +29,13 @@ struct StubEmission {
     relocations: Vec<NativeStubRelocation>,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct StubLanding {
     patch: u64,
     landing: u64,
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct StubAddress {
     destination: Register,
     target: NativeStubTarget,
@@ -38,7 +44,7 @@ struct StubAddress {
 impl StubEmission {
     #[inline]
     fn offset(&self) -> u64 {
-        self.code.len() as u64
+        self.code.len().to_u64()
     }
 
     #[inline]
@@ -50,24 +56,18 @@ impl StubEmission {
     fn immediate(&mut self, placed: Immediate) {
         let Immediate { destination, value } = placed;
         self.word(
-            0xd280_0000 | (((value & 0xffff) as u32) << 5) | destination.bits(),
+            0xd280_0000
+                | ((value & 0xffff).low_half() << 5)
+                | destination.bits(),
         );
         for shift in 1..4_u32 {
             self.word(
                 0xf280_0000
                     | (shift << 21)
-                    | ((((value >> (shift * 16)) & 0xffff) as u32) << 5)
+                    | (((value >> (shift * 16)) & 0xffff).low_half() << 5)
                     | destination.bits(),
             );
         }
-    }
-
-    #[inline]
-    fn call(&mut self, target: NativeStubTarget) {
-        let offset = self.offset();
-        self.word(0x9400_0000);
-        self.relocations
-            .push(NativeStubRelocation { offset, target });
     }
 
     #[inline]
@@ -128,8 +128,8 @@ impl StubEmission {
         if !(lower..=upper).contains(&words) {
             return Err(error!(Unsupported, "a stub branch is out of range"));
         }
-        let field =
-            (words as u64 as u32) & if shifted { 0x7ffff } else { mask };
+        let field = words.cast_unsigned().low_half()
+            & if shifted { 0x7ffff } else { mask };
         let patched =
             (original & !mask) | if shifted { field << 5 } else { field };
         bytes.copy_from_slice(&patched.to_le_bytes());
@@ -154,6 +154,30 @@ impl StubEmission {
             offset: low,
             target,
         });
+    }
+
+    #[inline]
+    fn returns(&mut self) {
+        self.word(0xd65f_03c0);
+    }
+
+    #[inline]
+    fn finish(self) -> NativeStub {
+        NativeStub {
+            code: self.code,
+            relocations: self.relocations,
+        }
+    }
+}
+
+#[cfg(target_arch = "aarch64")]
+impl StubEmission {
+    #[inline]
+    fn call(&mut self, target: NativeStubTarget) {
+        let offset = self.offset();
+        self.word(0x9400_0000);
+        self.relocations
+            .push(NativeStubRelocation { offset, target });
     }
 
     #[inline]
@@ -182,77 +206,9 @@ impl StubEmission {
             0xaa00_03e0 | (Register::X0.bits() << 16) | destination.bits(),
         );
     }
-
-    #[inline]
-    fn returns(&mut self) {
-        self.word(0xd65f_03c0);
-    }
-
-    #[inline]
-    fn finish(self) -> NativeStub {
-        NativeStub {
-            code: self.code,
-            relocations: self.relocations,
-        }
-    }
 }
 
 impl Emission<'_> {
-    /// Emits the body used for a refused record.
-    #[inline]
-    pub fn emit_refusal_stub(
-        &self,
-        _command: NativeRefusalStub,
-    ) -> Result<NativeStub> {
-        let mut stub = StubEmission::default();
-        stub.immediate(Immediate {
-            destination: Register::X9,
-            value: 0,
-        });
-        stub.word(
-            0xf900_0000
-                | (u32::from(GuestRegister::R0.number()) << 10)
-                | (Register::X19.bits() << 5)
-                | Register::X9.bits(),
-        );
-        stub.immediate(Immediate {
-            destination: Register::X0,
-            value: u64::from(self.options.status_trapped),
-        });
-        stub.returns();
-        Ok(stub.finish())
-    }
-
-    /// Emits a manifest-address reader.
-    #[inline]
-    pub fn emit_manifest_pointer_stub(
-        &self,
-        _command: NativeManifestPointerStub,
-    ) -> Result<NativeStub> {
-        let mut stub = StubEmission::default();
-        stub.address(StubAddress {
-            destination: Register::X0,
-            target: NativeStubTarget::Manifest,
-        });
-        stub.returns();
-        Ok(stub.finish())
-    }
-
-    /// Emits a manifest-length reader.
-    #[inline]
-    pub fn emit_manifest_length_stub(
-        &self,
-        command: NativeManifestLengthStub,
-    ) -> Result<NativeStub> {
-        let mut stub = StubEmission::default();
-        stub.immediate(Immediate {
-            destination: Register::X0,
-            value: u64::from(command.byte_length),
-        });
-        stub.returns();
-        Ok(stub.finish())
-    }
-
     /// Emits the computed-record dispatcher entry.
     #[inline]
     pub fn emit_indirect_stub(
@@ -311,12 +267,76 @@ impl Emission<'_> {
         debug_assert_eq!(end, stub.offset());
         Ok(stub.finish())
     }
+}
+
+#[cfg(target_arch = "aarch64")]
+impl Emission<'_> {
+    /// Emits the body used for a record that stops.
+    #[inline]
+    pub fn emit_trap_stub(
+        &self,
+        _command: NativeTrapStub,
+    ) -> Result<NativeStub> {
+        let mut stub = StubEmission::default();
+        stub.immediate(Immediate {
+            destination: Register::X9,
+            value: 0,
+        });
+        stub.word(
+            0xf900_0000
+                | (u32::from(GuestRegister::R0.number()) << 10)
+                | (Register::X19.bits() << 5)
+                | Register::X9.bits(),
+        );
+        stub.immediate(Immediate {
+            destination: Register::X0,
+            value: u64::from(self.options.status_trapped),
+        });
+        stub.returns();
+        Ok(stub.finish())
+    }
+
+    /// Emits a manifest-address reader.
+    #[inline]
+    pub fn emit_manifest_pointer_stub(
+        &self,
+        _command: NativeManifestPointerStub,
+    ) -> Result<NativeStub> {
+        let mut stub = StubEmission::default();
+        stub.address(StubAddress {
+            destination: Register::X0,
+            target: NativeStubTarget::Manifest,
+        });
+        stub.returns();
+        Ok(stub.finish())
+    }
+
+    /// Emits a manifest-length reader.
+    #[inline]
+    pub fn emit_manifest_length_stub(
+        &self,
+        command: NativeManifestLengthStub,
+    ) -> Result<NativeStub> {
+        let mut stub = StubEmission::default();
+        stub.immediate(Immediate {
+            destination: Register::X0,
+            value: u64::from(command.byte_length),
+        });
+        stub.returns();
+        Ok(stub.finish())
+    }
 
     /// Emits one externally visible lifecycle entry.
     #[inline]
     /// Enters the image's heap records through their ordinary integer ABI.
-    pub fn emit_record_stub(&self, command: crate::native::NativeRecordStub) -> Result<NativeStub> {
-        let crate::native::NativeRecordStub { record, stack_pointer } = command;
+    pub fn emit_record_stub(
+        &self,
+        command: crate::native::NativeRecordStub,
+    ) -> Result<NativeStub> {
+        let crate::native::NativeRecordStub {
+            record,
+            stack_pointer,
+        } = command;
         let mut stub = StubEmission::default();
         stub.word(0xa9bd_53f3);
         stub.word(0xa901_5bf5);
@@ -359,18 +379,33 @@ impl Emission<'_> {
                 | Register::X9.bits(),
         );
         for index in 0..3_u32 {
-            stub.word(0xf940_0000 | (index << 10) | (Register::X22.bits() << 5) | Register::X9.bits());
-            stub.word(0xf900_0000 | (index << 10) | (Register::X19.bits() << 5) | Register::X9.bits());
+            stub.word(
+                0xf940_0000
+                    | (index << 10)
+                    | (Register::X22.bits() << 5)
+                    | Register::X9.bits(),
+            );
+            stub.word(
+                0xf900_0000
+                    | (index << 10)
+                    | (Register::X19.bits() << 5)
+                    | Register::X9.bits(),
+            );
         }
         stub.call(NativeStubTarget::Record(record));
-        stub.word(0xf940_0000 | (Register::X19.bits() << 5) | Register::X9.bits());
-        stub.word(0xf900_0000 | (Register::X22.bits() << 5) | Register::X9.bits());
+        stub.word(
+            0xf940_0000 | (Register::X19.bits() << 5) | Register::X9.bits(),
+        );
+        stub.word(
+            0xf900_0000 | (Register::X22.bits() << 5) | Register::X9.bits(),
+        );
         stub.word(0xf940_13fe);
         stub.word(0xa941_5bf5);
         stub.word(0xa8c3_53f3);
         stub.returns();
         Ok(stub.finish())
     }
+
     pub fn emit_entry_stub(
         &self,
         command: NativeEntryStub,

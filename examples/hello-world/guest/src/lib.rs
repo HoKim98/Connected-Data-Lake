@@ -1,3 +1,5 @@
+//! Echoes one HTTP request through a guest-side server and client.
+
 #![feature(future_join)]
 #![feature(type_alias_impl_trait)]
 #![no_std]
@@ -7,20 +9,20 @@ extern crate alloc;
 use alloc::format;
 use core::{future::join, net::SocketAddr};
 
-use wasm_direct_core::{
-    export, future::yield_now, print::println, result::Result,
-};
+use wasm_direct_core::{export, future::yield_now, result::Result};
 use wasm_direct_http::{
     HttpClient, HttpHandle, HttpRoutePattern, HttpServer, LazyHttpHandle,
     StaticHttpRouter,
 };
 
+/// Yields once and answers a fixed value, measuring an empty work.
 #[export]
 async fn bench_empty() -> Result<u32> {
     yield_now().await;
     Ok(42)
 }
 
+/// Serves one echo request over HTTP and answers a fixed value.
 #[export]
 pub async fn foo() -> Result<u32> {
     // parse arguments
@@ -42,24 +44,25 @@ pub async fn foo() -> Result<u32> {
             let mut handle = unsafe { lazy.clone_from(&mut handle) };
             let body = handle.body().await?.to_vec();
 
-            // println
-            println!("---request---\n{}\n", str::from_utf8(&body).unwrap());
-
-            // println
-            println!("---headers---");
-            for header in handle.headers() {
-                let name = header.name;
-                let value = str::from_utf8(header.value).unwrap_or("???");
-                println!("{name}: {value}");
+            if ::wasm_direct_core::tracing::enabled!(
+                ::wasm_direct_core::tracing::Level::INFO
+            ) {
+                let request = str::from_utf8(&body).unwrap_or("???");
+                ::wasm_direct_core::tracing::info!("request: {request}");
+                for header in handle.headers() {
+                    let name = header.name;
+                    let value = str::from_utf8(header.value).unwrap_or("???");
+                    ::wasm_direct_core::tracing::info!(
+                        "header {name}: {value}"
+                    );
+                }
+                ::wasm_direct_core::tracing::info!(
+                    "path: {}, query: {}, version: {}",
+                    handle.url(),
+                    handle.query_str().unwrap_or_default(),
+                    handle.version(),
+                );
             }
-            println!("");
-
-            // println
-            println!("---metadata---");
-            println!("path: {}", handle.url());
-            println!("query: {}", handle.query_str().unwrap_or_default());
-            println!("version: {}", handle.version());
-            println!("");
 
             handle.ok().await?.body(body).await
         })
@@ -87,9 +90,10 @@ pub async fn foo() -> Result<u32> {
 
         // receive
         let body = request.body().await.unwrap();
-
-        // println
-        println!("---response---\n{}\n", str::from_utf8(&body).unwrap());
+        ::wasm_direct_core::tracing::info!(
+            "response: {}",
+            str::from_utf8(&body).unwrap_or("???")
+        );
 
         // close
         client.close().await
@@ -100,16 +104,5 @@ pub async fn foo() -> Result<u32> {
     server?;
     client?;
 
-    // start a server
-    // {
-    //     let stream = server.accept_multishot();
-    //     let mut stream = ::core::pin::pin!(stream);
-    //     while let Some(()) =
-    //         ::wasm_direct_core::futures::TryStreamExt::try_next(&mut stream)
-    //             .await?
-    //     {
-    //         continue;
-    //     }
-    // }
     Ok(42)
 }

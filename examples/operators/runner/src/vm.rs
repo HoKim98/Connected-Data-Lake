@@ -1,5 +1,10 @@
 //! A real-device experiment inside the kernel that serves its own driver.
-use std::{io, time::{Duration, Instant}};
+
+use std::{
+    io,
+    time::{Duration, Instant},
+};
+
 use polylogy::{Demand, LeaseMode};
 use polylogy_control::VmSpec;
 use polytime_machine_npu::runtime::claim;
@@ -7,6 +12,7 @@ use wasm_direct_fs::store::Store;
 
 use crate::Arguments;
 
+/// Runs the experiment inside a VM holding the claimed devices.
 pub fn run(args: &Arguments) -> io::Result<()> {
     let store = Store::open(&args.store);
     let initrd = match &args.initrd {
@@ -17,25 +23,44 @@ pub fn run(args: &Arguments) -> io::Result<()> {
     wasm_direct_core::try_block_on(async {
         answer = Some(experiment(args, &initrd).await);
         Ok(())
-    }).map_err(io::Error::other)?;
-    answer.ok_or_else(|| io::Error::other("VM experiment returned no result"))?
+    })
+    .map_err(io::Error::other)?;
+    answer
+        .ok_or_else(|| io::Error::other("VM experiment returned no result"))?
 }
 
-async fn experiment(args: &Arguments, initrd: &std::path::Path) -> io::Result<()> {
+/// Claims the devices, runs the VM to its end and publishes the guest result.
+async fn experiment(
+    args: &Arguments,
+    initrd: &std::path::Path,
+) -> io::Result<()> {
     let kernel = args.kernel.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
     let share = args.share.as_ref().ok_or(io::ErrorKind::InvalidInput)?;
     let (namespace, devices, excluded) = crate::placement::select(args).await?;
     let class = claim::rngd_class(None);
     let count = u32::try_from(devices.len()).map_err(io::Error::other)?;
     let demand = Demand {
-        class: class.name, request: count, limit: Some(count), mode: LeaseMode::Vfio,
-        on: Some(namespace.here().to_owned()), exclude: excluded, ..Demand::default()
+        class: class.name,
+        request: count,
+        limit: Some(count),
+        mode: LeaseMode::Vfio,
+        on: Some(namespace.here().to_owned()),
+        exclude: excluded,
+        ..Demand::default()
     };
-    let held = namespace.claim(demand).await.map_err(|error| io::Error::other(error.to_string()))?;
+    let held = namespace
+        .claim(demand)
+        .await
+        .map_err(|error| io::Error::other(error.to_string()))?;
     let id = held.lease().id.clone();
-    println!("operators lease {id}: {}", held.lease().bdfs().join(" "));
+    ::wasm_direct_core::tracing::info!(
+        lease = %id,
+        devices = %held.lease().bdfs().join(" "),
+        "operators lease"
+    );
     let store = Store::open(&args.store);
-    let guest_store = Store::open(&share.join("guest-results").display().to_string());
+    let guest_store =
+        Store::open(&share.join("guest-results").display().to_string());
     let _ = guest_store.delete("operators/result");
     let outcome = async {
         if held.lease().bdfs().iter().any(|bdf| !devices.iter().any(|allowed| allowed.as_str() == *bdf)) {
@@ -53,7 +78,11 @@ async fn experiment(args: &Arguments, initrd: &std::path::Path) -> io::Result<()
             ..VmSpec::default()
         };
         let (_, running) = namespace.node().ledger().start_vm(&id, &spec).await.map_err(|error| io::Error::other(error.to_string()))?;
-        println!("operators VM {} pid {}", running.id, running.pid);
+        ::wasm_direct_core::tracing::info!(
+            vm = %running.id,
+            pid = running.pid,
+            "operators VM"
+        );
         let started = Instant::now();
         loop {
             let stat = polylogy_control::attr::text(&format!("/proc/{}/stat", running.pid)).await;
@@ -69,7 +98,10 @@ async fn experiment(args: &Arguments, initrd: &std::path::Path) -> io::Result<()
         store.run(move |fs| async move { fs.import(&serial, "operators/vm-console", &[], false).await })
             .map_err(io::Error::other)?;
         let serial = store.read("operators/vm-console").map_err(io::Error::other)?;
-        println!("{}", String::from_utf8_lossy(&serial));
+        ::wasm_direct_core::tracing::info!(
+            console = %String::from_utf8_lossy(&serial),
+            "operators VM console"
+        );
         if let Ok(bytes) = guest_store.read("operators/result") {
             let mut result: serde_json::Value = serde_json::from_slice(&bytes).map_err(io::Error::other)?;
             result["npu_count"] = serde_json::json!(count);
@@ -83,8 +115,11 @@ async fn experiment(args: &Arguments, initrd: &std::path::Path) -> io::Result<()
         }
         Ok(())
     }.await;
-    let returned = held.release().await.map_err(|error| io::Error::other(error.to_string()));
+    let returned = held
+        .release()
+        .await
+        .map_err(|error| io::Error::other(error.to_string()));
     returned?;
-    println!("operators lease {id} released");
+    ::wasm_direct_core::tracing::info!(lease = %id, "operators lease released");
     outcome
 }

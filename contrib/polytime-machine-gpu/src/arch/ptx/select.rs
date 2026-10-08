@@ -59,7 +59,7 @@ pub struct Selected {
 
     /// The program counter the guest's own image gave the step.
     ///
-    /// Carried so a refusal can name where in the guest's own body it
+    /// Carried so an error can name where in the guest's own body it
     /// happened rather than in this machine's numbering.
     pub pc: u32,
 }
@@ -207,10 +207,10 @@ impl Selected {
     }
 }
 
-/// Refuses a step whose operands name a register file this machine writes
-/// none of.
+/// Stops with an error at a step whose operands name a register file this
+/// machine writes none of.
 ///
-/// The one refusal that has to be made from the opcode alone, and the reason
+/// The one error that comes from the opcode alone, and the reason
 /// [`::polytime_core::machine::Emitter::select`] weighs anything at all. Read
 /// off [`Opcode::banks`], which is where the registry declares which file
 /// each slot indexes: a machine reading the file off the opcode's *name* is
@@ -221,8 +221,8 @@ impl Selected {
 /// The two files are answered differently, and the difference is what this
 /// crate's capabilities say. The floating-point file is written, so a float
 /// row goes to [`crate::float`] and only a row that module has no spelling
-/// for is refused; this machine declares
-/// [`::polytime_core::capability::Instructions::FLOATING`] and the refusal
+/// for ends with an error; this machine declares
+/// [`::polytime_core::capability::Instructions::FLOATING`] and the error
 /// used to cover every row it claimed, which is a capability contradicting
 /// the emission behind it. The vector file is written by nothing here, and
 /// the capability agrees: `VECTOR128` is absent, because a PolyASM vector
@@ -233,7 +233,7 @@ pub fn banked(opcode: Opcode) -> Result<()> {
         match bank {
             Bank::Float => {
                 if !float::spells(opcode) {
-                    float::refuse(opcode)?;
+                    float::unsupported(opcode)?;
                 }
             }
             Bank::Integer => {}
@@ -247,12 +247,12 @@ pub fn banked(opcode: Opcode) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a step this device reaches through something other than an
-/// instruction.
+/// Stops with an error at a step this device reaches through something other
+/// than an instruction.
 ///
-/// Calls into the host and indirect calls are refused. A host call cannot be
-/// spelled at all while a kernel runs, so a record that must reach the host is
-/// a work's `poll`. An indirect call needs a function address, and a PTX
+/// Calls into the host and indirect calls end with an error. A host call cannot
+/// be spelled at all while a kernel runs, so a record that must reach the host
+/// is a work's `poll`. An indirect call needs a function address, and a PTX
 /// function is not a value a register holds. Direct calls carry a record ID
 /// through the typed operand and selection; finalization checks that every
 /// called record has an emitted body and places its declaration before use.
@@ -372,8 +372,8 @@ macro_rules! restored_operand {
     ($row:ident, (pc), $kind:ty) => {
         $row.pc
     };
-    // These schemas are refused before selection: their omitted payload is
-    // never consumed by a native emitter.
+    // These schemas end with an error before selection: their omitted payload
+    // is never consumed by a native emitter.
     ($row:ident, (wide), $kind:ty) => {
         0
     };

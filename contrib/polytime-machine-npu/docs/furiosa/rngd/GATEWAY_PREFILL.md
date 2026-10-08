@@ -1,14 +1,14 @@
 # Gateway prefill PE 시간
 
-Gateway prefill attention은 attention leaf의 tensor unit 경로([ATTENTION_TENSOR_UNIT.md](ATTENTION_TENSOR_UNIT.md))에서 실행된다. trace가 prefix 0으로 attention leaf에 들어간 stage에 key `dense_attention`을 둔다(`hinted.rs`). 경로의 workspace 16 MiB는 leaf lowering의 linear memory 상수다. RoPE row group은 vector unit에서 회전한다([NATIVE_STREAM.md](NATIVE_STREAM.md)). Q·K·V 합본 행과 마지막 행 stage는 [GATEWAY_STAGE_ROWS.md](GATEWAY_STAGE_ROWS.md)에 있다.
+Gateway prefill attention은 attention leaf의 tensor unit 경로([ATTENTION_TENSOR_UNIT.md](ATTENTION_TENSOR_UNIT.md))에서 실행된다. prefix 0으로 attention leaf에 들어간 stage의 stage description이 key `dense_attention`을 둔다. 경로의 workspace 16 MiB는 leaf lowering의 linear memory 상수다. RoPE row group은 vector unit에서 회전한다([NATIVE_STREAM.md](NATIVE_STREAM.md)). Q·K·V 합본 행과 마지막 행 stage는 [GATEWAY_STAGE_ROWS.md](GATEWAY_STAGE_ROWS.md)에 있다.
 
-| 항목 (`benchmarks/rngd-qwen-gateway-*`) | gateway | own-fxb | 공식 |
-|---|---|---|---|
-| 입력 48 / 80 / 110·출력 16 token 요청 | 123.62 / 138.73 / 150.93 ms | | 158.73 / 160.14 / 159.51 ms |
-| gateway/공식 48 / 80 / 110 | 0.779 [0.766, 0.794] / 0.867 [0.851, 0.883] / 0.947 [0.932, 0.963] | | |
-| 공식과 같은 token id, 길이마다 | 92/92 | | |
-| prefill stage 85 token: mid / attention | 1246 / 223 µs | | |
-| decode attention A 49..64 / 86..101 | 72.0 / 105.1 µs | | |
+| 항목 (`benchmarks/rngd-qwen-gateway-*`) | gateway                                                            | own-fxb | 공식                        |
+| --------------------------------------- | ------------------------------------------------------------------ | ------- | --------------------------- |
+| 입력 48 / 80 / 110·출력 16 token 요청   | 123.62 / 138.73 / 150.93 ms                                        |         | 158.73 / 160.14 / 159.51 ms |
+| gateway/공식 48 / 80 / 110              | 0.779 [0.766, 0.794] / 0.867 [0.851, 0.883] / 0.947 [0.932, 0.963] |         |                             |
+| 공식과 같은 token id, 길이마다          | 92/92                                                              |         |                             |
+| prefill stage 85 token: mid / attention | 1246 / 223 µs                                                      |         |                             |
+| decode attention A 49..64 / 86..101     | 72.0 / 105.1 µs                                                    |         |                             |
 
 Gateway의 PE 밖 시간은 요청당 5.1–5.4 ms다. core lane row 경로의 prefill PE는 48 token 55.78 ms, 61 token 76.18 ms다.
 
@@ -31,5 +31,5 @@ T=64 prompt는 head 폭 64와 같은 값이라 후보가 둘이다. `classes.rs:
 
 ```sh
 rg -n 'fn runtime_words|fn derive' crates/wasm-direct-dylib-polytime/src/offload/classes.rs
-rg -n 'dense_attention' contrib/polytime-machine-npu/src/compiler/device_separate_attention.rs
+rg -n 'dense_attention' contrib/polytime-machine-npu/src/compiler/device/source_attention/separate.rs
 ```

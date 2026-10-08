@@ -1,5 +1,5 @@
 //! A compact PNG encoder: 8-bit RGB, zlib stream of stored deflate blocks.
-//! The viewer and polydoom-rngd write their shots with it.
+//! The viewer writes its shots with it.
 
 use alloc::vec::Vec;
 
@@ -7,8 +7,10 @@ use wasm_direct_core::primitive::{
     ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
-const SIGNATURE: [u8; 8] = [0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n'];
-const STORED_MAX: usize = 0xffff;
+use crate::consts::png::{
+    ADLER_BLOCK, ADLER_MODULUS, CRC_POLYNOMIAL, CRC_TABLE, SIGNATURE,
+    STORED_MAX,
+};
 
 /// Encodes `rgb` (packed RGB8, row-major) as a PNG image.
 pub fn encode_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
@@ -34,6 +36,7 @@ pub fn encode_rgb(width: u32, height: u32, rgb: &[u8]) -> Vec<u8> {
     out
 }
 
+/// `data` as a zlib stream of stored deflate blocks.
 fn zlib_stored(data: &[u8]) -> Vec<u8> {
     let mut out =
         Vec::with_capacity(data.len() + data.len() / STORED_MAX * 5 + 16);
@@ -54,6 +57,7 @@ fn zlib_stored(data: &[u8]) -> Vec<u8> {
     out
 }
 
+/// Appends one PNG chunk: length, kind, data and CRC-32.
 fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&data.len().to_u64().low_half().to_be_bytes());
     let start = out.len();
@@ -63,37 +67,47 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
     out.extend_from_slice(&crc.to_be_bytes());
 }
 
+/// The Adler-32 sum of `data`.
 fn adler32(data: &[u8]) -> u32 {
-    const MOD: u32 = 65521;
     let (mut a, mut b) = (1u32, 0u32);
-    for block in data.chunks(5552) {
+    for block in data.chunks(ADLER_BLOCK) {
         for &byte in block {
             a += u32::from(byte);
             b += a;
         }
-        a %= MOD;
-        b %= MOD;
+        a %= ADLER_MODULUS;
+        b %= ADLER_MODULUS;
     }
     (b << 16) | a
 }
 
-fn crc32(data: &[u8]) -> u32 {
+/// The CRC-32 table [`CRC_TABLE`] holds, one entry per byte value.
+pub(crate) const fn crc_table() -> [u32; 256] {
     let mut table = [0u32; 256];
-    for (n, entry) in (0u32..).zip(table.iter_mut()) {
-        let mut c = n;
-        for _ in 0..8 {
-            c = if c & 1 == 1 {
-                0xedb8_8320 ^ (c >> 1)
+    let mut value: u32 = 0;
+    while value < 256 {
+        let mut crc = value;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 == 1 {
+                CRC_POLYNOMIAL ^ (crc >> 1)
             } else {
-                c >> 1
+                crc >> 1
             };
+            bit += 1;
         }
-        *entry = c;
+        table[value.to_usize()] = crc;
+        value += 1;
     }
+    table
+}
+
+/// The CRC-32 of `data`.
+fn crc32(data: &[u8]) -> u32 {
     let mut crc = 0xffff_ffffu32;
     for &byte in data {
         let index = ((crc ^ u32::from(byte)) & 0xff).to_usize();
-        crc = table[index] ^ (crc >> 8);
+        crc = CRC_TABLE[index] ^ (crc >> 8);
     }
     crc ^ 0xffff_ffff
 }

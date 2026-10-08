@@ -1,6 +1,8 @@
+use crate::consts::sounds::{MUSIC_NAMES, SFX_TABLE};
+pub use crate::consts::sounds::{NUMMUSIC, NUMSFX};
 use crate::fixed_cstr::FixedCStr;
 use crate::w_wad::LumpNum;
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -75,8 +77,7 @@ pub enum MusicName {
     Dm2ttl,
     Dm2int,
 }
-pub const NUMMUSIC: i32 = 68;
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct SfxInfo {
     pub tagname: Option<&'static str>,
     pub name: FixedCStr<9>,
@@ -88,13 +89,13 @@ pub struct SfxInfo {
     pub lumpnum: Option<LumpNum>,
     pub numchannels: i32,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct MusicInfo {
     pub name: FixedCStr<7>,
     pub lumpnum: Option<LumpNum>,
     pub handle: usize,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SfxName {
     SfxNone,
     Pistol,
@@ -206,132 +207,8 @@ pub enum SfxName {
     Skeatk,
     Radio,
 }
-pub const NUMSFX: usize = 109;
-/// The lump name of each piece of music (without the `d_` prefix), in `MusicName` order.
-const MUSIC_NAMES: [&str; 68] = [
-    "", "e1m1", "e1m2", "e1m3", "e1m4", "e1m5", "e1m6", "e1m7", "e1m8", "e1m9", "e2m1", "e2m2",
-    "e2m3", "e2m4", "e2m5", "e2m6", "e2m7", "e2m8", "e2m9", "e3m1", "e3m2", "e3m3", "e3m4", "e3m5",
-    "e3m6", "e3m7", "e3m8", "e3m9", "inter", "intro", "bunny", "victor", "introa", "runnin",
-    "stalks", "countd", "betwee", "doom", "the_da", "shawn", "ddtblu", "in_cit", "dead", "stlks2",
-    "theda2", "doom2", "ddtbl2", "runni2", "dead2", "stlks3", "romero", "shawn2", "messag",
-    "count2", "ddtbl3", "ampie", "theda3", "adrian", "messg2", "romer2", "tense", "shawn3",
-    "openin", "evil", "ultima", "read_m", "dm2ttl", "dm2int",
-];
 
-/// The lump name (without the `ds` prefix) and priority of each sound effect, in `SfxName` order.
-const SFX_TABLE: [(&str, i32); NUMSFX] = [
-    ("none", 0),
-    ("pistol", 64),
-    ("shotgn", 64),
-    ("sgcock", 64),
-    ("dshtgn", 64),
-    ("dbopn", 64),
-    ("dbcls", 64),
-    ("dbload", 64),
-    ("plasma", 64),
-    ("bfg", 64),
-    ("sawup", 64),
-    ("sawidl", 118),
-    ("sawful", 64),
-    ("sawhit", 64),
-    ("rlaunc", 64),
-    ("rxplod", 70),
-    ("firsht", 70),
-    ("firxpl", 70),
-    ("pstart", 100),
-    ("pstop", 100),
-    ("doropn", 100),
-    ("dorcls", 100),
-    ("stnmov", 119),
-    ("swtchn", 78),
-    ("swtchx", 78),
-    ("plpain", 96),
-    ("dmpain", 96),
-    ("popain", 96),
-    ("vipain", 96),
-    ("mnpain", 96),
-    ("pepain", 96),
-    ("slop", 78),
-    ("itemup", 78),
-    ("wpnup", 78),
-    ("oof", 96),
-    ("telept", 32),
-    ("posit1", 98),
-    ("posit2", 98),
-    ("posit3", 98),
-    ("bgsit1", 98),
-    ("bgsit2", 98),
-    ("sgtsit", 98),
-    ("cacsit", 98),
-    ("brssit", 94),
-    ("cybsit", 92),
-    ("spisit", 90),
-    ("bspsit", 90),
-    ("kntsit", 90),
-    ("vilsit", 90),
-    ("mansit", 90),
-    ("pesit", 90),
-    ("sklatk", 70),
-    ("sgtatk", 70),
-    ("skepch", 70),
-    ("vilatk", 70),
-    ("claw", 70),
-    ("skeswg", 70),
-    ("pldeth", 32),
-    ("pdiehi", 32),
-    ("podth1", 70),
-    ("podth2", 70),
-    ("podth3", 70),
-    ("bgdth1", 70),
-    ("bgdth2", 70),
-    ("sgtdth", 70),
-    ("cacdth", 70),
-    ("skldth", 70),
-    ("brsdth", 32),
-    ("cybdth", 32),
-    ("spidth", 32),
-    ("bspdth", 32),
-    ("vildth", 32),
-    ("kntdth", 32),
-    ("pedth", 32),
-    ("skedth", 32),
-    ("posact", 120),
-    ("bgact", 120),
-    ("dmact", 120),
-    ("bspact", 100),
-    ("bspwlk", 100),
-    ("vilact", 100),
-    ("noway", 78),
-    ("barexp", 60),
-    ("punch", 64),
-    ("hoof", 70),
-    ("metal", 70),
-    ("chgun", 64),
-    ("tink", 60),
-    ("bdopn", 100),
-    ("bdcls", 100),
-    ("itmbk", 100),
-    ("flame", 32),
-    ("flamst", 32),
-    ("getpow", 60),
-    ("bospit", 70),
-    ("boscub", 70),
-    ("bossit", 70),
-    ("bospn", 70),
-    ("bosdth", 70),
-    ("manatk", 70),
-    ("mandth", 70),
-    ("sssit", 70),
-    ("ssdth", 70),
-    ("keenpn", 70),
-    ("keendt", 70),
-    ("skeact", 70),
-    ("skesit", 70),
-    ("skeatk", 70),
-    ("radio", 60),
-];
-
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SfxId(pub u32);
 
 pub struct SoundsState {
@@ -355,8 +232,8 @@ impl Default for SoundsState {
                 numchannels: -1,
             }
         });
-        // The chaingun is the only sound with a fixed pitch and volume; it also links to the
-        // pistol (see `fixup_self_links`).
+        // The chaingun is the only sound with a fixed pitch and volume; it also
+        // links to the pistol (see `fixup_self_links`).
         let chaingun = &mut s_sfx[SfxName::Chgun as usize];
         chaingun.pitch = 150;
         chaingun.volume = 0;
@@ -382,6 +259,7 @@ impl SoundsState {
     // location, which any subsequent move makes stale. See
     // init_game_state().
     pub fn fixup_self_links(&mut self) {
-        self.s_sfx[SfxName::Chgun as usize].link = Some(SfxId(SfxName::Pistol as u32));
+        self.s_sfx[SfxName::Chgun as usize].link =
+            Some(SfxId(SfxName::Pistol as u32));
     }
 }

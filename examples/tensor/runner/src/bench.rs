@@ -112,7 +112,7 @@ pub async fn run()
     Ok(measurements)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Measurement {
     pub name: &'static str,
     pub elapsed_nanoseconds: i128,

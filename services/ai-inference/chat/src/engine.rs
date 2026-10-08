@@ -1,46 +1,50 @@
 //! Core-builtin asset loading and conversion around shared inference math.
 
-use crate::{consts::*, model};
 use alloc::{string::String, vec, vec::Vec};
+
 use dynmodel::{
     chat::Qwen3,
-    consts::{QWEN_GENERATION_CAPACITY, QWEN_SMALL_VOCABULARY, QWEN_STOP_TOKEN},
+    consts::{
+        QWEN_GENERATION_CAPACITY, QWEN_SMALL_VOCABULARY, QWEN_STOP_TOKEN,
+    },
     encode::{Encoder, Policy, Workspace},
 };
 use wasm_direct_core::{
     error::{Error, ErrorKind},
     fs,
     math::consts::*,
-    path::Path,
+    path::PathBuf,
     result::Result,
 };
 use wasm_direct_service_ai_inference_protocol::{
     prompt, request::Chat, response::Finish,
 };
 
+use crate::{consts::*, model};
+
+/// The decoded completion of one chat request.
 pub struct Output {
+    /// The completion text, thinking markers included.
     pub content: String,
+    /// The token count of the rendered prompt.
     pub prompt_tokens: usize,
+    /// The token count of the completion, the stop token included.
     pub completion_tokens: usize,
+    /// Why the generation ended.
     pub finish: Finish,
 }
 
+/// The error of an asset or a prompt outside what the decoder reads.
 fn invalid() -> Error {
     Error::from_kind(ErrorKind::InvalidData)
 }
 
+/// Renders the Qwen3 prompt of `request`, decodes greedily from the
+/// checkpoint under `directory` and detokenizes the completion.
 pub async fn infer(
     request: &Chat<'_, MESSAGES>,
-    directory: &Path,
+    directory: PathBuf,
 ) -> Result<Output> {
-    if !request.model.is(MODEL)
-        || request
-            .max_tokens
-            .is_some_and(|limit| limit > QWEN_GENERATION_CAPACITY)
-    {
-        return Err(ErrorKind::InvalidInput.into());
-    }
-    let directory = directory.to_path_buf();
     let vocabulary_bytes = fs::read(&directory.join(VOCABULARY)).await?;
     let vocabulary_text =
         core::str::from_utf8(&vocabulary_bytes).map_err(|_| invalid())?;
@@ -68,8 +72,8 @@ pub async fn infer(
         vec![None; categories_text.lines().count()],
     )
     .ok_or_else(invalid)?;
-    let mut decoded = vec![U32_ZERO as u8; REQUEST_BYTES];
-    let mut text = vec![U32_ZERO as u8; REQUEST_BYTES];
+    let mut decoded = vec![u8::MIN; REQUEST_BYTES];
+    let mut text = vec![u8::MIN; REQUEST_BYTES];
     let mut spans = vec![None; REQUEST_BYTES];
     let mut token_slots = [None; PROMPT_TOKENS];
     let mut encoder = Encoder::new(
@@ -106,7 +110,7 @@ pub async fn infer(
             .ok_or_else(invalid)?
     };
     let mut content = Vec::new();
-    let mut piece_bytes = vec![U32_ZERO as u8; TOKEN_BYTES];
+    let mut piece_bytes = vec![u8::MIN; TOKEN_BYTES];
     let mut completion_tokens = ZERO;
     let mut finish = Finish::Length;
     for token in generated.into_iter().flatten() {

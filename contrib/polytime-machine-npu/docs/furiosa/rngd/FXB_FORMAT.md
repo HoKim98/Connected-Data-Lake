@@ -8,30 +8,30 @@ Qwen 공급 파일은 `artifact.json`과 `binary_bundle.zip`으로 같은 EDF를
 
 ## 1. ZIP 컨테이너
 
-| 항목 | 값 |
-|---|---|
-| 압축 방식 | 로컬 헤더+8의 method `0` = STORE |
-| 로컬 헤더 | signature `0x04034b50`, 길이 30B, flags `0`, method `0`, CRC32 `+14`, 압축/원본 크기 `+18/+22`, 이름 길이 `+26`, extra 길이 `+28` |
-| 데이터 offset | 로컬 헤더 주소 + 30 + 이름 길이 + extra 길이. 일반 항목의 extra 길이 0; 크기 4GiB 이상 항목은 ZIP64 extra 20B |
+| 항목          | 값                                                                                                                                                  |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 압축 방식     | 로컬 헤더+8의 method `0` = STORE                                                                                                                    |
+| 로컬 헤더     | signature `0x04034b50`, 길이 30B, flags `0`, method `0`, CRC32 `+14`, 압축/원본 크기 `+18/+22`, 이름 길이 `+26`, extra 길이 `+28`                   |
+| 데이터 offset | 로컬 헤더 주소 + 30 + 이름 길이 + extra 길이. 일반 항목의 extra 길이 0; 크기 4GiB 이상 항목은 ZIP64 extra 20B                                       |
 | 중앙 디렉터리 | signature `0x02014b50`, 고정 46B + 이름 + ZIP64 extra; 원본·압축 크기 `+24/+20`, 로컬 헤더 주소 `+42`, Unix regular file `external_attr=0x81a40000` |
-| EOCD 레코드 | signature `0x06054b50`, 길이 22B; 항목 수 `+8/+10`, 중앙 디렉터리 크기 `+12`, offset `+16`, 주석 길이 0 |
-| ZIP64 | 4GiB 크기·주소 또는 65535개 이상 항목: `0x06064b50` 56B, locator `0x07064b50` 20B; 32비트 한계 필드는 최대값으로 채움 |
-| 항목 이름 | FXB `edfs/<name>.edf` 및 `manifest.json`; Qwen bundle `<data_blob>.edf` |
+| EOCD 레코드   | signature `0x06054b50`, 길이 22B; 항목 수 `+8/+10`, 중앙 디렉터리 크기 `+12`, offset `+16`, 주석 길이 0                                             |
+| ZIP64         | 4GiB 크기·주소 또는 65535개 이상 항목: `0x06064b50` 56B, locator `0x07064b50` 20B; 32비트 한계 필드는 최대값으로 채움                               |
+| 항목 이름     | FXB `edfs/<name>.edf` 및 `manifest.json`; Qwen bundle `<data_blob>.edf`                                                                             |
 
 GPT 공급 FXB의 역할별 EDF 수는 RC0 묶음 372개, RC5 묶음 297개다([GPT 구조](GPT_OSS_120B_FXB.md) §1). Qwen 공급 bundle의 EDF 수는 23개다.
 
 ## 2. manifest.json (format_version 2)
 
-| 필드 | 형식과 의미 |
-|---|---|
-| `format_version` | 정수 `2`; manifest 구조 선택자 |
-| `uuid` | 모델 묶음 식별 문자열 |
-| `created_at` | 아카이브 메타데이터 문자열 |
-| `versions.furiosa_llm`, `versions.furiosa_compiler` | 각각 `{version, revision}`; 로더 및 컴파일 산출물 식별 |
-| `model` | `architecture`, `hub_repo_id`, 모델 차원·RoPE·양자화 설정의 JSON 객체 |
-| `parallel_config` | `{tensor_parallel_size, pipeline_parallel_size}`; GPT 공급 파일은 `{32,1}` |
-| `kernels` | `{역할: [{bucket, file}, …]}`; bucket이 실행 형상을 고르고 file이 ZIP 항목을 고름 |
-| `extras` | 공급 GPT manifest 키 집합 밖의 확장 객체; 자체 작성기는 빈 객체도 직렬화 |
+| 필드                                                | 형식과 의미                                                                       |
+| --------------------------------------------------- | --------------------------------------------------------------------------------- |
+| `format_version`                                    | 정수 `2`; manifest 구조 선택자                                                    |
+| `uuid`                                              | 모델 묶음 식별 문자열                                                             |
+| `created_at`                                        | 아카이브 메타데이터 문자열                                                        |
+| `versions.furiosa_llm`, `versions.furiosa_compiler` | 각각 `{version, revision}`; 로더 및 컴파일 산출물 식별                            |
+| `model`                                             | `architecture`, `hub_repo_id`, 모델 차원·RoPE·양자화 설정의 JSON 객체             |
+| `parallel_config`                                   | `{tensor_parallel_size, pipeline_parallel_size}`; GPT 공급 파일은 `{32,1}`        |
+| `kernels`                                           | `{역할: [{bucket, file}, …]}`; bucket이 실행 형상을 고르고 file이 ZIP 항목을 고름 |
+| `extras`                                            | 공급 GPT manifest 키 집합 밖의 확장 객체; 자체 작성기는 빈 객체도 직렬화          |
 
 `model` 공통 키: `architecture, hub_repo_id, hidden_size, intermediate_size, max_position_embeddings,
 num_attention_heads, num_hidden_layers, num_key_value_heads, rms_norm_eps, sliding_window, vocab_size`.
@@ -69,14 +69,14 @@ CBOR 규칙
 
 ## 4. CBOR 최상위: `{"Edf": {...}}`
 
-| 키 | 내용 |
-|---|---|
-| `nodes` | `{"Copy": …}` 와 `{"Npu": …}` 목록. Qwen 배열은 `[Copy…,Npu]`, gpt-oss 배열은 `[Npu,Copy…]` 배치 |
-| `inputs` | 공개 입력 placeholder id 목록. 호출 인자 순서 |
-| `outputs` | 공개 출력 placeholder id 목록 |
-| `placeholders` | `{"inner": {id: placeholder}}` |
-| `copies` | `{mutable 입력 장치 id: 갱신 텐서 id}`. 두 id 는 `io_block_map` 에서 같은 블록을 가리킨다 (KV 캐시 in-place 갱신). Qwen 공식 attention EDF 8 개와 gpt-oss first/mid 가 k_cache, v_cache 두 쌍을 싣는다 |
-| `signature` | null(Qwen 공식) 또는 `{"inputs": [[desc, mutable], …], "outputs": [desc, …]}` |
+| 키             | 내용                                                                                                                                                                                                   |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `nodes`        | `{"Copy": …}` 와 `{"Npu": …}` 목록. Qwen 배열은 `[Copy…,Npu]`, gpt-oss 배열은 `[Npu,Copy…]` 배치                                                                                                       |
+| `inputs`       | 공개 입력 placeholder id 목록. 호출 인자 순서                                                                                                                                                          |
+| `outputs`      | 공개 출력 placeholder id 목록                                                                                                                                                                          |
+| `placeholders` | `{"inner": {id: placeholder}}`                                                                                                                                                                         |
+| `copies`       | `{mutable 입력 장치 id: 갱신 텐서 id}`. 두 id 는 `io_block_map` 에서 같은 블록을 가리킨다 (KV 캐시 in-place 갱신). Qwen 공식 attention EDF 8 개와 gpt-oss first/mid 가 k_cache, v_cache 두 쌍을 싣는다 |
+| `signature`    | null(Qwen 공식) 또는 `{"inputs": [[desc, mutable], …], "outputs": [desc, …]}`                                                                                                                          |
 
 `desc = {"npu_tensor": DramShape, "intra_chip_size": null, "original_tensor": TaggedShape,
 "element_type": …}`. `mutable` 이 true 이면 장치가 입력을 갱신한다(gpt-oss k_cache/v_cache).
@@ -105,14 +105,14 @@ CBOR 규칙
 - PE 이미지는 AArch64 기계어다. 0번 명령 `b <entry>`가 body 시작점으로 분기한다.
 
 `task_data`
-| 키 | 내용 |
-|---|---|
-| `inputs`, `outputs` | `[{tensor_index, block_index, offset, size_in_bytes}]`: 장치 인자 |
-| `io_blocks` | `[{size, kind, buffer: b""}]`, kind = `NpuDram` 또는 `NpuDramShared`. 칩당 크기 |
-| `io_block_map` | `{tensor_id: [block_index, offset, size]}`: 공개 인자 + 내부 별칭 |
-| `weight_block` | null 또는 `{block: {size, kind: "NpuDram", buffer}, host_shape, dram_shape}` |
+| 키                  | 내용                                                                                     |
+| ------------------- | ---------------------------------------------------------------------------------------- |
+| `inputs`, `outputs` | `[{tensor_index, block_index, offset, size_in_bytes}]`: 장치 인자                        |
+| `io_blocks`         | `[{size, kind, buffer: b""}]`, kind = `NpuDram` 또는 `NpuDramShared`. 칩당 크기          |
+| `io_block_map`      | `{tensor_id: [block_index, offset, size]}`: 공개 인자 + 내부 별칭                        |
+| `weight_block`      | null 또는 `{block: {size, kind: "NpuDram", buffer}, host_shape, dram_shape}`             |
 | `dram_stack_blocks` | `[[{size, kind: "NpuDram"}, {tensor_id: offset}], [{size, kind: "NpuDramShared"}, {…}]]` |
-| `sram_stack_size` | PE 당 SRAM 스택 바이트 |
+| `sram_stack_size`   | PE 당 SRAM 스택 바이트                                                                   |
 
 `weight_block`은 EDF 내장 상수 영역이다. `host_shape`와 `dram_shape`는 각각 호스트와
 칩별 DRAM 좌표를 지정한다. `buffer` 길이는 `block.size`와 연결된다.
@@ -137,17 +137,17 @@ PE의 X0 주소 표는 `[0]` weight block, `[1]` 예약, `[2,2+stack_count)` DRA
 
 ## 8. artifact.json 배포 형식과의 대응
 
-| artifact.json v3.0 + binary_bundle.zip | FXB |
-|---|---|
-| `binary_bundle.zip` 루트 `<data_blob>.edf` | `edfs/<이름>.edf` (EDF 바이트 동일) |
-| `model.pipelines[0].stages.stage_N.tasks[key].data_blob` | `kernels[역할][i].file` |
-| stage 위치 + `kind` | 역할: stage_0 first, attention → full_attention, stage_48 last, 나머지 mid |
-| tokenwise key `"T"` | `{"tokenwise": {"input_size": T}}` |
-| attention key `"B,Q,A"` | `{"attention": {"batch_size": B, "attention_size": A, "kv_cache_size": A-Q}}` |
-| `pipeline_metadata_list[0].{tokenwise_buckets, attention_buckets}` | kernels 의 bucket 집합 |
-| `model.model_metadata.hf_configs` | `model` |
-| `metadata.furiosa_compiler_version` | `versions.furiosa_compiler` |
-| `pipelines[0].devices {"0": "npu:0:0-3"}` | `binary_shape` 앞 두 값 + serve 인자 |
+| artifact.json v3.0 + binary_bundle.zip                             | FXB                                                                           |
+| ------------------------------------------------------------------ | ----------------------------------------------------------------------------- |
+| `binary_bundle.zip` 루트 `<data_blob>.edf`                         | `edfs/<이름>.edf` (EDF 바이트 동일)                                           |
+| `model.pipelines[0].stages.stage_N.tasks[key].data_blob`           | `kernels[역할][i].file`                                                       |
+| stage 위치 + `kind`                                                | 역할: stage_0 first, attention → full_attention, stage_48 last, 나머지 mid    |
+| tokenwise key `"T"`                                                | `{"tokenwise": {"input_size": T}}`                                            |
+| attention key `"B,Q,A"`                                            | `{"attention": {"batch_size": B, "attention_size": A, "kv_cache_size": A-Q}}` |
+| `pipeline_metadata_list[0].{tokenwise_buckets, attention_buckets}` | kernels 의 bucket 집합                                                        |
+| `model.model_metadata.hf_configs`                                  | `model`                                                                       |
+| `metadata.furiosa_compiler_version`                                | `versions.furiosa_compiler`                                                   |
+| `pipelines[0].devices {"0": "npu:0:0-3"}`                          | `binary_shape` 앞 두 값 + serve 인자                                          |
 
 ## 9. 바이트 접근 절차
 

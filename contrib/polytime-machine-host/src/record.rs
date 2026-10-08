@@ -39,7 +39,7 @@
 /// interior jump had to name some step to build one, and every number it
 /// could have named was a lie the reader had no way to see: `0` is a step the
 /// record really has.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Transfer {
     /// Where in the bytes written the displacement begins.
     pub patch: usize,
@@ -55,7 +55,7 @@ pub struct Transfer {
 /// which step they are waiting for.
 /// [`::polytime_core::machine::Emitter::close`] reads it once every step of the
 /// record is a byte, and [`crate::arch::x86_64::Assembler::resolve`] fills it.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Waiting {
     /// The step of the record this jump lands on.
     pub landing: u32,
@@ -64,7 +64,7 @@ pub struct Waiting {
 }
 
 /// One transfer, given the byte its landing turned out to sit at.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Resolved {
     /// The jump whose displacement is being written.
     pub transfer: Transfer,
@@ -73,7 +73,7 @@ pub struct Resolved {
 }
 
 /// Which shape a record's entry was written in.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
     /// Entered by a call from another record of the same program, which
     /// leaves the standing registers as it found them.

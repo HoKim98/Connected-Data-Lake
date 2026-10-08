@@ -12,8 +12,10 @@ use alloc::{
 };
 
 use serde_json::Value;
+use wasm_direct_core::primitive::ShortPrimitive;
 
 use crate::{
+    consts::tokenizer::GPT2_SPLIT,
     regex::Regex,
     unicode::{Form, Unicode},
 };
@@ -29,23 +31,37 @@ pub struct Added {
     single_word: bool,
 }
 
+/// One `normalizer` entry.
 enum Normalizer {
     Unicode(Form),
     Lowercase,
-    Strip { left: bool, right: bool },
+    Strip {
+        left: bool,
+        right: bool,
+    },
     StripAccents,
-    Replace { pattern: Pattern, content: String },
+    Replace {
+        pattern: Pattern,
+        content: String,
+    },
     Prepend(String),
-    Clean { text: bool, chinese: bool, accents: bool, lowercase: bool },
+    Clean {
+        text: bool,
+        chinese: bool,
+        accents: bool,
+        lowercase: bool,
+    },
     Sequence(Vec<Normalizer>),
 }
 
+/// The pattern of a `Split` or `Replace`: literal text or a regex.
 enum Pattern {
     Text(String),
     Regex(Box<Regex>),
 }
 
-#[derive(Clone, Copy)]
+/// Where a split places the matched text.
+#[derive(Copy, Clone)]
 enum Behavior {
     Removed,
     Isolated,
@@ -54,25 +70,41 @@ enum Behavior {
     Contiguous,
 }
 
+/// One `pre_tokenizer` entry.
 enum Pre {
-    Split { pattern: Pattern, behavior: Behavior, invert: bool },
-    ByteLevel { prefix: bool, split: Option<Box<Regex>> },
-    Metaspace { replacement: char, prepend: Prepend, split: bool },
+    Split {
+        pattern: Pattern,
+        behavior: Behavior,
+        invert: bool,
+    },
+    ByteLevel {
+        prefix: bool,
+        split: Option<Box<Regex>>,
+    },
+    Metaspace {
+        replacement: char,
+        prepend: Prepend,
+        split: bool,
+    },
     Whitespace,
     WhitespaceSplit,
     Punctuation(Behavior),
-    Digits { individual: bool },
+    Digits {
+        individual: bool,
+    },
     Bert,
     Sequence(Vec<Pre>),
 }
 
-#[derive(Clone, Copy, Eq, PartialEq)]
+/// When a `Metaspace` prepends its replacement character.
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum Prepend {
     Always,
     First,
     Never,
 }
 
+/// The tokenization model.
 enum Model {
     Bpe {
         merges: BTreeMap<(u32, u32), (u32, u32)>,
@@ -82,29 +114,59 @@ enum Model {
         fallback: bool,
         ignore: bool,
     },
-    WordPiece { unk: Option<u32>, prefix: String, longest: usize },
-    Unigram { scores: Vec<f64>, unk: Option<u32>, fallback: bool, longest: usize },
+    WordPiece {
+        unk: Option<u32>,
+        prefix: String,
+        longest: usize,
+    },
+    Unigram {
+        scores: Vec<f64>,
+        unk: Option<u32>,
+        fallback: bool,
+        longest: usize,
+    },
 }
 
+/// One `post_processor` entry.
 enum Post {
-    Template { single: Vec<Slot>, specials: BTreeMap<String, Vec<u32>> },
-    Wrap { first: u32, last: u32 },
+    Template {
+        single: Vec<Slot>,
+        specials: BTreeMap<String, Vec<u32>>,
+    },
+    Wrap {
+        first: u32,
+        last: u32,
+    },
     Sequence(Vec<Post>),
 }
 
+/// One piece of a `TemplateProcessing` template.
 enum Slot {
     Special(String),
     Sequence,
 }
 
+/// One `decoder` entry.
 enum Decoder {
     ByteLevel,
-    Metaspace { replacement: char, prepend: Prepend },
-    Replace { pattern: String, content: String },
+    Metaspace {
+        replacement: char,
+        prepend: Prepend,
+    },
+    Replace {
+        pattern: String,
+        content: String,
+    },
     ByteFallback,
     Fuse,
-    Strip { content: char, start: usize, stop: usize },
-    WordPiece { prefix: String },
+    Strip {
+        content: char,
+        start: usize,
+        stop: usize,
+    },
+    WordPiece {
+        prefix: String,
+    },
     Sequence(Vec<Decoder>),
 }
 
@@ -132,7 +194,9 @@ fn flag(value: &Value, key: &str, default: bool) -> bool {
 }
 
 fn pattern(value: &Value) -> Result<Pattern, String> {
-    let pattern = value.get("pattern").ok_or_else(|| String::from("a pattern is missing"))?;
+    let pattern = value
+        .get("pattern")
+        .ok_or_else(|| String::from("a pattern is missing"))?;
     if let Some(literal) = pattern.get("String").and_then(Value::as_str) {
         return Ok(Pattern::Text(String::from(literal)));
     }
@@ -163,7 +227,11 @@ fn prepend(value: &Value) -> Prepend {
 }
 
 fn replacement(value: &Value) -> char {
-    value.get("replacement").and_then(Value::as_str).and_then(|text| text.chars().next()).unwrap_or('\u{2581}')
+    value
+        .get("replacement")
+        .and_then(Value::as_str)
+        .and_then(|text| text.chars().next())
+        .unwrap_or('\u{2581}')
 }
 
 /// The GPT-2 byte alphabet: printable bytes stand for themselves, the rest
@@ -173,7 +241,9 @@ fn byte_alphabet() -> [char; 256] {
     let mut extra = 0u32;
     for byte in 0..=255u8 {
         let point = u32::from(byte);
-        let printable = (0x21..=0x7e).contains(&point) || (0xa1..=0xac).contains(&point) || (0xae..=0xff).contains(&point);
+        let printable = (0x21..=0x7e).contains(&point)
+            || (0xa1..=0xac).contains(&point)
+            || (0xae..=0xff).contains(&point);
         table[usize::from(byte)] = if printable {
             char::from(byte)
         } else {
@@ -183,8 +253,6 @@ fn byte_alphabet() -> [char; 256] {
     }
     table
 }
-
-const GPT2_SPLIT: &str = r"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+";
 
 fn normalizer(value: &Value) -> Result<Option<Normalizer>, String> {
     if value.is_null() {
@@ -197,21 +265,34 @@ fn normalizer(value: &Value) -> Result<Option<Normalizer>, String> {
         "NFKC" => Normalizer::Unicode(Form::Nfkc),
         "NFKD" => Normalizer::Unicode(Form::Nfkd),
         "Lowercase" => Normalizer::Lowercase,
-        "Strip" => Normalizer::Strip { left: flag(value, "strip_left", true), right: flag(value, "strip_right", true) },
+        "Strip" => Normalizer::Strip {
+            left: flag(value, "strip_left", true),
+            right: flag(value, "strip_right", true),
+        },
         "StripAccents" => Normalizer::StripAccents,
-        "Replace" => Normalizer::Replace { pattern: pattern(value)?, content: text(value, "content").unwrap_or_default() },
-        "Prepend" => Normalizer::Prepend(text(value, "prepend").unwrap_or_default()),
+        "Replace" => Normalizer::Replace {
+            pattern: pattern(value)?,
+            content: text(value, "content").unwrap_or_default(),
+        },
+        "Prepend" => {
+            Normalizer::Prepend(text(value, "prepend").unwrap_or_default())
+        }
         "BertNormalizer" => Normalizer::Clean {
             text: flag(value, "clean_text", true),
             chinese: flag(value, "handle_chinese_chars", true),
-            accents: value.get("strip_accents").and_then(Value::as_bool).unwrap_or(flag(value, "lowercase", true)),
+            accents: value
+                .get("strip_accents")
+                .and_then(Value::as_bool)
+                .unwrap_or(flag(value, "lowercase", true)),
             lowercase: flag(value, "lowercase", true),
         },
         "Sequence" => Normalizer::Sequence(
             value
                 .get("normalizers")
                 .and_then(Value::as_array)
-                .map(|items| items.iter().map(normalizer).collect::<Result<Vec<_>, _>>())
+                .map(|items| {
+                    items.iter().map(normalizer).collect::<Result<Vec<_>, _>>()
+                })
                 .transpose()?
                 .unwrap_or_default()
                 .into_iter()
@@ -228,22 +309,38 @@ fn pre(value: &Value) -> Result<Option<Pre>, String> {
     }
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     Ok(Some(match kind {
-        "Split" => Pre::Split { pattern: pattern(value)?, behavior: behavior(value), invert: flag(value, "invert", false) },
+        "Split" => Pre::Split {
+            pattern: pattern(value)?,
+            behavior: behavior(value),
+            invert: flag(value, "invert", false),
+        },
         "ByteLevel" => Pre::ByteLevel {
             prefix: flag(value, "add_prefix_space", false),
-            split: if flag(value, "use_regex", true) { Some(Box::new(Regex::new(GPT2_SPLIT)?)) } else { None },
+            split: if flag(value, "use_regex", true) {
+                Some(Box::new(Regex::new(GPT2_SPLIT)?))
+            } else {
+                None
+            },
         },
-        "Metaspace" => Pre::Metaspace { replacement: replacement(value), prepend: prepend(value), split: flag(value, "split", true) },
+        "Metaspace" => Pre::Metaspace {
+            replacement: replacement(value),
+            prepend: prepend(value),
+            split: flag(value, "split", true),
+        },
         "Whitespace" => Pre::Whitespace,
         "WhitespaceSplit" => Pre::WhitespaceSplit,
         "Punctuation" => Pre::Punctuation(behavior(value)),
-        "Digits" => Pre::Digits { individual: flag(value, "individual_digits", false) },
+        "Digits" => Pre::Digits {
+            individual: flag(value, "individual_digits", false),
+        },
         "BertPreTokenizer" => Pre::Bert,
         "Sequence" => Pre::Sequence(
             value
                 .get("pretokenizers")
                 .and_then(Value::as_array)
-                .map(|items| items.iter().map(pre).collect::<Result<Vec<_>, _>>())
+                .map(|items| {
+                    items.iter().map(pre).collect::<Result<Vec<_>, _>>()
+                })
                 .transpose()?
                 .unwrap_or_default()
                 .into_iter()
@@ -254,32 +351,58 @@ fn pre(value: &Value) -> Result<Option<Pre>, String> {
     }))
 }
 
-fn post(value: &Value, vocab: &BTreeMap<String, u32>) -> Result<Option<Post>, String> {
+fn post(
+    value: &Value,
+    vocab: &BTreeMap<String, u32>,
+) -> Result<Option<Post>, String> {
     if value.is_null() {
         return Ok(None);
     }
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     let pair = |key: &str| -> Option<u32> {
         let entry = value.get(key)?.as_array()?;
-        entry.get(1).and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).or_else(|| entry.first().and_then(Value::as_str).and_then(|piece| vocab.get(piece).copied()))
+        entry
+            .get(1)
+            .and_then(Value::as_u64)
+            .and_then(|id| u32::try_from(id).ok())
+            .or_else(|| {
+                entry
+                    .first()
+                    .and_then(Value::as_str)
+                    .and_then(|piece| vocab.get(piece).copied())
+            })
     };
     Ok(Some(match kind {
         "TemplateProcessing" => {
             let mut single = Vec::new();
-            for item in value.get("single").and_then(Value::as_array).into_iter().flatten() {
+            for item in value
+                .get("single")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
                 if let Some(special) = item.get("SpecialToken") {
-                    single.push(Slot::Special(text(special, "id").unwrap_or_default()));
+                    single.push(Slot::Special(
+                        text(special, "id").unwrap_or_default(),
+                    ));
                 } else if item.get("Sequence").is_some() {
                     single.push(Slot::Sequence);
                 }
             }
             let mut specials = BTreeMap::new();
-            if let Some(map) = value.get("special_tokens").and_then(Value::as_object) {
+            if let Some(map) =
+                value.get("special_tokens").and_then(Value::as_object)
+            {
                 for (name, entry) in map {
                     let ids = entry
                         .get("ids")
                         .and_then(Value::as_array)
-                        .map(|ids| ids.iter().filter_map(Value::as_u64).filter_map(|id| u32::try_from(id).ok()).collect())
+                        .map(|ids| {
+                            ids.iter()
+                                .filter_map(Value::as_u64)
+                                .filter_map(|id| u32::try_from(id).ok())
+                                .collect()
+                        })
                         .unwrap_or_default();
                     specials.insert(name.clone(), ids);
                 }
@@ -287,15 +410,22 @@ fn post(value: &Value, vocab: &BTreeMap<String, u32>) -> Result<Option<Post>, St
             Post::Template { single, specials }
         }
         "RobertaProcessing" | "BertProcessing" => Post::Wrap {
-            first: pair("cls").ok_or_else(|| String::from("cls token missing"))?,
-            last: pair("sep").ok_or_else(|| String::from("sep token missing"))?,
+            first: pair("cls")
+                .ok_or_else(|| String::from("cls token missing"))?,
+            last: pair("sep")
+                .ok_or_else(|| String::from("sep token missing"))?,
         },
         "ByteLevel" => Post::Sequence(Vec::new()),
         "Sequence" => Post::Sequence(
             value
                 .get("processors")
                 .and_then(Value::as_array)
-                .map(|items| items.iter().map(|item| post(item, vocab)).collect::<Result<Vec<_>, _>>())
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| post(item, vocab))
+                        .collect::<Result<Vec<_>, _>>()
+                })
                 .transpose()?
                 .unwrap_or_default()
                 .into_iter()
@@ -313,27 +443,47 @@ fn decoder(value: &Value) -> Result<Option<Decoder>, String> {
     let kind = value.get("type").and_then(Value::as_str).unwrap_or("");
     Ok(Some(match kind {
         "ByteLevel" => Decoder::ByteLevel,
-        "Metaspace" => Decoder::Metaspace { replacement: replacement(value), prepend: prepend(value) },
+        "Metaspace" => Decoder::Metaspace {
+            replacement: replacement(value),
+            prepend: prepend(value),
+        },
         "Replace" => {
-            let literal = value.get("pattern").and_then(|pattern| pattern.get("String")).and_then(Value::as_str);
+            let literal = value
+                .get("pattern")
+                .and_then(|pattern| pattern.get("String"))
+                .and_then(Value::as_str);
             Decoder::Replace {
-                pattern: String::from(literal.ok_or_else(|| String::from("unsupported replace decoder"))?),
+                pattern: String::from(literal.ok_or_else(|| {
+                    String::from("unsupported replace decoder")
+                })?),
                 content: text(value, "content").unwrap_or_default(),
             }
         }
         "ByteFallback" => Decoder::ByteFallback,
         "Fuse" => Decoder::Fuse,
         "Strip" => Decoder::Strip {
-            content: text(value, "content").and_then(|content| content.chars().next()).unwrap_or(' '),
-            start: value.get("start").and_then(Value::as_u64).map_or(0, |count| usize::try_from(count).unwrap_or(0)),
-            stop: value.get("stop").and_then(Value::as_u64).map_or(0, |count| usize::try_from(count).unwrap_or(0)),
+            content: text(value, "content")
+                .and_then(|content| content.chars().next())
+                .unwrap_or(' '),
+            start: value
+                .get("start")
+                .and_then(Value::as_u64)
+                .map_or(0, |count| usize::try_from(count).unwrap_or(0)),
+            stop: value
+                .get("stop")
+                .and_then(Value::as_u64)
+                .map_or(0, |count| usize::try_from(count).unwrap_or(0)),
         },
-        "WordPiece" => Decoder::WordPiece { prefix: text(value, "prefix").unwrap_or_else(|| String::from("##")) },
+        "WordPiece" => Decoder::WordPiece {
+            prefix: text(value, "prefix").unwrap_or_else(|| String::from("##")),
+        },
         "Sequence" => Decoder::Sequence(
             value
                 .get("decoders")
                 .and_then(Value::as_array)
-                .map(|items| items.iter().map(decoder).collect::<Result<Vec<_>, _>>())
+                .map(|items| {
+                    items.iter().map(decoder).collect::<Result<Vec<_>, _>>()
+                })
                 .transpose()?
                 .unwrap_or_default()
                 .into_iter()
@@ -354,7 +504,12 @@ fn punctuation(unicode: &Unicode, c: char) -> bool {
 }
 
 /// Splits one piece around the spans `spans` (char ranges) as `behavior` says.
-fn split_spans(piece: &[char], spans: &[(usize, usize)], behavior: Behavior, out: &mut Vec<String>) {
+fn split_spans(
+    piece: &[char],
+    spans: &[(usize, usize)],
+    behavior: Behavior,
+    out: &mut Vec<String>,
+) {
     let mut cuts: Vec<(usize, usize, bool)> = Vec::new();
     let mut at = 0usize;
     for (begin, end) in spans {
@@ -367,10 +522,18 @@ fn split_spans(piece: &[char], spans: &[(usize, usize)], behavior: Behavior, out
     if at < piece.len() {
         cuts.push((at, piece.len(), false));
     }
-    let collect = |range: (usize, usize)| -> String { piece[range.0..range.1].iter().collect() };
+    let collect = |range: (usize, usize)| -> String {
+        piece[range.0..range.1].iter().collect()
+    };
     match behavior {
-        Behavior::Removed => out.extend(cuts.iter().filter(|cut| !cut.2).map(|cut| collect((cut.0, cut.1)))),
-        Behavior::Isolated => out.extend(cuts.iter().map(|cut| collect((cut.0, cut.1)))),
+        Behavior::Removed => out.extend(
+            cuts.iter()
+                .filter(|cut| !cut.2)
+                .map(|cut| collect((cut.0, cut.1))),
+        ),
+        Behavior::Isolated => {
+            out.extend(cuts.iter().map(|cut| collect((cut.0, cut.1))))
+        }
         Behavior::Contiguous => {
             let mut merged: Vec<(usize, usize, bool)> = Vec::new();
             for cut in cuts {
@@ -412,31 +575,61 @@ fn split_spans(piece: &[char], spans: &[(usize, usize)], behavior: Behavior, out
 impl Tokenizer {
     /// Reads `tokenizer.json`.
     pub fn new(document: &[u8]) -> Result<Self, String> {
-        let root: Value = serde_json::from_slice(document).map_err(|error| format!("tokenizer.json: {error}"))?;
-        let model = root.get("model").ok_or_else(|| String::from("tokenizer.json holds no model"))?;
-        let kind = model.get("type").and_then(Value::as_str).unwrap_or(if model.get("merges").is_some() { "BPE" } else { "" });
+        let root: Value = serde_json::from_slice(document)
+            .map_err(|error| format!("tokenizer.json: {error}"))?;
+        let model = root
+            .get("model")
+            .ok_or_else(|| String::from("tokenizer.json holds no model"))?;
+        let kind = model.get("type").and_then(Value::as_str).unwrap_or(
+            if model.get("merges").is_some() {
+                "BPE"
+            } else {
+                ""
+            },
+        );
         let mut vocab: BTreeMap<String, u32> = BTreeMap::new();
         let mut scores = Vec::new();
         match model.get("vocab") {
             Some(Value::Object(map)) => {
                 for (piece, id) in map {
-                    if let Some(id) = id.as_u64().and_then(|id| u32::try_from(id).ok()) {
+                    if let Some(id) =
+                        id.as_u64().and_then(|id| u32::try_from(id).ok())
+                    {
                         vocab.insert(piece.clone(), id);
                     }
                 }
             }
             Some(Value::Array(entries)) => {
                 for (index, entry) in entries.iter().enumerate() {
-                    let piece = entry.get(0).and_then(Value::as_str).unwrap_or("");
-                    vocab.insert(String::from(piece), u32::try_from(index).unwrap_or(u32::MAX));
-                    scores.push(entry.get(1).and_then(Value::as_f64).unwrap_or(0.0));
+                    let piece =
+                        entry.get(0).and_then(Value::as_str).unwrap_or("");
+                    vocab.insert(
+                        String::from(piece),
+                        u32::try_from(index).unwrap_or(u32::MAX),
+                    );
+                    scores.push(
+                        entry.get(1).and_then(Value::as_f64).unwrap_or(0.0),
+                    );
                 }
             }
-            _ => return Err(String::from("tokenizer.json holds no vocabulary")),
+            _ => {
+                return Err(String::from("tokenizer.json holds no vocabulary"));
+            }
         }
         let mut added = Vec::new();
-        for entry in root.get("added_tokens").and_then(Value::as_array).into_iter().flatten() {
-            let Some(id) = entry.get("id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()) else { continue };
+        for entry in root
+            .get("added_tokens")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = entry
+                .get("id")
+                .and_then(Value::as_u64)
+                .and_then(|id| u32::try_from(id).ok())
+            else {
+                continue;
+            };
             let content = text(entry, "content").unwrap_or_default();
             if content.is_empty() {
                 continue;
@@ -451,60 +644,107 @@ impl Tokenizer {
                 single_word: flag(entry, "single_word", false),
             });
         }
-        let size = vocab.values().copied().max().map_or(0, |id| id as usize + 1);
+        let size = vocab
+            .values()
+            .copied()
+            .max()
+            .map_or(0, |id| id.to_usize() + 1);
         let mut pieces = vec![String::new(); size];
         for (piece, id) in &vocab {
-            pieces[*id as usize] = piece.clone();
+            pieces[id.to_usize()] = piece.clone();
         }
-        let longest = vocab.keys().map(|piece| piece.chars().count()).max().unwrap_or(1);
+        let longest = vocab
+            .keys()
+            .map(|piece| piece.chars().count())
+            .max()
+            .unwrap_or(1);
         let unk_name = text(model, "unk_token");
         let unk = unk_name.as_ref().and_then(|name| vocab.get(name).copied());
         let model = match kind {
             "BPE" => {
                 let mut merges = BTreeMap::new();
-                for (rank, entry) in model.get("merges").and_then(Value::as_array).into_iter().flatten().enumerate() {
+                for (rank, entry) in model
+                    .get("merges")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                {
                     let (left, right) = match entry {
                         Value::String(pair) => match pair.split_once(' ') {
-                            Some((left, right)) => (String::from(left), String::from(right)),
+                            Some((left, right)) => {
+                                (String::from(left), String::from(right))
+                            }
                             None => continue,
                         },
                         Value::Array(pair) => (
-                            pair.first().and_then(Value::as_str).unwrap_or("").to_string(),
-                            pair.get(1).and_then(Value::as_str).unwrap_or("").to_string(),
+                            pair.first()
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
+                            pair.get(1)
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
                         ),
                         _ => continue,
                     };
                     let joined = format!("{left}{right}");
-                    let prefix = text(model, "continuing_subword_prefix").unwrap_or_default();
-                    let joined_id = vocab.get(&joined).copied().or_else(|| right.strip_prefix(prefix.as_str()).and_then(|rest| vocab.get(&format!("{left}{rest}")).copied()));
-                    if let (Some(a), Some(b), Some(merged)) = (vocab.get(&left), vocab.get(&right), joined_id) {
-                        merges.entry((*a, *b)).or_insert((u32::try_from(rank).unwrap_or(u32::MAX), merged));
+                    let prefix = text(model, "continuing_subword_prefix")
+                        .unwrap_or_default();
+                    let joined_id = vocab.get(&joined).copied().or_else(|| {
+                        right.strip_prefix(prefix.as_str()).and_then(|rest| {
+                            vocab.get(&format!("{left}{rest}")).copied()
+                        })
+                    });
+                    if let (Some(a), Some(b), Some(merged)) =
+                        (vocab.get(&left), vocab.get(&right), joined_id)
+                    {
+                        merges.entry((*a, *b)).or_insert((
+                            u32::try_from(rank).unwrap_or(u32::MAX),
+                            merged,
+                        ));
                     }
                 }
                 Model::Bpe {
                     merges,
                     unk,
-                    prefix: text(model, "continuing_subword_prefix").unwrap_or_default(),
-                    suffix: text(model, "end_of_word_suffix").unwrap_or_default(),
+                    prefix: text(model, "continuing_subword_prefix")
+                        .unwrap_or_default(),
+                    suffix: text(model, "end_of_word_suffix")
+                        .unwrap_or_default(),
                     fallback: flag(model, "byte_fallback", false),
                     ignore: flag(model, "ignore_merges", false),
                 }
             }
             "WordPiece" => Model::WordPiece {
                 unk,
-                prefix: text(model, "continuing_subword_prefix").unwrap_or_else(|| String::from("##")),
-                longest: model.get("max_input_chars_per_word").and_then(Value::as_u64).map_or(100, |count| count as usize),
+                prefix: text(model, "continuing_subword_prefix")
+                    .unwrap_or_else(|| String::from("##")),
+                longest: model
+                    .get("max_input_chars_per_word")
+                    .and_then(Value::as_u64)
+                    .map_or(100, |count| {
+                        usize::try_from(count).unwrap_or(usize::MAX)
+                    }),
             },
             "Unigram" => Model::Unigram {
                 scores,
-                unk: model.get("unk_id").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()),
+                unk: model
+                    .get("unk_id")
+                    .and_then(Value::as_u64)
+                    .and_then(|id| u32::try_from(id).ok()),
                 fallback: flag(model, "byte_fallback", false),
                 longest,
             },
             _ => return Err(format!("unsupported tokenizer model {kind}")),
         };
         let bytes = byte_alphabet();
-        let unbytes = bytes.iter().enumerate().map(|(byte, c)| (*c, u8::try_from(byte).unwrap_or(0))).collect();
+        let unbytes = bytes
+            .iter()
+            .enumerate()
+            .map(|(byte, c)| (*c, u8::try_from(byte).unwrap_or(0)))
+            .collect();
         let mut starts: BTreeMap<char, Vec<usize>> = BTreeMap::new();
         for (index, token) in added.iter().enumerate() {
             if let Some(first) = token.content.chars().next() {
@@ -512,15 +752,22 @@ impl Tokenizer {
             }
         }
         for list in starts.values_mut() {
-            list.sort_by(|a, b| added[*b].content.len().cmp(&added[*a].content.len()));
+            list.sort_by(|a, b| {
+                added[*b].content.len().cmp(&added[*a].content.len())
+            });
         }
         Ok(Self {
-            post: post(root.get("post_processor").unwrap_or(&Value::Null), &vocab)?,
+            post: post(
+                root.get("post_processor").unwrap_or(&Value::Null),
+                &vocab,
+            )?,
             vocab,
             pieces,
             added,
             starts,
-            normalizer: normalizer(root.get("normalizer").unwrap_or(&Value::Null))?,
+            normalizer: normalizer(
+                root.get("normalizer").unwrap_or(&Value::Null),
+            )?,
             pre: pre(root.get("pre_tokenizer").unwrap_or(&Value::Null))?,
             model,
             decoder: decoder(root.get("decoder").unwrap_or(&Value::Null))?,
@@ -541,10 +788,17 @@ impl Tokenizer {
 
     /// Whether `id` is a special added token.
     pub fn special(&self, id: u32) -> bool {
-        self.added.iter().any(|token| token.special && token.id == id)
+        self.added
+            .iter()
+            .any(|token| token.special && token.id == id)
     }
 
-    fn normalize(&self, unicode: &Unicode, normalizer: &Normalizer, text: String) -> String {
+    fn normalize(
+        &self,
+        unicode: &Unicode,
+        normalizer: &Normalizer,
+        text: String,
+    ) -> String {
         match normalizer {
             Normalizer::Unicode(form) => unicode.normalize(&text, *form),
             Normalizer::Lowercase => text.to_lowercase(),
@@ -560,10 +814,15 @@ impl Tokenizer {
             }
             Normalizer::StripAccents => {
                 let decomposed = unicode.normalize(&text, Form::Nfd);
-                decomposed.chars().filter(|c| &unicode.category(*c) != b"Mn").collect()
+                decomposed
+                    .chars()
+                    .filter(|c| &unicode.category(*c) != b"Mn")
+                    .collect()
             }
             Normalizer::Replace { pattern, content } => match pattern {
-                Pattern::Text(literal) => text.replace(literal.as_str(), content),
+                Pattern::Text(literal) => {
+                    text.replace(literal.as_str(), content)
+                }
                 Pattern::Regex(regex) => {
                     let chars: Vec<char> = text.chars().collect();
                     let mut out = String::new();
@@ -584,10 +843,20 @@ impl Tokenizer {
                     format!("{prefix}{text}")
                 }
             }
-            Normalizer::Clean { text: clean, chinese: wide, accents, lowercase } => {
+            Normalizer::Clean {
+                text: clean,
+                chinese: wide,
+                accents,
+                lowercase,
+            } => {
                 let mut out = String::with_capacity(text.len());
                 for c in text.chars() {
-                    if *clean && (c == '\0' || c == '\u{fffd}' || (c.is_control() && !matches!(c, '\t' | '\n' | '\r'))) {
+                    if *clean
+                        && (c == '\0'
+                            || c == '\u{fffd}'
+                            || (c.is_control()
+                                && !matches!(c, '\t' | '\n' | '\r')))
+                    {
                         continue;
                     }
                     if *clean && c.is_whitespace() {
@@ -601,26 +870,41 @@ impl Tokenizer {
                     }
                 }
                 if *accents {
-                    out = self.normalize(unicode, &Normalizer::StripAccents, out);
+                    out =
+                        self.normalize(unicode, &Normalizer::StripAccents, out);
                 }
                 if *lowercase {
                     out = out.to_lowercase();
                 }
                 out
             }
-            Normalizer::Sequence(items) => items.iter().fold(text, |text, item| self.normalize(unicode, item, text)),
+            Normalizer::Sequence(items) => items
+                .iter()
+                .fold(text, |text, item| self.normalize(unicode, item, text)),
         }
     }
 
-    fn pre_split(&self, unicode: &Unicode, pre: &Pre, pieces: Vec<String>, first: bool) -> Vec<String> {
+    fn pre_split(
+        &self,
+        unicode: &Unicode,
+        pre: &Pre,
+        pieces: Vec<String>,
+        first: bool,
+    ) -> Vec<String> {
         let mut out = Vec::with_capacity(pieces.len());
         for (index, piece) in pieces.into_iter().enumerate() {
             let chars: Vec<char> = piece.chars().collect();
             match pre {
-                Pre::Split { pattern, behavior, invert } => {
+                Pre::Split {
+                    pattern,
+                    behavior,
+                    invert,
+                } => {
                     let spans = match pattern {
                         Pattern::Regex(regex) => regex.matches(unicode, &chars),
-                        Pattern::Text(literal) => Regex::literal(literal).matches(unicode, &chars),
+                        Pattern::Text(literal) => {
+                            Regex::literal(literal).matches(unicode, &chars)
+                        }
                     };
                     let spans = if *invert {
                         let mut gaps = Vec::new();
@@ -641,22 +925,42 @@ impl Tokenizer {
                     split_spans(&chars, &spans, *behavior, &mut out);
                 }
                 Pre::ByteLevel { prefix, split } => {
-                    let piece = if *prefix && !piece.starts_with(' ') { format!(" {piece}") } else { piece };
+                    let piece = if *prefix && !piece.starts_with(' ') {
+                        format!(" {piece}")
+                    } else {
+                        piece
+                    };
                     let parts = match split {
                         Some(regex) => {
                             let chars: Vec<char> = piece.chars().collect();
                             let mut parts = Vec::new();
-                            split_spans(&chars, &regex.matches(unicode, &chars), Behavior::Isolated, &mut parts);
+                            split_spans(
+                                &chars,
+                                &regex.matches(unicode, &chars),
+                                Behavior::Isolated,
+                                &mut parts,
+                            );
                             parts
                         }
                         None => vec![piece],
                     };
                     for part in parts {
-                        out.push(part.bytes().map(|byte| self.bytes[usize::from(byte)]).collect());
+                        out.push(
+                            part.bytes()
+                                .map(|byte| self.bytes[usize::from(byte)])
+                                .collect(),
+                        );
                     }
                 }
-                Pre::Metaspace { replacement, prepend, split } => {
-                    let mut replaced: String = piece.chars().map(|c| if c == ' ' { *replacement } else { c }).collect();
+                Pre::Metaspace {
+                    replacement,
+                    prepend,
+                    split,
+                } => {
+                    let mut replaced: String = piece
+                        .chars()
+                        .map(|c| if c == ' ' { *replacement } else { c })
+                        .collect();
                     let add = match prepend {
                         Prepend::Always => true,
                         Prepend::First => first && index == 0,
@@ -667,9 +971,18 @@ impl Tokenizer {
                     }
                     if *split {
                         let chars: Vec<char> = replaced.chars().collect();
-                        let spans: Vec<(usize, usize)> =
-                            chars.iter().enumerate().filter(|(_, c)| **c == *replacement).map(|(at, _)| (at, at + 1)).collect();
-                        split_spans(&chars, &spans, Behavior::MergedWithNext, &mut out);
+                        let spans: Vec<(usize, usize)> = chars
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| **c == *replacement)
+                            .map(|(at, _)| (at, at + 1))
+                            .collect();
+                        split_spans(
+                            &chars,
+                            &spans,
+                            Behavior::MergedWithNext,
+                            &mut out,
+                        );
                     } else {
                         out.push(replaced);
                     }
@@ -678,7 +991,13 @@ impl Tokenizer {
                     let mut current = String::new();
                     let mut class = 0u8;
                     for c in chars {
-                        let next = if c.is_whitespace() { 0 } else if c.is_alphanumeric() || c == '_' { 1 } else { 2 };
+                        let next = if c.is_whitespace() {
+                            0
+                        } else if c.is_alphanumeric() || c == '_' {
+                            1
+                        } else {
+                            2
+                        };
                         if next != class && !current.is_empty() {
                             out.push(core::mem::take(&mut current));
                         }
@@ -691,21 +1010,34 @@ impl Tokenizer {
                         out.push(current);
                     }
                 }
-                Pre::WhitespaceSplit => out.extend(piece.split_whitespace().map(String::from)),
+                Pre::WhitespaceSplit => {
+                    out.extend(piece.split_whitespace().map(String::from))
+                }
                 Pre::Punctuation(behavior) => {
-                    let spans: Vec<(usize, usize)> =
-                        chars.iter().enumerate().filter(|(_, c)| punctuation(unicode, **c)).map(|(at, _)| (at, at + 1)).collect();
+                    let spans: Vec<(usize, usize)> = chars
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| punctuation(unicode, **c))
+                        .map(|(at, _)| (at, at + 1))
+                        .collect();
                     split_spans(&chars, &spans, *behavior, &mut out);
                 }
                 Pre::Digits { individual } => {
                     let spans: Vec<(usize, usize)> = if *individual {
-                        chars.iter().enumerate().filter(|(_, c)| c.is_ascii_digit()).map(|(at, _)| (at, at + 1)).collect()
+                        chars
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| c.is_ascii_digit())
+                            .map(|(at, _)| (at, at + 1))
+                            .collect()
                     } else {
                         let mut spans: Vec<(usize, usize)> = Vec::new();
                         for (at, c) in chars.iter().enumerate() {
                             if c.is_ascii_digit() {
                                 match spans.last_mut() {
-                                    Some(last) if last.1 == at => last.1 = at + 1,
+                                    Some(last) if last.1 == at => {
+                                        last.1 = at + 1
+                                    }
                                     _ => spans.push((at, at + 1)),
                                 }
                             }
@@ -717,15 +1049,29 @@ impl Tokenizer {
                 Pre::Bert => {
                     for word in piece.split_whitespace() {
                         let chars: Vec<char> = word.chars().collect();
-                        let spans: Vec<(usize, usize)> =
-                            chars.iter().enumerate().filter(|(_, c)| punctuation(unicode, **c)).map(|(at, _)| (at, at + 1)).collect();
-                        split_spans(&chars, &spans, Behavior::Isolated, &mut out);
+                        let spans: Vec<(usize, usize)> = chars
+                            .iter()
+                            .enumerate()
+                            .filter(|(_, c)| punctuation(unicode, **c))
+                            .map(|(at, _)| (at, at + 1))
+                            .collect();
+                        split_spans(
+                            &chars,
+                            &spans,
+                            Behavior::Isolated,
+                            &mut out,
+                        );
                     }
                 }
                 Pre::Sequence(items) => {
                     let mut parts = vec![piece];
                     for item in items {
-                        parts = self.pre_split(unicode, item, parts, first && index == 0);
+                        parts = self.pre_split(
+                            unicode,
+                            item,
+                            parts,
+                            first && index == 0,
+                        );
                     }
                     out.extend(parts);
                 }
@@ -737,7 +1083,11 @@ impl Tokenizer {
 
     fn fallback(&self, c: char, out: &mut Vec<u32>) -> bool {
         let mut buffer = [0u8; 4];
-        let ids: Option<Vec<u32>> = c.encode_utf8(&mut buffer).bytes().map(|byte| self.vocab.get(&format!("<0x{byte:02X}>")).copied()).collect();
+        let ids: Option<Vec<u32>> = c
+            .encode_utf8(&mut buffer)
+            .bytes()
+            .map(|byte| self.vocab.get(&format!("<0x{byte:02X}>")).copied())
+            .collect();
         match ids {
             Some(ids) => {
                 out.extend(ids);
@@ -749,12 +1099,17 @@ impl Tokenizer {
 
     fn model(&self, piece: &str, out: &mut Vec<u32>) {
         match &self.model {
-            Model::Bpe { merges, unk, prefix, suffix, fallback, ignore } => {
-                if *ignore {
-                    if let Some(id) = self.vocab.get(piece) {
-                        out.push(*id);
-                        return;
-                    }
+            Model::Bpe {
+                merges,
+                unk,
+                prefix,
+                suffix,
+                fallback,
+                ignore,
+            } => {
+                if *ignore && let Some(id) = self.vocab.get(piece) {
+                    out.push(*id);
+                    return;
                 }
                 let chars: Vec<char> = piece.chars().collect();
                 let mut symbols: Vec<u32> = Vec::with_capacity(chars.len());
@@ -770,10 +1125,10 @@ impl Tokenizer {
                     match self.vocab.get(&name) {
                         Some(id) => symbols.push(*id),
                         None => {
-                            if !(*fallback && self.fallback(*c, &mut symbols)) {
-                                if let Some(unk) = unk {
-                                    symbols.push(*unk);
-                                }
+                            if !(*fallback && self.fallback(*c, &mut symbols))
+                                && let Some(unk) = unk
+                            {
+                                symbols.push(*unk);
                             }
                         }
                     }
@@ -781,19 +1136,26 @@ impl Tokenizer {
                 loop {
                     let mut best: Option<(usize, u32, u32)> = None;
                     for index in 0..symbols.len().saturating_sub(1) {
-                        if let Some((rank, merged)) = merges.get(&(symbols[index], symbols[index + 1])) {
-                            if best.is_none_or(|(_, top, _)| *rank < top) {
-                                best = Some((index, *rank, *merged));
-                            }
+                        if let Some((rank, merged)) =
+                            merges.get(&(symbols[index], symbols[index + 1]))
+                            && best.is_none_or(|(_, top, _)| *rank < top)
+                        {
+                            best = Some((index, *rank, *merged));
                         }
                     }
-                    let Some((index, _, merged)) = best else { break };
+                    let Some((index, _, merged)) = best else {
+                        break;
+                    };
                     symbols[index] = merged;
                     symbols.remove(index + 1);
                 }
                 out.extend(symbols);
             }
-            Model::WordPiece { unk, prefix, longest } => {
+            Model::WordPiece {
+                unk,
+                prefix,
+                longest,
+            } => {
                 let chars: Vec<char> = piece.chars().collect();
                 if chars.len() > *longest {
                     out.extend(unk);
@@ -805,7 +1167,8 @@ impl Tokenizer {
                     let mut end = chars.len();
                     let mut hit = None;
                     while end > start {
-                        let mut name: String = chars[start..end].iter().collect();
+                        let mut name: String =
+                            chars[start..end].iter().collect();
                         if start > 0 {
                             name.insert_str(0, prefix);
                         }
@@ -828,10 +1191,16 @@ impl Tokenizer {
                 }
                 out.extend(found);
             }
-            Model::Unigram { scores, unk, fallback, longest } => {
+            Model::Unigram {
+                scores,
+                unk,
+                fallback,
+                longest,
+            } => {
                 let chars: Vec<char> = piece.chars().collect();
                 let count = chars.len();
-                let mut best: Vec<(f64, usize, Option<u32>)> = vec![(f64::NEG_INFINITY, 0, None); count + 1];
+                let mut best: Vec<(f64, usize, Option<u32>)> =
+                    vec![(f64::NEG_INFINITY, 0, None); count + 1];
                 best[0].0 = 0.0;
                 for start in 0..count {
                     if best[start].0 == f64::NEG_INFINITY {
@@ -842,7 +1211,11 @@ impl Tokenizer {
                         let name: String = chars[start..end].iter().collect();
                         if let Some(id) = self.vocab.get(&name) {
                             matched = matched || end == start + 1;
-                            let score = best[start].0 + scores.get(*id as usize).copied().unwrap_or(0.0);
+                            let score = best[start].0
+                                + scores
+                                    .get(id.to_usize())
+                                    .copied()
+                                    .unwrap_or(0.0);
                             if score > best[end].0 {
                                 best[end] = (score, start, Some(*id));
                             }
@@ -863,7 +1236,9 @@ impl Tokenizer {
                         Some(id) => ids.push(vec![id]),
                         None => {
                             let mut bytes = Vec::new();
-                            if !(*fallback && self.fallback(chars[start], &mut bytes)) {
+                            if !(*fallback
+                                && self.fallback(chars[start], &mut bytes))
+                            {
                                 bytes.extend(unk);
                             }
                             ids.push(bytes);
@@ -878,7 +1253,8 @@ impl Tokenizer {
         }
     }
 
-    /// Splits `text` around added tokens: `(text, None)` runs and `(_, Some(id))` tokens.
+    /// Splits `text` around added tokens: `(text, None)` runs and `(_,
+    /// Some(id))` tokens.
     fn segments<'t>(&self, text: &'t str) -> Vec<(&'t str, Option<u32>)> {
         let mut out = Vec::new();
         let mut start = 0usize;
@@ -894,8 +1270,14 @@ impl Tokenizer {
                     }
                     let end = at + token.content.len();
                     if token.single_word {
-                        let before = text[..at].chars().next_back().is_some_and(|c| c.is_alphanumeric());
-                        let after = text[end..].chars().next().is_some_and(|c| c.is_alphanumeric());
+                        let before = text[..at]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c.is_alphanumeric());
+                        let after = text[end..]
+                            .chars()
+                            .next()
+                            .is_some_and(|c| c.is_alphanumeric());
                         if before || after {
                             continue;
                         }
@@ -932,7 +1314,12 @@ impl Tokenizer {
 
     /// The ids of `text`; `special` applies the post-processor (the
     /// beginning and end tokens the tokenizer adds to one sequence).
-    pub fn encode(&self, unicode: &Unicode, text: &str, special: bool) -> Vec<u32> {
+    pub fn encode(
+        &self,
+        unicode: &Unicode,
+        text: &str,
+        special: bool,
+    ) -> Vec<u32> {
         let mut ids = Vec::new();
         let mut first = true;
         for (segment, token) in self.segments(text) {
@@ -942,11 +1329,15 @@ impl Tokenizer {
                 continue;
             }
             let normalized = match &self.normalizer {
-                Some(normalizer) => self.normalize(unicode, normalizer, String::from(segment)),
+                Some(normalizer) => {
+                    self.normalize(unicode, normalizer, String::from(segment))
+                }
                 None => String::from(segment),
             };
             let pieces = match &self.pre {
-                Some(pre) => self.pre_split(unicode, pre, vec![normalized], first),
+                Some(pre) => {
+                    self.pre_split(unicode, pre, vec![normalized], first)
+                }
                 None => vec![normalized],
             };
             for piece in pieces {
@@ -954,10 +1345,8 @@ impl Tokenizer {
             }
             first = false;
         }
-        if special {
-            if let Some(post) = &self.post {
-                ids = Self::process(post, ids);
-            }
+        if special && let Some(post) = &self.post {
+            ids = Self::process(post, ids);
         }
         ids
     }
@@ -968,7 +1357,9 @@ impl Tokenizer {
                 let mut out = Vec::with_capacity(ids.len() + 2);
                 for slot in single {
                     match slot {
-                        Slot::Special(name) => out.extend(specials.get(name).into_iter().flatten()),
+                        Slot::Special(name) => {
+                            out.extend(specials.get(name).into_iter().flatten())
+                        }
                         Slot::Sequence => out.extend(&ids),
                     }
                 }
@@ -980,32 +1371,57 @@ impl Tokenizer {
                 out.push(*last);
                 out
             }
-            Post::Sequence(items) => items.iter().fold(ids, |ids, item| Self::process(item, ids)),
+            Post::Sequence(items) => {
+                items.iter().fold(ids, |ids, item| Self::process(item, ids))
+            }
         }
     }
 
-    fn decode_with(&self, decoder: &Decoder, tokens: Vec<Vec<u8>>, first: bool) -> Vec<Vec<u8>> {
+    fn decode_with(
+        &self,
+        decoder: &Decoder,
+        tokens: Vec<Vec<u8>>,
+        first: bool,
+    ) -> Vec<Vec<u8>> {
         match decoder {
             Decoder::ByteLevel => tokens
                 .into_iter()
                 .map(|token| {
-                    String::from_utf8_lossy(&token).chars().map(|c| self.unbytes.get(&c).copied().unwrap_or(b'?')).collect()
+                    String::from_utf8_lossy(&token)
+                        .chars()
+                        .map(|c| self.unbytes.get(&c).copied().unwrap_or(b'?'))
+                        .collect()
                 })
                 .collect(),
-            Decoder::Metaspace { replacement, prepend } => tokens
+            Decoder::Metaspace {
+                replacement,
+                prepend,
+            } => tokens
                 .into_iter()
                 .enumerate()
                 .map(|(index, token)| {
-                    let mut text: String = String::from_utf8_lossy(&token).chars().map(|c| if c == *replacement { ' ' } else { c }).collect();
-                    if index == 0 && first && *prepend != Prepend::Never && text.starts_with(' ') {
+                    let mut text: String = String::from_utf8_lossy(&token)
+                        .chars()
+                        .map(|c| if c == *replacement { ' ' } else { c })
+                        .collect();
+                    if index == 0
+                        && first
+                        && *prepend != Prepend::Never
+                        && text.starts_with(' ')
+                    {
                         text.remove(0);
                     }
                     text.into_bytes()
                 })
                 .collect(),
-            Decoder::Replace { pattern, content } => {
-                tokens.into_iter().map(|token| String::from_utf8_lossy(&token).replace(pattern.as_str(), content).into_bytes()).collect()
-            }
+            Decoder::Replace { pattern, content } => tokens
+                .into_iter()
+                .map(|token| {
+                    String::from_utf8_lossy(&token)
+                        .replace(pattern.as_str(), content)
+                        .into_bytes()
+                })
+                .collect(),
             Decoder::ByteFallback => {
                 let mut out: Vec<Vec<u8>> = Vec::new();
                 let mut pending: Vec<u8> = Vec::new();
@@ -1020,7 +1436,13 @@ impl Tokenizer {
                         Some(byte) => pending.push(byte),
                         None => {
                             if !pending.is_empty() {
-                                out.push(String::from_utf8_lossy(&core::mem::take(&mut pending)).into_owned().into_bytes());
+                                out.push(
+                                    String::from_utf8_lossy(&core::mem::take(
+                                        &mut pending,
+                                    ))
+                                    .into_owned()
+                                    .into_bytes(),
+                                );
                             }
                             out.push(token);
                         }
@@ -1032,14 +1454,31 @@ impl Tokenizer {
                 out
             }
             Decoder::Fuse => vec![tokens.concat()],
-            Decoder::Strip { content, start, stop } => tokens
+            Decoder::Strip {
+                content,
+                start,
+                stop,
+            } => tokens
                 .into_iter()
                 .map(|token| {
                     let text = String::from_utf8_lossy(&token).into_owned();
                     let chars: Vec<char> = text.chars().collect();
-                    let begin = chars.iter().take(*start).take_while(|c| *c == content).count();
-                    let end = chars.len() - chars.iter().rev().take(*stop).take_while(|c| *c == content).count();
-                    chars[begin..end.max(begin)].iter().collect::<String>().into_bytes()
+                    let begin = chars
+                        .iter()
+                        .take(*start)
+                        .take_while(|c| *c == content)
+                        .count();
+                    let end = chars.len()
+                        - chars
+                            .iter()
+                            .rev()
+                            .take(*stop)
+                            .take_while(|c| *c == content)
+                            .count();
+                    chars[begin..end.max(begin)]
+                        .iter()
+                        .collect::<String>()
+                        .into_bytes()
                 })
                 .collect(),
             Decoder::WordPiece { prefix } => tokens
@@ -1049,12 +1488,18 @@ impl Tokenizer {
                     let text = String::from_utf8_lossy(&token).into_owned();
                     match text.strip_prefix(prefix.as_str()) {
                         Some(rest) => String::from(rest).into_bytes(),
-                        None if index > 0 || !first => format!(" {text}").into_bytes(),
+                        None if index > 0 || !first => {
+                            format!(" {text}").into_bytes()
+                        }
                         None => text.into_bytes(),
                     }
                 })
                 .collect(),
-            Decoder::Sequence(items) => items.iter().fold(tokens, |tokens, item| self.decode_with(item, tokens, first)),
+            Decoder::Sequence(items) => {
+                items.iter().fold(tokens, |tokens, item| {
+                    self.decode_with(item, tokens, first)
+                })
+            }
         }
     }
 
@@ -1063,7 +1508,13 @@ impl Tokenizer {
         let tokens: Vec<Vec<u8>> = ids
             .iter()
             .filter(|id| !(skip && self.special(**id)))
-            .map(|id| self.pieces.get(*id as usize).cloned().unwrap_or_default().into_bytes())
+            .map(|id| {
+                self.pieces
+                    .get(id.to_usize())
+                    .cloned()
+                    .unwrap_or_default()
+                    .into_bytes()
+            })
             .collect();
         match &self.decoder {
             Some(decoder) => self.decode_with(decoder, tokens, true).concat(),

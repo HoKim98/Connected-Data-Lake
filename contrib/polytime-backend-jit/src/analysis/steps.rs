@@ -84,7 +84,7 @@ pub struct Rewritten {
     /// the value it compares the sum against and the landing — and those two
     /// fields already hold two of them, so a step written into either would
     /// be read back as the comparand or as the landing and the turn would end
-    /// on the wrong pass with nothing refusing.
+    /// on the wrong pass with nothing stopping.
     pub step: i32,
 }
 
@@ -165,7 +165,7 @@ pub struct Step {
     /// The program counter the guest's own image gave this step.
     ///
     /// This is the counter the guest is written against, not one anything
-    /// here assigns: a refusal names the site a guest can be shown, and a
+    /// here assigns: a stop names the site a guest can be shown, and a
     /// pass that drops the steps around this one does not move it.
     pub pc: u32,
 }
@@ -234,7 +234,7 @@ impl Step {
     /// dropped while its stores still stood at the stack pointer plus a
     /// displacement. The stores then landed above the pointer the entry
     /// seeded, which on the outermost frame is the first byte past the guest
-    /// reservation, and the run took a fault there rather than a refusal.
+    /// reservation, and the run took a fault there rather than a stop.
     ///
     /// The bank is read off the registry beside the register, because the
     /// stack pointer is a number in the integer file and the same number in
@@ -288,7 +288,7 @@ impl Step {
     /// not a `matches!` here. A `matches!` over a schema falls to `false` for
     /// a schema it failed to name, and falling to `false` here is an entry
     /// answering that it carries no argument at all — a pass reaching past it
-    /// would drop the moves and nothing would refuse. That module is one
+    /// would drop the moves and nothing would stop. That module is one
     /// exhaustive match, so a schema that splits breaks the build there
     /// instead of going quiet here.
     ///
@@ -392,16 +392,16 @@ impl Bodies {
     /// domain records ahead of the section table, and only a transitional
     /// artifact with no domain records begins with the table itself. Reading
     /// the table directly could therefore open the second kind and nothing
-    /// else, so every guest a real compilation produces was refused here as
+    /// else, so every guest a real compilation produces was stopped here as
     /// `InvalidData` while the emitter, which reads the envelope both ways,
     /// opened the same bytes without complaint. Two readers of one format
     /// disagreed, and the one nothing measured is the one that was wrong.
     ///
     /// It happened a second time, one argument further along. The heap's end
-    /// was `None` here, and `None` is a refusal and not a permissive default:
+    /// was `None` here, and `None` is a stop and not a permissive default:
     /// an image carrying either heap boundary record is turned away with
     /// `InvalidModule`, and every guest whose allocator is reached carries
-    /// both. So this door refused exactly the images it exists to open, while
+    /// both. So this door stopped exactly the images it exists to open, while
     /// the emitter opened the same bytes, for the same shape of reason as the
     /// envelope above.
     ///
@@ -414,10 +414,10 @@ impl Bodies {
     /// boundary record is placed the same either way, so a program with no
     /// allocator opens exactly as it did.
     ///
-    /// # Why each door reads the refusal it was handed
+    /// # Why each door reads the stop it was handed
     ///
-    /// The three passes below refuse in some forty places between them and
-    /// every one of those refusals carries a source coordinate as a **value**:
+    /// The three passes below stop in some forty places between them and
+    /// every one of those stops carries a source coordinate as a **value**:
     /// [`::polytime_core::portable::error::Error`] holds a
     /// [`::core::panic::Location`] its `Display` writes out, which is the one
     /// thing that says which of the forty answered. That value reached this
@@ -426,20 +426,19 @@ impl Bodies {
     /// error: the `else` never binds it, and the `From` that `?` runs answers
     /// `Error::from_kind`, which carries a category and writes nothing. So a
     /// guest that would not open said `invalid data` and named this line,
-    /// which is the line that says a door refused and never which refusal it
+    /// which is the line that says a door stopped and never which stop it
     /// was — one coordinate replacing another and telling a reader less.
     ///
-    /// Each door now reads the refusal it was handed into its own words, so
+    /// Each door now reads the stop it was handed into its own words, so
     /// the upstream coordinate travels in the message the log carries. The
     /// category narrows to `InvalidData` at all three because that is what a
     /// door onto an image answers, and no caller of this reads a kind off it;
     /// what was missing was never the category but the place.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "open_bodies",
-        level = tracing::Level::INFO,
-        skip(program),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     pub fn open(program: &[u8]) -> Result<Self> {
         Self::open_with_heap_end(program, None)
     }
@@ -460,8 +459,8 @@ impl Bodies {
         let container::ExecutableContainer { header, sections } =
             match container::decode(program) {
                 Ok(opened) => opened,
-                Err(refused) => {
-                    bail!(InvalidData, "not a polyasm container: {refused}")
+                Err(stopped) => {
+                    bail!(InvalidData, "not a polyasm container: {stopped}")
                 }
             };
         let section = sections
@@ -491,16 +490,16 @@ impl Bodies {
                 .or_else(|| ::polytime_core::geometry::stack_base_for(width)),
         }) {
             Ok(linked) => linked,
-            Err(refused) => {
-                bail!(InvalidData, "the image will not link: {refused}")
+            Err(stopped) => {
+                bail!(InvalidData, "the image will not link: {stopped}")
             }
         };
         let decoded = match decode::decode(&linked.functions) {
             Ok(decoded) => decoded,
-            Err(refused) => {
+            Err(stopped) => {
                 bail!(
                     InvalidData,
-                    "the linked bodies will not decode: {refused}"
+                    "the linked bodies will not decode: {stopped}"
                 )
             }
         };
@@ -515,7 +514,7 @@ impl Bodies {
             };
             let source = original
                 .functions()
-                .get(raw.record as usize)
+                .get(raw.record.to_usize())
                 .ok_or_else(|| {
                     ::wasm_direct_core::error::Error::from_kind(
                         ::wasm_direct_core::error::ErrorKind::InvalidData,
@@ -551,9 +550,12 @@ impl Bodies {
                 let Some(original_instruction) = originals.next() else {
                     bail!(InvalidData, "original body ends before linked body")
                 };
-                let wide_data = original_instruction.opcode() == Opcode::DataAddress
+                let wide_data = original_instruction.opcode()
+                    == Opcode::DataAddress
                     && instruction.opcode == Opcode::Xconst64;
-                if original_instruction.opcode() != instruction.opcode && !wide_data {
+                if original_instruction.opcode() != instruction.opcode
+                    && !wide_data
+                {
                     bail!(InvalidData, "linking changed the instruction opcode")
                 }
                 let mut address_resolved = instruction.opcode == Opcode::Xpcadd;
@@ -680,7 +682,7 @@ impl Bodies {
 
     /// Answers how many steps this program holds across every body.
     ///
-    /// A count, and it refuses rather than saturating:
+    /// A count, and it stops rather than saturating:
     /// every step number in this crate is a `u32`, so an arena that outgrew
     /// the numbering would hand back a number naming some other step.
     #[inline]
@@ -693,11 +695,11 @@ impl Bodies {
 
     /// Adds one body, which must name steps this arena holds.
     ///
-    /// Refuses at the numbering limit so that [`Bodies::records`] may answer
-    /// its count without a fallible conversion: the refusal here is what
+    /// Stops at the numbering limit so that [`Bodies::records`] may answer
+    /// its count without a fallible conversion: the stop here is what
     /// proves the length fits, and it is the only place that can prove it.
     ///
-    /// Refuses a body that begins at or before the one before it, which is
+    /// Stops a body that begins at or before the one before it, which is
     /// what [`Bodies::owning`] searches on. Both doors push a body's steps
     /// and then the body, so `first` is the arena's length at the moment the
     /// record was opened and rises with every record — and a search that
@@ -844,11 +846,11 @@ impl Bodies {
     /// answer `None` and they are one statement to a reader: a step whose
     /// opcode the registry says carries none, and a step whose recorded index
     /// fell outside the arena, are each a step with no wide immediate to
-    /// give. The second is refused rather than reached past for the reason
+    /// give. The second is stopped rather than reached past for the reason
     /// [`Bodies::table`] answers no arms — the span is this crate's own.
     ///
     /// A caller that needs one asks and is answered, and a caller handed
-    /// `None` for a row whose schema names a wide constant refuses there
+    /// `None` for a row whose schema names a wide constant stops there
     /// rather than emitting an invented number.
     #[inline]
     pub fn mask_of(&self, step: &Step) -> Option<u128> {
@@ -888,13 +890,13 @@ impl Bodies {
     /// nothing here says the arena is covered without gaps and a body whose
     /// extent outran the arena covers no step at all. A step no body claims
     /// answers `None`, and every reader of a record-local landing is then
-    /// refusing rather than rebasing against whichever record happened to be
+    /// stopping rather than rebasing against whichever record happened to be
     /// first.
     ///
     /// A binary search and not a walk, because [`Bodies::live_within`] asks
     /// this of every transfer of every body and a walk over five thousand
     /// records at each of them is the pass rather than a step in it. What
-    /// makes the search legal is the refusal in [`Bodies::push_body`]: bodies
+    /// makes the search legal is the stop in [`Bodies::push_body`]: bodies
     /// rise by `first`, and a search resting on an order nothing proved reads
     /// the wrong record out of a arena that arrived some other way.
     ///
@@ -992,7 +994,7 @@ impl Bodies {
     ///
     /// It was invisible for as long as the door that reads the arena back
     /// answered `None` for the whole row. It is visible now because that door
-    /// refuses one row rather than answering nothing, which is what a refusal
+    /// stops one row rather than answering nothing, which is what a stop
     /// is for.
     pub fn live_within(&self, index: Option<u32>) -> Option<u32> {
         let index = index?;
@@ -1024,7 +1026,7 @@ impl Bodies {
     /// readings. The walk read it this way and the door that answers
     /// [`::polyasm_format::ir::Program::callee`] read it by matching `first`,
     /// so a call that a pass had retargeted onto the first surviving step of
-    /// its callee was a call the walk directed and the door refused — one
+    /// its callee was a call the walk directed and the door stopped — one
     /// program, one call, two answers.
     ///
     /// A step that is no direct call is the caller's question and not this
@@ -1120,7 +1122,7 @@ pub struct Window {
 ///
 /// Anything that cannot be rebased answers `None`: no index at all, one below
 /// the record's start, or one at or past its last step. Those are the same
-/// three refusals `polytime-core` makes when it builds its own view of a
+/// three stops `polytime-core` makes when it builds its own view of a
 /// program, and the two have to agree or one program read two ways would
 /// disagree with itself.
 #[inline]

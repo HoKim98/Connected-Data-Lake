@@ -1,6 +1,6 @@
 //! The check that decides which memory accesses need a bound test.
 //!
-//! A refusal here is not a rejected body. An access this check refuses is one
+//! A stop here is not a rejected body. An access this check stops is one
 //! that must carry a bound test when it is lowered; an access it admits is
 //! one whose cell is already known to lie inside a window, so the test would
 //! compare two constants and the lowering may leave it out. That is what the
@@ -11,7 +11,7 @@
 //! guest zero and runs for as many bytes as the image is linked with. The
 //! private stack sits at the top of the guest space, at its own base, for its
 //! own length. An offset in neither, an offset that cannot be placed at all,
-//! or a width no test can be built at is refused, and the lowering emits the
+//! or a width no test can be built at is stopped, and the lowering emits the
 //! test.
 //!
 //! Nothing here accumulates, so [`Guard::settled`] is left as the trait
@@ -40,7 +40,7 @@ use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polyasm_format::executable::{Opcode, OperandLayout};
 use ::polytime_core::Result;
 use ::polytime_core::geometry::{guest_address_bytes, stack_base, stack_bytes};
-pub use ::polytime_core::plugin::{Guard, Refusal, Refused, Stretch, Touched};
+pub use ::polytime_core::plugin::{Guard, Stop, Stopped, Stretch, Touched};
 use ::std::string::String;
 use ::wasm_direct_core::{error::bail, primitive::BigPrimitive};
 
@@ -60,7 +60,7 @@ fn lent_stack_base() -> u64 {
 /// How wide this run's private stack is, as a window field spells it.
 ///
 /// Zero where the host states no stack: a window of no bytes admits no
-/// address, so every stack access is tested and refused rather than waved
+/// address, so every stack access is tested and stopped rather than waved
 /// through against a length nothing lends.
 #[inline]
 fn lent_stack_bytes() -> u64 {
@@ -125,7 +125,7 @@ pub struct BoundsPlugin {
     ///
     /// A test compares a cell's last byte against a window's end, so a width
     /// the lowering has no ceiling for is one no test can be built at. Such
-    /// an access is refused.
+    /// an access is stopped.
     #[arg(
         long = "bounds-max-access-bytes",
         env = "POLYTIME_BOUNDS_MAX_ACCESS_BYTES",
@@ -169,11 +169,10 @@ impl BoundsPlugin {
 
 impl BoundsPlugin {
     /// Reads the geometry out of the environment the build is started under.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "bounds_from_env",
-        level = tracing::Level::INFO,
-        skip(),
-    ))]
+        level = Level::INFO,
+    )]
     #[inline]
     pub fn from_env() -> Self {
         <Self as Parser>::parse_from([env!("CARGO_PKG_NAME")])
@@ -191,8 +190,8 @@ impl BoundsPlugin {
 
     /// Whether one opcode is one this check has anything to say about.
     ///
-    /// Not a [`Guard`] method: refusing an opcode rejects a body, and an
-    /// opcode is never what this check refuses. It is here so a lowering
+    /// Not a [`Guard`] method: stopping an opcode rejects a body, and an
+    /// opcode is never what this check stops. It is here so a lowering
     /// knows which instructions to ask [`Guard::admits_access`] about,
     /// and the answer is read out of the PolyASM registry rather than out of
     /// a table restated here. Both displaced addressing suites carry an
@@ -252,7 +251,7 @@ impl BoundsPlugin {
     /// Whether one memory access can be lowered without a bound test.
     ///
     /// The inherent spelling of [`Guard::admits_access`]. The trait method and
-    /// [`BoundsPlugin::refused_accesses`] both read it, so what this geometry
+    /// [`BoundsPlugin::stopped_accesses`] both read it, so what this geometry
     /// admits cannot come to mean two things, and neither of them has to name
     /// an IR type to ask a question that does not depend on one.
     #[inline]
@@ -273,27 +272,26 @@ impl BoundsPlugin {
 
     /// Reports which of `accesses` still need a bound test.
     ///
-    /// Each access is an offset and a width. The index of every refused one
-    /// is written into `refused` and the number written is answered, so a
+    /// Each access is an offset and a width. The index of every stopped one
+    /// is written into `stopped` and the number written is answered, so a
     /// lowering asks once for a whole body and nothing allocates. Writing
-    /// stops when `refused` is full, so the caller's slice is the bound on
+    /// stops when `stopped` is full, so the caller's slice is the bound on
     /// the answer.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
-        name = "refused_accesses",
-        level = tracing::Level::INFO,
-        skip(self, accesses, refused),
-    ))]
-    pub fn refused_accesses(
+    #[::wasm_direct_core::tracing::instrument(
+        name = "stopped_accesses",
+        level = Level::INFO,
+    )]
+    pub fn stopped_accesses(
         &self,
         accesses: &[Touched],
-        refused: &mut [usize],
+        stopped: &mut [usize],
     ) -> usize {
         let mut written = 0;
         for (index, touched) in accesses.iter().enumerate() {
             if self.access_admitted(*touched) {
                 continue;
             }
-            let Some(slot) = refused.get_mut(written) else {
+            let Some(slot) = stopped.get_mut(written) else {
                 break;
             };
             *slot = index;
@@ -329,25 +327,28 @@ impl Guard for BoundsPlugin {
         !self.reaches_read_only(touched.offset, width)
     }
 
-    /// Answers a refusal for the two questions this check answers.
+    /// Answers a stop for the two questions this check answers.
     ///
-    /// A refusal of anything else is some other check's, and answering it
+    /// A stop of anything else is some other check's, and answering it
     /// here would name this one in a pair that consults both.
     #[inline]
-    #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
-        name = "refuse_bounds",
-        level = tracing::Level::INFO,
-        skip(self),
-        err(Display),
-    ))]
-    fn refuse(&self, refused: Refused) -> Result<()> {
-        let Refused { site, refusal } = refused;
+    #[cfg_attr(
+        feature = "tracing-debug",
+        ::wasm_direct_core::tracing::instrument(
+            name = "stop_bounds",
+            level = Level::INFO,
+            fields(stopped = ?stopped),
+            err(Display),
+        )
+    )]
+    fn stopped(&self, stopped: Stopped) -> Result<()> {
+        let Stopped { site, stop } = stopped;
         let record = site.function;
         let pc = site.pc;
-        match refusal {
-            Refusal::Access | Refusal::Write => bail!(
+        match stop {
+            Stop::Access | Stop::Write => bail!(
                 InvalidInput,
-                "{name} refused {refusal:?} in record {record} at pc {pc}",
+                "{name} stopped {stop:?} in record {record} at pc {pc}",
                 name = Guard::name(self),
             ),
             _ => Ok(()),

@@ -8,7 +8,7 @@ PolyASM compiles ordinary Rust functions into portable bytecode. `wasm-direct`
 loads the resulting `.poly`, selects a machine, and provides `run`, `build`,
 and `bench`. Compiler-derived `Always` traits state the target conditions on
 actual functions and closures. Machine implementations share the opcode,
-Emitter, Plugin, and Guard contracts defined by the language.
+Emitter, Plugin, and Guard interfaces the language defines.
 
 Start with the [short examples](examples/README.md). Each new example has one
 `lib.rs` and one purpose. The [PolyASM guide](contrib/polyasm/README.md) describes
@@ -18,10 +18,10 @@ With the repository's linked PolyASM toolchain, compile a GPU function and
 present it through Polyverse:
 
 ```sh
-cargo run -p polyasm-examples --features std -- gradient \
+cargo run -p wasm-direct-example-polyasm-examples --features std -- gradient \
   --toolchain polyasm-stage1 --backend cranelift
 cargo run -p wasm-direct -- run --gui \
-  target/polyasm-examples/polyverse_gradient_example.poly
+  target/polyasm-examples/wasm_direct_example_polyverse_gradient_guest.poly
 ```
 
 `--gui-engine polyverse` selects the same wgpu engine. The `polyverse` feature
@@ -31,39 +31,38 @@ explains compute execution, AOT artifacts, register inputs and `PERF.csv`
 measurements. [Polyverse](contrib/polyverse/README.md) also integrates with an
 existing wgpu device and render target.
 
-The [eBPF tutorials](contrib/polyasm/docs/ebpf-eligibility.md) explain source
-proofs. The [QEMU machine](contrib/polytime-machine-qemu/README.md)
+The [eBPF tutorials](contrib/polyasm/docs/ebpf-eligibility.md) explain the
+source forms an eBPF machine takes. The [QEMU machine](contrib/polytime-machine-qemu/README.md)
 owns CPU VM and bare-metal execution, with explicit guest architecture and
 transport requests.
 
-The [Furiosa NPU machine](contrib/polytime-machine-npu/README.md) directly
-emits RNGD matrix, integer and FP32 tensor bytecode without an external NPU
-compiler. Its Linux runtime executes dense networks, gradient/SGD graphs,
-FFT, sparse matrix products, nonlinear functions and a bounded pretrained
-Qwen3-0.6B decoder. Recorded native and
-Linux/QEMU fixtures establish the documented numerical subset.
+The [Furiosa NPU machine](contrib/polytime-machine-npu/README.md) emits RNGD
+matrix, integer and FP32 tensor bytecode itself. Its Linux runtime executes
+dense networks, gradient/SGD graphs, FFT, sparse matrix products, nonlinear
+functions and a bounded pretrained Qwen3-0.6B decoder, and native and
+Linux/QEMU runs cover the documented numerical subset.
 
-[Example verification](examples/polyasm-examples/runner/README.md) covers real guest
-compilation, native wgpu calculations and pixels, and actual browser WebGPU
-and canvas presentation. Software-GPU and QEMU results establish those execution
-paths; they do not establish physical CUDA, DPA, FPGA, P4, or cross-CPU performance.
+The [example runner guide](examples/polyasm-examples/runner/README.md) covers
+real guest compilation, native wgpu calculations and pixels, and browser
+WebGPU and canvas presentation. Software-GPU and QEMU runs cover those
+execution paths; physical CUDA, DPA, FPGA, P4 and cross-CPU performance take
+runs on that hardware.
 
 ## Installation
 
-To build the GStreamer bindings or anything depending on them, you need to have `just` installed.
-In addition, some of the examples/tutorials require various `GStreamer` or `Python` packages to be available.
+Building the GStreamer bindings and everything depending on them takes `just`.
+Some examples and tutorials take `GStreamer` or `Python` packages as well.
 
 ### Linux
 
-You need to install `just` with your distributions package manager, or build them from source.
-
-On Debian/Ubuntu they can be installed with
+Install `just` with the distribution's package manager or from source. On
+Debian/Ubuntu:
 
 ```bash
 sudo -n apt-get install -y just
 ```
 
-The other suggested packages can be installed with
+`just install-dev` installs the other packages:
 
 ```bash
 just install-dev
@@ -71,7 +70,7 @@ just install-dev
 
 ### Container images
 
-You can download the latest prebuilt container image with
+Pull the latest prebuilt container image:
 
 ```bash
 docker pull harbor.mobilex.kr/ulagbulag/wasm-direct:latest
@@ -85,19 +84,17 @@ docker pull harbor.mobilex.kr/ulagbulag/wasm-direct:latest
 # Build wasm services
 cargo build --release --target wasm32-wasip2 --package 'wasm-direct-service-s3-*'
 
-# Open an gateway
+# Open a gateway
 just dev-opt gateway
 ```
 
-The gateway exposes no object-root option. Every S3 guest resolves its
-buckets, KMS records, and objects under the fixed `./data` directory relative
-to the gateway's working directory, so the container example mounts the host
-tree onto the image's `/usr/local/bin` working directory.
+Every S3 guest resolves its buckets, KMS records, and objects under the fixed
+`./data` directory relative to the gateway's working directory, so the
+container example mounts the host tree onto the image's `/usr/local/bin`
+working directory.
 
-The PolyASM-only gateway requires all five nonzero service boundaries. This
-example admits at most 1,000,000 Poll/heap calls and 64 MiB in each I/O
-direction per request; choose values from the API and storage policy rather
-than treating these examples as defaults:
+The PolyASM-only gateway runs the S3 services built for
+`polyasm-unknown-unknown`:
 
 ```bash
 cargo +polyasm-stage1 build --locked --profile production \
@@ -111,21 +108,8 @@ cargo run --locked --profile production \
     --bin wasm-direct -- \
     gateway \
     --watcher-dir ./target/polyasm-unknown-unknown/production \
-    --edma-kind blocking \
-    --polyasm-max-poll-calls-per-request 1000000 \
-    --polyasm-max-heap-alloc-calls-per-request 1000000 \
-    --polyasm-max-heap-dealloc-calls-per-request 1000000 \
-    --polyasm-max-input-bytes-per-request 67108864 \
-    --polyasm-max-output-bytes-per-request 67108864
+    --edma-kind blocking
 ```
-
-The five values are required operator limits, not inferred measurements or
-optional tuning hints. The gateway combines them with `Q=1`, enforces actual
-per-request call counts and conservatively precharged buffered/requested I/O
-byte lengths, and rejects a request that exceeds its envelope. Its placement is
-closed over local fixed-memory lanes;
-it rejects a remote guest-path DRA candidate instead of inventing an unbounded
-transfer claim.
 
 A `polyasm-unknown-unknown` image carries a 32-bit and a 64-bit port of every
 body: rustc compiles the crate at 32 bits and a companion session compiles it
@@ -139,7 +123,7 @@ the same port reuses its AOT image. A record-ABI machine (`--machine`) takes
 the port of the width its capabilities state: eBPF, XDP, uBPF, Verilog and WGSL
 take 32, and PTX, CUDA, DPU and the x86_64, aarch64 and rv64 CPUs take 64.
 
-If you want to run it with containers
+With containers:
 
 ```bash
 docker run \
@@ -154,10 +138,10 @@ docker run \
 
 #### Automatic Speech Recognition (ASR)
 
-You can convert voice from audio input with
+Convert voice from audio input:
 
 ```bash
-# TODO(user): Please download the proper whisper model into the directory.
+# Download the whisper model into this directory.
 MODEL_HOME=~/Models
 
 just gst-launch --quiet autoaudiosrc \
@@ -169,17 +153,17 @@ just gst-launch --quiet autoaudiosrc \
     ! fdsink
 ```
 
-If you want to run it with containers
+With containers:
 
 ```bash
-# TODO(user): Please download the proper whisper model into the directory.
+# Download the whisper model into this directory.
 MODEL_HOME=~/Models
 
 docker run \
         --gpus all \
         --rm \
         --privileged \
-        --volume "${MODEL_HOME}$:/data:ro" \
+        --volume "${MODEL_HOME}:/data:ro" \
         "harbor.mobilex.kr/ulagbulag/wasm-direct:latest" \
     gst-launch-1.0 --quiet autoaudiosrc \
     ! audioconvert \
@@ -192,14 +176,14 @@ docker run \
 
 ##### Automatic Speech Recognition (ASR) + Apache Kafka Sink
 
-Please modify the Apache Kafka's bootstrap server and topic to your own.
+Set the Apache Kafka bootstrap server and topic to your own.
 
 ```bash
-# TODO(user): To be modified
+# Set your own bootstrap server and topic.
 export KAFKA_BOOTSTRAP_SERVER="127.0.0.1:32100"
 export KAFKA_TOPIC="user.localhost.asr-demo.plain"
 
-# TODO(user): Please download the proper whisper model into the directory.
+# Download the whisper model into this directory.
 MODEL_HOME=~/Models
 
 just gst-launch --quiet autoaudiosrc \
@@ -212,14 +196,14 @@ just gst-launch --quiet autoaudiosrc \
     | just kafka-sink --bootstrap-server "${KAFKA_BOOTSTRAP_SERVER}" --topic "${KAFKA_TOPIC}"
 ```
 
-If you want to run it with containers
+With containers:
 
 ```bash
-# TODO(user): To be modified
+# Set your own bootstrap server and topic.
 export KAFKA_BOOTSTRAP_SERVER="127.0.0.1:32100"
 export KAFKA_TOPIC="user.localhost.asr-demo.plain"
 
-# TODO(user): Please download the proper whisper model into the directory.
+# Download the whisper model into this directory.
 MODEL_HOME=~/Models
 
 docker run \
@@ -242,10 +226,10 @@ docker run \
 
 ##### Automatic Speech Recognition (ASR) + Denoise
 
-Please install `gst-plugin-rsaudiofx` before running the command below.
+Install `gst-plugin-rsaudiofx` first.
 
 ```bash
-# TODO(user): Please download the proper whisper model into the directory.
+# Download the whisper model into this directory.
 MODEL_HOME=~/Models
 
 pw-record --format f32 --channels 1 --rate 48000 - \
@@ -268,7 +252,7 @@ pw-record --format f32 --channels 1 --rate 48000 - \
 ##### Automatic Speech Recognition (ASR) + Record Desktop Audio Source
 
 ```bash
-# TODO(user): Please download the proper whisper model into the directory.
+# Download the whisper model into this directory.
 MODEL_HOME=~/Models
 
 pw-record --format f32 --channels 1 --rate 16000 - \
@@ -286,14 +270,14 @@ pw-record --format f32 --channels 1 --rate 16000 - \
     ! fdsink
 ```
 
-pw-record --channels 1 --format f32 --rate 16000 - | gst-launch-1.0 audiotestsrc ! 'audio/x-raw,format=F32LE,rate=16000,channels=1' ! queue ! asrfilter device=gpu:0 whisper-model-path=/data/ggml-large-v3.bin ! fdsink
-
 ## License
 
-Please check the [LICENSE](/LICENSE) file.
+The [LICENSE](/LICENSE) file holds the license terms.
 
 ## Contribution
 
-Any kinds of contributions are welcome as a pull request.
+Every kind of contribution is welcome as a pull request.
 
-Unless you explicitly state otherwise, any contribution intentionally submitted for inclusion by you, as defined in the GPL-3.0 license, without any additional terms or conditions.
+Every contribution intentionally submitted for inclusion, as defined in the
+GPL-3.0 license, carries the license above and its terms alone, unless its
+author explicitly states other terms.

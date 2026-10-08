@@ -1,28 +1,22 @@
 //! The four patch types the API takes.
 //!
 //! - `application/merge-patch+json`: RFC 7386.
-//! - `application/json-patch+json`: RFC 6902 `add`, `remove`, `replace`,
-//!   `move` and `copy`.
+//! - `application/json-patch+json`: RFC 6902 `add`, `remove`, `replace`, `move`
+//!   and `copy`.
 //! - `application/strategic-merge-patch+json`: lists merge by the keys
 //!   [`registry::list_rule`] names, with the `$patch`, `$retainKeys`,
 //!   `$deleteFromPrimitiveList/` and `$setElementOrder/` directives.
 //! - `application/apply-patch+yaml` (server-side apply in its JSON form): the
-//!   applied configuration merges into the live object by the strategic
-//!   rules.
+//!   applied configuration merges into the live object by the strategic rules.
 
-use alloc::{
-    borrow::ToOwned,
-    format,
-    string::String,
-    vec::Vec,
-};
+use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
 
 use serde_json::{Map, Value};
 
 use crate::registry::{self, ListRule};
 
 /// The patch type of a request's `Content-Type`.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PatchType {
     Merge,
     Json,
@@ -38,7 +32,9 @@ impl PatchType {
             "application/merge-patch+json" => Some(Self::Merge),
             "application/json-patch+json" => Some(Self::Json),
             "application/strategic-merge-patch+json" => Some(Self::Strategic),
-            "application/apply-patch+yaml" | "application/apply-patch+cbor" => Some(Self::Apply),
+            "application/apply-patch+yaml" | "application/apply-patch+cbor" => {
+                Some(Self::Apply)
+            }
             _ => None,
         }
     }
@@ -60,7 +56,9 @@ pub fn apply(
         PatchType::Json => json_patch(target, patch),
         PatchType::Strategic | PatchType::Apply => {
             let Value::Object(patch) = patch else {
-                return Err(String::from("a strategic merge patch is a JSON object"));
+                return Err(String::from(
+                    "a strategic merge patch is a JSON object",
+                ));
             };
             if !target.is_object() {
                 *target = Value::Object(Map::new());
@@ -111,25 +109,32 @@ fn pointer(text: &str) -> Result<Vec<String>, String> {
 }
 
 /// The parent container of a pointer and its last token.
-fn parent<'a>(target: &'a mut Value, tokens: &[String]) -> Result<(&'a mut Value, String), String> {
+fn parent<'a>(
+    target: &'a mut Value,
+    tokens: &[String],
+) -> Result<(&'a mut Value, String), String> {
     let Some((last, parents)) = tokens.split_last() else {
         return Err(String::from("the operation names the whole document"));
     };
     let mut cursor = target;
     for token in parents {
         cursor = match cursor {
-            Value::Object(map) => map
-                .get_mut(token)
-                .ok_or_else(|| format!("the path segment {token:?} is absent"))?,
+            Value::Object(map) => map.get_mut(token).ok_or_else(|| {
+                format!("the path segment {token:?} is absent")
+            })?,
             Value::Array(items) => {
                 let index: usize = token
                     .parse()
                     .map_err(|_| format!("the index {token:?} is no number"))?;
-                items
-                    .get_mut(index)
-                    .ok_or_else(|| format!("the index {index} is out of range"))?
+                items.get_mut(index).ok_or_else(|| {
+                    format!("the index {index} is out of range")
+                })?
             }
-            _ => return Err(format!("the path segment {token:?} crosses a scalar")),
+            _ => {
+                return Err(format!(
+                    "the path segment {token:?} crosses a scalar"
+                ));
+            }
         };
     }
     Ok((cursor, last.clone()))
@@ -155,7 +160,12 @@ fn take(target: &mut Value, tokens: &[String]) -> Result<Value, String> {
     }
 }
 
-fn put(target: &mut Value, tokens: &[String], value: Value, replace: bool) -> Result<(), String> {
+fn put(
+    target: &mut Value,
+    tokens: &[String],
+    value: Value,
+    replace: bool,
+) -> Result<(), String> {
     if tokens.is_empty() {
         *target = value;
         return Ok(());
@@ -178,9 +188,9 @@ fn put(target: &mut Value, tokens: &[String], value: Value, replace: bool) -> Re
                 .parse()
                 .map_err(|_| format!("the index {last:?} is no number"))?;
             if replace {
-                let slot = items
-                    .get_mut(index)
-                    .ok_or_else(|| format!("the index {index} is out of range"))?;
+                let slot = items.get_mut(index).ok_or_else(|| {
+                    format!("the index {index} is out of range")
+                })?;
                 *slot = value;
             } else if index <= items.len() {
                 items.insert(index, value);
@@ -193,7 +203,10 @@ fn put(target: &mut Value, tokens: &[String], value: Value, replace: bool) -> Re
     }
 }
 
-fn lookup<'a>(target: &'a Value, tokens: &[String]) -> Result<&'a Value, String> {
+fn lookup<'a>(
+    target: &'a Value,
+    tokens: &[String],
+) -> Result<&'a Value, String> {
     let mut cursor = target;
     for token in tokens {
         cursor = match cursor {
@@ -204,11 +217,15 @@ fn lookup<'a>(target: &'a Value, tokens: &[String]) -> Result<&'a Value, String>
                 let index: usize = token
                     .parse()
                     .map_err(|_| format!("the index {token:?} is no number"))?;
-                items
-                    .get(index)
-                    .ok_or_else(|| format!("the index {index} is out of range"))?
+                items.get(index).ok_or_else(|| {
+                    format!("the index {index} is out of range")
+                })?
             }
-            _ => return Err(format!("the path segment {token:?} crosses a scalar")),
+            _ => {
+                return Err(format!(
+                    "the path segment {token:?} crosses a scalar"
+                ));
+            }
         };
     }
     Ok(cursor)
@@ -221,31 +238,55 @@ pub fn json_patch(target: &mut Value, patch: &Value) -> Result<(), String> {
     };
     let mut work = target.clone();
     for operation in operations {
-        let op = operation.get("op").and_then(Value::as_str).unwrap_or_default();
-        let path = pointer(operation.get("path").and_then(Value::as_str).unwrap_or_default())?;
+        let op = operation
+            .get("op")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let path = pointer(
+            operation
+                .get("path")
+                .and_then(Value::as_str)
+                .unwrap_or_default(),
+        )?;
         match op {
             "add" => {
-                let value = operation.get("value").cloned().unwrap_or(Value::Null);
+                let value =
+                    operation.get("value").cloned().unwrap_or(Value::Null);
                 put(&mut work, &path, value, false)?;
             }
             "remove" => {
                 take(&mut work, &path)?;
             }
             "replace" => {
-                let value = operation.get("value").cloned().unwrap_or(Value::Null);
+                let value =
+                    operation.get("value").cloned().unwrap_or(Value::Null);
                 put(&mut work, &path, value, true)?;
             }
             "move" => {
-                let from = pointer(operation.get("from").and_then(Value::as_str).unwrap_or_default())?;
+                let from = pointer(
+                    operation
+                        .get("from")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                )?;
                 let value = take(&mut work, &from)?;
                 put(&mut work, &path, value, false)?;
             }
             "copy" => {
-                let from = pointer(operation.get("from").and_then(Value::as_str).unwrap_or_default())?;
+                let from = pointer(
+                    operation
+                        .get("from")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default(),
+                )?;
                 let value = lookup(&work, &from)?.clone();
                 put(&mut work, &path, value, false)?;
             }
-            other => return Err(format!("the operation {other:?} lies outside add, remove, replace, move and copy")),
+            other => {
+                return Err(format!(
+                    "the operation {other:?} lies outside add, remove, replace, move and copy"
+                ));
+            }
         }
     }
     *target = work;
@@ -294,7 +335,9 @@ fn strategic_map(
     }
     for (key, value) in patch {
         if let Some(field) = key.strip_prefix("$deleteFromPrimitiveList/") {
-            if let (Some(Value::Array(items)), Value::Array(gone)) = (target.get_mut(field), value) {
+            if let (Some(Value::Array(items)), Value::Array(gone)) =
+                (target.get_mut(field), value)
+            {
                 items.retain(|item| !gone.contains(item));
             }
             continue;
@@ -321,9 +364,12 @@ fn strategic_map(
                 }
             }
             Value::Array(items) => {
-                let fields: Vec<&str> = path.iter().map(String::as_str).collect();
+                let fields: Vec<&str> =
+                    path.iter().map(String::as_str).collect();
                 let rule = registry::list_rule(group, kind, &fields);
-                let slot = target.entry(key.clone()).or_insert(Value::Array(Vec::new()));
+                let slot = target
+                    .entry(key.clone())
+                    .or_insert(Value::Array(Vec::new()));
                 if !slot.is_array() {
                     *slot = Value::Array(Vec::new());
                 }
@@ -351,9 +397,9 @@ fn strategic_list(
     target: &mut Vec<Value>,
     patch: &[Value],
 ) {
-    let replace_all = patch
-        .iter()
-        .any(|item| item.get("$patch").and_then(Value::as_str) == Some("replace"));
+    let replace_all = patch.iter().any(|item| {
+        item.get("$patch").and_then(Value::as_str) == Some("replace")
+    });
     match rule {
         _ if replace_all => {
             *target = patch
@@ -382,7 +428,9 @@ fn strategic_list(
                 };
                 let id = fields.get(merge_key);
                 let position = id.and_then(|id| {
-                    target.iter().position(|known| known.get(merge_key) == Some(id))
+                    target
+                        .iter()
+                        .position(|known| known.get(merge_key) == Some(id))
                 });
                 match (fields.get("$patch").and_then(Value::as_str), position) {
                     (Some("delete"), Some(position)) => {
@@ -404,8 +452,17 @@ fn strategic_list(
 /// Puts back the `metadata` fields only the API writes after a client's
 /// write replaced or patched them.
 pub fn keep_server_fields(before: &Value, after: &mut Value) {
-    for field in ["uid", "creationTimestamp", "generation", "deletionTimestamp", "deletionGracePeriodSeconds"] {
-        let previous = before.get("metadata").and_then(|meta| meta.get(field)).cloned();
+    for field in [
+        "uid",
+        "creationTimestamp",
+        "generation",
+        "deletionTimestamp",
+        "deletionGracePeriodSeconds",
+    ] {
+        let previous = before
+            .get("metadata")
+            .and_then(|meta| meta.get(field))
+            .cloned();
         if let Some(Value::Object(meta)) = after.get_mut("metadata") {
             match previous {
                 Some(value) => {

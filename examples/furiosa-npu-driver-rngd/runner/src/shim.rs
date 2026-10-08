@@ -3,15 +3,20 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{Layout, Outcome, Refusal, capture, make_directory, run, write_file};
+use crate::{
+    Layout, Outcome, Refusal, capture, make_directory, run, write_file,
+};
 
-const PACKAGE: &str = "furiosa-npu-driver-rngd-guest";
+const PACKAGE: &str = "wasm-direct-example-furiosa-npu-driver-rngd-guest";
 const TARGET: &str = "x86_64-unknown-none";
 const ARCHIVE: &str = "libfuriosa_npu_driver_rngd_guest.a";
 
 fn freestanding_target(layout: &Layout) -> PathBuf {
     let leaf = layout.work.display().to_string().replace('/', "-");
-    layout.target.join("freestanding").join(leaf.trim_matches('-'))
+    layout
+        .target
+        .join("freestanding")
+        .join(leaf.trim_matches('-'))
 }
 
 fn archive_path(layout: &Layout) -> PathBuf {
@@ -113,7 +118,8 @@ fn exported(archive: &Path) -> Outcome<Vec<String>> {
             continue;
         }
         let name = fields[2];
-        if name.starts_with("rngd_") || name.starts_with("wasm-direct::runtime") {
+        if name.starts_with("rngd_") || name.starts_with("wasm-direct::runtime")
+        {
             symbols.push(name.to_owned());
         }
     }

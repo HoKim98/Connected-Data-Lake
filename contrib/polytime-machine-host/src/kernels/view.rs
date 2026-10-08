@@ -1,8 +1,9 @@
 //! One descriptor read out of its words over the bases the caller resolved.
 
-#[allow(unused_imports)]
-use std::{prelude::rust_2024::*, eprintln, format, println, thread_local, vec};
-use ::wasm_direct_core::math::kernel::{ATTRIBUTES, OPERAND_WORDS, OPERANDS, RANK, code, role};
+use ::wasm_direct_core::math::kernel::{
+    ATTRIBUTES, OPERAND_WORDS, OPERANDS, RANK, code, role,
+};
+use std::prelude::rust_2024::*;
 
 /// One operand of a descriptor.
 #[derive(Clone, Copy)]
@@ -43,11 +44,11 @@ impl View {
     /// The element offset of one index, outermost axis first.
     #[inline(always)]
     pub fn offset(&self, index: &[usize]) -> isize {
-        let mut offset = 0_isize;
-        for axis in 0..self.rank {
-            offset += index[axis] as isize * self.strides[axis];
-        }
-        offset
+        index
+            .iter()
+            .zip(&self.strides[..self.rank])
+            .map(|(position, stride)| *position as isize * stride)
+            .sum()
     }
 
     /// How many elements the view names.
@@ -59,7 +60,14 @@ impl View {
     pub fn integral(&self) -> bool {
         matches!(
             self.code,
-            code::I8 | code::U8 | code::I16 | code::I32 | code::I64 | code::BOOL8 | code::I4 | code::U4
+            code::I8
+                | code::U8
+                | code::I16
+                | code::I32
+                | code::I64
+                | code::BOOL8
+                | code::I4
+                | code::U4
         )
     }
 
@@ -119,8 +127,10 @@ impl View {
         }
         if matches!(self.code, code::E2M1 | code::I4 | code::U4) {
             // Two four-bit codes share each byte.
-            let start = (self.base as isize).wrapping_add(low.div_euclid(2)) as usize;
-            let end = (self.base as isize).wrapping_add(high.div_euclid(2) + 1) as usize;
+            let start =
+                (self.base as isize).wrapping_add(low.div_euclid(2)) as usize;
+            let end = (self.base as isize).wrapping_add(high.div_euclid(2) + 1)
+                as usize;
             return Some((start, end));
         }
         let size = self.size().max(1) as isize;
@@ -140,7 +150,11 @@ impl View {
     /// The stride of one axis as the broadcasting reader sees it: an axis of
     /// extent one pins its index at zero.
     pub fn reach(&self, axis: usize) -> isize {
-        if self.extents[axis] == 1 { 0 } else { self.strides[axis] }
+        if self.extents[axis] == 1 {
+            0
+        } else {
+            self.strides[axis]
+        }
     }
 }
 
@@ -167,7 +181,8 @@ impl Operands {
         }
         let mut views = [None; OPERANDS];
         for (slot, held) in views.iter_mut().enumerate().take(operands) {
-            let record = &words[1 + slot * OPERAND_WORDS..1 + (slot + 1) * OPERAND_WORDS];
+            let record = &words
+                [1 + slot * OPERAND_WORDS..1 + (slot + 1) * OPERAND_WORDS];
             if record[15] == role::ABSENT {
                 continue;
             }
@@ -201,7 +216,11 @@ impl Operands {
         let mut held = [0_u64; ATTRIBUTES];
         let start = 1 + operands * OPERAND_WORDS;
         held[..attributes].copy_from_slice(&words[start..start + attributes]);
-        Some(Self { tag: head as u16, views, attributes: held })
+        Some(Self {
+            tag: head as u16,
+            views,
+            attributes: held,
+        })
     }
 
     /// The operand in one slot.
@@ -266,7 +285,11 @@ pub(crate) fn fits(view: &View, y: &View) -> bool {
 #[inline(always)]
 pub(crate) fn broadcast_stride(view: &View, axis: usize, rank: usize) -> isize {
     let lead = rank - view.rank;
-    if axis < lead { 0 } else { view.reach(axis - lead) }
+    if axis < lead {
+        0
+    } else {
+        view.reach(axis - lead)
+    }
 }
 
 // SAFETY: a view names memory the row lends for its whole call, and the

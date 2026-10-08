@@ -13,28 +13,14 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::record::TAG_LEN;
+pub use crate::consts::record::{
+    ALERT, APPLICATION, CHANGE_CIPHER_SPEC, HANDSHAKE, PLAINTEXT_MAX,
+};
 use crate::{
     client::{Halt, recv_exact, recv_exact_halting, send_all},
-    schedule::{self, CipherSuite, Sum, IV_LEN},
+    schedule::{self, CipherSuite, IV_LEN, Sum},
 };
-
-/// The record content type of a handshake message.
-pub const HANDSHAKE: u8 = 22;
-
-/// The record content type of application data.
-pub const APPLICATION: u8 = 23;
-
-/// The record content type of an alert.
-pub const ALERT: u8 = 21;
-
-/// The record content type of the compatibility change cipher spec.
-pub const CHANGE_CIPHER_SPEC: u8 = 20;
-
-/// The longest plaintext a record carries.
-pub const PLAINTEXT_MAX: usize = 16384;
-
-/// The length of either record algorithm's authentication tag.
-const TAG_LEN: usize = 16;
 
 /// The two byte big-endian form of a record or field length.
 pub(crate) fn be16(length: usize) -> Result<[u8; 2]> {
@@ -45,10 +31,17 @@ pub(crate) fn be16(length: usize) -> Result<[u8; 2]> {
 
 /// A three byte big-endian length.
 pub(crate) fn be24(bytes: &[u8]) -> usize {
-    usize::from(bytes[0]) << 16 | usize::from(bytes[1]) << 8 | usize::from(bytes[2])
+    usize::from(bytes[0]) << 16
+        | usize::from(bytes[1]) << 8
+        | usize::from(bytes[2])
 }
 
 /// The AEAD key of one direction.
+#[allow(
+    clippy::large_enum_variant,
+    reason = "one key lives per direction of a session, and its record path \
+              reads it in place"
+)]
 enum Sealer {
     /// AES-128-GCM.
     Aes(Aes128Gcm),
@@ -59,21 +52,31 @@ enum Sealer {
 impl Sealer {
     /// Builds the key of a record algorithm.
     fn new(suite: CipherSuite, key: &[u8]) -> Result<Self> {
-        let refused = |_| error!(Other, "the record key was refused");
+        let rejected =
+            |_| error!(Other, "the cipher takes a key of another length");
         Ok(match suite {
-            CipherSuite::Aes128Gcm => Self::Aes(Aes128Gcm::new_from_slice(key).map_err(refused)?),
-            CipherSuite::ChaCha20Poly1305 => {
-                Self::ChaCha(ChaCha20Poly1305::new_from_slice(key).map_err(refused)?)
+            CipherSuite::Aes128Gcm => {
+                Self::Aes(Aes128Gcm::new_from_slice(key).map_err(rejected)?)
             }
+            CipherSuite::ChaCha20Poly1305 => Self::ChaCha(
+                ChaCha20Poly1305::new_from_slice(key).map_err(rejected)?,
+            ),
         })
     }
 
     /// Encrypts `body` in place and returns its tag.
-    fn seal(&self, nonce: [u8; IV_LEN], aad: &[u8], body: &mut [u8]) -> Result<[u8; TAG_LEN]> {
+    fn seal(
+        &self,
+        nonce: [u8; IV_LEN],
+        aad: &[u8],
+        body: &mut [u8],
+    ) -> Result<[u8; TAG_LEN]> {
         let nonce = GenericArray::from_slice(&nonce);
         let tag = match self {
             Self::Aes(key) => key.encrypt_in_place_detached(nonce, aad, body),
-            Self::ChaCha(key) => key.encrypt_in_place_detached(nonce, aad, body),
+            Self::ChaCha(key) => {
+                key.encrypt_in_place_detached(nonce, aad, body)
+            }
         }
         .map_err(|_| error!(Other, "the record could not be sealed"))?;
         Ok(tag.into())
@@ -81,15 +84,24 @@ impl Sealer {
 
     /// Decrypts a ciphertext followed by its tag in place and returns the
     /// plaintext length.
-    fn open(&self, nonce: [u8; IV_LEN], aad: &[u8], body: &mut [u8]) -> Result<usize> {
+    fn open(
+        &self,
+        nonce: [u8; IV_LEN],
+        aad: &[u8],
+        body: &mut [u8],
+    ) -> Result<usize> {
         let failed = || error!(PermissionDenied, "a record failed to open");
         let length = body.len().checked_sub(TAG_LEN).ok_or_else(failed)?;
         let (text, tag) = body.split_at_mut(length);
         let nonce = GenericArray::from_slice(&nonce);
         let tag = GenericArray::from_slice(tag);
         match self {
-            Self::Aes(key) => key.decrypt_in_place_detached(nonce, aad, text, tag),
-            Self::ChaCha(key) => key.decrypt_in_place_detached(nonce, aad, text, tag),
+            Self::Aes(key) => {
+                key.decrypt_in_place_detached(nonce, aad, text, tag)
+            }
+            Self::ChaCha(key) => {
+                key.decrypt_in_place_detached(nonce, aad, text, tag)
+            }
         }
         .map_err(|_| failed())?;
         Ok(length)
@@ -123,7 +135,10 @@ impl Protection {
     /// Builds TLS 1.2 AES-128-GCM protection from its write key and salt.
     pub fn new_tls12(key: &[u8], fixed_iv: &[u8]) -> Result<Self> {
         if key.len() != 16 || fixed_iv.len() != 4 {
-            bail!(InvalidInput, "TLS 1.2 AES-GCM requires a 16-byte key and 4-byte salt");
+            bail!(
+                InvalidInput,
+                "TLS 1.2 AES-GCM requires a 16-byte key and 4-byte salt"
+            );
         }
         let key = Sealer::new(CipherSuite::Aes128Gcm, key)?;
         let mut iv = [0; IV_LEN];
@@ -155,7 +170,9 @@ impl Protection {
     /// Reserves the next record number for its nonce and authenticated data.
     fn next_sequence(&mut self) -> Result<[u8; 8]> {
         let sequence = self.sequence.to_be_bytes();
-        self.sequence = self.sequence.checked_add(1)
+        self.sequence = self
+            .sequence
+            .checked_add(1)
             .ok_or_else(|| error!(Other, "the record sequence is exhausted"))?;
         Ok(sequence)
     }
@@ -243,7 +260,8 @@ impl Protection {
             return self.open_tls12(header[0], body).map(Some);
         }
         loop {
-            let Some((kind, body)) = read_record_halting(fd, halt).await? else {
+            let Some((kind, body)) = read_record_halting(fd, halt).await?
+            else {
                 return Ok(None);
             };
             if let Some(frame) = self.open_tls13(kind, body)? {
@@ -254,7 +272,11 @@ impl Protection {
 
     /// Removes the TLS 1.3 protection of one record; `None` for a
     /// compatibility change cipher spec record, which the reader skips.
-    fn open_tls13(&mut self, kind: u8, mut body: Vec<u8>) -> Result<Option<(u8, Vec<u8>)>> {
+    fn open_tls13(
+        &mut self,
+        kind: u8,
+        mut body: Vec<u8>,
+    ) -> Result<Option<(u8, Vec<u8>)>> {
         if kind == CHANGE_CIPHER_SPEC {
             return Ok(None);
         }
@@ -272,9 +294,9 @@ impl Protection {
         while body.last() == Some(&0) {
             body.pop();
         }
-        let kind = body.pop().ok_or_else(|| {
-            error!(InvalidData, "a record carries no type")
-        })?;
+        let kind = body
+            .pop()
+            .ok_or_else(|| error!(InvalidData, "a record carries no type"))?;
         // NOTE: `close_notify` ends the stream, so it travels to the
         // caller. Every other alert stops the connection here.
         if kind == ALERT && body != [1, 0] {
@@ -292,7 +314,9 @@ impl Protection {
         aad[..8].copy_from_slice(&sequence);
         aad[8] = kind;
         aad[9..11].copy_from_slice(&[3, 3]);
-        aad[11..].copy_from_slice(&u16::try_from(length).unwrap_or(u16::MAX).to_be_bytes());
+        aad[11..].copy_from_slice(
+            &u16::try_from(length).unwrap_or(u16::MAX).to_be_bytes(),
+        );
         aad
     }
 
@@ -321,7 +345,11 @@ impl Protection {
     }
 
     /// Removes the TLS 1.2 protection of one record body.
-    fn open_tls12(&mut self, kind: u8, mut body: Vec<u8>) -> Result<(u8, Vec<u8>)> {
+    fn open_tls12(
+        &mut self,
+        kind: u8,
+        mut body: Vec<u8>,
+    ) -> Result<(u8, Vec<u8>)> {
         let length = body.len();
         let sequence = self.next_sequence()?;
         let mut nonce = self.iv;
@@ -331,8 +359,10 @@ impl Protection {
         let plaintext = body[8..8 + length].to_vec();
         if kind == ALERT && plaintext != [1, 0] {
             let (level, description) = (plaintext.first(), plaintext.last());
-            bail!(ConnectionAborted,
-                "the peer sent alert level {level:?} code {description:?}");
+            bail!(
+                ConnectionAborted,
+                "the peer sent alert level {level:?} code {description:?}"
+            );
         }
         Ok((kind, plaintext))
     }
@@ -344,7 +374,10 @@ fn tls12_length(header: &[u8]) -> Result<usize> {
     if header[1..3] != [3, 3]
         || ![HANDSHAKE, APPLICATION, ALERT].contains(&kind)
     {
-        bail!(InvalidData, "TLS 1.2 protected records require their negotiated version and type");
+        bail!(
+            InvalidData,
+            "TLS 1.2 protected records require their negotiated version and type"
+        );
     }
     let length = usize::from(u16::from_be_bytes([header[3], header[4]]));
     if !(8 + TAG_LEN..=PLAINTEXT_MAX + 8 + TAG_LEN).contains(&length) {
@@ -387,7 +420,10 @@ pub async fn read_record(fd: RawFd) -> Result<(u8, Vec<u8>)> {
 
 /// Reads one raw record off the socket, or answers `Ok(None)` when `halt`
 /// ends the read first.
-pub async fn read_record_halting(fd: RawFd, halt: &dyn Halt) -> Result<Option<(u8, Vec<u8>)>> {
+pub async fn read_record_halting(
+    fd: RawFd,
+    halt: &dyn Halt,
+) -> Result<Option<(u8, Vec<u8>)>> {
     let mut header = Vec::with_capacity(5);
     if !recv_exact_halting(fd, &mut header, 5, halt).await? {
         return Ok(None);

@@ -66,13 +66,18 @@ fn run() -> std::io::Result<ExitCode> {
     let manifest = "examples/cxl-experiments/runner/Cargo.toml";
     match action {
         Action::Build => {
-            example_runner::build(manifest, &["--bins"])?;
+            wasm_direct_example_base::build(manifest, &["--bins"])?;
             Ok(ExitCode::SUCCESS)
         }
         Action::Run { tool, arguments } => {
-            example_runner::build(manifest, &["--bin", tool.binary()])?;
+            wasm_direct_example_base::build(
+                manifest,
+                &["--bin", tool.binary()],
+            )?;
             let status = Command::new(
-                example_runner::target().join("release").join(tool.binary()),
+                wasm_direct_example_base::target()
+                    .join("release")
+                    .join(tool.binary()),
             )
             .args(arguments)
             .status()?;

@@ -1,5 +1,5 @@
 //! Parquet input adapter for the COST join/update example; no timing code.
-use placement_cost_parquet_guest::engine;
+use wasm_direct_example_placement_cost_parquet_guest::engine;
 
 use arrow_array::{
     Array, Decimal128Array, Int32Array, Int64Array, UInt32Array, UInt64Array,
@@ -268,10 +268,10 @@ fn demo() -> Result<()> {
     use parquet::arrow::ArrowWriter;
     use std::sync::Arc;
 
-    let base = example_runner::setting_os("EXAMPLE_DATA_ROOT")
+    let base = wasm_direct_example_base::setting_os("EXAMPLE_DATA_ROOT")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            example_runner::temporary_root().join("cdl-examples")
+            wasm_direct_example_base::temporary_root().join("cdl-examples")
         });
     fs::create_dir_all(&base)?;
     let root = base.join(format!(
@@ -348,7 +348,9 @@ fn main() -> Result<()> {
     }
     let output = match args.output {
         Some(path) => path,
-        None => example_runner::work_dir("parquet")?.join("snapshot.pcd"),
+        None => {
+            wasm_direct_example_base::work_dir("parquet")?.join("snapshot.pcd")
+        }
     };
     let (l, r) = stream_snapshot(
         &output,
@@ -382,9 +384,10 @@ mod tests {
     fn parquet_projection_preserves_null_keys_decimal_values_and_row_identity()
     {
         let root = PathBuf::from(
-            example_runner::setting_os("PLACEMENT_TEST_ROOT").unwrap_or_else(
-                || example_runner::temporary_root().into_os_string(),
-            ),
+            wasm_direct_example_base::setting_os("PLACEMENT_TEST_ROOT")
+                .unwrap_or_else(|| {
+                    wasm_direct_example_base::temporary_root().into_os_string()
+                }),
         );
         let directory =
             root.join(format!("parquet-input-check-{}", std::process::id()));

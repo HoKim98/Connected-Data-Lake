@@ -24,8 +24,6 @@
 //! entries is indistinguishable from it — the reader would be deciding, out
 //! of a number, a question the number cannot answer.
 
-extern crate alloc;
-
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
     syscall::{Id, PointerWidth},
@@ -39,7 +37,7 @@ use crate::{
 };
 
 /// The linker-owned data placements used while emitting symbolic addresses.
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct NativeDataBindings<'lent> {
     /// Guest offsets indexed by original data record identity.
     pub placements: &'lent [::polytime_core::portable::link::DataPlacement],
@@ -67,7 +65,7 @@ pub struct NativeMachineInput<'lent> {
 }
 
 /// The native products visible without exposing an architecture assembler.
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct NativeMachineOutput<'seen> {
     /// The code emitted through the current offset.
     pub code: &'seen [u8],
@@ -87,7 +85,7 @@ pub struct NativeMachineOutput<'seen> {
 }
 
 /// Object-facing facts shared by every stub of one native machine.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeStubAbi {
     /// The addend applied to a relative field ending its instruction.
     pub relative_relocation_addend: i64,
@@ -118,7 +116,7 @@ pub struct NativeStubAbi {
 }
 
 /// What one unresolved field in a native stub names.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeStubTarget {
     /// The entry point that translates an indirect guest call.
     IndirectDispatcher,
@@ -137,7 +135,7 @@ pub enum NativeStubTarget {
 }
 
 /// One linker field left by a native stub.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeStubRelocation {
     /// The field's byte offset from the beginning of the stub.
     pub offset: u64,
@@ -146,7 +144,7 @@ pub struct NativeStubRelocation {
 }
 
 /// One native stub and all linker fields it leaves unresolved.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct NativeStub {
     /// The native instructions in execution order.
     pub code: Vec<u8>,
@@ -154,15 +152,15 @@ pub struct NativeStub {
     pub relocations: Vec<NativeStubRelocation>,
 }
 
-/// The command that emits the body used for every refused record.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct NativeRefusalStub {}
+/// The command that emits the body every unavailable record is bound to.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeTrapStub {}
 
 /// A resident accelerator call reached through the ordinary record ABI.
 ///
 /// An entry that answers [`crate::library::OFFLOAD_DECLINED`] leaves the
 /// call to `record`, the callee body, which the stub then enters in place.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeOffloadStub {
     pub entry: u64,
     pub context: u64,
@@ -170,32 +168,32 @@ pub struct NativeOffloadStub {
 }
 
 /// The command that emits the indirect-call dispatcher.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeIndirectStub {
     /// The number of sorted records the dispatcher searches.
     pub indexed_records: u32,
 }
 
 /// The command that emits a reader for one work's manifest address.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeManifestPointerStub {}
 
 /// The command that emits a reader for one work's manifest length.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeManifestLengthStub {
     /// The number of manifest bytes returned by the reader.
     pub byte_length: u32,
 }
 
 /// Calls one guest record with three host-supplied integer words.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeRecordStub {
     pub record: u32,
     pub stack_pointer: u64,
 }
 
 /// The command that emits one guest-work lifecycle entry point.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct NativeEntryStub {
     /// The record that allocates the guest's layout scratch block.
     pub heap_record: u32,
@@ -229,7 +227,7 @@ pub struct NativeEntryStub {
 /// object and a function are numbered by two different tables of the image
 /// and a binder handed one number with a flag beside it would be reading the
 /// flag to decide which table to ask.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Entered {
     /// The data object of this number, at this many bytes into it.
     Data {
@@ -319,7 +317,7 @@ pub enum Entered {
 /// leaves the binder to ask a second statement of the encoding how wide that
 /// instruction is and where inside it the field sits; the emitter knew both
 /// without asking, because it had just written them.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Pending {
     /// The hole the entry left, and where it is measured from.
     pub transfer: Transfer,
@@ -340,7 +338,7 @@ pub struct Pending {
 /// bytes and the second is instructions. Both are recorded, because a reader
 /// that had only the first could not walk the record's instructions and a
 /// reader that had only the second could not name its symbol's size.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Placed {
     /// The record this placement is of, as the program numbers its bodies.
     pub record: u32,

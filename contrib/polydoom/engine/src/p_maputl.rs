@@ -2,18 +2,22 @@ use crate::game_state::GameState;
 use crate::index::ToIndex;
 use crate::m_bbox::BBox;
 use crate::m_bbox::BoxIndex;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACBITS;
 use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
 use crate::m_fixed::INT_MAX;
+use crate::m_fixed::fixed_div;
+use crate::m_fixed::fixed_mul;
 use crate::p_mobj::MobjFlags;
 use crate::p_mobj::PMobjState;
 use crate::p_pspr::PPsprState;
 use crate::p_setup::PSetupState;
 use core::cmp::Ordering;
 
+pub use crate::consts::p_maputl::{
+    MAPBLOCKSIZE, MAPBLOCKUNITS, MAPBTOFRAC, MAXINTERCEPTS_ORIGINAL,
+    PT_ADDLINES, PT_ADDTHINGS, PT_EARLYOUT,
+};
 use crate::p_mobj::MobjId;
 use crate::p_setup::LineId;
 use crate::r_main::point_in_subsector;
@@ -156,26 +160,26 @@ impl Default for PMaputlState {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct DivLine {
     pub x: Fixed,
     pub y: Fixed,
     pub dx: Fixed,
     pub dy: Fixed,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub enum InterceptTarget {
     Line(LineId),
     Thing(MobjId),
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Intercept {
     pub frac: Fixed,
     pub target: InterceptTarget,
 }
 /// Which `GameState` field a vanilla-intercepts-overrun table entry
 /// (mis)writes into -- see `intercepts_memory_overrun()`.
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub enum OverrunTarget {
     None,
     LowFloor,
@@ -189,19 +193,11 @@ pub enum OverrunTarget {
     BmapOrgY,
     BmapHeight,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct InterceptsOverrun {
     pub len: i32,
     pub target: OverrunTarget,
 }
-pub const MAPBLOCKUNITS: i32 = 128;
-pub const MAPBLOCKSIZE: Fixed = Fixed::from_int(MAPBLOCKUNITS);
-pub const MAPBLOCKSHIFT: u32 = FRACBITS + 7;
-pub const MAPBTOFRAC: u32 = MAPBLOCKSHIFT - FRACBITS;
-pub const MAXINTERCEPTS_ORIGINAL: i32 = 128;
-pub const PT_ADDLINES: i32 = 1;
-pub const PT_ADDTHINGS: i32 = 2;
-pub const PT_EARLYOUT: i32 = 4;
 pub fn aprox_distance(mut dx: Fixed, mut dy: Fixed) -> Fixed {
     dx = dx.abs();
     dy = dy.abs();
@@ -210,7 +206,12 @@ pub fn aprox_distance(mut dx: Fixed, mut dy: Fixed) -> Fixed {
     }
     dx + dy - (dy >> 1)
 }
-pub fn point_on_line_side(p_setup: &PSetupState, x: Fixed, y: Fixed, line: LineId) -> i32 {
+pub fn point_on_line_side(
+    p_setup: &PSetupState,
+    x: Fixed,
+    y: Fixed,
+    line: LineId,
+) -> i32 {
     let line = p_setup.line(line);
     let line_v1 = p_setup.vertexes[line.v1.0 as usize];
     if line.dx == Fixed::ZERO {
@@ -258,12 +259,32 @@ pub fn box_on_line_side(p_setup: &PSetupState, tmbox: BBox, ld: LineId) -> i32 {
             }
         }
         2 => {
-            p1 = point_on_line_side(p_setup, tmbox[BoxIndex::Left], tmbox[BoxIndex::Top], ld);
-            p2 = point_on_line_side(p_setup, tmbox[BoxIndex::Right], tmbox[BoxIndex::Bottom], ld);
+            p1 = point_on_line_side(
+                p_setup,
+                tmbox[BoxIndex::Left],
+                tmbox[BoxIndex::Top],
+                ld,
+            );
+            p2 = point_on_line_side(
+                p_setup,
+                tmbox[BoxIndex::Right],
+                tmbox[BoxIndex::Bottom],
+                ld,
+            );
         }
         3 => {
-            p1 = point_on_line_side(p_setup, tmbox[BoxIndex::Right], tmbox[BoxIndex::Top], ld);
-            p2 = point_on_line_side(p_setup, tmbox[BoxIndex::Left], tmbox[BoxIndex::Bottom], ld);
+            p1 = point_on_line_side(
+                p_setup,
+                tmbox[BoxIndex::Right],
+                tmbox[BoxIndex::Top],
+                ld,
+            );
+            p2 = point_on_line_side(
+                p_setup,
+                tmbox[BoxIndex::Left],
+                tmbox[BoxIndex::Bottom],
+                ld,
+            );
         }
         _ => {}
     }
@@ -287,7 +308,8 @@ pub fn point_on_divline_side(x: Fixed, y: Fixed, line: &DivLine) -> i32 {
     }
     let dx = x - line.x;
     let dy = y - line.y;
-    if (line.dy ^ line.dx ^ dx ^ dy).to_bits().cast_unsigned() & 0x80000000 != 0 {
+    if (line.dy ^ line.dx ^ dx ^ dy).to_bits().cast_unsigned() & 0x80000000 != 0
+    {
         if (line.dy ^ dx).to_bits().cast_unsigned() & 0x80000000 != 0 {
             return 1;
         }
@@ -315,10 +337,15 @@ pub fn intercept_vector(v2: &DivLine, v1: &DivLine) -> Fixed {
     if den == Fixed::ZERO {
         return Fixed::ZERO;
     }
-    let num = fixed_mul((v1.x - v2.x) >> 8, v1.dy) + fixed_mul((v2.y - v1.y) >> 8, v1.dx);
+    let num = fixed_mul((v1.x - v2.x) >> 8, v1.dy)
+        + fixed_mul((v2.y - v1.y) >> 8, v1.dx);
     fixed_div(num, den)
 }
-pub fn line_opening(p_maputl: &mut PMaputlState, p_setup: &mut PSetupState, linedef: LineId) {
+pub fn line_opening(
+    p_maputl: &mut PMaputlState,
+    p_setup: &mut PSetupState,
+    linedef: LineId,
+) {
     let linedefv = p_setup.line(linedef);
     if linedefv.sidenum[1].is_none() {
         p_maputl.openrange = Fixed::ZERO;
@@ -346,7 +373,11 @@ pub fn line_opening(p_maputl: &mut PMaputlState, p_setup: &mut PSetupState, line
     }
     p_maputl.openrange = p_maputl.opentop - p_maputl.openbottom;
 }
-pub fn unset_thing_position(p_mobj: &mut PMobjState, p_setup: &mut PSetupState, thing: MobjId) {
+pub fn unset_thing_position(
+    p_mobj: &mut PMobjState,
+    p_setup: &mut PSetupState,
+    thing: MobjId,
+) {
     let (flags, snext, sprev, subsector, bnext, bprev, x, y) = {
         let t = p_mobj.mo(thing);
         (
@@ -397,12 +428,17 @@ pub fn unset_thing_position(p_mobj: &mut PMobjState, p_setup: &mut PSetupState, 
                 && blocky >= 0
                 && blocky < (Fixed(p_setup.bmapheight)).to_bits()
             {
-                p_setup.blocklinks[(blocky * p_setup.bmapwidth + blockx).idx()] = bnext;
+                p_setup.blocklinks
+                    [(blocky * p_setup.bmapwidth + blockx).idx()] = bnext;
             }
         }
     }
 }
-pub fn set_thing_position(p_mobj: &mut PMobjState, p_setup: &mut PSetupState, thing: MobjId) {
+pub fn set_thing_position(
+    p_mobj: &mut PMobjState,
+    p_setup: &mut PSetupState,
+    thing: MobjId,
+) {
     let (x, y, flags) = {
         let t = p_mobj.mo(thing);
         (t.x, t.y, t.flags)
@@ -460,15 +496,25 @@ pub fn block_lines_iterator<F: FnMut(&mut GameState, LineId) -> bool>(
     y: i32,
     mut func: F,
 ) -> bool {
-    if x < 0 || y < 0 || x >= state.world.p_setup.bmapwidth || y >= state.world.p_setup.bmapheight {
+    if x < 0
+        || y < 0
+        || x >= state.world.p_setup.bmapwidth
+        || y >= state.world.p_setup.bmapheight
+    {
         return true;
     }
     let offset = y * state.world.p_setup.bmapwidth + x;
-    let mut list = i32::from(state.world.p_setup.blockmaplump[(4 + offset).idx()]).idx();
+    let mut list =
+        i32::from(state.world.p_setup.blockmaplump[(4 + offset).idx()]).idx();
     while i32::from(state.world.p_setup.blockmaplump[list]) != -1 {
-        let ld = LineId(i32::from(state.world.p_setup.blockmaplump[list]).cast_unsigned());
-        if state.world.p_setup.line(ld).validcount != state.world.p_setup.validcount {
-            state.world.p_setup.line_mut(ld).validcount = state.world.p_setup.validcount;
+        let ld = LineId(
+            i32::from(state.world.p_setup.blockmaplump[list]).cast_unsigned(),
+        );
+        if state.world.p_setup.line(ld).validcount
+            != state.world.p_setup.validcount
+        {
+            state.world.p_setup.line_mut(ld).validcount =
+                state.world.p_setup.validcount;
             if !func(state, ld) {
                 return false;
             }
@@ -483,10 +529,15 @@ pub fn block_things_iterator<F: FnMut(&mut GameState, MobjId) -> bool>(
     y: i32,
     mut func: F,
 ) -> bool {
-    if x < 0 || y < 0 || x >= state.world.p_setup.bmapwidth || y >= state.world.p_setup.bmapheight {
+    if x < 0
+        || y < 0
+        || x >= state.world.p_setup.bmapwidth
+        || y >= state.world.p_setup.bmapheight
+    {
         return true;
     }
-    let mut cursor = state.world.p_setup.blocklinks[(y * state.world.p_setup.bmapwidth + x).idx()];
+    let mut cursor = state.world.p_setup.blocklinks
+        [(y * state.world.p_setup.bmapwidth + x).idx()];
     while let Some(id) = cursor {
         state
             .world
@@ -537,7 +588,10 @@ pub fn add_line_intercepts(state: &mut GameState, ld: LineId) -> bool {
     if frac < Fixed::ZERO {
         return true;
     }
-    if state.world.p_maputl.earlyout && frac < FRACUNIT && ldv.backsector.is_none() {
+    if state.world.p_maputl.earlyout
+        && frac < FRACUNIT
+        && ldv.backsector.is_none()
+    {
         return false;
     }
     let idx = state.world.p_maputl.intercept_p;
@@ -584,7 +638,8 @@ pub fn add_thing_intercepts(state: &mut GameState, thing_id: MobjId) -> bool {
     }
     let idx = state.world.p_maputl.intercept_p;
     state.world.p_maputl.intercepts[idx].frac = frac;
-    state.world.p_maputl.intercepts[idx].target = InterceptTarget::Thing(thing_id);
+    state.world.p_maputl.intercepts[idx].target =
+        InterceptTarget::Thing(thing_id);
     let num_intercepts = idx as i32;
     let intercept = state.world.p_maputl.intercepts[idx];
     intercepts_overrun(state, num_intercepts, intercept);
@@ -602,7 +657,8 @@ pub fn traverse_intercepts<F: FnMut(&mut GameState, Intercept) -> bool>(
         let mut dist = INT_MAX;
         for scan_idx in 0..state.world.p_maputl.intercept_p {
             if state.world.p_maputl.intercepts[scan_idx].frac < Fixed(dist) {
-                dist = (state.world.p_maputl.intercepts[scan_idx].frac).to_bits();
+                dist =
+                    (state.world.p_maputl.intercepts[scan_idx].frac).to_bits();
                 in_idx = scan_idx;
             }
         }
@@ -640,7 +696,9 @@ fn intercepts_memory_overrun(
                 OverrunTarget::BmapWidth => p_setup.bmapwidth = value.to_bits(),
                 OverrunTarget::BmapOrgX => p_setup.bmaporgx = value,
                 OverrunTarget::BmapOrgY => p_setup.bmaporgy = value,
-                OverrunTarget::BmapHeight => p_setup.bmapheight = value.to_bits(),
+                OverrunTarget::BmapHeight => {
+                    p_setup.bmapheight = value.to_bits()
+                }
                 OverrunTarget::PlayerStarts => {
                     // `MapThing` is 5 i16 fields (10 bytes); `index` here is
                     // a 16-bit-word offset into the flattened [MapThing; 4].
@@ -663,7 +721,9 @@ fn intercepts_memory_overrun(
                         // field with the high half, when there is one.
                         let next_mt_idx = (word + 1) / 5;
                         let next_field_idx = (word + 1) % 5;
-                        if let Some(next_mt) = p_setup.playerstarts.get_mut(next_mt_idx.idx()) {
+                        if let Some(next_mt) =
+                            p_setup.playerstarts.get_mut(next_mt_idx.idx())
+                        {
                             match next_field_idx {
                                 0 => next_mt.x = hi,
                                 1 => next_mt.y = hi,
@@ -682,7 +742,11 @@ fn intercepts_memory_overrun(
         i += 1;
     }
 }
-fn intercepts_overrun(state: &mut GameState, num_intercepts: i32, intercept: Intercept) {
+fn intercepts_overrun(
+    state: &mut GameState,
+    num_intercepts: i32,
+    intercept: Intercept,
+) {
     if num_intercepts <= MAXINTERCEPTS_ORIGINAL {
         return;
     }
@@ -732,10 +796,14 @@ pub fn path_traverse<F: FnMut(&mut GameState, Intercept) -> bool>(
     state.world.p_maputl.earlyout = (flags & PT_EARLYOUT) != 0;
     state.world.p_setup.validcount += 1;
     state.world.p_maputl.intercept_p = 0;
-    if (x1 - state.world.p_setup.bmaporgx) & (MAPBLOCKSIZE - Fixed(1)).to_bits() == Fixed::ZERO {
+    if (x1 - state.world.p_setup.bmaporgx) & (MAPBLOCKSIZE - Fixed(1)).to_bits()
+        == Fixed::ZERO
+    {
         x1 += FRACUNIT;
     }
-    if (y1 - state.world.p_setup.bmaporgy) & (MAPBLOCKSIZE - Fixed(1)).to_bits() == Fixed::ZERO {
+    if (y1 - state.world.p_setup.bmaporgy) & (MAPBLOCKSIZE - Fixed(1)).to_bits()
+        == Fixed::ZERO
+    {
         y1 += FRACUNIT;
     }
     state.world.p_maputl.trace.x = x1;
@@ -781,7 +849,8 @@ pub fn path_traverse<F: FnMut(&mut GameState, Intercept) -> bool>(
     let mut mapx: i32 = xt1;
     let mut mapy: i32 = yt1;
     for _ in 0..64 {
-        if flags & PT_ADDLINES != 0 && !block_lines_iterator(state, mapx, mapy, add_line_intercepts)
+        if flags & PT_ADDLINES != 0
+            && !block_lines_iterator(state, mapx, mapy, add_line_intercepts)
         {
             return false;
         }

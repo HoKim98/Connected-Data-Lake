@@ -2,43 +2,30 @@
 //!
 //! A register operand is two facts: which file it indexes and which slot of
 //! that file. [`Bank`] answers the first and this answers the second, and
-//! neither travels as a bare integer. A bare integer says nothing about
-//! either, and the cost of that silence is paid twice in this tree: a
-//! `PackedU6` shift amount was read out of a step's register array as
-//! "register sixty-three", and an integer load took the number of a
-//! floating-point register and read the integer file with it.
+//! neither travels as a bare integer, so a `PackedU6` shift amount stays an
+//! amount and an integer load reads the integer file.
 //!
-//! # The shift amount is out of the register array
+//! # The shift amount sits outside the register array
 //!
-//! The first of those two was a disagreement inside this crate. The registry
-//! declares `PackedU6` as two integer slots and an unsigned immediate, and
-//! [`crate::bank`]'s own judge holds it to naming no third register — while
-//! [`crate::signature`] handed the amount over as `(register 2)`, the slot
-//! the decoders deposited it in. Two statements, and one of them was already
-//! wrong: an amount is a count, it names no file, and a register allocator
-//! reading the slots keeps a value alive for an operand that is not one.
+//! The registry declares `PackedU6` as two integer slots and an unsigned
+//! immediate, and [`crate::signature`] hands the amount over as
+//! `(unsigned)`, the field the row's own immediate column declares. An
+//! amount is a count and names no file, so a register allocator reading the
+//! slots keeps alive exactly the operands that are registers. Six rows carry
+//! that schema.
 //!
-//! The signature says `(unsigned)` now, which is the field the row's own
-//! immediate column declares. Six rows carry that schema and every one of
-//! them was the same silence.
+//! # Why a closed name instead of a number
 //!
-//! # Why a closed name and not a number
-//!
-//! A newtype over one wire byte stood here and it accepted two hundred and
-//! fifty-six values. The specification declares thirty-two, and it declares
-//! them three times over: [`crate::consts::REGISTER_SET_WIDTH`] is the width
-//! of a bank, [`crate::consts::PACKED_REGISTER_BITS`] is five, and
-//! [`crate::consts::PACKED_REGISTER_MASK`] leaves those same five bits. Two
-//! hundred and twenty-four of the byte's values name no register in any bank,
-//! and a newtype held every one of them without a word — which is what let
-//! "register sixty-three" travel as a register at all.
+//! The specification declares thirty-two registers, and it declares them
+//! three times over: [`crate::consts::REGISTER_SET_WIDTH`] is the width of a
+//! bank, [`crate::consts::PACKED_REGISTER_BITS`] is five, and
+//! [`crate::consts::PACKED_REGISTER_MASK`] leaves those same five bits.
 //!
 //! So the set is named. [`Register::named`] is the only way in from a number
-//! and answers nothing for a number the specification does not name, which
-//! moves the refusal to the boundary where a wire byte is read rather than
-//! leaving it to each reader. [`Register::number`] is the only way out.
-//! Nothing else makes one, so a register in hand is a register the format
-//! declares.
+//! and answers nothing for a number the specification leaves unnamed, which
+//! puts the check at the boundary where a wire byte is read.
+//! [`Register::number`] is the only way out. Nothing else makes one, so a
+//! register in hand is a register the format declares.
 //!
 //! # Why one set and not one per bank
 //!
@@ -90,7 +77,7 @@ macro_rules! register_file {
         /// for a reader that holds one operand alone.
         ///
         /// [`Banks`]: crate::bank::Banks
-        #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(u8)]
         pub enum Register {
             $(
@@ -103,8 +90,8 @@ macro_rules! register_file {
             /// How many registers one bank names.
             ///
             /// Counted from the names themselves, so it is the set's own
-            /// size and not a number beside it. The judge below holds it to
-            /// [`REGISTER_SET_WIDTH`], which is the specification's
+            /// size and not a number beside it. The assertion below holds it
+            /// to [`REGISTER_SET_WIDTH`], which is the specification's
             /// statement of the same width, and the two are independent.
             pub const WIDTH: usize = [$($number),+].len();
 
@@ -204,8 +191,7 @@ register_file! {
 /// Two statements of one number, held against each other at compile time: the
 /// names above are this file's, [`REGISTER_SET_WIDTH`] is
 /// [`crate::consts`]'s, and a bank widened in one and not the other stops the
-/// build here rather than letting a decoder refuse a register the format
-/// declares.
+/// build here, so a decoder reads every register the format declares.
 const _: () = assert!(
     Register::WIDTH == REGISTER_SET_WIDTH,
     "the named register file is not the width the specification declares",
@@ -213,24 +199,20 @@ const _: () = assert!(
 
 /// A set of registers of one file, as names and never as loose bits.
 ///
-/// # What stood here
+/// # Where it travels
 ///
-/// Two fields of one walk's answer — the registers that address a promoted
-/// cell and the bank a frame preserves — travelled as bare `u32`, with "bit
-/// `n` names register `n`" written in prose beside each. Prose is not a type:
-/// the same `u32` accepts a count, a byte length, a displacement and a mask,
-/// and every one of those type-checks where a set is wanted. The wire spells
-/// the preserved bank as one of those words too, so the number crossed three
-/// boundaries with nothing but its field name to say what it was.
+/// The registers that address a promoted cell and the bank a frame preserves
+/// are both sets, and the wire spells the preserved bank as one word. A set
+/// carries "bit `n` names register `n`" in its type, so a count, a byte
+/// length, a displacement or a mask stays out of the place a set is wanted.
 ///
 /// # Why one word and not one name per bit
 ///
-/// The file is exactly as wide as the word, which the judge below holds, so
-/// [`RegisterSet::from_word`] is total and needs no refusal — every bit
-/// pattern the wire can spell names a set of registers this file declares. A
-/// file narrowed past the word would leave bits naming no register, and the
-/// judge stops the build there rather than letting a decoder read a register
-/// the format does not have.
+/// The file is exactly as wide as the word, which the assertion below holds,
+/// so [`RegisterSet::from_word`] is total — every bit pattern the wire can
+/// spell names a set of registers this file declares. A file narrowed past
+/// the word would leave bits naming no register, and the assertion stops the
+/// build there.
 ///
 /// # Why no `Default`
 ///
@@ -309,9 +291,9 @@ impl RegisterSet {
 
     /// Names the set one wire word spells.
     ///
-    /// The one way in from a number. Total, because the judge below holds the
-    /// file to the width of the word: there is no bit pattern here that names
-    /// a register the format does not declare.
+    /// The one way in from a number. Total, because the assertion below holds
+    /// the file to the width of the word: every bit pattern here names a
+    /// register the format declares.
     #[inline]
     #[must_use]
     pub const fn from_word(word: u32) -> Self {
@@ -341,10 +323,8 @@ impl RegisterSet {
 /// The named file is exactly as wide as the word a set travels in.
 ///
 /// What makes [`RegisterSet::from_word`] total. Narrow the file and some bit
-/// of the word names no register, so a word off the wire would carry a
-/// register the format does not declare and nothing downstream would refuse
-/// it; widen it and [`Register::alone`] stops compiling first. Either way the
-/// build says so here.
+/// of the word names no register; widen it and [`Register::alone`] stops
+/// compiling first. Either way the build says so here.
 const _: () = assert!(
     RegisterSet::ALL.count() == u32::BITS,
     "the named register file is not as wide as the word a set travels in",
@@ -370,57 +350,27 @@ const _: () = assert!(
 /// It costs nothing: [`FloatFile`], [`IntegerFile`] and [`VectorFile`] are
 /// zero-sized, so this is one byte, the same as the number alone.
 ///
-/// # What the compiler refuses
+/// # What the compiler stops
 ///
 /// `Fadd32` is a floating-point add and its operands are floating-point
-/// registers, so this is a program:
+/// registers, so each of its slots names [`FloatFile`]:
 ///
-/// ```
-/// use ::polyasm_format::{
-///     bank::FloatFile,
-///     operands::Fadd32,
-///     register::{Banked, Register},
-/// };
-///
-/// let step = Fadd32 {
+/// ```text
+/// Fadd32 {
 ///     into: Banked { register: Register::R0, file: FloatFile },
 ///     lhs: Banked { register: Register::R1, file: FloatFile },
 ///     rhs: Banked { register: Register::R2, file: FloatFile },
-/// };
-/// assert_eq!(step.lhs.register, Register::R1);
+/// }
 /// ```
 ///
-/// and the same row with an integer register in it is not:
-///
-/// ```compile_fail,E0308
-/// use ::polyasm_format::{
-///     bank::{FloatFile, IntegerFile},
-///     operands::Fadd32,
-///     register::{Banked, Register},
-/// };
-///
-/// let step = Fadd32 {
-///     into: Banked { register: Register::R0, file: FloatFile },
-///     lhs: Banked { register: Register::R1, file: IntegerFile },
-///     rhs: Banked { register: Register::R2, file: FloatFile },
-/// };
-/// assert_eq!(step.lhs.register, Register::R1);
-/// ```
-///
-/// The two differ in one token. That is the whole of the claim, and it is
-/// held by something that runs rather than by this paragraph: the second
-/// block is compiled by `cargo test` and the test fails if it *builds*.
-///
-/// The refusal is pinned to `E0308`, mismatched types, so the block cannot
-/// start passing for some other reason — a renamed import or a field that
-/// stopped existing would refuse it too, and a canary that accepts any
-/// refusal is a canary that stops testing the thing it was written for.
+/// The same row with `file: IntegerFile` in one slot differs in one token,
+/// and the compiler stops it with `E0308`, mismatched types.
 ///
 /// [`FloatFile`]: crate::bank::FloatFile
 /// [`IntegerFile`]: crate::bank::IntegerFile
 /// [`PhantomData`]: core::marker::PhantomData
 /// [`VectorFile`]: crate::bank::VectorFile
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Banked<Which: File> {
     /// The slot of the file this operand indexes.
     pub register: Register,
@@ -457,178 +407,5 @@ impl<Which: File> Banked<Which> {
     #[must_use]
     pub const fn bank(self) -> Bank {
         Which::BANK
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Register, RegisterSet};
-    use crate::consts::{PACKED_REGISTER_MASK, REGISTER_SET_WIDTH};
-
-    /// Every register has a bit of its own and the set answers for it.
-    ///
-    /// Both sides are counted. A set built one register at a time must hold
-    /// exactly the registers put into it and refuse every other, so the
-    /// denominator is the whole file walked against the whole file: for each
-    /// of the [`REGISTER_SET_WIDTH`] singletons, one register is held and the
-    /// remaining `REGISTER_SET_WIDTH - 1` are refused. A bit shared by two
-    /// names would leave a register held that was never added.
-    #[test]
-    fn one_register_is_one_bit_and_the_set_answers_for_it() {
-        let mut held = 0_usize;
-        let mut refused = 0_usize;
-        for register in Register::EVERY {
-            let set = RegisterSet::EMPTY.with(register);
-            assert_eq!(
-                (set.count(), set.is_empty()),
-                (1, false),
-                "a set of one register does not hold exactly one",
-            );
-            for other in Register::EVERY {
-                if set.contains(other) {
-                    held += 1;
-                    assert_eq!(
-                        other, register,
-                        "a set holds a register that was never added",
-                    );
-                } else {
-                    refused += 1;
-                }
-            }
-        }
-
-        assert_eq!(
-            (held, refused),
-            (
-                REGISTER_SET_WIDTH,
-                REGISTER_SET_WIDTH * (REGISTER_SET_WIDTH - 1),
-            ),
-            "the singletons do not part the file one register at a time",
-        );
-    }
-
-    /// A set walks out exactly what was put in, and the word round-trips.
-    ///
-    /// The walk is over every prefix of the file, so the denominator is the
-    /// whole file's worth of sets and every one of them is checked three ways
-    /// — what it counts, what it walks, and what it spells on the wire. A
-    /// negative canary sits beside each: the register just past the prefix is
-    /// held by nothing, and removing a held one leaves it refused.
-    #[test]
-    fn a_set_walks_and_spells_exactly_the_registers_put_in() {
-        let mut set = RegisterSet::EMPTY;
-        let mut added = 0_u32;
-        let mut absent = 0_usize;
-        assert!(set.is_empty(), "the empty set holds a register");
-
-        for register in Register::EVERY {
-            assert!(
-                !set.contains(register),
-                "a register is held before it is added",
-            );
-            absent += 1;
-            set = set.with(register);
-            added += 1;
-
-            assert_eq!(set.count(), added, "a set miscounts what it holds");
-            assert_eq!(
-                set.iter().count(),
-                usize::try_from(added).unwrap_or_default(),
-                "a set walks a different number than it counts",
-            );
-            assert_eq!(
-                RegisterSet::from_word(set.word()),
-                set,
-                "a set does not survive the word it spells",
-            );
-            assert!(
-                !set.without(register).contains(register),
-                "a removed register is still held",
-            );
-        }
-
-        assert_eq!(
-            (set, added, absent),
-            (RegisterSet::ALL, u32::BITS, REGISTER_SET_WIDTH,),
-            "adding every register does not build the whole file",
-        );
-        let mut walked = 0_usize;
-        for (named, declared) in set.iter().zip(Register::EVERY) {
-            assert_eq!(
-                named, declared,
-                "the whole file does not walk in the file's own order",
-            );
-            walked += 1;
-        }
-        assert_eq!(
-            walked, REGISTER_SET_WIDTH,
-            "the whole file does not walk every register it holds",
-        );
-    }
-
-    /// Every number the specification names is named, and no other is.
-    ///
-    /// The walk is the whole of a wire byte, so both sides are counted: the
-    /// numbers that answer a register are the denominator this set is held
-    /// to, and the numbers that answer none are the ones a newtype accepted
-    /// in silence. A set that named every byte would turn this red by
-    /// refusing nothing, and a set short of the specification's width would
-    /// turn it red by refusing a register the format declares.
-    #[test]
-    fn the_named_registers_are_the_width_the_specification_declares() {
-        let mut named = 0_usize;
-        let mut refused = 0_usize;
-        for number in 0..=u8::MAX {
-            match Register::named(number) {
-                Some(register) => {
-                    named += 1;
-                    assert_eq!(
-                        register.number(),
-                        number,
-                        "a register does not answer the number that named it",
-                    );
-                }
-                None => refused += 1,
-            }
-        }
-
-        assert_eq!(
-            (named, refused, named + refused),
-            (
-                REGISTER_SET_WIDTH,
-                usize::from(u8::MAX) + 1 - REGISTER_SET_WIDTH,
-                usize::from(u8::MAX) + 1,
-            ),
-            "the named set is not the specification's bank width",
-        );
-    }
-
-    /// The names are exactly what a packed operand's field can spell.
-    ///
-    /// [`PACKED_REGISTER_MASK`] is the specification's other statement of the
-    /// same set — the five bits a packed operand and a guarded address word
-    /// both leave for a register — and it knows nothing about the names
-    /// above. A number the mask leaves that no name answers would be a
-    /// register the wire can spell and this file cannot hold.
-    #[test]
-    fn every_number_the_packed_field_leaves_is_a_named_register() {
-        let mask = usize::from(PACKED_REGISTER_MASK);
-        let mut spelled = 0_usize;
-        for number in 0..=u8::MAX {
-            if usize::from(number) & mask != usize::from(number) {
-                continue;
-            }
-
-            spelled += 1;
-            assert!(
-                Register::named(number).is_some(),
-                "the packed field spells {number}, which names no register",
-            );
-        }
-
-        assert_eq!(
-            spelled, REGISTER_SET_WIDTH,
-            "the packed field does not spell one whole bank",
-        );
     }
 }

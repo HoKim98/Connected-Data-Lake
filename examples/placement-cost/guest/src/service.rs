@@ -16,7 +16,7 @@ use std::{
 fn invalid(s: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s.to_string())
 }
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct Traffic {
     pub sent: u64,
     pub received: u64,
@@ -338,7 +338,7 @@ mod tests {
     use std::thread;
     #[test]
     fn source_replica_restart_and_pipeline_over_tcp() {
-        let root = example_runner::temporary_root()
+        let root = wasm_direct_example_base::temporary_root()
             .join(format!("service-test-{}", std::process::id()));
         let source_dir = root.join("source");
         let replica_dir = root.join("replica");
@@ -428,7 +428,7 @@ mod retention_tests {
     };
     #[test]
     fn expired_replica_bootstraps_and_then_applies_next_delta() {
-        let root = example_runner::temporary_root()
+        let root = wasm_direct_example_base::temporary_root()
             .join(format!("service-expired-{}", std::process::id()));
         let source = root.join("source");
         let replica = root.join("replica");

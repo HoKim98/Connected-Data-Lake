@@ -1,6 +1,6 @@
 # Furiosa builder 실행 조건
 
-`fxb build <model> <out.fxb>`(SDK3 `furiosa-llm 2026.3.0`)는 config의 architecture로 model registry 항목을 고르고, 커널마다 `furiosa-tcc --stdin --target-npu renegade-8pe`를 실행한다. registry 밖의 architecture는 거절하고, 등록된 architecture의 다른 크기는 가장 가까운 항목의 bucket preset과 parallel config를 쓴다.
+`fxb build <model> <out.fxb>`(SDK3 `furiosa-llm 2026.3.0`)는 config의 architecture로 model registry 항목을 고르고, 커널마다 `furiosa-tcc --stdin --target-npu renegade-8pe`를 실행한다. registry 밖의 architecture는 오류로 끝나고, 등록된 architecture의 다른 크기는 가장 가까운 항목의 bucket preset과 parallel config를 쓴다.
 
 ## C 컴파일 단계
 
@@ -8,12 +8,12 @@
 
 Ubuntu noble의 cross package를 `dpkg -x`로 푼 디렉터리가 이 조건을 채운다. gcc driver는 자기 위치 기준으로 `cc1`, `as`, `ld`, aarch64 libc header를 찾고, binutils는 같은 트리의 공유 라이브러리를 `LD_LIBRARY_PATH`로 읽는다.
 
-| 항목 | 값 |
-|---|---|
-| package | `gcc-aarch64-linux-gnu cpp-aarch64-linux-gnu gcc-13-aarch64-linux-gnu cpp-13-aarch64-linux-gnu gcc-13-aarch64-linux-gnu-base binutils-aarch64-linux-gnu libgcc-13-dev-arm64-cross libc6-dev-arm64-cross libc6-arm64-cross linux-libc-dev-arm64-cross` |
-| NPU host 위치 | `/mnt/build/toolchains/aarch64-linux-gnu` |
-| PATH | `<위치>/usr/bin` |
-| LD_LIBRARY_PATH | `<위치>/usr/lib/x86_64-linux-gnu` |
+| 항목            | 값                                                                                                                                                                                                                                                    |
+| --------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| package         | `gcc-aarch64-linux-gnu cpp-aarch64-linux-gnu gcc-13-aarch64-linux-gnu cpp-13-aarch64-linux-gnu gcc-13-aarch64-linux-gnu-base binutils-aarch64-linux-gnu libgcc-13-dev-arm64-cross libc6-dev-arm64-cross libc6-arm64-cross linux-libc-dev-arm64-cross` |
+| NPU host 위치   | `/mnt/build/toolchains/aarch64-linux-gnu`                                                                                                                                                                                                             |
+| PATH            | `<위치>/usr/bin`                                                                                                                                                                                                                                      |
+| LD_LIBRARY_PATH | `<위치>/usr/lib/x86_64-linux-gnu`                                                                                                                                                                                                                     |
 
 ## 컴파일 캐시
 
@@ -21,7 +21,7 @@ Ubuntu noble의 cross package를 `dpkg -x`로 푼 디렉터리가 이 조건을 
 
 ## config 입력
 
-kernel generator는 registry 항목의 기본 config에 입력 config의 키를 덮어쓴다. 기본 config 밖의 키(`_name_or_path`, `rope_parameters`, `head_dim` 등)는 `KeyError: Invalid config override key`로 끝난다. transformers 5 직렬화 config(`rope_parameters`)는 거절되고, transformers 4 직렬화 config(`rope_scaling`, `rope_theta`)는 통과한다.
+kernel generator는 registry 항목의 기본 config에 입력 config의 키를 덮어쓴다. 기본 config 밖의 키(`_name_or_path`, `rope_parameters`, `head_dim` 등)는 `KeyError: Invalid config override key`로 끝난다. transformers 5 직렬화 config(`rope_parameters`)는 오류로 끝나고, transformers 4 직렬화 config(`rope_scaling`, `rope_theta`)는 통과한다.
 
 ## 자원
 

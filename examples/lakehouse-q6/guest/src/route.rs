@@ -50,13 +50,22 @@ async fn micros() -> Result<i64> {
 
 /// One Q6 pass over the files of `directory`: the columns of each key come
 /// from `content` or from the table, and the keys of this pass stay.
-async fn pass(content: &mut Content, directory: &str, width: usize, answer: &mut Answer) -> Result<i128> {
+async fn pass(
+    content: &mut Content,
+    directory: &str,
+    width: usize,
+    answer: &mut Answer,
+) -> Result<i128> {
     let fs = Filesystem::new(content.root);
     let names = fs.names(directory).await?;
     let mut kept = BTreeMap::new();
     let mut revenue = 0_i128;
     for name in &names {
-        let path = if directory.is_empty() { name.clone() } else { format!("{directory}/{name}") };
+        let path = if directory.is_empty() {
+            name.clone()
+        } else {
+            format!("{directory}/{name}")
+        };
         let started = micros().await?;
         let mut key = fs.stat(&path).await?.object;
         let stated = micros().await?;
@@ -71,10 +80,18 @@ async fn pass(content: &mut Content, directory: &str, width: usize, answer: &mut
             kept.entry(key.clone()).or_insert(resident);
         }
         let read = micros().await?;
-        let resident = kept.get(&key).ok_or_else(|| invalid_data("resident Q6 columns"))?;
+        let resident = kept
+            .get(&key)
+            .ok_or_else(|| invalid_data("resident Q6 columns"))?;
         let [shipdate, discount, quantity, price] = resident.columns();
         revenue = revenue
-            .checked_add(scan::q6(shipdate, discount, quantity, price, &resident.bounds)?)
+            .checked_add(scan::q6(
+                shipdate,
+                discount,
+                quantity,
+                price,
+                &resident.bounds,
+            )?)
             .ok_or_else(|| invalid_data("Q6 revenue overflow"))?;
         let scanned = micros().await?;
         answer.stat_micros += stated - started;
@@ -95,15 +112,23 @@ async fn pass(content: &mut Content, directory: &str, width: usize, answer: &mut
     protocol = "L7/http"
 )]
 pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
-    let Query { root, directory, width, evict } = handle.query()?;
+    let Query {
+        root,
+        directory,
+        width,
+        evict,
+    } = handle.query()?;
     let mut content = Content::take(root, evict);
     let mut answer = Answer::default();
     let started = micros().await?;
-    let revenue = pass(&mut content, &directory, width.unwrap_or(4), &mut answer).await;
+    let revenue =
+        pass(&mut content, &directory, width.unwrap_or(4), &mut answer).await;
     answer.micros = micros().await? - started;
     content.keep();
-    answer.revenue = i64::try_from(revenue?).map_err(|_| invalid_data("Q6 result exceeds i64"))?;
-    let body = ::serde_json::to_vec(&answer).map_err(|_| invalid_data("JSON encoding"))?;
+    answer.revenue = i64::try_from(revenue?)
+        .map_err(|_| invalid_data("Q6 result exceeds i64"))?;
+    let body = ::serde_json::to_vec(&answer)
+        .map_err(|_| invalid_data("JSON encoding"))?;
     let mut response = handle.ok().await?;
     response.append_header("content-type", "application/json");
     response.body(body).await

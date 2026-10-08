@@ -1,10 +1,11 @@
+use ::wasm_direct_core::error::error;
 use core::{fmt, panic::Location};
 
-use crate::portable::{container::ContainerRefusal, site::Site};
+use crate::portable::{container::ContainerReason, site::Site};
 
 /// A PolyASM execution failure category.
 ///
-/// The discriminants are explicit because the compiled lane carries a refusal
+/// The discriminants are explicit because the compiled lane carries a stop
 /// back from its host shim as one number: a kind whose value moved would be
 /// reported as a different kind entirely.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -39,16 +40,16 @@ pub enum ErrorKind {
 /// A location-aware PolyASM execution error.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Error {
-    /// Which of the container pass's refusals answered and what it had read,
+    /// Which of the container pass's stops answered and what it had read,
     /// and nothing where the failure did not come from that pass.
     ///
     /// A category and a coordinate say what failed and where in the guest.
     /// They say nothing of *why a reader turned the bytes down*, and the
     /// container pass reads two candidate layouts, so its category alone left
     /// a reader unable to tell a rejected layout from one nothing had
-    /// consulted. This is that half, and it is a closed name per refusal so a
-    /// refusal that gains a cause cannot be given a number instead.
-    container: Option<ContainerRefusal>,
+    /// consulted. This is that half, and it is a closed name per stop so a
+    /// stop that gains a cause cannot be given a number instead.
+    container: Option<ContainerReason>,
     /// The body the failure belongs to, and nothing when it belongs to the
     /// module rather than to a body.
     function: Option<u32>,
@@ -57,14 +58,14 @@ pub struct Error {
     /// The instruction the failure belongs to, and nothing when it belongs to
     /// a whole body.
     pc: Option<u32>,
-    /// The place in this tree that refuses, and nothing where a refusal
+    /// The place in this tree that stops, and nothing where a stop
     /// records none.
     ///
     /// A category and a record name what failed and where in the guest. They
-    /// leave open which of the many refusals of one pass answered, and a pass
-    /// that refuses in seventeen places reports all seventeen alike. This is
+    /// leave open which of the many stops of one pass answered, and a pass
+    /// that stops in seventeen places reports all seventeen alike. This is
     /// the half a reader needs to tell them apart, and it is a source
-    /// coordinate and never an invented tag, so every refusal carries one for
+    /// coordinate and never an invented tag, so every stop carries one for
     /// free and none of them can be given the wrong one.
     origin: Option<&'static Location<'static>>,
 }
@@ -207,9 +208,9 @@ impl Error {
         }
     }
 
-    /// Returns this failure with the place that refused recorded on it.
+    /// Returns this failure with the place that stopped recorded on it.
     ///
-    /// A caller that refuses in one of many places passes
+    /// A caller that stops in one of many places passes
     /// [`Location::caller`] from a `#[track_caller]` helper, so the coordinate
     /// names the branch that answered rather than the helper every branch
     /// shares.
@@ -224,22 +225,22 @@ impl Error {
     /// Returns this failure with what the container pass had read recorded
     /// on it.
     ///
-    /// The container pass consults two candidate payload layouts and refuses
+    /// The container pass consults two candidate payload layouts and stops
     /// when neither answers. Which of them was rejected, which was never
     /// consulted, and what each reader said are what a producer is fixed by,
     /// and the category alone carries none of it.
     #[inline]
-    pub const fn from_container(self, refusal: ContainerRefusal) -> Self {
+    pub const fn from_container(self, stop: ContainerReason) -> Self {
         Self {
-            container: Some(refusal),
+            container: Some(stop),
             ..self
         }
     }
 
-    /// Returns what the container pass had read when it refused, and nothing
+    /// Returns what the container pass had read when it stopped, and nothing
     /// where the failure did not come from that pass.
     #[inline]
-    pub const fn container(&self) -> Option<ContainerRefusal> {
+    pub const fn container(&self) -> Option<ContainerReason> {
         self.container
     }
 
@@ -250,8 +251,8 @@ impl Error {
         self.function
     }
 
-    /// Returns the place in this tree that refused, and nothing where the
-    /// refusal recorded none.
+    /// Returns the place in this tree that stopped, and nothing where the
+    /// stop recorded none.
     #[inline]
     pub const fn origin(&self) -> Option<&'static Location<'static>> {
         self.origin
@@ -276,7 +277,7 @@ impl ::core::error::Error for Error {}
 /// Converts a location-aware PolyASM failure into the common core failure.
 ///
 /// The core error records only a category, so this is where the function, the
-/// instruction, the container refusal and the origin stop being values a
+/// instruction, the container stop and the origin stop being values a
 /// caller can read. That is exactly why every arm states the whole sentence
 /// on its way through: the category is what the caller branches on and the
 /// sentence is what a reader is fixed by, and a boundary that keeps only the
@@ -293,47 +294,47 @@ impl From<Error> for ::wasm_direct_core::error::Error {
     fn from(error: Error) -> Self {
         match error.kind() {
             ErrorKind::CallDepthExceeded | ErrorKind::MemoryUnavailable => {
-                refused!(OutOfMemory, "a PolyASM budget ran out: {error}")
+                error!(OutOfMemory, "a PolyASM budget ran out: {error}")
             }
             ErrorKind::DivisionByZero
             | ErrorKind::InvalidArgument
             | ErrorKind::MemoryOutOfBounds
             | ErrorKind::MissingDemandBounds
-            | ErrorKind::NumericOverflow => refused!(
+            | ErrorKind::NumericOverflow => error!(
                 InvalidInput,
                 "a value the PolyASM run was handed is wrong: {error}"
             ),
             ErrorKind::InvalidModule | ErrorKind::InvalidWasm => {
-                refused!(InvalidData, "a PolyASM image is malformed: {error}")
+                error!(InvalidData, "a PolyASM image is malformed: {error}")
             }
-            ErrorKind::KernelLoaderInfrastructure => refused!(
+            ErrorKind::KernelLoaderInfrastructure => error!(
                 Other,
                 "the machinery that loads a PolyASM image failed: {error}"
             ),
-            ErrorKind::UnownedPublication => refused!(
+            ErrorKind::UnownedPublication => error!(
                 PermissionDenied,
                 "a PolyASM image publishes a record outside its work table \
                  and wasm-direct-core: {error}"
             ),
             ErrorKind::KernelVerifierRejected | ErrorKind::MemoryReadOnly => {
-                refused!(
+                error!(
                     PermissionDenied,
-                    "an authority refused a PolyASM access: {error}"
+                    "an authority stopped a PolyASM access: {error}"
                 )
             }
             ErrorKind::LaneUnavailable
             | ErrorKind::UnsupportedEbpfAbiType
             | ErrorKind::UnsupportedEbpfArity
             | ErrorKind::UnsupportedInstruction
-            | ErrorKind::UnsupportedSyscall => refused!(
+            | ErrorKind::UnsupportedSyscall => error!(
                 Unsupported,
                 "this host cannot run what the PolyASM image asks for: {error}"
             ),
-            ErrorKind::OpenEbpfRegion => refused!(
+            ErrorKind::OpenEbpfRegion => error!(
                 ResourceBusy,
                 "a PolyASM region is still held open: {error}"
             ),
-            ErrorKind::TerminationPending | ErrorKind::Trap => refused!(
+            ErrorKind::TerminationPending | ErrorKind::Trap => error!(
                 Interrupted,
                 "the PolyASM run stopped where it stood: {error}"
             ),
@@ -354,13 +355,13 @@ impl fmt::Display for Error {
                 self.kind
             )?,
         }
-        if let Some(refusal) = self.container {
-            write!(f, ", because {refusal}")?;
+        if let Some(stop) = self.container {
+            write!(f, ", because {stop}")?;
         }
         match self.origin {
             None => Ok(()),
             Some(origin) => {
-                write!(f, ", refused at {}:{}", origin.file(), origin.line())
+                write!(f, ", stopped at {}:{}", origin.file(), origin.line())
             }
         }
     }

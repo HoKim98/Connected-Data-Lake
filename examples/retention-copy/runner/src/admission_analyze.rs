@@ -9,7 +9,7 @@ struct Summary {
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let root = PathBuf::from(
-        example_runner::arguments()
+        wasm_direct_example_base::arguments()
             .into_iter()
             .nth(1)
             .ok_or("measurement root")?,

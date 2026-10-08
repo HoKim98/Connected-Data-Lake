@@ -14,28 +14,12 @@ use alloc::{collections::BTreeMap, format, vec::Vec};
 use spin::Mutex;
 use wasm_direct_core::{error::ErrorKind, result::Result};
 
+use crate::consts::stats::{AGE, BATCH, SCHEMA, TEXT_ROOM};
 use crate::{
     clock,
-    parquet::{self, Column, Kind, Packed},
+    parquet::{self, Column, Packed},
     stage::{Hold, Staged},
 };
-
-const SCHEMA: [(&str, Kind); 9] = [
-    ("at", Kind::Micros),
-    ("command", Kind::Text),
-    ("name", Kind::Text),
-    ("destination", Kind::Text),
-    ("offset", Kind::Integer),
-    ("length", Kind::Integer),
-    ("elapsed", Kind::Integer),
-    ("outcome", Kind::Text),
-    ("object", Kind::Text),
-];
-const BATCH: usize = 256;
-const AGE: i64 = 1_000_000;
-/// The bytes of room for each text column of a batch: [`BATCH`] names or
-/// object keys of 64 bytes.
-const TEXT_ROOM: usize = BATCH * 64;
 
 /// How one command ended.
 #[derive(Clone, Copy)]
@@ -138,7 +122,9 @@ impl Batch {
         for result in &self.outcome {
             match result {
                 Outcome::Ok => outcome.push(b"ok"),
-                Outcome::Failed(kind) => outcome.push(format!("{kind:?}").as_bytes()),
+                Outcome::Failed(kind) => {
+                    outcome.push(format!("{kind:?}").as_bytes())
+                }
             }
         }
         parquet::encode(
@@ -168,7 +154,11 @@ struct Pending {
 
 impl Pending {
     fn new() -> Self {
-        Self { batch: Batch::with_room(), spare: None, flushed: 0 }
+        Self {
+            batch: Batch::with_room(),
+            spare: None,
+            flushed: 0,
+        }
     }
 
     /// Hands out the buffered rows and swaps in the spare batch.
@@ -178,7 +168,8 @@ impl Pending {
     }
 }
 
-static PENDING: Mutex<BTreeMap<&'static str, Pending>> = Mutex::new(BTreeMap::new());
+static PENDING: Mutex<BTreeMap<&'static str, Pending>> =
+    Mutex::new(BTreeMap::new());
 
 async fn publish(root: &str, batch: &Batch) -> Result<()> {
     let first = batch.at.first().copied().unwrap_or_default();
@@ -189,7 +180,10 @@ async fn publish(root: &str, batch: &Batch) -> Result<()> {
         "{directory}/{time}-{:06}-{token}.parquet",
         first.rem_euclid(1_000_000)
     );
-    Staged::write(&directory, &token, &batch.encode(), Hold::Closed).await?.publish(&name).await
+    Staged::write(&directory, &token, &batch.encode(), Hold::Closed)
+        .await?
+        .publish(&name)
+        .await
 }
 
 /// Puts a batch that failed to publish back in front of the rows buffered
@@ -237,7 +231,11 @@ pub(crate) async fn flush(root: &'static str) -> Result<()> {
 /// Buffers one event and publishes the batch when it holds [`BATCH`] rows,
 /// when its first row reaches [`AGE`], or when a mutation arrives [`AGE`]
 /// after the last publish. A failed publish keeps the batch.
-pub(crate) async fn record(root: &'static str, event: Event<'_>, mutation: bool) {
+pub(crate) async fn record(
+    root: &'static str,
+    event: Event<'_>,
+    mutation: bool,
+) {
     let now = event.at + event.elapsed;
     let batch = {
         let mut pending = PENDING.lock();

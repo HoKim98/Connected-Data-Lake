@@ -142,8 +142,8 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         Ok(output) => output,
         Err(refusal) => {
             if refusal == engine::Refusal::UnencodablePrompt {
-                let tokenizer = checkpoint::held()
-                    .map(|placement| &placement.tokenizer);
+                let tokenizer =
+                    checkpoint::held().map(|placement| &placement.tokenizer);
                 if let (Ok(prompt), Some(tokenizer)) =
                     (engine::conversation(&request, created), tokenizer)
                 {
@@ -157,7 +157,13 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
                             prompt.len()
                         ),
                     };
-                    return failure(handle, BAD_REQUEST, &message, INVALID_REQUEST).await;
+                    return failure(
+                        handle,
+                        BAD_REQUEST,
+                        &message,
+                        INVALID_REQUEST,
+                    )
+                    .await;
                 }
             }
             return failure(
@@ -175,17 +181,24 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     for byte in random {
         write!(&mut id, "{byte:02x}").map_err(|_| ErrorKind::OutOfMemory)?;
     }
-    let tokenizer = checkpoint::held().map(|placement| &placement.tokenizer)
+    let tokenizer = checkpoint::held()
+        .map(|placement| &placement.tokenizer)
         .ok_or(ErrorKind::InvalidData)?;
-    let reasoning_deltas = tokenizer.channel_deltas(&output.token_ids, b"analysis")
+    let reasoning_deltas = tokenizer
+        .channel_deltas(&output.token_ids, b"analysis")
         .ok_or(ErrorKind::InvalidData)?;
     if request.stream == Some(true) {
         let mut events = Vec::new();
         let mut deltas = Vec::new();
         deltas.push(Delta::Role);
-        for (content, reasoning) in output.deltas.iter().zip(&reasoning_deltas) {
-            if !reasoning.is_empty() { deltas.push(Delta::Reasoning(reasoning)); }
-            if !content.is_empty() { deltas.push(Delta::Content(content)); }
+        for (content, reasoning) in output.deltas.iter().zip(&reasoning_deltas)
+        {
+            if !reasoning.is_empty() {
+                deltas.push(Delta::Reasoning(reasoning));
+            }
+            if !content.is_empty() {
+                deltas.push(Delta::Content(content));
+            }
         }
         deltas.push(Delta::Finish(output.finish));
         for delta in deltas {
@@ -224,8 +237,12 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     }
     .write_json_with_reasoning(
         &mut body,
-        request.return_token_ids.then_some(output.token_ids.as_slice()),
-        request.return_token_ids.then_some(output.prompt_token_ids.as_slice()),
+        request
+            .return_token_ids
+            .then_some(output.token_ids.as_slice()),
+        request
+            .return_token_ids
+            .then_some(output.prompt_token_ids.as_slice()),
         Some(output.cached_prompt_tokens),
         Some(&reasoning),
         request.logprobs.then_some(output.samples.as_slice()),

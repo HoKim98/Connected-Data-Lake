@@ -1,6 +1,6 @@
 [package]
-default-run = "placement-online-runner"
-name = "placement-online-runner"
+name = "wasm-direct-example-placement-online"
+default-run = "wasm-direct-example-placement-online"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -10,5 +10,5 @@ name = "placement-online-analyze"
 path = "src/analyze.rs"
 
 [dependencies]
-example-runner = { workspace = true }
-clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+wasm-direct-example-base = { workspace = true }

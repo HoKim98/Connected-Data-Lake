@@ -19,7 +19,12 @@
 //! NaN the way PyTorch's `c10` conversions do, so a guest converted from a
 //! PyTorch graph keeps the reference's bits.
 
+pub use crate::consts::elementary::ROWS;
 use ::polyasm_format::executable::Opcode;
+use ::wasm_direct_core::math::kernel::{
+    e4m3_to_single, half_to_single, single_to_brain, single_to_e4m3,
+    single_to_e5m2, single_to_half,
+};
 
 /// How many operands one elementary row reads.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -62,35 +67,13 @@ pub const fn arity(opcode: Opcode) -> Option<Arity> {
     }
 }
 
-/// Every elementary row, in registry order.
-pub const ROWS: [Opcode; 23] = [
-    Opcode::Fexp64,
-    Opcode::Flog32,
-    Opcode::Flog64,
-    Opcode::Fsin32,
-    Opcode::Fsin64,
-    Opcode::Fcos32,
-    Opcode::Fcos64,
-    Opcode::Ftanh32,
-    Opcode::Ftanh64,
-    Opcode::Ferf32,
-    Opcode::Ferf64,
-    Opcode::Fround32,
-    Opcode::Fround64,
-    Opcode::Fpow32,
-    Opcode::Fpow64,
-    Opcode::F32FromF16,
-    Opcode::F16FromF32,
-    Opcode::F32FromBf16,
-    Opcode::Bf16FromF32,
-    Opcode::F32FromF8E4m3,
-    Opcode::F8E4m3FromF32,
-    Opcode::F32FromF8E5m2,
-    Opcode::F8E5m2FromF32,
-];
-
 /// The binary32 value a word holds in its low half.
 #[inline]
+#[allow(
+    clippy::as_conversions,
+    reason = "the cast keeps the low half of the word, which is where a \
+              binary32 value lives"
+)]
 fn narrow(word: u64) -> f32 {
     f32::from_bits(word as u32)
 }
@@ -104,6 +87,11 @@ fn narrowed(value: f32) -> u64 {
 /// Answers one single-operand elementary row on one operand word, and
 /// nothing for a row that is not one.
 #[must_use]
+#[allow(
+    clippy::as_conversions,
+    reason = "each cast keeps the low bits of the word, which is where a \
+              narrow format's bits live"
+)]
 pub fn unary(opcode: Opcode, word: u64) -> Option<u64> {
     let wide = f64::from_bits(word);
     Some(match opcode {
@@ -145,127 +133,4 @@ pub fn binary(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
         }
         _ => return None,
     })
-}
-
-/// Widens IEEE binary16 bits exactly.
-#[must_use]
-pub fn half_to_single(bits: u16) -> f32 {
-    let sign = u32::from(bits & 0x8000) << 16;
-    let exponent = u32::from((bits >> 10) & 0x1f);
-    let mantissa = u32::from(bits & 0x03ff);
-    let magnitude = match (exponent, mantissa) {
-        (0, 0) => 0,
-        (0, _) => {
-            // A subnormal: normalise the mantissa into the implicit bit.
-            let shift = mantissa.leading_zeros() - 21;
-            let normal = (mantissa << shift) & 0x03ff;
-            ((113 - shift) << 23) | (normal << 13)
-        }
-        (0x1f, 0) => 0x7f80_0000,
-        (0x1f, _) => 0x7f80_0000 | (mantissa << 13),
-        _ => ((exponent + 112) << 23) | (mantissa << 13),
-    };
-    f32::from_bits(sign | magnitude)
-}
-
-/// Narrows to IEEE binary16 bits, to nearest with ties to even.
-#[must_use]
-pub fn single_to_half(value: f32) -> u16 {
-    let bits = value.to_bits();
-    let sign = ((bits >> 16) & 0x8000) as u16;
-    let magnitude = bits & 0x7fff_ffff;
-    if magnitude > 0x7f80_0000 {
-        return sign | 0x7e00;
-    }
-    if magnitude >= 0x4780_0000 {
-        return sign | 0x7c00;
-    }
-    if magnitude < 0x3880_0000 {
-        // Below the smallest normal: one addition of 0.5 rounds the value
-        // onto the subnormal grid with ties to even.
-        let rounded = f32::from_bits(magnitude) + 0.5;
-        return sign | (rounded.to_bits() - 0x3f00_0000) as u16;
-    }
-    let odd = (magnitude >> 13) & 1;
-    let biased = magnitude
-        .wrapping_add(((15_u32.wrapping_sub(127)) << 23).wrapping_add(0xfff))
-        .wrapping_add(odd);
-    sign | (biased >> 13) as u16
-}
-
-/// Narrows to bfloat16 bits, to nearest with ties to even; every NaN answers
-/// the one quiet NaN `0x7fc0`.
-#[must_use]
-pub fn single_to_brain(value: f32) -> u16 {
-    if value.is_nan() {
-        return 0x7fc0;
-    }
-    let bits = value.to_bits();
-    let bias = ((bits >> 16) & 1) + 0x7fff;
-    (bits.wrapping_add(bias) >> 16) as u16
-}
-
-/// Widens float8 E4M3FN bits exactly: no infinity, and `S.1111.111` is NaN.
-#[must_use]
-pub fn e4m3_to_single(bits: u8) -> f32 {
-    let sign = u32::from(bits & 0x80) << 24;
-    let exponent = u32::from((bits >> 3) & 0x0f);
-    let mantissa = u32::from(bits & 0x07);
-    let magnitude = match (exponent, mantissa) {
-        (0x0f, 0x07) => 0x7ff0_0000,
-        (0, 0) => 0,
-        (0, _) => {
-            let shift = mantissa.leading_zeros() - 28;
-            let normal = (mantissa << shift) & 0x07;
-            ((121 - shift) << 23) | (normal << 20)
-        }
-        _ => ((exponent + 120) << 23) | (mantissa << 20),
-    };
-    f32::from_bits(sign | magnitude)
-}
-
-/// Narrows to float8 E4M3FN bits, to nearest with ties to even; a magnitude
-/// at or above 480 and every NaN answer NaN.
-#[must_use]
-pub fn single_to_e4m3(value: f32) -> u8 {
-    let bits = value.to_bits();
-    let sign = ((bits >> 24) & 0x80) as u8;
-    let magnitude = bits & 0x7fff_ffff;
-    let answer = if magnitude >= 1087 << 20 {
-        0x7f
-    } else if magnitude < 121 << 23 {
-        let denormal = f32::from_bits(141 << 23);
-        let rounded = (f32::from_bits(magnitude) + denormal).to_bits();
-        rounded.wrapping_sub(141 << 23) as u8
-    } else {
-        let odd = (magnitude >> 20) & 1;
-        let biased = magnitude
-            .wrapping_add((7_u32.wrapping_sub(127) << 23).wrapping_add(0x7_ffff))
-            .wrapping_add(odd);
-        (biased >> 20) as u8
-    };
-    answer | sign
-}
-
-/// Narrows to float8 E5M2 bits, to nearest with ties to even; overflow
-/// answers infinity and NaN answers NaN.
-#[must_use]
-pub fn single_to_e5m2(value: f32) -> u8 {
-    let bits = value.to_bits();
-    let sign = ((bits >> 24) & 0x80) as u8;
-    let magnitude = bits & 0x7fff_ffff;
-    let answer = if magnitude >= 143 << 23 {
-        if magnitude > 0x7f80_0000 { 0x7f } else { 0x7c }
-    } else if magnitude < 113 << 23 {
-        let denormal = f32::from_bits(134 << 23);
-        let rounded = (f32::from_bits(magnitude) + denormal).to_bits();
-        rounded.wrapping_sub(134 << 23) as u8
-    } else {
-        let odd = (magnitude >> 21) & 1;
-        let biased = magnitude
-            .wrapping_add((15_u32.wrapping_sub(127) << 23).wrapping_add(0xf_ffff))
-            .wrapping_add(odd);
-        (biased >> 21) as u8
-    };
-    answer | sign
 }

@@ -1,5 +1,5 @@
 [package]
-name = "polyverse-pulse-example"
+name = "wasm-direct-example-polyverse-pulse-guest"
 edition = { workspace = true }
 license = { workspace = true }
 rust-version = { workspace = true }
@@ -18,6 +18,3 @@ std = ["polyasm/std", "wasm-direct-core/std"]
 [dependencies]
 polyasm = { workspace = true }
 wasm-direct-core = { workspace = true, features = ["alloc"] }
-
-[dev-dependencies]
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

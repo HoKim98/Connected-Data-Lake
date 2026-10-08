@@ -10,13 +10,13 @@ use core::net::Ipv4Addr;
 
 use serde::{Deserialize, Serialize};
 
-use crate::sysfs;
-
-const NET: &str = "/sys/class/net";
-const INFINIBAND: &str = "/sys/class/infiniband";
+use crate::{
+    consts::net::{INFINIBAND, NET},
+    sysfs,
+};
 
 /// One network interface.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Interface {
     pub name: String,
     pub ifindex: u32,
@@ -52,7 +52,7 @@ pub struct Interface {
 }
 
 /// One InfiniBand port.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IbPort {
     pub device: String,
     pub port: u32,
@@ -66,7 +66,7 @@ pub struct IbPort {
 }
 
 /// One InfiniBand (RDMA) device.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IbDevice {
     pub name: String,
     pub node_guid: Option<String>,
@@ -80,7 +80,7 @@ pub struct IbDevice {
 }
 
 /// One IPv4 route.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Route {
     pub interface: String,
     pub destination: Ipv4Addr,
@@ -89,7 +89,7 @@ pub struct Route {
 }
 
 /// One IPv4 neighbour.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Neighbour {
     pub interface: String,
     pub address: Ipv4Addr,
@@ -97,7 +97,7 @@ pub struct Neighbour {
 }
 
 /// The network part of one machine.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Network {
     pub interfaces: Vec<Interface>,
     pub infiniband: Vec<IbDevice>,
@@ -126,7 +126,9 @@ pub fn contains(network: Ipv4Addr, prefix: u8, address: Ipv4Addr) -> bool {
 }
 
 async fn routes() -> Vec<Route> {
-    let text = sysfs::proc_text("/proc/net/route").await.unwrap_or_default();
+    let text = sysfs::proc_text("/proc/net/route")
+        .await
+        .unwrap_or_default();
     text.lines()
         .skip(1)
         .filter_map(|line| {
@@ -152,7 +154,11 @@ async fn neighbours() -> Vec<Neighbour> {
         .filter_map(|line| {
             let fields: Vec<&str> = line.split_whitespace().collect();
             let address = fields.first()?.parse().ok()?;
-            let flags = u32::from_str_radix(fields.get(2)?.trim_start_matches("0x"), 16).ok()?;
+            let flags = u32::from_str_radix(
+                fields.get(2)?.trim_start_matches("0x"),
+                16,
+            )
+            .ok()?;
             let mac = (*fields.get(3)?).to_string();
             let interface = (*fields.get(5)?).to_string();
             // ATF_COM: the entry completed resolution.
@@ -167,7 +173,9 @@ async fn neighbours() -> Vec<Neighbour> {
 
 /// The local IPv4 addresses from `/proc/net/fib_trie`.
 async fn local_addresses() -> Vec<Ipv4Addr> {
-    let text = sysfs::proc_text("/proc/net/fib_trie").await.unwrap_or_default();
+    let text = sysfs::proc_text("/proc/net/fib_trie")
+        .await
+        .unwrap_or_default();
     let mut out = Vec::new();
     let mut last = None;
     for line in text.lines() {
@@ -184,7 +192,11 @@ async fn local_addresses() -> Vec<Ipv4Addr> {
     out
 }
 
-async fn interface(name: &str, routes: &[Route], locals: &[Ipv4Addr]) -> Interface {
+async fn interface(
+    name: &str,
+    routes: &[Route],
+    locals: &[Ipv4Addr],
+) -> Interface {
     let dir = sysfs::join(NET, name);
     let attr = |leaf: &str| sysfs::join(&dir, leaf);
     let entries = sysfs::names(&dir).await;
@@ -214,9 +226,12 @@ async fn interface(name: &str, routes: &[Route], locals: &[Ipv4Addr]) -> Interfa
         name: name.to_string(),
         ifindex: sysfs::number(&attr("ifindex")).await.unwrap_or(0),
         iflink: sysfs::number(&attr("iflink")).await,
-        address: sysfs::text(&attr("address")).await.filter(|it| !it.is_empty()),
+        address: sysfs::text(&attr("address"))
+            .await
+            .filter(|it| !it.is_empty()),
         perm_address: sysfs::text(&attr("bonding_slave/perm_hwaddr")).await,
-        link_kind: devtype.or_else(|| (kind == Some(32)).then(|| String::from("ipoib"))),
+        link_kind: devtype
+            .or_else(|| (kind == Some(32)).then(|| String::from("ipoib"))),
         master: match entries.iter().any(|entry| entry == "master") {
             true => sysfs::text(&attr("master/uevent"))
                 .await
@@ -235,16 +250,22 @@ async fn interface(name: &str, routes: &[Route], locals: &[Ipv4Addr]) -> Interfa
         phys_switch_id: sysfs::text(&attr("phys_switch_id")).await,
         lower: entries
             .iter()
-            .filter_map(|entry| entry.strip_prefix("lower_").map(ToString::to_string))
+            .filter_map(|entry| {
+                entry.strip_prefix("lower_").map(ToString::to_string)
+            })
             .collect(),
         upper: entries
             .iter()
-            .filter_map(|entry| entry.strip_prefix("upper_").map(ToString::to_string))
+            .filter_map(|entry| {
+                entry.strip_prefix("upper_").map(ToString::to_string)
+            })
             .collect(),
         bond_mode: sysfs::text(&attr("bonding/mode")).await,
         bond_members: sysfs::text(&attr("bonding/slaves"))
             .await
-            .map(|text| text.split_whitespace().map(ToString::to_string).collect())
+            .map(|text| {
+                text.split_whitespace().map(ToString::to_string).collect()
+            })
             .unwrap_or_default(),
         ipv4,
     }

@@ -40,7 +40,8 @@ pub struct GpuMachineOptions {
     ///
     /// A `.local` array is per-thread, so this is spent once for every
     /// resident thread rather than once for the launch. A body that reserves
-    /// more than this is refused here, where the refusal can say the number.
+    /// more than this ends with an error here, where the error can say the
+    /// number.
     #[cfg_attr(feature = "clap", arg(
         long = "machine-gpu-frame-bytes",
         env = "POLYTIME_MACHINE_GPU_FRAME_BYTES",
@@ -111,11 +112,10 @@ impl GpuMachineOptions {
     /// Reads every option from the environment alone.
     #[cfg(feature = "clap")]
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "gpu_machine_from_env",
-        level = tracing::Level::INFO,
-        skip(),
-    ))]
+        level = Level::INFO,
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }

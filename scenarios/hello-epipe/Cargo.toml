@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -28,7 +28,7 @@ debug-counter = ["wasm-direct-core/debug-counter"]
 std = ["serde/std", "wasm-direct-core/std"]
 tracing = ["wasm-direct-core/tracing"]
 tracing-debug = ["wasm-direct-core/tracing-debug"]
-unwind = ["wasm-direct-core/panic"]
+unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
@@ -39,6 +39,3 @@ wasm-direct-core = { workspace = true, features = [
 ] }
 
 serde = { workspace = true, features = ["alloc", "derive"] }
-
-[build-dependencies]
-clap = { workspace = true, features = ["derive", "env", "std"] }

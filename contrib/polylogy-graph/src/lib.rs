@@ -22,6 +22,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod class;
+mod consts;
 pub mod edge;
 pub mod graph;
 pub mod id;
@@ -45,14 +46,14 @@ pub use self::{
     },
     model::{
         Calibration, Candidate, Hop, KRange, Link, Offload, OffloadEstimate,
-        PathClass, Ring, Route, Workload, k_range, link_gbps, offload_efficiency,
-        place, rank, ring,
+        PathClass, Ring, Route, Workload, k_range, link_gbps,
+        offload_efficiency, place, rank, ring,
     },
+    path::{Path, PathHop},
     plan::{
         Alternative, Assignment, Cost, Costs, Group, Objective, PathKind, Plan,
         PlanDemand, Row, Shape, Table, TableCosts, Task, Tier, Transfer,
     },
-    path::{Path, PathHop},
     render::Format,
     vertex::{
         Body, Cluster, Internet, Kind, KubeDevice, NodeAddress, Origin, Realm,

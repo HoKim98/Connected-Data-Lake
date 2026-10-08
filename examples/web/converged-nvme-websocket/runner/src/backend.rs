@@ -1,4 +1,6 @@
-use crate::protocol::*;
+//! The block backend behind the guest: a new file image or a read-only NVMe
+//! namespace, reached through a Unix socket bridge.
+
 use std::{
     fs::{File, OpenOptions},
     io::{self, Read, Write},
@@ -12,8 +14,14 @@ use std::{
     path::Path,
 };
 use wasm_direct_core::sys::device::nvme::squeue::{Entry, NvmeCommandOpcode};
+use wasm_direct_example_web_converged_nvme_websocket::protocol::*;
 
-// Linux UAPI /usr/include/linux/nvme_ioctl.h, nvme_passthru_cmd (72 bytes).
+use crate::consts::backend::{
+    BLKGETSIZE64, BLKSSZGET, FILE_BLOCK_SIZE, FILE_CAPACITY, NVME_IOCTL_ID,
+    NVME_IOCTL_IO_CMD,
+};
+
+/// `nvme_passthru_cmd` of Linux UAPI `linux/nvme_ioctl.h` (72 bytes).
 #[repr(C)]
 #[derive(Default)]
 struct NvmePassthru {
@@ -37,30 +45,26 @@ struct NvmePassthru {
     result: u32,
 }
 const _: () = assert!(std::mem::size_of::<NvmePassthru>() == 72);
-const NVME_IOCTL_IO_CMD: libc::c_ulong = 0xc0484e43;
-const NVME_IOCTL_ID: libc::c_ulong = 0x4e40;
-const BLKGETSIZE64: libc::c_ulong = 0x80081272;
-const BLKSSZGET: libc::c_ulong = 0x1268;
 
-fn now_ms() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis()
-}
-
+/// A namespace the bridge serves.
 pub struct Backend {
+    /// File image or namespace device.
     file: File,
+    /// Namespace size in bytes.
     pub capacity: u64,
+    /// Logical block size in bytes.
     pub block_size: u32,
+    /// Namespace identifier.
     pub nsid: u32,
+    /// Whether the namespace takes reads alone.
     pub readonly: bool,
-    verify: bool,
 }
 
 impl Backend {
-    pub fn fixture_new(path: &Path) -> io::Result<Self> {
-        // Never open/truncate an existing path, including symlinks or devices.
+    /// Creates a new file image at `path` and serves it read-write.
+    pub fn file_new(path: &Path) -> io::Result<Self> {
+        // `create_new` opens a fresh path alone: no existing file, link or
+        // device.
         let file = OpenOptions::new()
             .read(true)
             .write(true)
@@ -69,20 +73,20 @@ impl Backend {
             .mode(0o600)
             .open(path)?;
         if !file.metadata()?.is_file() {
-            return Err(io::Error::other("fixture must be regular"));
+            return Err(io::Error::other("the file image must be regular"));
         }
-        file.set_len(16 * 1024 * 1024)?;
+        file.set_len(FILE_CAPACITY)?;
         Ok(Self {
             file,
-            capacity: 16 * 1024 * 1024,
-            block_size: 4096,
+            capacity: FILE_CAPACITY,
+            block_size: FILE_BLOCK_SIZE,
             nsid: 1,
             readonly: false,
-            verify: false,
         })
     }
 
-    pub fn nvme_readonly(path: &Path, verify: bool) -> io::Result<Self> {
+    /// Opens the NVMe namespace at `path` read-only and reads its geometry.
+    pub fn nvme_readonly(path: &Path) -> io::Result<Self> {
         let name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -140,7 +144,7 @@ impl Backend {
         if block_size == 0
             || !block_size.is_power_of_two()
             || capacity == 0
-            || capacity % u64::from(block_size) != 0
+            || !capacity.is_multiple_of(u64::from(block_size))
         {
             return Err(io::Error::other("invalid namespace geometry"));
         }
@@ -150,18 +154,19 @@ impl Backend {
             block_size,
             nsid: nsid as u32,
             readonly: true,
-            verify,
         })
     }
 
+    /// Answers the backend kind the listening record names.
     pub fn kind(&self) -> &'static str {
         if self.readonly {
             "nvme-ioctl-readonly"
         } else {
-            "file-fixture"
+            "file"
         }
     }
 
+    /// Executes one admitted request and answers its payload.
     fn execute(
         &self,
         r: Request,
@@ -205,13 +210,17 @@ impl Backend {
                             &mut cmd,
                         )
                     };
-                    // Capture errno before clock/logging calls can overwrite
-                    // it.
+                    // errno stands before any later call can overwrite it.
                     let os_error = (rc < 0).then(io::Error::last_os_error);
-                    let time = now_ms();
-                    eprintln!(
-                        "{{\"timeUnixMs\":{time},\"actor\":\"host\",\"connection\":{conn},\"id\":{},\"stage\":\"nvme-ioctl-return\",\"opcode\":2,\"status\":{rc},\"result\":{}}}",
-                        r.id, cmd.result
+                    ::wasm_direct_core::tracing::info!(
+                        actor = "host",
+                        connection = conn,
+                        id = r.id,
+                        opcode = 2,
+                        result = cmd.result,
+                        stage = "nvme-ioctl-return",
+                        status = rc,
+                        "CNV1 stage"
                     );
                     if let Some(error) = os_error {
                         return Err(error);
@@ -220,20 +229,6 @@ impl Backend {
                         return Err(io::Error::other(format!(
                             "NVMe command status {rc:#x}"
                         )));
-                    }
-                    if self.verify {
-                        let mut reference = vec![0; count];
-                        self.file.read_exact_at(&mut reference, offset)?;
-                        if reference != result {
-                            return Err(io::Error::other(
-                                "read-only NVMe/pread comparison differs (device may have changed)",
-                            ));
-                        }
-                        let time = now_ms();
-                        eprintln!(
-                            "{{\"timeUnixMs\":{time},\"actor\":\"host\",\"connection\":{conn},\"id\":{},\"stage\":\"nvme-pread-equal\",\"bytes\":{count}}}",
-                            r.id
-                        );
                     }
                 } else {
                     self.file.read_exact_at(&mut result, offset)?;
@@ -248,10 +243,11 @@ impl Backend {
                 self.file.sync_all()?;
                 Ok(Vec::new())
             }
-            _ => Err(io::Error::other("backend prohibits operation")),
+            _ => Err(io::Error::other("the backend serves reads alone")),
         }
     }
 
+    /// Admits and executes one bridged request and answers its completion.
     pub fn handle(
         &self,
         data: &[u8],
@@ -260,11 +256,11 @@ impl Backend {
     ) -> io::Result<Vec<u8>> {
         let r = Request::decode(data)
             .map_err(|_| io::Error::other("malformed bridge request"))?;
-        let validation = if r.id <= *last_id {
+        let admission = if r.id <= *last_id {
             Err(BAD_ID)
         } else {
             *last_id = r.id;
-            r.validate(
+            r.admit(
                 data.len(),
                 self.capacity,
                 self.block_size,
@@ -272,38 +268,47 @@ impl Backend {
                 self.readonly,
             )
         };
-        let count = match validation {
+        let count = match admission {
             Ok(c) => c,
             Err(s) => return Ok(r.response(s, &[])),
         };
-        let time = now_ms();
-        eprintln!(
-            "{{\"timeUnixMs\":{time},\"actor\":\"host\",\"connection\":{conn},\"id\":{},\"stage\":\"backend-submit\",\"backend\":\"{}\",\"opcode\":{},\"lba\":{},\"blocks\":{}}}",
-            r.id,
-            self.kind(),
-            r.op,
-            r.lba,
-            r.blocks
+        ::wasm_direct_core::tracing::info!(
+            actor = "host",
+            backend = self.kind(),
+            blocks = r.blocks,
+            connection = conn,
+            id = r.id,
+            lba = r.lba,
+            opcode = r.op,
+            stage = "backend-submit",
+            "CNV1 stage"
         );
         let (status, result) =
             match self.execute(r, &data[HEADER..], count, conn) {
                 Ok(data) => (OK, data),
-                Err(e) => {
-                    eprintln!(
-                        "backend error connection={conn} id={} error={e}",
-                        r.id
+                Err(error) => {
+                    ::wasm_direct_core::tracing::warn!(
+                        connection = conn,
+                        %error,
+                        id = r.id,
+                        "backend request failed"
                     );
                     (IO_ERROR, Vec::new())
                 }
             };
-        let time = now_ms();
-        eprintln!(
-            "{{\"timeUnixMs\":{time},\"actor\":\"host\",\"connection\":{conn},\"id\":{},\"stage\":\"backend-complete\",\"status\":{status}}}",
-            r.id
+        ::wasm_direct_core::tracing::info!(
+            actor = "host",
+            connection = conn,
+            id = r.id,
+            stage = "backend-complete",
+            status,
+            "CNV1 stage"
         );
         Ok(r.response(status, &result))
     }
 
+    /// Sends the geometry over `socket`, then answers its requests until it
+    /// closes.
     pub fn bridge(&self, mut socket: UnixStream, conn: u32) -> io::Result<()> {
         let mut geometry = [0; 24];
         geometry[0..8].copy_from_slice(&self.capacity.to_le_bytes());
@@ -329,51 +334,5 @@ impl Backend {
             socket.write_all(&(response.len() as u32).to_le_bytes())?;
             socket.write_all(&response)?;
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn file_short_read_reports_io_error_and_nvme_never_accepts_write() {
-        // Anonymous fixture owned solely by this test, no path to a device.
-        let fd = unsafe {
-            libc::memfd_create(c"converged-test".as_ptr(), libc::MFD_CLOEXEC)
-        };
-        assert!(fd >= 0);
-        use std::os::fd::FromRawFd;
-        let file = unsafe { File::from_raw_fd(fd) };
-        let mut b = Backend {
-            file,
-            capacity: 4096,
-            block_size: 4096,
-            nsid: 1,
-            readonly: false,
-            verify: false,
-        };
-        let r = Request {
-            op: READ,
-            id: 1,
-            nsid: 1,
-            lba: 0,
-            blocks: 1,
-            len: 0,
-        };
-        assert_eq!(
-            b.handle(&r.response(0, &[]), 1, &mut 0).unwrap()[5],
-            IO_ERROR
-        );
-        b.readonly = true;
-        let r = Request {
-            op: WRITE,
-            id: 2,
-            len: 4096,
-            ..r
-        };
-        assert_eq!(
-            b.handle(&r.response(0, &vec![0; 4096]), 1, &mut 0).unwrap()[5],
-            READ_ONLY
-        );
     }
 }

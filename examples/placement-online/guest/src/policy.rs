@@ -1,5 +1,5 @@
 //! Byte-cost decisions use only previous query outcomes and committed metadata.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Path {
     Pull,
     Offload,

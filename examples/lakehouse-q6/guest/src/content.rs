@@ -29,28 +29,41 @@ impl Resident {
     /// The PLAIN values of the ship date, discount, quantity and price
     /// columns.
     pub fn columns(&self) -> [&[u8]; 4] {
-        core::array::from_fn(|index| &self.buffers[index][self.ranges[index].clone()])
+        core::array::from_fn(|index| {
+            &self.buffers[index][self.ranges[index].clone()]
+        })
     }
 
     /// Reads the four Q6 columns of `path` side by side, at most `width`
     /// reads in flight, and answers them with the object key they belong to.
-    pub async fn load(fs: Filesystem, path: &str, width: usize) -> Result<(String, Self)> {
+    pub async fn load(
+        fs: Filesystem,
+        path: &str,
+        width: usize,
+    ) -> Result<(String, Self)> {
         let found = fs.columns(path).await?;
         let mut extents = Vec::with_capacity(columns::COLUMNS.len());
         for wanted in columns::COLUMNS {
             extents.push(columns::extent(&found, wanted)?);
         }
-        let bounds = scan::Bounds::new(extents[1].1, extents[2].1, extents[3].1)?;
+        let bounds =
+            scan::Bounds::new(extents[1].1, extents[2].1, extents[3].1)?;
         let mut buffers: [Vec<u8>; 4] = Default::default();
-        let reads: Vec<Pin<Box<dyn Future<Output = Result<Range<usize>>> + '_>>> = extents
+        let reads: Vec<
+            Pin<Box<dyn Future<Output = Result<Range<usize>>> + '_>>,
+        > = extents
             .iter()
             .zip(buffers.iter_mut())
             .map(|((extent, _), buffer)| {
-                Box::pin(fs.read_column(&found, extent, buffer)) as Pin<Box<dyn Future<Output = _> + '_>>
+                Box::pin(fs.read_column(&found, extent, buffer))
+                    as Pin<Box<dyn Future<Output = _> + '_>>
             })
             .collect();
-        let ranges: Vec<Range<usize>> = Filesystem::side_by_side(reads, width).try_collect().await?;
-        let ranges: [Range<usize>; 4] = ranges.try_into().map_err(|_| invalid_data("Q6 column count"))?;
+        let ranges: Vec<Range<usize>> =
+            Filesystem::side_by_side(reads, width).try_collect().await?;
+        let ranges: [Range<usize>; 4] = ranges
+            .try_into()
+            .map_err(|_| invalid_data("Q6 column count"))?;
         let resident = Self {
             rows: extents[0].0.rows,
             bytes: extents.iter().map(|(extent, _)| extent.length).sum(),

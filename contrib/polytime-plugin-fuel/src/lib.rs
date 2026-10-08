@@ -40,7 +40,7 @@ extern crate std;
 
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polytime_core::Result;
-pub use ::polytime_core::plugin::{Guard, Refusal, Refused};
+pub use ::polytime_core::plugin::{Guard, Stop, Stopped};
 use ::std::string::String;
 use ::wasm_direct_core::error::bail;
 
@@ -73,7 +73,7 @@ pub struct FuelPlugin {
 
     /// The call depth at which a turn stops being one turn.
     ///
-    /// A call reaching this depth is refused, so the charge a turn is given
+    /// A call reaching this depth is stopped, so the charge a turn is given
     /// cannot be spent by a recursion that never returns. Absence of a limit
     /// is [`None`] rather than the widest value, because the widest value is
     /// a depth a body can genuinely reach and reading it as "no limit" makes
@@ -87,7 +87,7 @@ pub struct FuelPlugin {
     /// How many steps a run may take and still be the one turn it is charged
     /// for.
     ///
-    /// A run reaching this count is refused, so a body that never leaves its
+    /// A run reaching this count is stopped, so a body that never leaves its
     /// own jump is stopped rather than stepped forever. Absence is [`None`]
     /// rather than the widest value, for the same reason the depth is: the
     /// widest value is a count a run can genuinely reach, and reading it as
@@ -106,7 +106,7 @@ pub struct FuelPlugin {
     /// Whether a charged body may still be opened into its caller.
     ///
     /// A body opened into its caller does not reach the charge that would
-    /// are its own, so metering refuses the opening by default. Naming
+    /// are its own, so metering stops the opening by default. Naming
     /// this says the caller's charge is accepted as standing for both, which
     /// is a choice about where a turn is charged, leaving what a body costs
     /// untouched.
@@ -137,11 +137,10 @@ impl Default for FuelPlugin {
 
 impl FuelPlugin {
     /// Reads the turn out of the environment the build is started under.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "fuel_from_env",
-        level = tracing::Level::INFO,
-        skip(),
-    ))]
+        level = Level::INFO,
+    )]
     #[inline]
     pub fn from_env() -> Self {
         <Self as Parser>::parse_from([env!("CARGO_PKG_NAME")])
@@ -161,7 +160,7 @@ impl FuelPlugin {
     /// Whether one call can be entered at the depth it would reach.
     ///
     /// The inherent spelling of [`Guard::admits_depth`]. The trait method and
-    /// [`FuelPlugin::refused_depths`] both read it, so what this turn refuses
+    /// [`FuelPlugin::stopped_depths`] both read it, so what this turn stops
     /// cannot come to mean two things, and neither of them has to name an IR
     /// type to ask a question that does not depend on one.
     #[inline]
@@ -172,28 +171,27 @@ impl FuelPlugin {
         }
     }
 
-    /// Reports which of `depths` this turn refuses to be entered at.
+    /// Reports which of `depths` this turn stops an entry at.
     ///
-    /// The index of each refused depth is written into `refused` and the
+    /// The index of each stopped depth is written into `stopped` and the
     /// number written is answered, so a lowering asks once for a whole body
-    /// and nothing allocates. Writing stops when `refused` is full, so the
+    /// and nothing allocates. Writing stops when `stopped` is full, so the
     /// caller's slice is the bound on the answer.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
-        name = "refused_depths",
-        level = tracing::Level::INFO,
-        skip(self, depths, refused),
-    ))]
-    pub fn refused_depths(
+    #[::wasm_direct_core::tracing::instrument(
+        name = "stopped_depths",
+        level = Level::INFO,
+    )]
+    pub fn stopped_depths(
         &self,
         depths: &[u32],
-        refused: &mut [usize],
+        stopped: &mut [usize],
     ) -> usize {
         let mut written = 0;
         for (index, depth) in depths.iter().enumerate() {
             if self.depth_admitted(*depth) {
                 continue;
             }
-            let Some(slot) = refused.get_mut(written) else {
+            let Some(slot) = stopped.get_mut(written) else {
                 break;
             };
             *slot = index;
@@ -227,25 +225,28 @@ impl Guard for FuelPlugin {
         }
     }
 
-    /// Answers a refusal for the two questions this check answers.
+    /// Answers a stop for the two questions this check answers.
     ///
-    /// A refusal of anything else is some other check's, and answering it
+    /// A stop of anything else is some other check's, and answering it
     /// here would name this one in a pair that consults both.
     #[inline]
-    #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
-        name = "refuse_fuel",
-        level = tracing::Level::INFO,
-        skip(self),
-        err(Display),
-    ))]
-    fn refuse(&self, refused: Refused) -> Result<()> {
-        let Refused { site, refusal } = refused;
+    #[cfg_attr(
+        feature = "tracing-debug",
+        ::wasm_direct_core::tracing::instrument(
+            name = "stop_fuel",
+            level = Level::INFO,
+            fields(stopped = ?stopped),
+            err(Display),
+        )
+    )]
+    fn stopped(&self, stopped: Stopped) -> Result<()> {
+        let Stopped { site, stop } = stopped;
         let record = site.function;
         let pc = site.pc;
-        match refusal {
-            Refusal::Unmetered | Refusal::Depth | Refusal::Steps => bail!(
+        match stop {
+            Stop::Unmetered | Stop::Depth | Stop::Steps => bail!(
                 InvalidInput,
-                "{name} refused {refusal:?} in record {record} at pc {pc}",
+                "{name} stopped {stop:?} in record {record} at pc {pc}",
                 name = Guard::name(self),
             ),
             _ => Ok(()),

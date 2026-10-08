@@ -17,11 +17,7 @@ use alloc::{
 
 use polydoom_engine::{Options, Warp};
 
-/// Arguments the guest uses when `RUN/polydoom.args` is absent.
-pub const DEFAULT_ARGS: &str = "-iwad doom1.wad";
-
-/// The IWAD the guest names when the arguments carry no `-iwad`.
-pub const DEFAULT_IWAD: &str = "doom1.wad";
+pub use crate::consts::args::{DEFAULT_ARGS, DEFAULT_IWAD};
 
 /// Everything one run starts from.
 pub struct Launch {
@@ -121,7 +117,6 @@ fn parse(argv: &[String]) -> Options {
         respawn: switch("-respawn"),
         right: switch("-right"),
         solo_net: switch("-solo-net"),
-        statdump: switch("-statdump"),
         controlsmode: switch("-controlsmode"),
 
         config: value("-config"),
@@ -149,7 +144,6 @@ fn parse(argv: &[String]) -> Options {
         setmem: find(argv, "-setmem", 1).map(|p| argv[p + 1..].to_vec()),
         skill: digit("-skill"),
         spechit: value("-spechit"),
-        statdump_file: value("-statdump"),
         timedemo: value("-timedemo"),
         timer: number("-timer"),
         // `-turbo` with an optional value after it

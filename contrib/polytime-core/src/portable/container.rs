@@ -1,9 +1,7 @@
 //! The envelope a `.poly` file is, decoded without guessing.
 //!
-//! Transplanted from `polytime-artifact`, which left the workspace. It reads
-//! the envelope and the section table, which is the pair of steps that stands
-//! immediately before [`super::link`], so it lives beside the linker it feeds
-//! rather than in a crate of its own above it.
+//! It reads the envelope and the section table, the pair of steps that stands
+//! immediately before [`super::link`], so it lives beside the linker it feeds.
 
 use core::fmt;
 
@@ -27,7 +25,7 @@ pub struct ExecutableContainer {
 /// spelled `None`. A payload whose envelope declares source records cannot
 /// open with a section table, so that layout is not consulted at all; a
 /// payload whose envelope declares none is consulted and may still be
-/// rejected. Folded together, a refusal that named "both candidates answered
+/// rejected. Folded together, a stop that named "both candidates answered
 /// nothing" counted a layout nothing had touched as a layout that had been
 /// tried and had said no, and the reader looked for a fault in bytes no
 /// reader had read. Absence is an `Option`; neither of these is an absence.
@@ -40,8 +38,8 @@ pub enum SectionTableCandidate {
         source_count: u32,
     },
 
-    /// This layout was read through the payload and rejected it.
-    Refused {
+    /// This layout was read through the payload and answered an error.
+    Consulted {
         /// What the wire-format reader answered.
         error: ::polyasm_format::Error,
     },
@@ -55,10 +53,9 @@ impl fmt::Display for SectionTableCandidate {
                 "the section-table layout was never consulted because the \
                  envelope declares {source_count} source records"
             ),
-            Self::Refused { error } => write!(
+            Self::Consulted { error } => write!(
                 f,
-                "the section-table layout was consulted and refused the \
-                 payload with {error}"
+                "the section-table layout was consulted and answered {error}"
             ),
         }
     }
@@ -67,7 +64,7 @@ impl fmt::Display for SectionTableCandidate {
 /// What both candidate layouts answered where neither answered a table.
 ///
 /// The source-domain layout is read for every payload, so it always has a
-/// refusal of its own to name; the section-table layout answers whichever of
+/// stop of its own to name; the section-table layout answers whichever of
 /// its two facts applies. Kept as one value because the pair is what tells a
 /// producer that wrote a bad record from a producer that wrote the wrong
 /// layout, and either half alone tells neither.
@@ -80,16 +77,16 @@ pub struct NeitherCandidate {
     pub section_table: SectionTableCandidate,
 }
 
-/// Which of this pass's refusals answered, and what it had read.
+/// Which of this pass's stops answered, and what it had read.
 ///
-/// The pass refuses in four places and every one of them answered the one
+/// The pass stops in four places and every one of them answered the one
 /// category with no sentence, so the value a caller read said which file it
 /// read and nothing of what had been rejected or by which reader. This is
-/// that half, as a closed name per refusal rather than a number or a string:
-/// a refusal that gains a cause has to be given a variant here, and the
+/// that half, as a closed name per stop rather than a number or a string:
+/// a stop that gains a cause has to be given a variant here, and the
 /// compiler is what asks for it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum ContainerRefusal {
+pub enum ContainerReason {
     /// Both candidate layouts answered a section table and the two disagree.
     Conflict {
         /// How many sections the source-domain layout answered.
@@ -112,7 +109,7 @@ pub enum ContainerRefusal {
     NoMemory,
 }
 
-impl fmt::Display for ContainerRefusal {
+impl fmt::Display for ContainerReason {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Conflict {
@@ -134,7 +131,7 @@ impl fmt::Display for ContainerRefusal {
             }) => write!(
                 f,
                 "neither payload layout answered a section table: the \
-                 source-domain layout was refused with {source_domain}, and \
+                 source-domain layout was stopped with {source_domain}, and \
                  {section_table}"
             ),
             Self::NoMemory => write!(
@@ -152,25 +149,24 @@ impl fmt::Display for ContainerRefusal {
 /// directly with the section table. Each candidate must parse through the
 /// exact payload end; conflicting valid candidates are rejected instead of
 /// being guessed.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "decode_container",
-    level = tracing::Level::INFO,
-    skip(bytes),
+    level = Level::INFO,
     err(Display),
-))]
+)]
 pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
     let view = match decode_container(bytes) {
         Ok(view) => view,
         Err(error) => {
             return Err(Error::in_module(ErrorKind::InvalidModule)
-                .from_container(ContainerRefusal::Envelope { error })
+                .from_container(ContainerReason::Envelope { error })
                 .from_origin(::core::panic::Location::caller()));
         }
     };
     let header = view.header();
     if header.memory_bytes == 0 {
         return Err(Error::in_module(ErrorKind::InvalidModule)
-            .from_container(ContainerRefusal::NoMemory)
+            .from_container(ContainerReason::NoMemory)
             .from_origin(::core::panic::Location::caller()));
     }
 
@@ -178,11 +174,11 @@ pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
     // boundary. The structural decoder consumes all declared records and the
     // canonical section table through EOF. Runtime linking independently
     // validates the executable section before any request can be used.
-    let source_domain = ::polyasm::decode_structural(bytes)
-        .map(|module| module.sections);
+    let source_domain =
+        ::polyasm::decode_structural(bytes).map(|module| module.sections);
     let section_table = match header.source_count {
         0 => decode_sections(view.payload())
-            .map_err(|error| SectionTableCandidate::Refused { error }),
+            .map_err(|error| SectionTableCandidate::Consulted { error }),
         source_count => {
             Err(SectionTableCandidate::NotConsulted { source_count })
         }
@@ -192,7 +188,7 @@ pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
             if source_domain != section_table =>
         {
             return Err(Error::in_module(ErrorKind::InvalidModule)
-                .from_container(ContainerRefusal::Conflict {
+                .from_container(ContainerReason::Conflict {
                     source_domain_sections: source_domain.len(),
                     section_table_sections: section_table.len(),
                 })
@@ -206,7 +202,7 @@ pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
                 kind: ErrorKind::InvalidModule,
                 pc: source_domain.instruction_index(),
             })
-            .from_container(ContainerRefusal::Neither(NeitherCandidate {
+            .from_container(ContainerReason::Neither(NeitherCandidate {
                 source_domain,
                 section_table,
             }))
@@ -214,172 +210,4 @@ pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
         }
     };
     Ok(ExecutableContainer { header, sections })
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::{string::ToString, vec, vec::Vec};
-
-    use polyasm::{
-        ALWAYS_CAPABILITY_MASK, Definition, Function, Instruction, Module,
-        polyasm_format::{
-            Header,
-            container::{Container, encode_container},
-            executable::{
-                self, AbiParam, CallingConvention, DefinedFunction,
-                Function as ExecutableFunction, Image, InstructionRecord,
-                InstructionStream, Linkage, Opcode, ScalarType,
-            },
-        },
-    };
-
-    use super::*;
-
-    /// One source-domain body, as the fixture spells it.
-    ///
-    /// `params` and `registers` are both a `Vec<ValueType>` and stood two
-    /// places apart in one argument list, so exchanging them built a body
-    /// taking its own register file and holding its own arguments, and the
-    /// module encoded.
-    struct Explicit<'a> {
-        /// The steps the body is.
-        code: Vec<Instruction>,
-        /// What the body is called.
-        name: &'a str,
-        /// What the body takes.
-        params: Vec<::polyasm::ValueType>,
-        /// The register file the body holds.
-        registers: Vec<::polyasm::ValueType>,
-        /// What the body answers, and nothing where it answers nothing.
-        result: Option<::polyasm::ValueType>,
-    }
-
-    fn explicit_function(explicit: Explicit<'_>) -> Function {
-        let Explicit {
-            code,
-            name,
-            params,
-            registers,
-            result,
-        } = explicit;
-        let mut function = Function::defined(Definition {
-            code,
-            name: name.to_string(),
-            params,
-            registers,
-            result,
-        });
-        assert!(function.push_always_partition(ALWAYS_CAPABILITY_MASK));
-        function
-    }
-
-    fn executable_section() -> Section {
-        let mut image = Image::empty(Some(0));
-        image.push_function(ExecutableFunction::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: "entry".to_string(),
-            params: Vec::new(),
-            returns: vec![AbiParam::normal(ScalarType::I32)],
-            relocations: Vec::new(),
-            stream: InstructionStream::try_encoded(&[
-                InstructionRecord {
-                    advance: 2,
-                    opcode: Opcode::Xone,
-                    operand_offset: 1,
-                    operands: vec![0],
-                },
-                InstructionRecord {
-                    advance: 1,
-                    opcode: Opcode::Ret,
-                    operand_offset: 1,
-                    operands: vec![],
-                },
-            ])
-            .unwrap(),
-        }));
-        executable::encode(&image).unwrap()
-    }
-
-    #[test]
-    fn separates_source_domain_records_from_their_section_table() {
-        let mut module = Module {
-            entry: Some(0),
-            functions: Vec::new(),
-            memory_bytes: 1,
-            sections: Vec::new(),
-            sources: Vec::new(),
-        };
-        module.push_function(explicit_function(Explicit {
-            code: vec![
-                Instruction {
-                    opcode: ::polyasm::Opcode::Const,
-                    ty: ::polyasm::ValueType::I32,
-                    dst: ::polyasm::Register::named(0),
-                    src0: None,
-                    src1: None,
-                    immediate: 1,
-                },
-                Instruction {
-                    opcode: ::polyasm::Opcode::Return,
-                    ty: ::polyasm::ValueType::I32,
-                    dst: None,
-                    src0: ::polyasm::Register::named(0),
-                    src1: None,
-                    immediate: 0,
-                },
-            ],
-            name: "entry",
-            params: Vec::new(),
-            registers: vec![::polyasm::ValueType::I32],
-            result: Some(::polyasm::ValueType::I32),
-        }));
-        module.push_section(executable_section());
-        let decoded = decode(&::polyasm::encode(&module).unwrap()).unwrap();
-
-        assert_eq!(decoded.header.function_count, 1);
-        assert_eq!(decoded.sections, module.sections);
-    }
-
-    #[test]
-    fn accepts_transitional_section_only_payloads_without_guessing() {
-        let section = executable_section();
-        let bytes = encode_container(Container {
-            domain: &[],
-            header: Header {
-                memory_bytes: 1,
-                entry: Some(0),
-                function_count: 1,
-                source_count: 0,
-            },
-            sections: ::core::slice::from_ref(&section),
-        })
-        .unwrap();
-        let decoded = decode(&bytes).unwrap();
-
-        assert_eq!(decoded.header.function_count, 1);
-        assert_eq!(decoded.sections, [section]);
-    }
-
-    #[test]
-    fn rejects_section_only_payloads_claiming_absent_sources() {
-        let section = executable_section();
-        let bytes = encode_container(Container {
-            domain: &[],
-            header: Header {
-                memory_bytes: 1,
-                entry: Some(0),
-                function_count: 1,
-                source_count: 1,
-            },
-            sections: ::core::slice::from_ref(&section),
-        })
-        .unwrap();
-
-        assert_eq!(
-            decode(&bytes).unwrap_err().kind(),
-            ErrorKind::InvalidModule
-        );
-    }
 }

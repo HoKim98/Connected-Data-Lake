@@ -32,16 +32,15 @@ use ::wasm_direct_core::error::bail;
 /// Copies one program's canonical container through, unchanged.
 ///
 /// Answers how many bytes are written. A program that has no bytes (one built
-/// from a syntax tree, or one a plugin rewrote and nothing re-encoded) is
-/// refused here rather than quietly walked, because a caller reaching for the
-/// identity path is asking for the bytes and not for an equivalent image: only
-/// the bytes are byte-for-byte what the frontend produced.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+/// from a syntax tree, or one a plugin rewrote and nothing re-encoded) ends
+/// with an error here, because a caller reaching for the identity path asks
+/// for the bytes themselves: only the bytes are byte-for-byte what the
+/// frontend produced.
+#[::wasm_direct_core::tracing::instrument(
     name = "polyasm_identity",
-    level = tracing::Level::INFO,
-    skip(program, into),
+    level = Level::INFO,
     err(Display),
-))]
+)]
 pub fn identity<P>(program: &P, into: &mut [u8]) -> Result<usize>
 where
     P: Program + ?Sized,

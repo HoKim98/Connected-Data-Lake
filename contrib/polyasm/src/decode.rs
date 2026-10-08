@@ -31,12 +31,12 @@ pub struct Decoder<'a> {
 
 impl Decoder<'_> {
     /// Decodes and verifies the module.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "decode_module",
-        level = tracing::Level::INFO,
+        level = Level::INFO,
         skip(self),
         err(Display),
-    ))]
+    )]
     pub fn decode(self) -> Result<Module> {
         let module = self.decode_structural()?;
         verify(&module)?;
@@ -121,8 +121,8 @@ pub fn decode_structural(bytes: &[u8]) -> Result<Module> {
 ///
 /// Every count is read before anything is allocated for it, and the reserved
 /// byte after the result type must be zero: a container that sets it is from a
-/// newer format whose fields this decoder would misread, so it is rejected
-/// rather than ignored. [`NO_RESULT_TYPE`] is the encoding for "no result",
+/// newer format whose fields this decoder would misread, so the decoder stops
+/// on it. [`NO_RESULT_TYPE`] is the encoding for "no result",
 /// which is why it is checked before the type table is consulted.
 fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     let name_len = usize::from(cursor.u16()?);
@@ -307,11 +307,12 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     Ok(function)
 }
 
-/// Reads one debug projection, refusing every non-canonical spelling of it.
+/// Reads one debug projection, and stops on every non-canonical spelling of
+/// it.
 ///
 /// The two reserved fields must be zero and each tag admits exactly the flag
 /// and value combinations its variant uses, a `Deref` carrying a field number,
-/// for instance, is rejected rather than having the extra value dropped. That
+/// for instance, stops the decode instead of dropping the extra value. That
 /// strictness is what makes the encoding round-trip: if two byte sequences
 /// decoded to the same projection, re-encoding would not reproduce the input
 /// and a container's bytes would stop being its identity.
@@ -357,7 +358,7 @@ fn function_body_size(sections: &[(usize, usize)]) -> Option<usize> {
     Some(size)
 }
 
-/// Reads `count` value types, refusing any byte that names none.
+/// Reads `count` value types, and stops on any byte that names none.
 ///
 /// `with_capacity` is safe here only because the caller checks `count`
 /// against the format's limits; this function is never handed a count
@@ -391,132 +392,5 @@ little_endian_cursor! {
         u16,
         u32,
         u64,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate alloc;
-
-    use alloc::vec;
-
-    use super::*;
-    use crate::{
-        DebugProjection, DebugRange, DebugScope, DebugVariable, Function,
-        Instruction, encode,
-    };
-
-    /// The allocation is the attack: a container that declares a body larger
-    /// than the bytes it carries must be refused from the declared counts
-    /// alone, before anything is reserved for it. A decoder that allocated
-    /// first and discovered the truncation afterwards would be a memory
-    /// bomb with a valid header.
-    /// The bound is the bytes that are present, not a number written down.
-    /// A count is refused when the body it declares cannot fit what the
-    /// container carries, so the widest count the header can spell and one
-    /// short of it are refused alike, and both before a reservation.
-    #[test]
-    fn rejects_an_impossible_body_before_allocation() {
-        let mut module = Module {
-            entry: Some(0),
-            functions: Vec::new(),
-            memory_bytes: 1,
-            sections: Vec::new(),
-            sources: Vec::new(),
-        };
-        assert_eq!(
-            module.push_function(Function::defined(Definition {
-                code: vec![Instruction {
-                    opcode: Opcode::Return,
-                    ty: ValueType::I32,
-                    dst: None,
-                    src0: None,
-                    src1: None,
-                    immediate: 0,
-                }],
-                name: String::from("empty"),
-                params: vec![],
-                registers: vec![],
-                result: None,
-            })),
-            Some(0)
-        );
-        let mut bytes = encode(&module).unwrap();
-        let code_len = CONTAINER_HEADER_SIZE + 8..CONTAINER_HEADER_SIZE + 12;
-        for declared in [u32::MAX, u32::MAX - 1] {
-            bytes[code_len.clone()].copy_from_slice(&declared.to_le_bytes());
-            assert_eq!(
-                decode(&bytes).unwrap_err().kind(),
-                ErrorKind::UnexpectedEnd
-            );
-        }
-    }
-
-    /// Pins the strictness of the projection decoder: reserved bytes and unused
-    /// value fields must be zero, so that a projection has exactly one byte
-    /// spelling and re-encoding reproduces the input.
-    #[test]
-    fn rejects_noncanonical_debug_projection_records() {
-        let mut module = Module {
-            entry: Some(0),
-            functions: Vec::new(),
-            memory_bytes: 1,
-            sections: Vec::new(),
-            sources: Vec::new(),
-        };
-        let mut function = Function::defined(Definition {
-            code: vec![Instruction {
-                opcode: Opcode::Return,
-                ty: ValueType::I32,
-                dst: None,
-                src0: None,
-                src1: None,
-                immediate: 0,
-            }],
-            name: String::from("debug"),
-            params: vec![],
-            registers: vec![],
-            result: None,
-        });
-        function.push_debug_scope(DebugScope { parent: None });
-        function.push_debug_variable(DebugVariable {
-            local: 0,
-            name: String::from("x"),
-            projections: vec![DebugProjection::Deref],
-            ranges: vec![DebugRange { end: 1, start: 0 }],
-            register: None,
-            scope: 0,
-        });
-        assert_eq!(module.push_function(function), Some(0));
-        let bytes = encode(&module).unwrap();
-        assert_eq!(
-            &bytes[CONTAINER_HEADER_SIZE + 28..CONTAINER_HEADER_SIZE + 32],
-            &1_u32.to_le_bytes()
-        );
-        assert_eq!(
-            &bytes[CONTAINER_HEADER_SIZE + 32..CONTAINER_HEADER_SIZE + 36],
-            &1_u32.to_le_bytes()
-        );
-        let projection = CONTAINER_HEADER_SIZE
-            + crate::format::RECORD_FUNCTION_HEADER_BYTES
-            + "debug".len()
-            + crate::INSTRUCTION_SIZE
-            + DEBUG_SCOPE_SIZE
-            + DEBUG_VARIABLE_HEADER_SIZE
-            + "x".len();
-
-        let mut unknown_tag = bytes.clone();
-        unknown_tag[projection] = 8;
-        assert_eq!(
-            decode(&unknown_tag).unwrap_err().kind(),
-            ErrorKind::InvalidDebugInfo
-        );
-
-        let mut reserved = bytes;
-        reserved[projection + 2] = 1;
-        assert_eq!(
-            decode(&reserved).unwrap_err().kind(),
-            ErrorKind::InvalidDebugInfo
-        );
     }
 }

@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::json;
 
 /// One requirement of a selector.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Requirement {
     Equals(String, String),
     NotEquals(String, String),
@@ -27,10 +27,18 @@ pub enum Requirement {
 impl Requirement {
     fn holds(&self, lookup: &dyn Fn(&str) -> Option<String>) -> bool {
         match self {
-            Self::Equals(key, value) => lookup(key).as_deref() == Some(value.as_str()),
-            Self::NotEquals(key, value) => lookup(key).as_deref() != Some(value.as_str()),
-            Self::In(key, values) => lookup(key).is_some_and(|found| values.contains(&found)),
-            Self::NotIn(key, values) => lookup(key).is_none_or(|found| !values.contains(&found)),
+            Self::Equals(key, value) => {
+                lookup(key).as_deref() == Some(value.as_str())
+            }
+            Self::NotEquals(key, value) => {
+                lookup(key).as_deref() != Some(value.as_str())
+            }
+            Self::In(key, values) => {
+                lookup(key).is_some_and(|found| values.contains(&found))
+            }
+            Self::NotIn(key, values) => {
+                lookup(key).is_none_or(|found| !values.contains(&found))
+            }
             Self::Exists(key) => lookup(key).is_some(),
             Self::Absent(key) => lookup(key).is_none(),
             Self::Greater(key, bound) => lookup(key)
@@ -44,7 +52,7 @@ impl Requirement {
 }
 
 /// A conjunction of requirements; the empty selector matches everything.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Selector {
     pub requirements: Vec<Requirement>,
     /// A `metav1.LabelSelector` that matches nothing (`null` in a set-based
@@ -68,7 +76,10 @@ impl Selector {
             }
             requirements.push(parse_label(term)?);
         }
-        Some(Self { requirements, nothing: false })
+        Some(Self {
+            requirements,
+            nothing: false,
+        })
     }
 
     /// Parses the field selector text of a query.
@@ -79,30 +90,49 @@ impl Selector {
             if term.is_empty() {
                 continue;
             }
-            let requirement = if let Some((key, value)) = term.split_once("!=") {
-                Requirement::NotEquals(key.trim().to_owned(), value.trim().to_owned())
+            let requirement = if let Some((key, value)) = term.split_once("!=")
+            {
+                Requirement::NotEquals(
+                    key.trim().to_owned(),
+                    value.trim().to_owned(),
+                )
             } else if let Some((key, value)) = term.split_once("==") {
-                Requirement::Equals(key.trim().to_owned(), value.trim().to_owned())
+                Requirement::Equals(
+                    key.trim().to_owned(),
+                    value.trim().to_owned(),
+                )
             } else if let Some((key, value)) = term.split_once('=') {
-                Requirement::Equals(key.trim().to_owned(), value.trim().to_owned())
+                Requirement::Equals(
+                    key.trim().to_owned(),
+                    value.trim().to_owned(),
+                )
             } else {
                 return None;
             };
             requirements.push(requirement);
         }
-        Some(Self { requirements, nothing: false })
+        Some(Self {
+            requirements,
+            nothing: false,
+        })
     }
 
     /// Reads a `metav1.LabelSelector` (`matchLabels` and
     /// `matchExpressions`).
     pub fn from_object(selector: Option<&Value>) -> Self {
         let Some(selector) = selector.filter(|value| !value.is_null()) else {
-            return Self { requirements: Vec::new(), nothing: true };
+            return Self {
+                requirements: Vec::new(),
+                nothing: true,
+            };
         };
         let mut requirements = Vec::new();
         if let Some(Value::Object(labels)) = selector.get("matchLabels") {
             for (key, value) in labels {
-                requirements.push(Requirement::Equals(key.clone(), json::scalar(value)));
+                requirements.push(Requirement::Equals(
+                    key.clone(),
+                    json::scalar(value),
+                ));
             }
         }
         for expression in json::list(selector, &["matchExpressions"]) {
@@ -110,7 +140,10 @@ impl Selector {
                 requirements.push(requirement);
             }
         }
-        Self { requirements, nothing: false }
+        Self {
+            requirements,
+            nothing: false,
+        }
     }
 
     /// Reads a node selector term (`matchExpressions` and `matchFields`).
@@ -128,8 +161,14 @@ impl Selector {
             }
         }
         (
-            Self { requirements: labels, nothing: false },
-            Self { requirements: fields, nothing: false },
+            Self {
+                requirements: labels,
+                nothing: false,
+            },
+            Self {
+                requirements: fields,
+                nothing: false,
+            },
         )
     }
 
@@ -142,7 +181,9 @@ impl Selector {
         let lookup = |key: &str| -> Option<String> {
             labels?.get(key).map(json::scalar)
         };
-        self.requirements.iter().all(|requirement| requirement.holds(&lookup))
+        self.requirements
+            .iter()
+            .all(|requirement| requirement.holds(&lookup))
     }
 
     /// Whether the fields of an object match.
@@ -159,15 +200,21 @@ impl Selector {
                 None => Some(String::new()),
             }
         };
-        self.requirements.iter().all(|requirement| requirement.holds(&lookup))
+        self.requirements
+            .iter()
+            .all(|requirement| requirement.holds(&lookup))
     }
 
     /// The value one `key=value` requirement pins, if any.
     pub fn pinned(&self, key: &str) -> Option<&str> {
-        self.requirements.iter().find_map(|requirement| match requirement {
-            Requirement::Equals(found, value) if found == key => Some(value.as_str()),
-            _ => None,
-        })
+        self.requirements
+            .iter()
+            .find_map(|requirement| match requirement {
+                Requirement::Equals(found, value) if found == key => {
+                    Some(value.as_str())
+                }
+                _ => None,
+            })
     }
 
     /// The selector as query text.
@@ -175,16 +222,26 @@ impl Selector {
         let mut terms = Vec::new();
         for requirement in &self.requirements {
             terms.push(match requirement {
-                Requirement::Equals(key, value) => alloc::format!("{key}={value}"),
-                Requirement::NotEquals(key, value) => alloc::format!("{key}!={value}"),
-                Requirement::In(key, values) => alloc::format!("{key} in ({})", values.join(",")),
+                Requirement::Equals(key, value) => {
+                    alloc::format!("{key}={value}")
+                }
+                Requirement::NotEquals(key, value) => {
+                    alloc::format!("{key}!={value}")
+                }
+                Requirement::In(key, values) => {
+                    alloc::format!("{key} in ({})", values.join(","))
+                }
                 Requirement::NotIn(key, values) => {
                     alloc::format!("{key} notin ({})", values.join(","))
                 }
                 Requirement::Exists(key) => key.clone(),
                 Requirement::Absent(key) => alloc::format!("!{key}"),
-                Requirement::Greater(key, bound) => alloc::format!("{key}>{bound}"),
-                Requirement::Less(key, bound) => alloc::format!("{key}<{bound}"),
+                Requirement::Greater(key, bound) => {
+                    alloc::format!("{key}>{bound}")
+                }
+                Requirement::Less(key, bound) => {
+                    alloc::format!("{key}<{bound}")
+                }
             });
         }
         terms.join(",")
@@ -244,25 +301,43 @@ fn parse_label(term: &str) -> Option<Requirement> {
         return Some(Requirement::Absent(key.trim().to_owned()));
     }
     if let Some((key, rest)) = term.split_once(" notin ") {
-        return Some(Requirement::NotIn(key.trim().to_owned(), parse_set(rest)?));
+        return Some(Requirement::NotIn(
+            key.trim().to_owned(),
+            parse_set(rest)?,
+        ));
     }
     if let Some((key, rest)) = term.split_once(" in ") {
         return Some(Requirement::In(key.trim().to_owned(), parse_set(rest)?));
     }
     if let Some((key, value)) = term.split_once("!=") {
-        return Some(Requirement::NotEquals(key.trim().to_owned(), value.trim().to_owned()));
+        return Some(Requirement::NotEquals(
+            key.trim().to_owned(),
+            value.trim().to_owned(),
+        ));
     }
     if let Some((key, value)) = term.split_once("==") {
-        return Some(Requirement::Equals(key.trim().to_owned(), value.trim().to_owned()));
+        return Some(Requirement::Equals(
+            key.trim().to_owned(),
+            value.trim().to_owned(),
+        ));
     }
     if let Some((key, value)) = term.split_once('=') {
-        return Some(Requirement::Equals(key.trim().to_owned(), value.trim().to_owned()));
+        return Some(Requirement::Equals(
+            key.trim().to_owned(),
+            value.trim().to_owned(),
+        ));
     }
     if let Some((key, value)) = term.split_once('>') {
-        return Some(Requirement::Greater(key.trim().to_owned(), value.trim().parse().ok()?));
+        return Some(Requirement::Greater(
+            key.trim().to_owned(),
+            value.trim().parse().ok()?,
+        ));
     }
     if let Some((key, value)) = term.split_once('<') {
-        return Some(Requirement::Less(key.trim().to_owned(), value.trim().parse().ok()?));
+        return Some(Requirement::Less(
+            key.trim().to_owned(),
+            value.trim().parse().ok()?,
+        ));
     }
     Some(Requirement::Exists(term.trim().to_string()))
 }

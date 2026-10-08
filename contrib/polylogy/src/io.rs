@@ -8,13 +8,12 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use wasm_direct_core::{builtins, error::ErrorKind};
 
+use crate::consts::io::CHUNK;
 use crate::{
     Fault, Result,
     node::Node,
     settings::{CONFIG_PATH, Settings},
 };
-
-const CHUNK: u64 = 1 << 16;
 
 /// Reads standard input to its end.
 pub async fn read_stdin() -> Result<Vec<u8>> {
@@ -103,7 +102,7 @@ pub fn answer<T: Serialize>(result: Result<T>) -> Value {
     }
 }
 
-/// The JSON form of one refusal.
+/// The JSON form of one failure.
 pub fn error(fault: &Fault) -> Value {
     json!({
         "kind": alloc::format!("{:?}", fault.kind()),

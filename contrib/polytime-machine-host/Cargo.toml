@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -25,27 +25,19 @@ default = []
 kernels = ["wasm-direct-core/foreign-lang-items"]
 
 # `std` gates no item: the options struct is a `clap` one, so the crate reads
-# `std` whether or not this is on. It stays for the workspace's sake, and
-# forwards to the crates below rather than deciding anything here.
+# `std` in every build. It forwards to the crates below.
 std = ["polytime-core/std", "wasm-direct-core/std"]
 
-# Never on in a measured build. A subscriber that is linked is a subscriber
-# whose spans are entered, and the entering is what the measurement would be
-# reading. So the dependency is optional and every site behind
-# `cfg(feature = "tracing")`, which makes an ungated call a build error rather
-# than a cost that shows up as a slower number.
-tracing = ["dep:tracing"]
+# Switches the `wasm-direct-core` tracing facade on. A measured build leaves
+# it off, so every event, span and instrumented function costs nothing there.
+tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
-libc = { workspace = true }
 clap = { workspace = true, features = ["derive", "env", "std"] }
+libc = { workspace = true }
 num_enum = { workspace = true }
 polyasm = { workspace = true }
 polyasm-format = { workspace = true }
 polytime-backend-jit = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true, features = ["alloc", "std"] }
-
-[dev-dependencies]
-polytime-machine-qemu = { workspace = true }

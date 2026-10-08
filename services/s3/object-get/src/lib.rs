@@ -1,8 +1,10 @@
+//! The `GetObject` guest of the S3 service.
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
 use cdl::prelude::*;
 
+/// Streams the target object into the response (`GetObject`).
 #[cfg_attr(
     feature = "export",
     offload(
@@ -23,8 +25,5 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
 
     // Call
     let response = handle.ok().await?;
-    let result = object.append_to(response).await;
-
-    // Return
-    result
+    object.append_to(response).await
 }

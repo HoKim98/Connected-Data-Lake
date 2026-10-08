@@ -2,7 +2,7 @@
 //!
 //! The tuning an interpreted run is bounded by. Each is a default an option
 //! points at, so a caller that wants another says so on the command line and
-//! a refusal names a number the caller chose.
+//! a stop names a number the caller chose.
 
 /// Which slot of a memory access names the address it reaches.
 ///
@@ -65,7 +65,7 @@ pub const NAME: &str = "stepped";
 ///
 /// Sixteen, which is past what any calling convention in this tree passes in
 /// registers. It bounds a buffer on the stack so that a host call allocates
-/// nothing, and a request past it is refused rather than truncated.
+/// nothing, and a request past it is stopped rather than truncated.
 pub const WIDEST_HOST_CALL: usize = 16;
 
 /// Where a thirty-two bit float keeps its sign.

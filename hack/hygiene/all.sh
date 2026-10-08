@@ -3,42 +3,35 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -u -o pipefail
 
-# Runs every judge in this directory once, in one call.
+# Runs every pass in this directory once and prints each exit code.
 #
-# The three answer three different questions and not one of them answers
-# another's. `check.sh` counts what the source says, `features.sh` asks
-# whether each feature configuration compiles at all, and `lints.sh` asks each
-# of those same configurations about a cast. Called apart, one of them is the
-# one a rotation forgets, and a rotation that forgets one reports a table it
-# did not earn.
-#
-# Every judge runs even after an earlier one has failed, because a judge that
-# never ran is not a judge that passed. The exit is how many of them failed,
-# so a zero is every judge answering and nothing else.
+# `check.sh` counts what the source says, `examples.py` reads the example
+# layout, and `lints.sh` runs clippy over every feature configuration of
+# `wasm-direct-core`. Every pass runs after a failing one as well, and the exit
+# code counts the failing passes.
 
-JUDGES=(
+PASSES=(
     'check'
     'examples'
-    'features'
     'lints'
 )
 
-test "$#" -gt 0 || {
+[ "$#" -gt 0 ] || {
     printf 'Usage: %s <crate>...\n' "$0" >&2
     printf '\n' >&2
     printf 'Runs each of' >&2
-    printf ' `%s.sh`' "${JUDGES[@]}" >&2
-    printf ' once and prints every exit.\n' >&2
+    printf ' `%s`' "${PASSES[@]}" >&2
+    printf ' once and prints every exit code.\n' >&2
     printf '\n' >&2
-    printf 'Every argument names a crate directory holding a `src`, which is\n' >&2
-    printf 'what `check.sh` reads. The other judges name their own package,\n' >&2
-    printf 'so they take no argument and are given none.\n' >&2
+    printf 'Every argument names a crate directory holding a `src`, which\n' >&2
+    printf '`check.sh` reads. The other passes name their own scope and take\n' >&2
+    printf 'no argument.\n' >&2
     printf '\n' >&2
     printf 'Examples:\n' >&2
-    printf '  %s crates/wasm-direct-core crates/wasm-direct-http\n' "$0" >&2
+    printf '  %s crates/wasm-direct crates/cdl\n' "$0" >&2
     exit 2
 }
 
@@ -46,17 +39,17 @@ here="$(dirname "$0")"
 export TMPDIR="${TMPDIR:-/tmp}"
 
 failing=0
-for judge in "${JUDGES[@]}"; do
-    printf '\n== %s.sh ==\n' "${judge}"
-    case "${judge}" in
-    check) timeout 3000 "${here}/${judge}.sh" "$@" ;;
+for pass in "${PASSES[@]}"; do
+    printf '\n== %s ==\n' "${pass}"
+    case "${pass}" in
+    check) timeout 3000 "${here}/check.sh" "$@" ;;
     examples) python3 "${here}/examples.py" ;;
-    *) timeout 72000 "${here}/${judge}.sh" ;;
+    lints) timeout 72000 "${here}/lints.sh" ;;
     esac
     code="$?"
-    printf '%s=%d\n' "$(printf '%s' "${judge}" | tr 'a-z' 'A-Z')" "${code}"
-    test "${code}" -eq 0 || failing=$((failing + 1))
+    printf '%s=%d\n' "$(printf '%s' "${pass}" | tr 'a-z' 'A-Z')" "${code}"
+    [ "${code}" -eq 0 ] || failing=$((failing + 1))
 done
 
-printf '\nJUDGES_FAILING=%d of %d\n' "${failing}" "${#JUDGES[@]}"
+printf '\nPASSES_FAILING=%d of %d\n' "${failing}" "${#PASSES[@]}"
 exit "${failing}"

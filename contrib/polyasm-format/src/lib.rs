@@ -1,3 +1,6 @@
+//! The PolyASM bytecode format: the opcode registry, the operand schemas,
+//! the register files and the `.poly` container.
+
 #![feature(const_convert)]
 #![feature(const_index)]
 #![feature(const_trait_impl)]
@@ -87,15 +90,15 @@ macro_rules! little_endian_cursor {
         }
     };
     (@accessor count) => {
-        /// Reads a record count and refuses one the bytes left cannot hold.
+        /// Reads a record count, and stops on one the bytes left cannot hold.
         ///
         /// The bound is `record_bytes`, the fewest bytes any one record of
         /// this kind occupies, so a count is bounded by what is present. That
         /// is the whole bound: a ceiling on top of it would be a policy, and
-        /// a plugin owns every policy that refuses an image.
+        /// a plugin owns every policy that stops an image.
         ///
         /// A record of no bytes has no quotient, so the division is checked
-        /// and answers the same refusal.
+        /// and answers the same error.
         fn count(&mut self, record_bytes: usize) -> Result<usize> {
             let count = self.len()?;
             match self.remaining().checked_div(record_bytes) {
@@ -188,44 +191,18 @@ macro_rules! little_endian_writer {
     };
 }
 
-/// Applies the one supported-host predicate to every gated construct.
+/// Applies the one supported-host predicate to every gated item.
 ///
-/// Compiler rule 7 admits Linux on x86_64, aarch64 and riscv64 alone, so
+/// Compiler rule 7 admits Linux on arm, aarch64, riscv64 and x86_64 alone, so
 /// every compiler, runtime and `polytime` gate reads that architecture set
-/// from this one definition: `all(..)` gates on it, `not(..)` on its
-/// complement, an `all(..) not(..)` pair keeps the outer metas outside that
-/// complement, and `cfg(..)` reads it as a `bool`.
+/// from this one definition: `all(..)` gates each item that follows on the
+/// listed metas together with the supported host.
 #[macro_export]
 macro_rules! polyasm_supported_host {
-    (@gate $predicate:tt $block:block) => { #[cfg $predicate] $block };
-    (@gate $predicate:tt $($item:item)*) => {
-        $(#[cfg $predicate] $item)*
-    };
-    (
-        [$($host:tt)*]
-        all($($outer:meta),*) not($($inner:meta),*) $($rest:tt)*
-    ) => {
-        $crate::polyasm_supported_host! {
-            @gate (all($($outer,)* not(all($($inner,)* $($host)*))))
-            $($rest)*
-        }
-    };
-    ([$($host:tt)*] not($($meta:meta),*) $($rest:tt)*) => {
-        $crate::polyasm_supported_host! {
-            @gate (not(all($($meta,)* $($host)*))) $($rest)*
-        }
-    };
-    ([$($host:tt)*] all($($meta:meta),*) $($rest:tt)*) => {
-        $crate::polyasm_supported_host! {
-            @gate (all($($meta,)* $($host)*)) $($rest)*
-        }
-    };
-    ([$($host:tt)*] cfg($($meta:meta),*)) => {
-        cfg!(all($($meta,)* $($host)*))
-    };
-    ($($rest:tt)*) => {
-        $crate::polyasm_supported_host! {
-            [
+    (all($($meta:meta),*) $($item:item)*) => {
+        $(
+            #[cfg(all(
+                $($meta,)*
                 target_os = "linux",
                 any(
                     target_arch = "arm",
@@ -233,9 +210,9 @@ macro_rules! polyasm_supported_host {
                     target_arch = "riscv64",
                     target_arch = "x86_64"
                 )
-            ]
-            $($rest)*
-        }
+            ))]
+            $item
+        )*
     };
 }
 

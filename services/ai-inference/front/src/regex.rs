@@ -8,6 +8,7 @@ use alloc::{format, string::String, vec, vec::Vec};
 
 use crate::unicode::Unicode;
 
+/// One member of a character class.
 #[derive(Clone, Debug)]
 enum Item {
     Range(char, char),
@@ -17,15 +18,28 @@ enum Item {
     Word(bool),
 }
 
+/// One node of a compiled pattern; nodes name their children by index.
 #[derive(Clone, Debug)]
 enum Node {
     Char(char, bool),
     Any,
-    Class { negate: bool, fold: bool, items: Vec<Item> },
+    Class {
+        negate: bool,
+        fold: bool,
+        items: Vec<Item>,
+    },
     Seq(Vec<usize>),
     Alt(Vec<usize>),
-    Repeat { node: usize, min: usize, max: usize, greedy: bool },
-    Look { node: usize, negate: bool },
+    Repeat {
+        node: usize,
+        min: usize,
+        max: usize,
+        greedy: bool,
+    },
+    Look {
+        node: usize,
+        negate: bool,
+    },
     LineStart,
     LineEnd,
     TextStart,
@@ -40,12 +54,14 @@ pub struct Regex {
     root: usize,
 }
 
+/// The pattern parser: the pattern, its cursor and the nodes it built.
 struct Parser<'a> {
     pattern: &'a [char],
     at: usize,
     nodes: Vec<Node>,
 }
 
+/// The two-letter general category a `\p{..}` name spells.
 fn category_name(name: &str) -> Option<&'static str> {
     Some(match name {
         "L" | "Letter" => "L",
@@ -112,7 +128,11 @@ impl Parser<'_> {
         while self.eat('|') {
             options.push(self.sequence(fold)?);
         }
-        Ok(if options.len() == 1 { options[0] } else { self.push(Node::Alt(options)) })
+        Ok(if options.len() == 1 {
+            options[0]
+        } else {
+            self.push(Node::Alt(options))
+        })
     }
 
     fn sequence(&mut self, mut fold: bool) -> Result<usize, String> {
@@ -121,7 +141,9 @@ impl Parser<'_> {
             if c == '|' || c == ')' {
                 break;
             }
-            if c == '(' && self.pattern.get(self.at + 1) == Some(&'?') && self.pattern.get(self.at + 2) == Some(&'i')
+            if c == '('
+                && self.pattern.get(self.at + 1) == Some(&'?')
+                && self.pattern.get(self.at + 2) == Some(&'i')
                 && self.pattern.get(self.at + 3) == Some(&')')
             {
                 self.at += 4;
@@ -132,7 +154,11 @@ impl Parser<'_> {
             let atom = self.quantifier(atom)?;
             items.push(atom);
         }
-        Ok(if items.len() == 1 { items[0] } else { self.push(Node::Seq(items)) })
+        Ok(if items.len() == 1 {
+            items[0]
+        } else {
+            self.push(Node::Seq(items))
+        })
     }
 
     fn number(&mut self) -> Option<usize> {
@@ -156,7 +182,11 @@ impl Parser<'_> {
                     self.at = save;
                     return Ok(node);
                 };
-                let max = if self.eat(',') { self.number().unwrap_or(usize::MAX) } else { min };
+                let max = if self.eat(',') {
+                    self.number().unwrap_or(usize::MAX)
+                } else {
+                    min
+                };
                 if !self.eat('}') {
                     self.at = save;
                     return Ok(node);
@@ -169,7 +199,12 @@ impl Parser<'_> {
         self.at += 1;
         let greedy = !self.eat('?');
         self.eat('+');
-        let repeated = self.push(Node::Repeat { node, min, max, greedy });
+        let repeated = self.push(Node::Repeat {
+            node,
+            min,
+            max,
+            greedy,
+        });
         self.quantifier(repeated)
     }
 
@@ -186,16 +221,27 @@ impl Parser<'_> {
             'x' | 'u' => {
                 let braced = self.eat('{');
                 let start = self.at;
-                let limit = if braced { usize::MAX } else if c == 'x' { 2 } else { 4 };
-                while self.at - start < limit && self.peek().is_some_and(|c| c.is_ascii_hexdigit()) {
+                let limit = if braced {
+                    usize::MAX
+                } else if c == 'x' {
+                    2
+                } else {
+                    4
+                };
+                while self.at - start < limit
+                    && self.peek().is_some_and(|c| c.is_ascii_hexdigit())
+                {
                     self.at += 1;
                 }
-                let digits: String = self.pattern[start..self.at].iter().collect();
+                let digits: String =
+                    self.pattern[start..self.at].iter().collect();
                 if braced && !self.eat('}') {
                     return Err(String::from("unterminated code point escape"));
                 }
-                let value = u32::from_str_radix(&digits, 16).map_err(|_| String::from("invalid code point escape"))?;
-                char::from_u32(value).ok_or_else(|| String::from("invalid code point"))?
+                let value = u32::from_str_radix(&digits, 16)
+                    .map_err(|_| String::from("invalid code point escape"))?;
+                char::from_u32(value)
+                    .ok_or_else(|| String::from("invalid code point"))?
             }
             _ if c.is_ascii_alphanumeric() => return Ok(None),
             _ => c,
@@ -218,11 +264,13 @@ impl Parser<'_> {
             }
             name
         } else {
-            let c = self.peek().ok_or_else(|| String::from("empty property"))?;
+            let c =
+                self.peek().ok_or_else(|| String::from("empty property"))?;
             self.at += 1;
             String::from(c)
         };
-        let name = category_name(&name).ok_or_else(|| format!("unsupported property {name}"))?;
+        let name = category_name(&name)
+            .ok_or_else(|| format!("unsupported property {name}"))?;
         Ok(Item::Category(name.as_bytes().to_vec(), negate))
     }
 
@@ -246,14 +294,18 @@ impl Parser<'_> {
         let mut items = Vec::new();
         let mut first = true;
         loop {
-            let c = self.peek().ok_or_else(|| String::from("unterminated class"))?;
+            let c = self
+                .peek()
+                .ok_or_else(|| String::from("unterminated class"))?;
             self.at += 1;
             if c == ']' && !first {
                 break;
             }
             first = false;
             let low = if c == '\\' {
-                let e = self.peek().ok_or_else(|| String::from("dangling escape"))?;
+                let e = self
+                    .peek()
+                    .ok_or_else(|| String::from("dangling escape"))?;
                 self.at += 1;
                 if let Some(item) = self.set_escape(e)? {
                     items.push(item);
@@ -261,21 +313,32 @@ impl Parser<'_> {
                 }
                 match self.escape_char(e)? {
                     Some(c) => c,
-                    None => return Err(format!("unsupported escape \\{e} in class")),
+                    None => {
+                        return Err(format!(
+                            "unsupported escape \\{e} in class"
+                        ));
+                    }
                 }
             } else if c == '[' {
                 return Err(String::from("nested classes are unsupported"));
             } else {
                 c
             };
-            if self.peek() == Some('-') && self.pattern.get(self.at + 1).is_some_and(|c| *c != ']') {
+            if self.peek() == Some('-')
+                && self.pattern.get(self.at + 1).is_some_and(|c| *c != ']')
+            {
                 self.at += 1;
-                let c = self.peek().ok_or_else(|| String::from("unterminated range"))?;
+                let c = self
+                    .peek()
+                    .ok_or_else(|| String::from("unterminated range"))?;
                 self.at += 1;
                 let high = if c == '\\' {
-                    let e = self.peek().ok_or_else(|| String::from("dangling escape"))?;
+                    let e = self
+                        .peek()
+                        .ok_or_else(|| String::from("dangling escape"))?;
                     self.at += 1;
-                    self.escape_char(e)?.ok_or_else(|| String::from("invalid range end"))?
+                    self.escape_char(e)?
+                        .ok_or_else(|| String::from("invalid range end"))?
                 } else {
                     c
                 };
@@ -284,7 +347,11 @@ impl Parser<'_> {
                 items.push(Item::Range(low, low));
             }
         }
-        Ok(self.push(Node::Class { negate, fold, items }))
+        Ok(self.push(Node::Class {
+            negate,
+            fold,
+            items,
+        }))
     }
 
     fn atom(&mut self, fold: bool) -> Result<usize, String> {
@@ -301,7 +368,9 @@ impl Parser<'_> {
                         (true, true, fold)
                     } else if self.eat('i') {
                         if !self.eat(':') {
-                            return Err(String::from("unsupported group flags"));
+                            return Err(String::from(
+                                "unsupported group flags",
+                            ));
                         }
                         (false, false, true)
                     } else {
@@ -314,14 +383,23 @@ impl Parser<'_> {
                 if !self.eat(')') {
                     return Err(String::from("unterminated group"));
                 }
-                Ok(if look { self.push(Node::Look { node: inner, negate }) } else { inner })
+                Ok(if look {
+                    self.push(Node::Look {
+                        node: inner,
+                        negate,
+                    })
+                } else {
+                    inner
+                })
             }
             '[' => self.class(fold),
             '.' => Ok(self.push(Node::Any)),
             '^' => Ok(self.push(Node::LineStart)),
             '$' => Ok(self.push(Node::LineEnd)),
             '\\' => {
-                let e = self.peek().ok_or_else(|| String::from("dangling escape"))?;
+                let e = self
+                    .peek()
+                    .ok_or_else(|| String::from("dangling escape"))?;
                 self.at += 1;
                 match e {
                     'A' => return Ok(self.push(Node::TextStart)),
@@ -331,7 +409,11 @@ impl Parser<'_> {
                     _ => {}
                 }
                 if let Some(item) = self.set_escape(e)? {
-                    return Ok(self.push(Node::Class { negate: false, fold, items: vec![item] }));
+                    return Ok(self.push(Node::Class {
+                        negate: false,
+                        fold,
+                        items: vec![item],
+                    }));
                 }
                 match self.escape_char(e)? {
                     Some(c) => Ok(self.push(Node::Char(c, fold))),
@@ -349,18 +431,27 @@ fn same(a: char, b: char, fold: bool) -> bool {
 
 fn word(unicode: &Unicode, c: char) -> bool {
     let category = unicode.category(c);
-    matches!(category[0], b'L' | b'M') || &category == b"Nd" || &category == b"Pc"
+    matches!(category[0], b'L' | b'M')
+        || &category == b"Nd"
+        || &category == b"Pc"
 }
 
 fn item_matches(unicode: &Unicode, item: &Item, c: char, fold: bool) -> bool {
     match item {
         Item::Range(low, high) => {
             (*low..=*high).contains(&c)
-                || (fold && c.to_lowercase().chain(c.to_uppercase()).any(|other| (*low..=*high).contains(&other)))
+                || (fold
+                    && c.to_lowercase()
+                        .chain(c.to_uppercase())
+                        .any(|other| (*low..=*high).contains(&other)))
         }
         Item::Category(name, negate) => {
             let category = unicode.category(c);
-            let hit = if name.len() == 1 { category[0] == name[0] } else { category[..] == name[..] };
+            let hit = if name.len() == 1 {
+                category[0] == name[0]
+            } else {
+                category[..] == name[..]
+            };
             hit != *negate
         }
         Item::Space(negate) => c.is_whitespace() != *negate,
@@ -373,46 +464,91 @@ impl Regex {
     /// Compiles `pattern`, or answers why its syntax is out of reach.
     pub fn new(pattern: &str) -> Result<Self, String> {
         let chars: Vec<char> = pattern.chars().collect();
-        let mut parser = Parser { pattern: &chars, at: 0, nodes: Vec::new() };
+        let mut parser = Parser {
+            pattern: &chars,
+            at: 0,
+            nodes: Vec::new(),
+        };
         let root = parser.alternation(false)?;
         if parser.at != chars.len() {
-            return Err(format!("unexpected {:?} in pattern", chars[parser.at]));
+            return Err(format!(
+                "unexpected {:?} in pattern",
+                chars[parser.at]
+            ));
         }
-        Ok(Self { nodes: parser.nodes, root })
+        Ok(Self {
+            nodes: parser.nodes,
+            root,
+        })
     }
 
     /// A pattern that matches `literal` exactly.
     pub fn literal(literal: &str) -> Self {
-        let mut nodes: Vec<Node> = literal.chars().map(|c| Node::Char(c, false)).collect();
+        let mut nodes: Vec<Node> =
+            literal.chars().map(|c| Node::Char(c, false)).collect();
         let items = (0..nodes.len()).collect();
         nodes.push(Node::Seq(items));
         let root = nodes.len() - 1;
         Self { nodes, root }
     }
 
-    fn single(&self, unicode: &Unicode, node: usize, text: &[char], at: usize) -> Option<bool> {
+    fn single(
+        &self,
+        unicode: &Unicode,
+        node: usize,
+        text: &[char],
+        at: usize,
+    ) -> Option<bool> {
         let c = text.get(at).copied();
         Some(match &self.nodes[node] {
-            Node::Char(expected, fold) => c.is_some_and(|c| same(c, *expected, *fold)),
-            Node::Any => c.is_some_and(|c| c != '\n'),
-            Node::Class { negate, fold, items } => {
-                c.is_some_and(|c| items.iter().any(|item| item_matches(unicode, item, c, *fold)) != *negate)
+            Node::Char(expected, fold) => {
+                c.is_some_and(|c| same(c, *expected, *fold))
             }
+            Node::Any => c.is_some_and(|c| c != '\n'),
+            Node::Class {
+                negate,
+                fold,
+                items,
+            } => c.is_some_and(|c| {
+                items
+                    .iter()
+                    .any(|item| item_matches(unicode, item, c, *fold))
+                    != *negate
+            }),
             _ => return None,
         })
     }
 
-    fn walk(&self, unicode: &Unicode, node: usize, text: &[char], at: usize, next: &mut dyn FnMut(usize) -> bool) -> bool {
+    fn walk(
+        &self,
+        unicode: &Unicode,
+        node: usize,
+        text: &[char],
+        at: usize,
+        next: &mut dyn FnMut(usize) -> bool,
+    ) -> bool {
         if let Some(hit) = self.single(unicode, node, text, at) {
             return hit && next(at + 1);
         }
         match &self.nodes[node] {
-            Node::Seq(items) => self.sequence(unicode, items, 0, text, at, &mut *next),
-            Node::Alt(options) => options.iter().any(|option| self.walk(unicode, *option, text, at, &mut *next)),
-            Node::Repeat { node: inner, min, max, greedy } => {
+            Node::Seq(items) => {
+                self.sequence(unicode, items, 0, text, at, &mut *next)
+            }
+            Node::Alt(options) => options.iter().any(|option| {
+                self.walk(unicode, *option, text, at, &mut *next)
+            }),
+            Node::Repeat {
+                node: inner,
+                min,
+                max,
+                greedy,
+            } => {
                 if self.single(unicode, *inner, text, at).is_some() {
                     let mut count = 0usize;
-                    while count < *max && self.single(unicode, *inner, text, at + count) == Some(true) {
+                    while count < *max
+                        && self.single(unicode, *inner, text, at + count)
+                            == Some(true)
+                    {
                         count += 1;
                     }
                     if count < *min {
@@ -424,10 +560,16 @@ impl Regex {
                         (*min..=count).any(|taken| next(at + taken))
                     }
                 } else {
-                    self.repeat(unicode, *inner, *min, *max, *greedy, 0, text, at, &mut *next)
+                    self.repeat(
+                        unicode, *inner, *min, *max, *greedy, 0, text, at,
+                        &mut *next,
+                    )
                 }
             }
-            Node::Look { node: inner, negate } => {
+            Node::Look {
+                node: inner,
+                negate,
+            } => {
                 let found = self.walk(unicode, *inner, text, at, &mut |_| true);
                 found != *negate && next(at)
             }
@@ -444,19 +586,68 @@ impl Regex {
         }
     }
 
-    fn sequence(&self, unicode: &Unicode, items: &[usize], index: usize, text: &[char], at: usize, next: &mut dyn FnMut(usize) -> bool) -> bool {
+    fn sequence(
+        &self,
+        unicode: &Unicode,
+        items: &[usize],
+        index: usize,
+        text: &[char],
+        at: usize,
+        next: &mut dyn FnMut(usize) -> bool,
+    ) -> bool {
         match items.get(index) {
             None => next(at),
-            Some(item) => self.walk(unicode, *item, text, at, &mut |after| self.sequence(unicode, items, index + 1, text, after, &mut *next)),
+            Some(item) => self.walk(unicode, *item, text, at, &mut |after| {
+                self.sequence(
+                    unicode,
+                    items,
+                    index + 1,
+                    text,
+                    after,
+                    &mut *next,
+                )
+            }),
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn repeat(&self, unicode: &Unicode, inner: usize, min: usize, max: usize, greedy: bool, count: usize, text: &[char], at: usize, next: &mut dyn FnMut(usize) -> bool) -> bool {
+    /// Matches `inner` `min` to `max` times from `count` on, greedy or
+    /// lazy, then `next`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the repetition state travels whole through the recursion"
+    )]
+    #[expect(
+        clippy::if_same_then_else,
+        reason = "the branches try the same two alternatives in opposite \
+orders, which is the difference between a greedy and a lazy repetition"
+    )]
+    fn repeat(
+        &self,
+        unicode: &Unicode,
+        inner: usize,
+        min: usize,
+        max: usize,
+        greedy: bool,
+        count: usize,
+        text: &[char],
+        at: usize,
+        next: &mut dyn FnMut(usize) -> bool,
+    ) -> bool {
         let more = |next: &mut dyn FnMut(usize) -> bool| {
             count < max
                 && self.walk(unicode, inner, text, at, &mut |after| {
-                    (after != at || count < min) && self.repeat(unicode, inner, min, max, greedy, count + 1, text, after, &mut *next)
+                    (after != at || count < min)
+                        && self.repeat(
+                            unicode,
+                            inner,
+                            min,
+                            max,
+                            greedy,
+                            count + 1,
+                            text,
+                            after,
+                            &mut *next,
+                        )
                 })
         };
         if greedy {
@@ -467,7 +658,12 @@ impl Regex {
     }
 
     /// The leftmost match at or after `start`: its start and end.
-    pub fn find(&self, unicode: &Unicode, text: &[char], start: usize) -> Option<(usize, usize)> {
+    pub fn find(
+        &self,
+        unicode: &Unicode,
+        text: &[char],
+        start: usize,
+    ) -> Option<(usize, usize)> {
         for begin in start..=text.len() {
             let mut end = None;
             if self.walk(unicode, self.root, text, begin, &mut |after| {
@@ -481,7 +677,11 @@ impl Regex {
     }
 
     /// Every non-overlapping, non-empty match in order.
-    pub fn matches(&self, unicode: &Unicode, text: &[char]) -> Vec<(usize, usize)> {
+    pub fn matches(
+        &self,
+        unicode: &Unicode,
+        text: &[char],
+    ) -> Vec<(usize, usize)> {
         let mut found = Vec::new();
         let mut at = 0usize;
         while at <= text.len() {

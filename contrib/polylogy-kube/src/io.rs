@@ -3,6 +3,8 @@
 
 use alloc::{format, vec::Vec};
 
+use crate::consts::io::CHUNK;
+pub use crate::consts::io::{LOCK_EX, LOCK_NB, LOCK_SH, LOCK_UN};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
@@ -11,15 +13,6 @@ use wasm_direct_core::{
     path::PathBuf,
     result::Result,
 };
-
-/// Bytes one `pread` asks for past the size the file reported at open.
-const CHUNK: u64 = 64 << 10;
-
-/// `flock` operations.
-pub const LOCK_SH: i32 = 1;
-pub const LOCK_EX: i32 = 2;
-pub const LOCK_NB: i32 = 4;
-pub const LOCK_UN: i32 = 8;
 
 fn path(text: &str) -> Result<PathBuf> {
     PathBuf::try_from(text)
@@ -44,9 +37,14 @@ pub async fn read_from(file: &File, offset: u64) -> Result<Vec<u8>> {
     let mut want = size.max(1);
     loop {
         let start = i64::try_from(at).unwrap_or(i64::MAX);
-        let read =
-            builtins::pipe::pread(file.as_raw_fd(), start, &mut buf, want, false)
-                .await?;
+        let read = builtins::pipe::pread(
+            file.as_raw_fd(),
+            start,
+            &mut buf,
+            want,
+            false,
+        )
+        .await?;
         if read == 0 {
             break;
         }
@@ -58,7 +56,8 @@ pub async fn read_from(file: &File, offset: u64) -> Result<Vec<u8>> {
 
 /// Reads a whole file, answering `None` when it is absent.
 pub async fn read(text: &str) -> Result<Option<Vec<u8>>> {
-    let Some(file) = open(text, FileOptions::default().read_only()).await? else {
+    let Some(file) = open(text, FileOptions::default().read_only()).await?
+    else {
         return Ok(None);
     };
     let result = read_from(&file, 0).await;
@@ -68,7 +67,8 @@ pub async fn read(text: &str) -> Result<Option<Vec<u8>>> {
 
 /// Reads at most `len` bytes from the start of a file.
 pub async fn read_head(text: &str, len: u64) -> Result<Option<Vec<u8>>> {
-    let Some(file) = open(text, FileOptions::default().read_only()).await? else {
+    let Some(file) = open(text, FileOptions::default().read_only()).await?
+    else {
         return Ok(None);
     };
     let mut buf = Vec::new();
@@ -92,20 +92,37 @@ async fn write_at(file: &File, mut offset: u64, bytes: &[u8]) -> Result<u64> {
         if wrote == 0 {
             bail!(WriteZero, "the file takes zero bytes");
         }
-        done = done.saturating_add(usize::try_from(wrote).unwrap_or(usize::MAX));
+        done =
+            done.saturating_add(usize::try_from(wrote).unwrap_or(usize::MAX));
         offset = offset.saturating_add(wrote);
     }
     Ok(offset)
 }
 
+/// Writes every byte to standard output.
+pub async fn write_stdout(bytes: &[u8]) -> Result<()> {
+    let mut rest = bytes;
+    while !rest.is_empty() {
+        let count = u64::try_from(rest.len()).unwrap_or(u64::MAX);
+        let wrote = builtins::pipe::write(rest, 1, count, false).await?;
+        let Some(next) = usize::try_from(wrote)
+            .ok()
+            .filter(|wrote| *wrote > 0)
+            .and_then(|wrote| rest.get(wrote..))
+        else {
+            bail!(WriteZero, "standard output takes zero bytes");
+        };
+        rest = next;
+    }
+    Ok(())
+}
+
 /// Appends bytes at the end of a file, creating it when absent; answers the
 /// new size.
 pub async fn append(text: &str, bytes: &[u8]) -> Result<u64> {
-    let file = File::open(
-        &path(text)?,
-        FileOptions::default().create().write_only(),
-    )
-    .await?;
+    let file =
+        File::open(&path(text)?, FileOptions::default().create().write_only())
+            .await?;
     let result = write_at(&file, file.metadata.size, bytes).await;
     let flushed = file.flush().await;
     file.close().await?;
@@ -172,7 +189,8 @@ impl Lock {
 
     /// Gives the lock back.
     pub async fn release(self) -> Result<()> {
-        let unlocked = builtins::fs::flock(self.file.as_raw_fd(), LOCK_UN).await;
+        let unlocked =
+            builtins::fs::flock(self.file.as_raw_fd(), LOCK_UN).await;
         self.file.close().await?;
         unlocked
     }

@@ -11,8 +11,8 @@
 //!
 //! Usage: exp-foldwindow --fold fnv|crc32c [--chunk-size 65536]
 //!                       [--window-slots 256] < input
-//! Build: cargo build -p cxl-experiments --profile production --bin
-//! exp-foldwindow
+//! Build: cargo build -p wasm-direct-example-cxl-experiments --profile
+//! production --bin exp-foldwindow
 use std::{
     io::Read,
     sync::atomic::{AtomicU64, Ordering},
@@ -165,7 +165,7 @@ fn main() {
     let mut chunk: usize = 65536;
     let mut slots: u64 = 256;
     let mut run_tag: Option<u64> = None;
-    let mut args = example_runner::arguments().into_iter().skip(1);
+    let mut args = wasm_direct_example_base::arguments().into_iter().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--fold" => match args.next().as_deref() {

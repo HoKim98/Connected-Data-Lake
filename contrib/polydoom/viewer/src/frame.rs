@@ -8,17 +8,14 @@ use std::{
     path::Path,
 };
 
-pub use polydoom_pure::{
-    mailbox::PALETTE_BYTES,
-    protocol::{FRAME_BYTES, INPUT_BYTES},
-};
+pub use polydoom_pure::protocol::{FRAME_BYTES, INPUT_BYTES};
 use polydoom_pure::protocol::{
-    FRAME_INDICES, FRAME_PALETTE, INPUT_RELEASE, INPUT_RING, SCREEN_HEIGHT,
-    SCREEN_PIXELS, SCREEN_WIDTH,
+    FRAME_INDICES, FRAME_PALETTE, INPUT_RELEASE, INPUT_RING, SCREEN_PIXELS,
 };
 
-pub const WIDTH: u32 = SCREEN_WIDTH as u32;
-pub const HEIGHT: u32 = SCREEN_HEIGHT as u32;
+pub(crate) use crate::consts::frame::{
+    ASPECT_HEIGHT, HEIGHT, PALETTE_ENTRIES, PALETTE_ROW_BYTES, WIDTH,
+};
 
 /// One complete frame file image.
 #[derive(Clone)]
@@ -27,6 +24,7 @@ pub struct Frame {
 }
 
 impl Frame {
+    /// A frame over `bytes`, when they span one frame image.
     pub fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
         (bytes.len() == FRAME_BYTES).then_some(Self { bytes })
     }
@@ -40,7 +38,8 @@ impl Frame {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 format!(
-                    "frame file holds {length} bytes; the protocol uses {FRAME_BYTES}"
+                    "frame file holds {length} bytes; the protocol uses \
+                     {FRAME_BYTES}"
                 ),
             ));
         }
@@ -48,10 +47,12 @@ impl Frame {
         Ok(Self { bytes })
     }
 
+    /// The frame sequence number.
     pub fn seq(&self) -> u32 {
         word(&self.bytes, 0)
     }
 
+    /// The gametic the frame shows.
     pub fn gametic(&self) -> u32 {
         word(&self.bytes, 4)
     }
@@ -78,6 +79,7 @@ impl Frame {
     }
 }
 
+/// The little-endian `u32` at `offset`.
 fn word(bytes: &[u8], offset: usize) -> u32 {
     u32::from_le_bytes([
         bytes[offset],
@@ -95,6 +97,7 @@ pub struct FrameReader {
 }
 
 impl FrameReader {
+    /// Opens the frame file at `path`.
     pub fn open(path: &Path) -> io::Result<Self> {
         Ok(Self {
             file: File::open(path)?,
@@ -103,6 +106,7 @@ impl FrameReader {
         })
     }
 
+    /// The sequence word the file holds now.
     fn seq(&self) -> Option<u32> {
         let mut seq = [0; 4];
         self.file.read_exact_at(&mut seq, 0).ok()?;
@@ -136,6 +140,7 @@ pub struct InputWriter {
 }
 
 impl InputWriter {
+    /// Opens the input ring at `path` and continues from its write count.
     pub fn open(path: &Path) -> io::Result<Self> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let mut count = [0; 4];
@@ -146,6 +151,7 @@ impl InputWriter {
         })
     }
 
+    /// Appends one key event: the ring word first, then the count.
     pub fn push(&mut self, key: u8, pressed: bool) -> io::Result<()> {
         let event = u16::from(key) | if pressed { 0 } else { INPUT_RELEASE };
         let slot = 4 + u64::from(self.count % INPUT_RING) * 2;
@@ -154,6 +160,7 @@ impl InputWriter {
         self.file.write_all_at(&self.count.to_le_bytes(), 0)
     }
 
+    /// The events written so far.
     pub fn count(&self) -> u32 {
         self.count
     }

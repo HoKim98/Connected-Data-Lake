@@ -502,7 +502,7 @@ fn crc32c_sw(h: u64, bytes: &[u8]) -> u64 {
 /// exactly like the slab geometry). Both fold a single pass over the payload
 /// read in place and copy nothing across the boundary. `Fnv` is a byte-wise
 /// software fold; `Crc32c` uses the hardware CRC32 instruction where available.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FoldKind {
     Fnv,
     Crc32c,
@@ -556,7 +556,7 @@ impl FoldKind {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EPipeTerminalRole {
     Producer,
     Consumer,
@@ -571,7 +571,7 @@ impl EPipeTerminalRole {
     }
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct EPipeSuccessTerminal {
     pub role: EPipeTerminalRole,
     pub run_tag: u64,

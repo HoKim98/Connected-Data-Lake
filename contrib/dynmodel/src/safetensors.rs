@@ -1,17 +1,19 @@
-//! Safetensors framing. Header schema validation is a separate parsing step.
+//! Safetensors framing. Header schema checks form a separate parsing step.
 
 use crate::{consts::*, payload::Payload};
 use wasm_direct_core::math::weights::Encoding;
 
-/// Borrowed UTF-8 header and tensor byte buffer. Construction checks framing,
-/// not JSON schema, duplicate names, or global payload coverage.
-#[derive(Clone, Copy, Debug)]
+/// Borrowed UTF-8 header and tensor byte buffer. Construction checks the
+/// framing alone; `index` checks the JSON schema, duplicate names and global
+/// payload coverage.
+#[derive(Copy, Clone, Debug)]
 pub struct Safetensors<'a> {
     header: &'a str,
     data: &'a [u8],
 }
 
 impl<'a> Safetensors<'a> {
+    /// Splits the length prefix, the UTF-8 header and the tensor buffer.
     pub fn new(bytes: &'a [u8]) -> Option<Self> {
         let length = u64::from_le_bytes(
             bytes.get(..SAFETENSORS_PREFIX_BYTES)?.try_into().ok()?,
@@ -30,26 +32,26 @@ impl<'a> Safetensors<'a> {
         })
     }
 
-    /// Builds a fully validated index for F32/F16/BF16 tensors. `TENSORS`
+    /// Builds a fully checked index for F32/F16/BF16 tensors. `TENSORS`
     /// also bounds the number of optional metadata entries.
     pub fn index<const TENSORS: usize, const RANK: usize>(
         &self,
     ) -> Option<crate::index::Index<'a, TENSORS, RANK>> {
         let index = crate::index::Index::parse(self.header, self.data);
-        #[cfg(feature = "tracing")]
-        ::tracing::info!(
+        ::wasm_direct_core::tracing::info!(
             format = "safetensors",
-            valid = index.is_some(),
-            "checkpoint index validation completed"
+            accepted = index.is_some(),
+            "checkpoint index check completed"
         );
         index
     }
 
+    /// The JSON header text.
     pub fn header(&self) -> &'a str {
         self.header
     }
 
-    /// Resolves metadata offsets relative to the tensor buffer, not the file.
+    /// Resolves metadata offsets relative to the tensor buffer.
     pub fn payload<const RANK: usize, E: Encoding>(
         &self,
         range: core::ops::Range<usize>,

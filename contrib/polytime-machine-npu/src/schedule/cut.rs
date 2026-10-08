@@ -22,12 +22,28 @@ pub struct Stage {
 
 /// The stages of `closure`; `lowered(record, op index)` names the
 /// operations the lowering takes.
-pub fn stages(graph: &Graph, closure: &BTreeSet<u32>, instances: &BTreeMap<u32, u64>,
-    lowered: &dyn Fn(u32, usize) -> bool) -> Vec<Stage> {
-    closure.iter().filter_map(|&record| {
-        let node = graph.records.get(&record)?;
-        if node.ops.is_empty() { return None; }
-        let count = (0..node.ops.len()).filter(|&index| lowered(record, index)).count();
-        Some(Stage { record, instances: instances.get(&record).copied().unwrap_or(0), ops: node.ops.len(), lowered: count })
-    }).collect()
+pub fn stages(
+    graph: &Graph,
+    closure: &BTreeSet<u32>,
+    instances: &BTreeMap<u32, u64>,
+    lowered: &dyn Fn(u32, usize) -> bool,
+) -> Vec<Stage> {
+    closure
+        .iter()
+        .filter_map(|&record| {
+            let node = graph.records.get(&record)?;
+            if node.ops.is_empty() {
+                return None;
+            }
+            let count = (0..node.ops.len())
+                .filter(|&index| lowered(record, index))
+                .count();
+            Some(Stage {
+                record,
+                instances: instances.get(&record).copied().unwrap_or(0),
+                ops: node.ops.len(),
+                lowered: count,
+            })
+        })
+        .collect()
 }

@@ -1,7 +1,9 @@
-//! Little-endian reads from the byte data of a WAD (lump directory, patches, texture tables, ...).
+//! Little-endian reads from the byte data of a WAD (lump directory, patches,
+//! texture tables, ...).
 //!
-//! Each function reads at a byte offset from anything that is a byte slice (`&[u8]`, a `Vec`, an
-//! `Rc<[u8]>`, ...) and panics if the data is too short, like indexing does.
+//! Each function reads at a byte offset from anything that is a byte slice
+//! (`&[u8]`, a `Vec`, an `Rc<[u8]>`, ...) and panics if the data is too short,
+//! like indexing does.
 
 pub fn le_i16(bytes: impl AsRef<[u8]>, at: usize) -> i16 {
     let bytes = bytes.as_ref();

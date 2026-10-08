@@ -3,8 +3,9 @@
 //! The default build only emits WGSL and needs `core` and `alloc`.
 //! `engine` adds the user's wgpu device integration; the host keeps ownership
 //! of submission, buffers and surfaces. Every instruction is lowered by its
-//! own typed, inline emitter method. Shader-specific operations absent from
-//! PolyASM are refused rather than inferred from ordinary memory operations.
+//! own typed, inline emitter method. A shader-specific operation reaches
+//! this machine only as a PolyASM instruction of its own; ordinary memory
+//! operations keep their memory meaning.
 
 #![feature(const_trait_impl)]
 #![no_std]

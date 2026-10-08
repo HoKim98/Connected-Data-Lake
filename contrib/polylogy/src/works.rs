@@ -3,7 +3,8 @@
 //!
 //! Each work reads one optional JSON request from standard input and prints
 //! `{"ok": …}` or `{"error": {kind, message}}` on standard output; `agent`
-//! and `control-plane` print one line per heartbeat or per changed pass.
+//! and `control-plane` report each heartbeat or changed pass as a tracing
+//! event.
 
 use alloc::{format, string::String};
 use core::time::Duration;
@@ -13,12 +14,12 @@ use polylogy_graph::{Demand, Format};
 use polylogy_kube::{api::Ctx, clock::Instant, control};
 use serde::Deserialize;
 use serde_json::json;
-use wasm_direct_core::{builtins, export, print, result::Result};
+use wasm_direct_core::{builtins, export, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
+use crate::consts::works::CLOCK_TICKS;
 use crate::{
-    Fault,
-    Namespace,
+    Fault, Namespace,
     agent::{Agent, sync::api_fault},
     io,
     node::{
@@ -241,7 +242,10 @@ pub async fn agent() -> Result<()> {
             node.settings.own.agent = serde_json::from_value(agent)?;
         }
         let agent = Agent::new(node).await?;
-        print::println!("{}", json!({ "agent": agent.name() }));
+        ::wasm_direct_core::tracing::info!(
+            "{}",
+            json!({ "agent": agent.name() })
+        );
         agent.run().await
     }
     .await;
@@ -287,15 +291,17 @@ pub async fn control_plane() -> Result<()> {
         let limit: Passes = input.parse()?;
         let settings = input.settings().await?;
         let period = Duration::from_millis(settings.kube.kube.reconcile_ms.max(10));
-        print::println!("{}", json!({ "store": settings.kube.store_dir(), "periodMs": settings.kube.kube.reconcile_ms }));
+        ::wasm_direct_core::tracing::info!("{}", json!({ "store": settings.kube.store_dir(), "periodMs": settings.kube.kube.reconcile_ms }));
         let mut count = 0u64;
         loop {
             match pass(&settings).await {
                 Ok((before, after, problems)) if after != before || !problems.is_empty() => {
-                    print::println!("{}", json!({ "pass": count, "seq": [before, after], "problems": problems }));
+                    ::wasm_direct_core::tracing::info!("{}", json!({ "pass": count, "seq": [before, after], "problems": problems }));
                 }
                 Ok(_) => {}
-                Err(failure) => print::println!("{}", json!({ "pass": count, "error": io::error(&failure) })),
+                Err(failure) => {
+                    ::wasm_direct_core::tracing::warn!("{}", json!({ "pass": count, "error": io::error(&failure) }));
+                }
             }
             count = count.saturating_add(1);
             if limit.passes > 0 && count >= limit.passes {
@@ -323,13 +329,12 @@ fn since(start: i64, now: i64) -> u64 {
     u64::try_from(now.saturating_sub(start)).unwrap_or(0)
 }
 
-/// Clock ticks a second in `/proc/<pid>/stat` (Linux `USER_HZ`).
-const CLOCK_TICKS: u64 = 100;
-
 /// Milliseconds of CPU time this process has used, user and system time of
 /// every thread, from `<procfs>/self/stat` at its clock-tick resolution.
 async fn cpu_ms(procfs: &str) -> Option<u64> {
-    let stat = polylogy_control::attr::text(&format!("{procfs}/self/stat")).await.ok()?;
+    let stat = polylogy_control::attr::text(&format!("{procfs}/self/stat"))
+        .await
+        .ok()?;
     // Fields 14 and 15 (utime, stime), counted from field 3 after the name.
     let mut fields = stat.rsplit_once(')')?.1.split_whitespace().skip(11);
     let user: u64 = fields.next()?.parse().ok()?;
@@ -352,7 +357,7 @@ pub async fn claim() -> Result<()> {
         let claim = namespace.claim(request.demand).await?;
         let claimed = process::now_ms().await?;
         let lease = claim.lease().id.clone();
-        print::println!("{}", json!({ "claimed": lease, "machine": claim.lease().machine, "devices": claim.devices(), "outcomes": claim.outcomes().len() }));
+        ::wasm_direct_core::tracing::info!("{}", json!({ "claimed": lease, "machine": claim.lease().machine, "devices": claim.devices(), "outcomes": claim.outcomes().len() }));
         if request.hold_ms > 0 {
             builtins::time::sleep(Duration::from_millis(request.hold_ms)).await?;
         }
@@ -429,7 +434,9 @@ pub async fn render() -> Result<()> {
     }
     .await;
     match result {
-        Ok((true, text)) => io::write_stdout(text.as_bytes()).await.map_err(Into::into),
+        Ok((true, text)) => {
+            io::write_stdout(text.as_bytes()).await.map_err(Into::into)
+        }
         Ok((false, text)) => io::print(Ok(json!({ "text": text }))).await,
         Err(failure) => io::print::<()>(Err(failure)).await,
     }

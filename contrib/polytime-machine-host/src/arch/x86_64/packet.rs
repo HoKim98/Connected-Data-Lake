@@ -46,7 +46,7 @@ impl super::Machine<'_> {
             (Register::Rdi, i32::from(exit.status)),
             (
                 Register::Rax,
-                crate::sys::linux::executable::EXIT_X86_64 as i32,
+                i32::from(crate::sys::linux::executable::EXIT_X86_64),
             ),
         ] {
             self.assembler.rex(Rex {

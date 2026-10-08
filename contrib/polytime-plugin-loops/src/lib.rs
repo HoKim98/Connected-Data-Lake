@@ -11,7 +11,7 @@
 //! A `.poly` image may say which conditions each of its records satisfies. That
 //! value has no trust: whoever produced the image wrote it, and once the image
 //! is a file it is bytes anyone may rewrite. Taking it at its word would mean a
-//! forged bit puts an unbounded body in the kernel, where the loader refuses
+//! forged bit puts an unbounded body in the kernel, where the loader stops
 //! it, so the claim is an offload *request* and this crate is what turns a
 //! request into an answer. Where the two disagree the request loses, because
 //! [`::polytime_core::placement::Demands::met_by`] reads only the proof.
@@ -67,7 +67,7 @@ use ::polyasm_format::{
     transfer::Landings,
 };
 use ::polytime_core::Result;
-pub use ::polytime_core::plugin::{Guard, Plugin, Refusal, Transforming};
+pub use ::polytime_core::plugin::{Guard, Plugin, Stop, Transforming};
 use ::std::string::String;
 use ::wasm_direct_core::primitive::ShortPrimitive;
 
@@ -165,11 +165,10 @@ impl LoopsPlugin {
     }
 
     /// Reads the policy out of the environment the build is started under.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "loops_from_env",
-        level = tracing::Level::INFO,
-        skip(),
-    ))]
+        level = Level::INFO,
+    )]
     #[inline]
     pub fn from_env() -> Self {
         <Self as Parser>::parse_from([env!("CARGO_PKG_NAME")])
@@ -196,11 +195,11 @@ impl LoopsPlugin {
     /// Answers `false` the moment a backward transfer is found, and `false`
     /// for a step whose jump table is wider than this policy reads: an arm
     /// that is not looked at cannot be said to go forward.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "loops_bounded",
-        level = tracing::Level::INFO,
-        skip(self, ir),
-    ))]
+        level = Level::INFO,
+        fields(record = ?record),
+    )]
     pub fn bounded<Ir: Program + ?Sized>(&self, ir: &Ir, record: u32) -> bool {
         for index in 0..ir.length(record) {
             let Some(step) = ir.at(Site { record, index }) else {
@@ -280,12 +279,11 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for LoopsPlugin {
     /// `capabilities` is not read. What a body's loops do is a property of the
     /// body, so the answer is the same whichever machine it is destined for,
     /// which is what makes one verdict usable against a whole slice of offers.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "loops_transform",
-        level = tracing::Level::INFO,
-        skip(self, transforming),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     fn transform(&self, transforming: Transforming<'_, Ir>) -> Result<()> {
         let Transforming {
             ir,

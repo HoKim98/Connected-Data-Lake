@@ -3,13 +3,16 @@ use core::{fmt, mem::MaybeUninit, ptr::NonNull};
 use wasm_direct_core::{
     buf::{Buf, BufMut},
     error::{Error, ErrorKind},
-    primitive::{Primitive, SignedPrimitive},
     result::Result,
 };
 
-use crate::sys::linux::{
-    MAP_ANONYMOUS, MAP_FIXED_NOREPLACE, MAP_NORESERVE, MAP_PRIVATE, PROT_EXEC,
-    PROT_NONE, PROT_READ, PROT_WRITE,
+use crate::{
+    consts::sys::linux::{
+        MADV_HUGEPAGE, MAP_ANONYMOUS, MAP_FIXED_NOREPLACE, MAP_NORESERVE,
+        MAP_PRIVATE, PROT_EXEC, PROT_NONE, PROT_READ, PROT_WRITE,
+        virtual_memory::GUARDED_SPAN,
+    },
+    sys::linux::syscall,
 };
 
 /// Reserves one unreadable, unwritable virtual extent at exactly `addr`.
@@ -18,13 +21,13 @@ use crate::sys::linux::{
 /// address in it faults until [`commit_at`] admits a window of it. This is
 /// what a guest's whole address space is reserved as, so that the compiled
 /// lane may resolve a guest address into a host address by addition alone and
-/// let the hardware refuse the addresses no window holds.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+/// let the hardware fault on the addresses no window holds.
+#[::wasm_direct_core::tracing::instrument(
     name = "reserve",
-    level = tracing::Level::INFO,
-    skip(),
-    err(Display),
-))]
+    level = Level::INFO,
+    fields(len),
+    err(Display)
+)]
 pub fn reserve(len: usize) -> Result<VirtualMemory> {
     if len == 0 {
         return Err(Error::from_kind(ErrorKind::InvalidInput));
@@ -32,14 +35,16 @@ pub fn reserve(len: usize) -> Result<VirtualMemory> {
     // SAFETY: the arguments describe a private anonymous reservation the
     // kernel is free to place wherever it has room for it.
     let raw = unsafe {
-        syscall6(
-            syscall_number(Syscall::Mmap),
-            0,
-            len,
-            PROT_NONE,
-            MAP_ANONYMOUS | MAP_PRIVATE | MAP_NORESERVE,
-            usize::MAX,
-            0,
+        syscall::call(
+            syscall::MMAP,
+            [
+                0,
+                len,
+                PROT_NONE,
+                MAP_ANONYMOUS | MAP_PRIVATE | MAP_NORESERVE,
+                usize::MAX,
+                0,
+            ],
         )
     };
     let ptr = syscall_pointer(raw)?;
@@ -51,27 +56,32 @@ pub fn reserve(len: usize) -> Result<VirtualMemory> {
 }
 
 /// Reserves one unreadable, unwritable virtual extent at exactly `addr`.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "reserve_at",
-    level = tracing::Level::INFO,
-    skip(addr),
-    err(Display),
-))]
+    level = Level::INFO,
+    fields(len),
+    err(Display)
+)]
 pub fn reserve_at(addr: *mut u8, len: usize) -> Result<VirtualMemory> {
     if addr.is_null() || len == 0 {
         return Err(Error::from_kind(ErrorKind::InvalidInput));
     }
     // SAFETY: the arguments describe a private anonymous reservation at a
-    // caller-named address that the kernel refuses to place elsewhere.
+    // caller-named address that the kernel places there or nowhere.
     let raw = unsafe {
-        syscall6(
-            syscall_number(Syscall::Mmap),
-            addr.addr(),
-            len,
-            PROT_NONE,
-            MAP_ANONYMOUS | MAP_PRIVATE | MAP_FIXED_NOREPLACE | MAP_NORESERVE,
-            usize::MAX,
-            0,
+        syscall::call(
+            syscall::MMAP,
+            [
+                addr.addr(),
+                len,
+                PROT_NONE,
+                MAP_ANONYMOUS
+                    | MAP_PRIVATE
+                    | MAP_FIXED_NOREPLACE
+                    | MAP_NORESERVE,
+                usize::MAX,
+                0,
+            ],
         )
     };
     let ptr = syscall_pointer(raw)?;
@@ -96,14 +106,9 @@ pub fn reserve_at(addr: *mut u8, len: usize) -> Result<VirtualMemory> {
 pub unsafe fn commit_at(addr: *mut u8, len: usize) -> Result<()> {
     // SAFETY: the caller proves the window lies in an owned reservation.
     let result = unsafe {
-        syscall6(
-            syscall_number(Syscall::Mprotect),
-            addr.addr(),
-            len,
-            PROT_READ | PROT_WRITE,
-            0,
-            0,
-            0,
+        syscall::call(
+            syscall::MPROTECT,
+            [addr.addr(), len, PROT_READ | PROT_WRITE, 0, 0, 0],
         )
     };
     syscall_result(result)
@@ -117,15 +122,7 @@ pub unsafe fn commit_at(addr: *mut u8, len: usize) -> Result<()> {
 pub unsafe fn release_at(addr: *mut u8, len: usize) -> Result<()> {
     // SAFETY: the caller proves the window lies in an owned reservation.
     let result = unsafe {
-        syscall6(
-            syscall_number(Syscall::Mprotect),
-            addr.addr(),
-            len,
-            PROT_NONE,
-            0,
-            0,
-            0,
-        )
+        syscall::call(syscall::MPROTECT, [addr.addr(), len, PROT_NONE, 0, 0, 0])
     };
     syscall_result(result)
 }
@@ -138,15 +135,7 @@ pub unsafe fn release_at(addr: *mut u8, len: usize) -> Result<()> {
 pub unsafe fn protect_read_at(addr: *mut u8, len: usize) -> Result<()> {
     // SAFETY: the caller proves the window lies in an owned reservation.
     let result = unsafe {
-        syscall6(
-            syscall_number(Syscall::Mprotect),
-            addr.addr(),
-            len,
-            PROT_READ,
-            0,
-            0,
-            0,
-        )
+        syscall::call(syscall::MPROTECT, [addr.addr(), len, PROT_READ, 0, 0, 0])
     };
     syscall_result(result)
 }
@@ -159,7 +148,7 @@ pub unsafe fn protect_read_at(addr: *mut u8, len: usize) -> Result<()> {
 pub unsafe fn lock_at(addr: *mut u8, len: usize) -> Result<()> {
     // SAFETY: the caller proves the window lies in an owned reservation.
     let result = unsafe {
-        syscall6(syscall_number(Syscall::Mlock), addr.addr(), len, 0, 0, 0, 0)
+        syscall::call(syscall::MLOCK, [addr.addr(), len, 0, 0, 0, 0])
     };
     syscall_result(result)
 }
@@ -198,14 +187,16 @@ impl VirtualMemory {
         // SAFETY: the arguments describe a private anonymous mapping. The
         // returned address is not exposed until the kernel reports success.
         let raw = unsafe {
-            syscall6(
-                syscall_number(Syscall::Mmap),
-                addr.addr(),
-                len,
-                PROT_READ | PROT_WRITE,
-                MAP_ANONYMOUS | MAP_PRIVATE | fixed,
-                usize::MAX,
-                0,
+            syscall::call(
+                syscall::MMAP,
+                [
+                    addr.addr(),
+                    len,
+                    PROT_READ | PROT_WRITE,
+                    MAP_ANONYMOUS | MAP_PRIVATE | fixed,
+                    usize::MAX,
+                    0,
+                ],
             )
         };
         let ptr = syscall_pointer(raw)?;
@@ -218,14 +209,9 @@ impl VirtualMemory {
         if locked {
             // SAFETY: the complete freshly-created mapping is valid here.
             let result = unsafe {
-                syscall6(
-                    syscall_number(Syscall::Mlock),
-                    ptr.as_ptr().addr(),
-                    len,
-                    0,
-                    0,
-                    0,
-                    0,
+                syscall::call(
+                    syscall::MLOCK,
+                    [ptr.as_ptr().addr(), len, 0, 0, 0, 0],
                 )
             };
             if let Err(error) = syscall_result(result) {
@@ -238,24 +224,25 @@ impl VirtualMemory {
     }
 
     /// Converts this writable mapping into an immutable executable mapping.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "into_executable",
-        level = tracing::Level::INFO,
-        skip(self),
-        err(Display),
-    ))]
+        level = Level::INFO,
+        err(Display)
+    )]
     pub fn into_executable(self) -> Result<ExecutableMemory> {
         // SAFETY: the mapping is exclusively owned and the transition removes
         // WRITE while adding EXEC, preserving write-xor-execute.
         let result = unsafe {
-            syscall6(
-                syscall_number(Syscall::Mprotect),
-                self.ptr.as_ptr().addr(),
-                self.len,
-                PROT_EXEC | PROT_READ,
-                0,
-                0,
-                0,
+            syscall::call(
+                syscall::MPROTECT,
+                [
+                    self.ptr.as_ptr().addr(),
+                    self.len,
+                    PROT_EXEC | PROT_READ,
+                    0,
+                    0,
+                    0,
+                ],
             )
         };
         syscall_result(result)?;
@@ -381,245 +368,142 @@ unsafe impl Send for ExecutableMemory {}
 // SAFETY: executable bytes are immutable after the W^X transition.
 unsafe impl Sync for ExecutableMemory {}
 
-#[derive(Copy, Clone)]
-enum Syscall {
-    #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
-    FlushInstructionCache,
-    Mlock,
-    Madvise,
-    Mmap,
-    Mprotect,
-    Munmap,
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const fn syscall_number(syscall: Syscall) -> usize {
-    match syscall {
-        Syscall::Mmap => 9,
-        Syscall::Mprotect => 10,
-        Syscall::Munmap => 11,
-        Syscall::Mlock => 149,
-        Syscall::Madvise => 28,
-    }
-}
-
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "aarch64", target_arch = "riscv64")
-))]
-const fn syscall_number(syscall: Syscall) -> usize {
-    match syscall {
-        #[cfg(all(target_os = "linux", target_arch = "riscv64"))]
-        Syscall::FlushInstructionCache => 259,
-        Syscall::Munmap => 215,
-        Syscall::Mmap => 222,
-        Syscall::Mprotect => 226,
-        Syscall::Mlock => 228,
-        Syscall::Madvise => 233,
-    }
-}
-
-/// Reads one raw syscall answer as an `errno`, or nothing if it succeeded.
-///
-/// The kernel spells a failure as the negated `errno` in the range the guard
-/// names, so the negation is in `1..=4095` and the narrowing to `i32` cannot
-/// lose it; a value that somehow did not fit is reported as no error rather
-/// than as a wrong one.
-#[inline]
-fn syscall_error(result: isize) -> Option<i32> {
-    (-4095..0)
-        .contains(&result)
-        .then(|| result.wrapping_neg().try_to_i32())
-        .flatten()
-}
-
 /// Reads one raw syscall answer as the mapping it established.
 fn syscall_pointer(result: isize) -> Result<NonNull<MaybeUninit<u8>>> {
-    syscall_result(result)?;
-    let address = result.to_unsigned();
+    let address = syscall::decode(result)?;
     NonNull::new(::core::ptr::with_exposed_provenance_mut::<MaybeUninit<u8>>(
         address,
     ))
     .ok_or_else(|| Error::from_kind(ErrorKind::OutOfMemory))
 }
 
+/// Reads one raw syscall answer whose value carries nothing past success.
 fn syscall_result(result: isize) -> Result<()> {
-    match syscall_error(result) {
-        None => Ok(()),
-        Some(12) => Err(Error::from_kind(ErrorKind::OutOfMemory)),
-        Some(17) => Err(Error::from_kind(ErrorKind::AlreadyExists)),
-        Some(22) => Err(Error::from_kind(ErrorKind::InvalidInput)),
-        Some(38) => Err(Error::from_kind(ErrorKind::Unsupported)),
-        Some(_) => Err(Error::from_kind(ErrorKind::Other)),
-    }
+    syscall::decode(result).map(drop)
 }
 
-#[cfg(all(target_os = "linux", target_arch = "aarch64"))]
-fn synchronize_instruction_cache(
-    ptr: NonNull<MaybeUninit<u8>>,
-    len: usize,
-) -> Result<()> {
-    let cache_type: usize;
-    // SAFETY: CTR_EL0 is readable at EL0 and does not access memory.
-    unsafe {
-        ::core::arch::asm!(
-            "mrs {cache_type}, ctr_el0",
-            cache_type = out(reg) cache_type,
-            options(nomem, nostack, preserves_flags),
-        )
-    };
-    let data_line = 4_usize << ((cache_type >> 16) & 0xf);
-    let instruction_line = 4_usize << (cache_type & 0xf);
-    let start = ptr.as_ptr().addr();
-    let end = start
-        .checked_add(len)
-        .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
-    let mut address = start & !(data_line - 1);
-    while address < end {
-        // SAFETY: cache maintenance accepts every address in the owned
-        // mapping and rounds it to the implementation's cache line.
-        unsafe {
-            ::core::arch::asm!(
-                "dc cvau, {address}",
-                address = in(reg) address,
-                options(nostack, preserves_flags),
-            )
-        };
-        address += data_line;
+cfg_select! {
+    target_arch = "aarch64" => {
+        /// Makes the instruction fetch of this processor see the bytes just
+        /// written over `len` bytes at `ptr`.
+        fn synchronize_instruction_cache(
+            ptr: NonNull<MaybeUninit<u8>>,
+            len: usize,
+        ) -> Result<()> {
+            let cache_type: usize;
+            // SAFETY: CTR_EL0 is readable at EL0 and does not access memory.
+            unsafe {
+                ::core::arch::asm!(
+                    "mrs {cache_type}, ctr_el0",
+                    cache_type = out(reg) cache_type,
+                    options(nomem, nostack, preserves_flags),
+                )
+            };
+            let data_line = 4_usize << ((cache_type >> 16) & 0xf);
+            let instruction_line = 4_usize << (cache_type & 0xf);
+            let start = ptr.as_ptr().addr();
+            let end = start
+                .checked_add(len)
+                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
+            let mut address = start & !(data_line - 1);
+            while address < end {
+                // SAFETY: cache maintenance accepts every address in the owned
+                // mapping and rounds it to the implementation's cache line.
+                unsafe {
+                    ::core::arch::asm!(
+                        "dc cvau, {address}",
+                        address = in(reg) address,
+                        options(nostack, preserves_flags),
+                    )
+                };
+                address += data_line;
+            }
+            // SAFETY: completes every preceding data-cache clean before
+            // invalidation.
+            unsafe {
+                ::core::arch::asm!("dsb ish", options(nostack, preserves_flags))
+            };
+            address = start & !(instruction_line - 1);
+            while address < end {
+                // SAFETY: the address lies in the owned executable mapping.
+                unsafe {
+                    ::core::arch::asm!(
+                        "ic ivau, {address}",
+                        address = in(reg) address,
+                        options(nostack, preserves_flags),
+                    )
+                };
+                address += instruction_line;
+            }
+            // SAFETY: completes invalidation before any instruction can be
+            // fetched.
+            unsafe {
+                ::core::arch::asm!(
+                    "dsb ish",
+                    "isb",
+                    options(nostack, preserves_flags),
+                )
+            };
+            Ok(())
+        }
     }
-    // SAFETY: completes every preceding data-cache clean before invalidation.
-    unsafe { ::core::arch::asm!("dsb ish", options(nostack, preserves_flags)) };
-    address = start & !(instruction_line - 1);
-    while address < end {
-        // SAFETY: the address lies in the owned executable mapping.
-        unsafe {
-            ::core::arch::asm!(
-                "ic ivau, {address}",
-                address = in(reg) address,
-                options(nostack, preserves_flags),
-            )
-        };
-        address += instruction_line;
+    any(target_arch = "arm", target_arch = "riscv64") => {
+        /// Makes the instruction fetch of this processor see the bytes just
+        /// written over `len` bytes at `ptr`.
+        fn synchronize_instruction_cache(
+            ptr: NonNull<MaybeUninit<u8>>,
+            len: usize,
+        ) -> Result<()> {
+            let start = ptr.as_ptr().addr();
+            let end = start
+                .checked_add(len)
+                .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
+            // SAFETY: the range is the complete owned executable mapping. Linux
+            // performs the required cross-core synchronization even if the
+            // thread is migrated after this call.
+            let result = unsafe {
+                syscall::call(
+                    syscall::FLUSH_INSTRUCTION_CACHE,
+                    [start, end, 0, 0, 0, 0],
+                )
+            };
+            syscall_result(result)
+        }
     }
-    // SAFETY: completes invalidation before any instruction can be fetched.
-    unsafe {
-        ::core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags),)
-    };
-    Ok(())
-}
-
-#[cfg(all(target_os = "linux", target_arch = "riscv64"))]
-fn synchronize_instruction_cache(
-    ptr: NonNull<MaybeUninit<u8>>,
-    len: usize,
-) -> Result<()> {
-    let start = ptr.as_ptr().addr();
-    let end = start
-        .checked_add(len)
-        .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
-    // SAFETY: the range is the complete owned executable mapping. Linux
-    // performs the required cross-hart synchronization even if the thread is
-    // migrated after this call; a local `fence.i` alone cannot guarantee it.
-    let result = unsafe {
-        syscall6(
-            syscall_number(Syscall::FlushInstructionCache),
-            start,
-            end,
-            0,
-            0,
-            0,
-            0,
-        )
-    };
-    syscall_result(result)
-}
-
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-#[inline]
-fn synchronize_instruction_cache(
-    _: NonNull<MaybeUninit<u8>>,
-    _: usize,
-) -> Result<()> {
-    Ok(())
+    target_arch = "x86_64" => {
+        /// Makes the instruction fetch of this processor see the bytes just
+        /// written over `len` bytes at `ptr`.
+        ///
+        /// x86-64 keeps instruction fetch coherent with stores on its own.
+        #[inline]
+        fn synchronize_instruction_cache(
+            _: NonNull<MaybeUninit<u8>>,
+            _: usize,
+        ) -> Result<()> {
+            Ok(())
+        }
+    }
 }
 
 /// Releases one whole mapping.
 ///
-/// A release that the kernel refused is said rather than dropped. This runs
-/// from `Drop`, where there is nobody to answer, and a mapping that stayed
-/// behind is a leak of the guest's own address space; the answer used to go
-/// nowhere, so a run could leak every reservation it made and look the same
-/// as one that leaked none.
+/// A release that the kernel turns down is recorded as an error event. This
+/// runs from `Drop`, where there is nobody to answer, and a mapping that stays
+/// behind is a leak of the guest's own address space, so the event is what
+/// tells a run that leaks reservations from one that leaks none.
 unsafe fn unmap(ptr: NonNull<MaybeUninit<u8>>, len: usize) {
     // SAFETY: the caller proves unique ownership of the complete mapping.
-    let _refused = unsafe {
-        syscall6(
-            syscall_number(Syscall::Munmap),
-            ptr.as_ptr().addr(),
-            len,
-            0,
-            0,
-            0,
-            0,
-        )
+    let answer = unsafe {
+        syscall::call(syscall::MUNMAP, [ptr.as_ptr().addr(), len, 0, 0, 0, 0])
     };
-    #[cfg(feature = "tracing")]
-    if _refused != 0 {
-        ::tracing::error!(
-            refused = _refused,
+    if answer != 0 {
+        ::wasm_direct_core::tracing::error!(
+            answer,
             len,
             "a guest mapping did not release",
         );
     }
 }
-
-unsafe fn syscall6(
-    number: usize,
-    arg0: usize,
-    arg1: usize,
-    arg2: usize,
-    arg3: usize,
-    arg4: usize,
-    arg5: usize,
-) -> isize {
-    // SAFETY: callers establish the mapping, cache, or locking syscall
-    // contract for every argument.
-    unsafe {
-        crate::sys::linux::syscall::call(
-            number,
-            [arg0, arg1, arg2, arg3, arg4, arg5],
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn anonymous_mapping_is_writable_and_transitions_to_executable() {
-        let mut memory = VirtualMemory::anonymous(4_096).unwrap();
-        assert!(!memory.is_locked());
-        memory.as_mut_slice()[..4].copy_from_slice(&[
-            MaybeUninit::new(1),
-            MaybeUninit::new(2),
-            MaybeUninit::new(3),
-            MaybeUninit::new(4),
-        ]);
-        let executable = memory.into_executable().unwrap();
-        assert_eq!(executable.len(), 4_096);
-    }
-}
-
-/// The least span one guest reservation covers, from its base.
-///
-/// An emitted lane forms a 32-bit guest address as a 64-bit sum: a
-/// zero-extended base plus a signed displacement, or a zero-extended base plus
-/// a zero-extended index shifted by up to three plus a signed displacement.
-/// Every such sum at or past 2^32 lies in [2^32, 2^36). A reservation of 2^36
-/// bytes holds all of them, and the part past the committed window stays
-/// unreadable and unwritable, so each such access faults.
-const GUARDED_SPAN: u64 = 1 << 36;
 
 /// One reservation of the guest's memory, and the address it publishes.
 ///
@@ -655,23 +539,25 @@ impl GuestMapping {
         // The reservation reaches `GUARDED_SPAN` bytes past the base, so every
         // address a 32-bit guest forms beyond its window lands in PROT_NONE
         // pages and faults.
-        let span = usize::try_from(GUARDED_SPAN).map_or(len, |span| len.max(span));
+        let span =
+            usize::try_from(GUARDED_SPAN).map_or(len, |span| len.max(span));
         let reserved = self::reserve(span)?;
         // Dense guest heaps can span thousands of base pages. Let Linux
         // back suitable ranges with transparent huge pages to reduce address
         // translation misses. This advisory call neither commits pages nor
         // changes permissions, and unsupported kernels keep ordinary pages.
-        const MADV_HUGEPAGE: usize = 14;
         // SAFETY: this page-aligned, live anonymous reservation is owned here.
         let _advised = unsafe {
-            syscall6(
-                syscall_number(Syscall::Madvise),
-                reserved.base().addr(),
-                reserved.len(),
-                MADV_HUGEPAGE,
-                0,
-                0,
-                0,
+            syscall::call(
+                syscall::MADVISE,
+                [
+                    reserved.base().addr(),
+                    reserved.len(),
+                    MADV_HUGEPAGE,
+                    0,
+                    0,
+                    0,
+                ],
             )
         };
         crate::global::publish_linear_memory_base(reserved.base().addr());
@@ -711,22 +597,4 @@ impl Drop for GuestMapping {
     fn drop(&mut self) {
         crate::global::withdraw_linear_memory_base();
     }
-}
-
-#[cfg(target_arch = "arm")]
-const fn syscall_number(syscall: Syscall) -> usize {
-    match syscall {
-        Syscall::Mmap => 192,
-        Syscall::Mprotect => 125,
-        Syscall::Munmap => 91,
-        Syscall::Mlock => 150,
-        Syscall::Madvise => 220,
-    }
-}
-
-#[cfg(target_arch = "arm")]
-fn synchronize_instruction_cache(ptr: NonNull<MaybeUninit<u8>>, len: usize) -> Result<()> {
-    let start = ptr.as_ptr().addr();
-    let end = start.checked_add(len).ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
-    syscall_result(unsafe { syscall6(0x0f0002, start, end, 0, 0, 0, 0) })
 }

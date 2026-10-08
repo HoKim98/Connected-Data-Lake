@@ -4,16 +4,20 @@ use crate::i_system::error;
 use crate::index::ToIndex;
 use crate::m_bbox::BBox;
 use crate::m_bbox::BoxIndex;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACBITS;
 use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
+use crate::m_fixed::fixed_div;
+use crate::m_fixed::fixed_mul;
 use crate::m_misc::str_to_int;
 use crate::m_random::p_random;
 use crate::options::Options;
 use crate::p_inter::damage_mobj;
 use crate::p_inter::touch_special_thing;
+use crate::p_maputl::Intercept;
+use crate::p_maputl::InterceptTarget;
+use crate::p_maputl::PT_ADDLINES;
+use crate::p_maputl::PT_ADDTHINGS;
 use crate::p_maputl::aprox_distance;
 use crate::p_maputl::block_lines_iterator;
 use crate::p_maputl::block_things_iterator;
@@ -23,26 +27,22 @@ use crate::p_maputl::path_traverse;
 use crate::p_maputl::point_on_line_side;
 use crate::p_maputl::set_thing_position;
 use crate::p_maputl::unset_thing_position;
-use crate::p_maputl::Intercept;
-use crate::p_maputl::InterceptTarget;
-use crate::p_maputl::PT_ADDLINES;
-use crate::p_maputl::PT_ADDTHINGS;
 use crate::p_mobj::LineFlags;
 use crate::p_mobj::MobjFlags;
 use crate::p_mobj::PMobjState;
 use crate::p_setup::PSetupState;
 use crate::platform::DoomPlatform;
 
+use crate::p_mobj::MobjId;
+use crate::p_mobj::MobjType;
+use crate::p_mobj::SlopeType;
+use crate::p_mobj::StateNum;
 use crate::p_mobj::remove_mobj;
 use crate::p_mobj::set_mobj_state;
 use crate::p_mobj::spawn_blood;
 use crate::p_mobj::spawn_mobj;
 use crate::p_mobj::spawn_puff;
 use crate::p_mobj::subst_null_mobj;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::MobjType;
-use crate::p_mobj::SlopeType;
-use crate::p_mobj::StateNum;
 use crate::p_setup::LineId;
 use crate::p_setup::SectorId;
 use crate::p_setup::SubsectorId;
@@ -50,16 +50,20 @@ use crate::p_sight::check_sight;
 use crate::p_spec::cross_special_line;
 use crate::p_spec::shoot_special_line;
 
+pub use crate::consts::p_map::{
+    DEFAULT_SPECHIT_MAGIC, DEH_SPECIES_INFIGHTING, MAXSPECIALCROSS_ORIGINAL,
+    USERANGE,
+};
 use crate::p_switch::use_special_line;
 use crate::r_main::point_in_subsector;
 use crate::r_main::point_to_angle2;
-use crate::s_sound::s_start_sound;
 use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
+use crate::tables::ANG180;
+use crate::tables::Angle;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
-use crate::tables::Angle;
-use crate::tables::ANG180;
 
 pub struct PMapState {
     pub tmbbox: BBox,
@@ -101,18 +105,22 @@ impl PMapState {
     pub fn tmthing(&self) -> MobjId {
         self.tmthing.expect("no position check in progress")
     }
+
     /// The thing being slid along walls.
     pub fn slidemo(&self) -> MobjId {
         self.slidemo.expect("no wall slide in progress")
     }
+
     /// The thing firing the hitscan or aim in progress.
     pub fn shootthing(&self) -> MobjId {
         self.shootthing.expect("no shot in progress")
     }
+
     /// The thing pressing the use key.
     pub fn usething(&self) -> MobjId {
         self.usething.expect("no use in progress")
     }
+
     /// The centre of the explosion in progress.
     pub fn bombspot(&self) -> MobjId {
         self.bombspot.expect("no explosion in progress")
@@ -157,12 +165,6 @@ impl Default for PMapState {
         }
     }
 }
-
-pub const DEH_DEFAULT_SPECIES_INFIGHTING: i32 = 0;
-pub const DEH_SPECIES_INFIGHTING: i32 = DEH_DEFAULT_SPECIES_INFIGHTING;
-pub const USERANGE: Fixed = Fixed::from_int(64);
-pub const MAXSPECIALCROSS_ORIGINAL: i32 = 8;
-pub const DEFAULT_SPECHIT_MAGIC: u32 = 0x1c09c98;
 pub fn stomp_thing(state: &mut GameState, thing_id: MobjId) -> bool {
     let thing = thing_id;
     let tmthing = state.world.p_map.tmthing();
@@ -176,31 +178,44 @@ pub fn stomp_thing(state: &mut GameState, thing_id: MobjId) -> bool {
     {
         return true;
     }
-    let blockdist: Fixed =
-        state.world.p_mobj.mo(thing).radius + state.world.p_mobj.mo(tmthing).radius;
-    if (state.world.p_mobj.mo(thing).x - state.world.p_map.tmx).abs() >= blockdist
-        || (state.world.p_mobj.mo(thing).y - state.world.p_map.tmy).abs() >= blockdist
+    let blockdist: Fixed = state.world.p_mobj.mo(thing).radius
+        + state.world.p_mobj.mo(tmthing).radius;
+    if (state.world.p_mobj.mo(thing).x - state.world.p_map.tmx).abs()
+        >= blockdist
+        || (state.world.p_mobj.mo(thing).y - state.world.p_map.tmy).abs()
+            >= blockdist
     {
         return true;
     }
     if thing == tmthing {
         return true;
     }
-    if state.world.p_mobj.mo(tmthing).player.is_none() && state.game.g_game.gamemap != 30 {
+    if state.world.p_mobj.mo(tmthing).player.is_none()
+        && state.game.g_game.gamemap != 30
+    {
         return false;
     }
     damage_mobj(state, thing, Some(tmthing), Some(tmthing), 10000);
     true
 }
-pub fn teleport_move(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) -> bool {
+pub fn teleport_move(
+    state: &mut GameState,
+    thing: MobjId,
+    x: Fixed,
+    y: Fixed,
+) -> bool {
     state.world.p_map.tmthing = Some(thing);
     state.world.p_map.tmflags = state.world.p_mobj.mo(thing).flags;
     state.world.p_map.tmx = x;
     state.world.p_map.tmy = y;
-    state.world.p_map.tmbbox[BoxIndex::Top] = y + state.world.p_mobj.mo(thing).radius;
-    state.world.p_map.tmbbox[BoxIndex::Bottom] = y - state.world.p_mobj.mo(thing).radius;
-    state.world.p_map.tmbbox[BoxIndex::Right] = x + state.world.p_mobj.mo(thing).radius;
-    state.world.p_map.tmbbox[BoxIndex::Left] = x - state.world.p_mobj.mo(thing).radius;
+    state.world.p_map.tmbbox[BoxIndex::Top] =
+        y + state.world.p_mobj.mo(thing).radius;
+    state.world.p_map.tmbbox[BoxIndex::Bottom] =
+        y - state.world.p_mobj.mo(thing).radius;
+    state.world.p_map.tmbbox[BoxIndex::Right] =
+        x + state.world.p_mobj.mo(thing).radius;
+    state.world.p_map.tmbbox[BoxIndex::Left] =
+        x - state.world.p_mobj.mo(thing).radius;
     let newsubsec: SubsectorId = point_in_subsector(&state.world.p_setup, x, y);
     state.world.p_map.ceilingline = None;
     state.world.p_map.tmdropoffz = state
@@ -216,16 +231,20 @@ pub fn teleport_move(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) -
         .ceilingheight;
     state.world.p_setup.validcount += 1;
     state.world.p_map.numspechit = 0;
-    let xl: i32 =
-        (state.world.p_map.tmbbox[BoxIndex::Left] - state.world.p_setup.bmaporgx - 32 * FRACUNIT)
-            .to_block();
-    let xh: i32 = (state.world.p_map.tmbbox[BoxIndex::Right] - state.world.p_setup.bmaporgx
+    let xl: i32 = (state.world.p_map.tmbbox[BoxIndex::Left]
+        - state.world.p_setup.bmaporgx
+        - 32 * FRACUNIT)
+        .to_block();
+    let xh: i32 = (state.world.p_map.tmbbox[BoxIndex::Right]
+        - state.world.p_setup.bmaporgx
         + 32 * FRACUNIT)
         .to_block();
-    let yl: i32 =
-        (state.world.p_map.tmbbox[BoxIndex::Bottom] - state.world.p_setup.bmaporgy - 32 * FRACUNIT)
-            .to_block();
-    let yh: i32 = (state.world.p_map.tmbbox[BoxIndex::Top] - state.world.p_setup.bmaporgy
+    let yl: i32 = (state.world.p_map.tmbbox[BoxIndex::Bottom]
+        - state.world.p_setup.bmaporgy
+        - 32 * FRACUNIT)
+        .to_block();
+    let yh: i32 = (state.world.p_map.tmbbox[BoxIndex::Top]
+        - state.world.p_setup.bmaporgy
         + 32 * FRACUNIT)
         .to_block();
     for bx in xl..=xh {
@@ -235,12 +254,20 @@ pub fn teleport_move(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) -
             }
         }
     }
-    unset_thing_position(&mut state.world.p_mobj, &mut state.world.p_setup, thing);
+    unset_thing_position(
+        &mut state.world.p_mobj,
+        &mut state.world.p_setup,
+        thing,
+    );
     state.world.p_mobj.mo_mut(thing).floorz = state.world.p_map.tmfloorz;
     state.world.p_mobj.mo_mut(thing).ceilingz = state.world.p_map.tmceilingz;
     state.world.p_mobj.mo_mut(thing).x = x;
     state.world.p_mobj.mo_mut(thing).y = y;
-    set_thing_position(&mut state.world.p_mobj, &mut state.world.p_setup, thing);
+    set_thing_position(
+        &mut state.world.p_mobj,
+        &mut state.world.p_setup,
+        thing,
+    );
     true
 }
 pub fn check_line(state: &mut GameState, ld: LineId) -> bool {
@@ -312,8 +339,10 @@ fn skull_slams_thing(state: &mut GameState, thing: MobjId, tmthing: MobjId) {
     damage_mobj(state, thing, Some(tmthing), Some(tmthing), damage);
     state.world.p_mobj.mo_mut(tmthing).flags &= !MobjFlags::SKULLFLY;
     state.world.p_mobj.mo_mut(tmthing).momz = Fixed::ZERO;
-    state.world.p_mobj.mo_mut(tmthing).momy = state.world.p_mobj.mo(tmthing).momz;
-    state.world.p_mobj.mo_mut(tmthing).momx = state.world.p_mobj.mo(tmthing).momy;
+    state.world.p_mobj.mo_mut(tmthing).momy =
+        state.world.p_mobj.mo(tmthing).momz;
+    state.world.p_mobj.mo_mut(tmthing).momx =
+        state.world.p_mobj.mo(tmthing).momy;
     let spawnstate = state
         .assets
         .info
@@ -322,8 +351,13 @@ fn skull_slams_thing(state: &mut GameState, thing: MobjId, tmthing: MobjId) {
     set_mobj_state(state, tmthing, spawnstate);
 }
 
-/// Whether the missile `tmthing` passes `thing` (true) or stops at it, damaging it when it can.
-fn missile_hits_thing(state: &mut GameState, thing: MobjId, tmthing: MobjId) -> bool {
+/// Whether the missile `tmthing` passes `thing` (true) or stops at it, damaging
+/// it when it can.
+fn missile_hits_thing(
+    state: &mut GameState,
+    thing: MobjId,
+    tmthing: MobjId,
+) -> bool {
     if state.world.p_mobj.mo(tmthing).z
         > state.world.p_mobj.mo(thing).z + state.world.p_mobj.mo(thing).height
     {
@@ -352,7 +386,8 @@ fn missile_hits_thing(state: &mut GameState, thing: MobjId, tmthing: MobjId) -> 
         if Some(thing) == tm_target {
             return true;
         }
-        if state.world.p_mobj.mo(thing).kind as u32 != (MobjType::Player as i32).cast_unsigned()
+        if state.world.p_mobj.mo(thing).kind as u32
+            != (MobjType::Player as i32).cast_unsigned()
             && DEH_SPECIES_INFIGHTING == 0
         {
             return false;
@@ -386,19 +421,17 @@ pub fn check_thing(state: &mut GameState, thing_id: MobjId) -> bool {
     let thing = thing_id;
     let tmthing = state.world.p_map.tmthing();
 
-    if !state
-        .world
-        .p_mobj
-        .mo(thing)
-        .flags
-        .intersects(MobjFlags::SOLID | MobjFlags::SPECIAL | MobjFlags::SHOOTABLE)
-    {
+    if !state.world.p_mobj.mo(thing).flags.intersects(
+        MobjFlags::SOLID | MobjFlags::SPECIAL | MobjFlags::SHOOTABLE,
+    ) {
         return true;
     }
-    let blockdist: Fixed =
-        state.world.p_mobj.mo(thing).radius + state.world.p_mobj.mo(tmthing).radius;
-    if (state.world.p_mobj.mo(thing).x - state.world.p_map.tmx).abs() >= blockdist
-        || (state.world.p_mobj.mo(thing).y - state.world.p_map.tmy).abs() >= blockdist
+    let blockdist: Fixed = state.world.p_mobj.mo(thing).radius
+        + state.world.p_mobj.mo(tmthing).radius;
+    if (state.world.p_mobj.mo(thing).x - state.world.p_map.tmx).abs()
+        >= blockdist
+        || (state.world.p_mobj.mo(thing).y - state.world.p_map.tmy).abs()
+            >= blockdist
     {
         return true;
     }
@@ -449,15 +482,24 @@ pub fn check_thing(state: &mut GameState, thing_id: MobjId) -> bool {
         .flags
         .contains(MobjFlags::SOLID)
 }
-pub fn check_position(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) -> bool {
+pub fn check_position(
+    state: &mut GameState,
+    thing: MobjId,
+    x: Fixed,
+    y: Fixed,
+) -> bool {
     state.world.p_map.tmthing = Some(thing);
     state.world.p_map.tmflags = state.world.p_mobj.mo(thing).flags;
     state.world.p_map.tmx = x;
     state.world.p_map.tmy = y;
-    state.world.p_map.tmbbox[BoxIndex::Top] = y + state.world.p_mobj.mo(thing).radius;
-    state.world.p_map.tmbbox[BoxIndex::Bottom] = y - state.world.p_mobj.mo(thing).radius;
-    state.world.p_map.tmbbox[BoxIndex::Right] = x + state.world.p_mobj.mo(thing).radius;
-    state.world.p_map.tmbbox[BoxIndex::Left] = x - state.world.p_mobj.mo(thing).radius;
+    state.world.p_map.tmbbox[BoxIndex::Top] =
+        y + state.world.p_mobj.mo(thing).radius;
+    state.world.p_map.tmbbox[BoxIndex::Bottom] =
+        y - state.world.p_mobj.mo(thing).radius;
+    state.world.p_map.tmbbox[BoxIndex::Right] =
+        x + state.world.p_mobj.mo(thing).radius;
+    state.world.p_map.tmbbox[BoxIndex::Left] =
+        x - state.world.p_mobj.mo(thing).radius;
     let newsubsec: SubsectorId = point_in_subsector(&state.world.p_setup, x, y);
     state.world.p_map.ceilingline = None;
     state.world.p_map.tmdropoffz = state
@@ -476,16 +518,20 @@ pub fn check_position(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) 
     if state.world.p_map.tmflags.contains(MobjFlags::NOCLIP) {
         return true;
     }
-    let mut xl: i32 =
-        (state.world.p_map.tmbbox[BoxIndex::Left] - state.world.p_setup.bmaporgx - 32 * FRACUNIT)
-            .to_block();
-    let mut xh: i32 = (state.world.p_map.tmbbox[BoxIndex::Right] - state.world.p_setup.bmaporgx
+    let mut xl: i32 = (state.world.p_map.tmbbox[BoxIndex::Left]
+        - state.world.p_setup.bmaporgx
+        - 32 * FRACUNIT)
+        .to_block();
+    let mut xh: i32 = (state.world.p_map.tmbbox[BoxIndex::Right]
+        - state.world.p_setup.bmaporgx
         + 32 * FRACUNIT)
         .to_block();
-    let mut yl: i32 =
-        (state.world.p_map.tmbbox[BoxIndex::Bottom] - state.world.p_setup.bmaporgy - 32 * FRACUNIT)
-            .to_block();
-    let mut yh: i32 = (state.world.p_map.tmbbox[BoxIndex::Top] - state.world.p_setup.bmaporgy
+    let mut yl: i32 = (state.world.p_map.tmbbox[BoxIndex::Bottom]
+        - state.world.p_setup.bmaporgy
+        - 32 * FRACUNIT)
+        .to_block();
+    let mut yh: i32 = (state.world.p_map.tmbbox[BoxIndex::Top]
+        - state.world.p_setup.bmaporgy
         + 32 * FRACUNIT)
         .to_block();
     for bx in xl..=xh {
@@ -495,10 +541,18 @@ pub fn check_position(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) 
             }
         }
     }
-    xl = (state.world.p_map.tmbbox[BoxIndex::Left] - state.world.p_setup.bmaporgx).to_block();
-    xh = (state.world.p_map.tmbbox[BoxIndex::Right] - state.world.p_setup.bmaporgx).to_block();
-    yl = (state.world.p_map.tmbbox[BoxIndex::Bottom] - state.world.p_setup.bmaporgy).to_block();
-    yh = (state.world.p_map.tmbbox[BoxIndex::Top] - state.world.p_setup.bmaporgy).to_block();
+    xl = (state.world.p_map.tmbbox[BoxIndex::Left]
+        - state.world.p_setup.bmaporgx)
+        .to_block();
+    xh = (state.world.p_map.tmbbox[BoxIndex::Right]
+        - state.world.p_setup.bmaporgx)
+        .to_block();
+    yl = (state.world.p_map.tmbbox[BoxIndex::Bottom]
+        - state.world.p_setup.bmaporgy)
+        .to_block();
+    yh = (state.world.p_map.tmbbox[BoxIndex::Top]
+        - state.world.p_setup.bmaporgy)
+        .to_block();
     for bx in xl..=xh {
         for by in yl..=yh {
             if !block_lines_iterator(state, bx, by, check_line) {
@@ -508,7 +562,12 @@ pub fn check_position(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) 
     }
     true
 }
-pub fn try_move(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) -> bool {
+pub fn try_move(
+    state: &mut GameState,
+    thing: MobjId,
+    x: Fixed,
+    y: Fixed,
+) -> bool {
     state.world.p_map.floatok = false;
     if !check_position(state, thing, x, y) {
         return false;
@@ -543,7 +602,8 @@ pub fn try_move(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) -> boo
             .mo(thing)
             .flags
             .contains(MobjFlags::TELEPORT)
-            && state.world.p_map.tmfloorz - state.world.p_mobj.mo(thing).z > 24 * FRACUNIT
+            && state.world.p_map.tmfloorz - state.world.p_mobj.mo(thing).z
+                > 24 * FRACUNIT
         {
             return false;
         }
@@ -553,19 +613,28 @@ pub fn try_move(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) -> boo
             .mo(thing)
             .flags
             .intersects(MobjFlags::DROPOFF | MobjFlags::FLOAT)
-            && state.world.p_map.tmfloorz - state.world.p_map.tmdropoffz > 24 * FRACUNIT
+            && state.world.p_map.tmfloorz - state.world.p_map.tmdropoffz
+                > 24 * FRACUNIT
         {
             return false;
         }
     }
-    unset_thing_position(&mut state.world.p_mobj, &mut state.world.p_setup, thing);
+    unset_thing_position(
+        &mut state.world.p_mobj,
+        &mut state.world.p_setup,
+        thing,
+    );
     let oldx: Fixed = state.world.p_mobj.mo(thing).x;
     let oldy: Fixed = state.world.p_mobj.mo(thing).y;
     state.world.p_mobj.mo_mut(thing).floorz = state.world.p_map.tmfloorz;
     state.world.p_mobj.mo_mut(thing).ceilingz = state.world.p_map.tmceilingz;
     state.world.p_mobj.mo_mut(thing).x = x;
     state.world.p_mobj.mo_mut(thing).y = y;
-    set_thing_position(&mut state.world.p_mobj, &mut state.world.p_setup, thing);
+    set_thing_position(
+        &mut state.world.p_mobj,
+        &mut state.world.p_setup,
+        thing,
+    );
     if !state
         .world
         .p_mobj
@@ -575,14 +644,16 @@ pub fn try_move(state: &mut GameState, thing: MobjId, x: Fixed, y: Fixed) -> boo
     {
         while state.world.p_map.numspechit > 0 {
             state.world.p_map.numspechit -= 1;
-            let ld: LineId = state.world.p_map.spechit[state.world.p_map.numspechit.idx()];
+            let ld: LineId =
+                state.world.p_map.spechit[state.world.p_map.numspechit.idx()];
             let side: i32 = point_on_line_side(
                 &state.world.p_setup,
                 state.world.p_mobj.mo(thing).x,
                 state.world.p_mobj.mo(thing).y,
                 ld,
             );
-            let oldside: i32 = point_on_line_side(&state.world.p_setup, oldx, oldy, ld);
+            let oldside: i32 =
+                point_on_line_side(&state.world.p_setup, oldx, oldy, ld);
             if side != oldside && state.world.p_setup.line(ld).special != 0 {
                 cross_special_line(state, ld.0 as i32, oldside, thing);
             }
@@ -597,7 +668,8 @@ pub fn thing_height_clip(state: &mut GameState, thing: MobjId) -> bool {
     };
     let onfloor = z == floorz;
     check_position(state, thing, x, y);
-    let (tmfloorz, tmceilingz) = (state.world.p_map.tmfloorz, state.world.p_map.tmceilingz);
+    let (tmfloorz, tmceilingz) =
+        (state.world.p_map.tmfloorz, state.world.p_map.tmceilingz);
     let t = state.world.p_mobj.mo_mut(thing);
     t.floorz = tmfloorz;
     t.ceilingz = tmceilingz;
@@ -627,12 +699,19 @@ pub fn hit_slide_line(
         return;
     }
     let slidemo = p_map.slidemo();
-    let side: i32 = point_on_line_side(p_setup, p_mobj.mo(slidemo).x, p_mobj.mo(slidemo).y, ld);
-    let mut lineangle: Angle = point_to_angle2(Fixed::ZERO, Fixed::ZERO, ldv.dx, ldv.dy);
+    let side: i32 = point_on_line_side(
+        p_setup,
+        p_mobj.mo(slidemo).x,
+        p_mobj.mo(slidemo).y,
+        ld,
+    );
+    let mut lineangle: Angle =
+        point_to_angle2(Fixed::ZERO, Fixed::ZERO, ldv.dx, ldv.dy);
     if side == 1 {
         lineangle += ANG180;
     }
-    let moveangle: Angle = point_to_angle2(Fixed::ZERO, Fixed::ZERO, p_map.tmxmove, p_map.tmymove);
+    let moveangle: Angle =
+        point_to_angle2(Fixed::ZERO, Fixed::ZERO, p_map.tmxmove, p_map.tmymove);
     let mut deltaangle: Angle = moveangle - lineangle;
     if deltaangle > ANG180 {
         deltaangle += ANG180;
@@ -658,10 +737,13 @@ pub fn slide_traverse(state: &mut GameState, intercept: Intercept) -> bool {
         .contains(LineFlags::TWOSIDED)
     {
         line_opening(&mut state.world.p_maputl, &mut state.world.p_setup, li);
-        if state.world.p_maputl.openrange >= state.world.p_mobj.mo(slidemo).height
+        if state.world.p_maputl.openrange
+            >= state.world.p_mobj.mo(slidemo).height
             && state.world.p_maputl.opentop - state.world.p_mobj.mo(slidemo).z
                 >= state.world.p_mobj.mo(slidemo).height
-            && state.world.p_maputl.openbottom - state.world.p_mobj.mo(slidemo).z <= 24 * FRACUNIT
+            && state.world.p_maputl.openbottom
+                - state.world.p_mobj.mo(slidemo).z
+                <= 24 * FRACUNIT
         {
             return true;
         }
@@ -682,8 +764,8 @@ pub fn slide_traverse(state: &mut GameState, intercept: Intercept) -> bool {
     }
     false
 }
-/// Traces the mobj's leading and trailing corners along its momentum to find the nearest line it
-/// would hit (`bestslidefrac`, `bestslideline`).
+/// Traces the mobj's leading and trailing corners along its momentum to find
+/// the nearest line it would hit (`bestslidefrac`, `bestslideline`).
 fn probe_slide_lines(
     state: &mut GameState,
     (mx, my): (Fixed, Fixed),
@@ -762,8 +844,10 @@ pub fn slide_move(state: &mut GameState, mo: MobjId) {
         if state.world.p_map.bestslidefrac <= Fixed::ZERO {
             return;
         }
-        state.world.p_map.tmxmove = fixed_mul(momx, state.world.p_map.bestslidefrac);
-        state.world.p_map.tmymove = fixed_mul(momy, state.world.p_map.bestslidefrac);
+        state.world.p_map.tmxmove =
+            fixed_mul(momx, state.world.p_map.bestslidefrac);
+        state.world.p_map.tmymove =
+            fixed_mul(momy, state.world.p_map.bestslidefrac);
         let bestslideline = state.world.p_map.bestslideline;
         hit_slide_line(
             &mut state.world.p_map,
@@ -771,7 +855,8 @@ pub fn slide_move(state: &mut GameState, mo: MobjId) {
             &state.world.p_setup,
             bestslideline,
         );
-        let (tmxmove, tmymove) = (state.world.p_map.tmxmove, state.world.p_map.tmymove);
+        let (tmxmove, tmymove) =
+            (state.world.p_map.tmxmove, state.world.p_map.tmymove);
         {
             let m = state.world.p_mobj.mo_mut(mo);
             m.momx = tmxmove;
@@ -808,7 +893,8 @@ pub fn aim_traverse(state: &mut GameState, intercept: Intercept) -> bool {
         if state.world.p_maputl.openbottom >= state.world.p_maputl.opentop {
             return false;
         }
-        let dist: Fixed = fixed_mul(state.world.p_map.attackrange, intercept.frac);
+        let dist: Fixed =
+            fixed_mul(state.world.p_map.attackrange, intercept.frac);
         let front = liv.front_sector();
         if liv.backsector.is_none_or(|back| {
             state.world.p_setup.sector(front).floorheight
@@ -857,7 +943,8 @@ pub fn aim_traverse(state: &mut GameState, intercept: Intercept) -> bool {
     }
     let dist: Fixed = fixed_mul(state.world.p_map.attackrange, intercept.frac);
     let mut thingtopslope: Fixed = fixed_div(
-        state.world.p_mobj.mo(th).z + state.world.p_mobj.mo(th).height - state.world.p_map.shootz,
+        state.world.p_mobj.mo(th).z + state.world.p_mobj.mo(th).height
+            - state.world.p_map.shootz,
         dist,
     );
     if thingtopslope < state.world.p_sight.bottomslope {
@@ -878,9 +965,15 @@ pub fn aim_traverse(state: &mut GameState, intercept: Intercept) -> bool {
     state.world.p_map.linetarget = Some(th);
     false
 }
-/// Where a shot that reached `intercept` ends, `back_off` short of it along the shot: (x, y, z).
-fn shot_point(state: &GameState, intercept: Intercept, back_off: Fixed) -> (Fixed, Fixed, Fixed) {
-    let frac: Fixed = intercept.frac - fixed_div(back_off, state.world.p_map.attackrange);
+/// Where a shot that reached `intercept` ends, `back_off` short of it along the
+/// shot: (x, y, z).
+fn shot_point(
+    state: &GameState,
+    intercept: Intercept,
+    back_off: Fixed,
+) -> (Fixed, Fixed, Fixed) {
+    let frac: Fixed =
+        intercept.frac - fixed_div(back_off, state.world.p_map.attackrange);
     let trace = &state.world.p_maputl.trace;
     let x = trace.x + fixed_mul(trace.dx, frac);
     let y = trace.y + fixed_mul(trace.dy, frac);
@@ -892,9 +985,15 @@ fn shot_point(state: &GameState, intercept: Intercept, back_off: Fixed) -> (Fixe
     (x, y, z)
 }
 
-/// A shot reaches a line: triggers its special, passes through an opening it fits, or stops in a
-/// puff of smoke (nothing at all against the sky). Returns true to go on to the next intercept.
-fn shoot_line(state: &mut GameState, shootthing: MobjId, li: LineId, intercept: Intercept) -> bool {
+/// A shot reaches a line: triggers its special, passes through an opening it
+/// fits, or stops in a puff of smoke (nothing at all against the sky). Returns
+/// true to go on to the next intercept.
+fn shoot_line(
+    state: &mut GameState,
+    shootthing: MobjId,
+    li: LineId,
+    intercept: Intercept,
+) -> bool {
     if state.world.p_setup.line(li).special != 0 {
         shoot_special_line(state, shootthing, li);
     }
@@ -908,21 +1007,22 @@ fn shoot_line(state: &mut GameState, shootthing: MobjId, li: LineId, intercept: 
         line_opening(&mut state.world.p_maputl, &mut state.world.p_setup, li);
         let dist = fixed_mul(state.world.p_map.attackrange, intercept.frac);
         // A missing back side (emulated) leaves both openings to check.
-        let (check_floor, check_ceiling) = match state.world.p_setup.line(li).backsector {
-            None => (true, true),
-            Some(back) => {
-                let front = state.world.p_setup.line(li).front_sector();
-                let (front_floor, front_ceiling) = {
-                    let s = state.world.p_setup.sector_mut(front);
-                    (s.floorheight, s.ceilingheight)
-                };
-                let (back_floor, back_ceiling) = {
-                    let s = state.world.p_setup.sector_mut(back);
-                    (s.floorheight, s.ceilingheight)
-                };
-                (front_floor != back_floor, front_ceiling != back_ceiling)
-            }
-        };
+        let (check_floor, check_ceiling) =
+            match state.world.p_setup.line(li).backsector {
+                None => (true, true),
+                Some(back) => {
+                    let front = state.world.p_setup.line(li).front_sector();
+                    let (front_floor, front_ceiling) = {
+                        let s = state.world.p_setup.sector_mut(front);
+                        (s.floorheight, s.ceilingheight)
+                    };
+                    let (back_floor, back_ceiling) = {
+                        let s = state.world.p_setup.sector_mut(back);
+                        (s.floorheight, s.ceilingheight)
+                    };
+                    (front_floor != back_floor, front_ceiling != back_ceiling)
+                }
+            };
         let hits_line = (check_floor
             && fixed_div(
                 state.world.p_maputl.openbottom - state.world.p_map.shootz,
@@ -956,7 +1056,8 @@ fn shoot_line(state: &mut GameState, shootthing: MobjId, li: LineId, intercept: 
             return false;
         }
         if state.world.p_setup.line(li).backsector.is_some_and(|back| {
-            i32::from(state.world.p_setup.sector(back).ceilingpic) == state.render.r_sky.skyflatnum
+            i32::from(state.world.p_setup.sector(back).ceilingpic)
+                == state.render.r_sky.skyflatnum
         }) {
             return false;
         }
@@ -965,9 +1066,13 @@ fn shoot_line(state: &mut GameState, shootthing: MobjId, li: LineId, intercept: 
     false
 }
 
-/// A shot reaches a thing: hits it unless it flies over or under it. Returns true to go on to the
-/// next intercept.
-fn shoot_thing(state: &mut GameState, shootthing: MobjId, intercept: Intercept) -> bool {
+/// A shot reaches a thing: hits it unless it flies over or under it. Returns
+/// true to go on to the next intercept.
+fn shoot_thing(
+    state: &mut GameState,
+    shootthing: MobjId,
+    intercept: Intercept,
+) -> bool {
     let th = match intercept.target {
         InterceptTarget::Thing(id) => id,
         InterceptTarget::Line(_) => unreachable!(),
@@ -986,7 +1091,8 @@ fn shoot_thing(state: &mut GameState, shootthing: MobjId, intercept: Intercept) 
     }
     let dist: Fixed = fixed_mul(state.world.p_map.attackrange, intercept.frac);
     let thingtopslope: Fixed = fixed_div(
-        state.world.p_mobj.mo(th).z + state.world.p_mobj.mo(th).height - state.world.p_map.shootz,
+        state.world.p_mobj.mo(th).z + state.world.p_mobj.mo(th).height
+            - state.world.p_map.shootz,
         dist,
     );
     if thingtopslope < state.world.p_map.aimslope {
@@ -1136,8 +1242,10 @@ pub fn pit_radius_attack(state: &mut GameState, thing_id: MobjId) -> bool {
     {
         return true;
     }
-    if state.world.p_mobj.mo(thing).kind as u32 == (MobjType::Cyborg as i32).cast_unsigned()
-        || state.world.p_mobj.mo(thing).kind as u32 == (MobjType::Spider as i32).cast_unsigned()
+    if state.world.p_mobj.mo(thing).kind as u32
+        == (MobjType::Cyborg as i32).cast_unsigned()
+        || state.world.p_mobj.mo(thing).kind as u32
+            == (MobjType::Spider as i32).cast_unsigned()
     {
         return true;
     }
@@ -1147,9 +1255,14 @@ pub fn pit_radius_attack(state: &mut GameState, thing_id: MobjId) -> bool {
         .p_map
         .bombsource
         .filter(|&id| state.world.p_mobj.is_live(id));
-    let dx: Fixed = (state.world.p_mobj.mo(thing).x - state.world.p_mobj.mo(bombspot).x).abs();
-    let dy: Fixed = (state.world.p_mobj.mo(thing).y - state.world.p_mobj.mo(bombspot).y).abs();
-    let mut dist: i32 = (dx.max(dy) - state.world.p_mobj.mo(thing).radius).to_int();
+    let dx: Fixed = (state.world.p_mobj.mo(thing).x
+        - state.world.p_mobj.mo(bombspot).x)
+        .abs();
+    let dy: Fixed = (state.world.p_mobj.mo(thing).y
+        - state.world.p_mobj.mo(bombspot).y)
+        .abs();
+    let mut dist: i32 =
+        (dx.max(dy) - state.world.p_mobj.mo(thing).radius).to_int();
     if dist < 0 {
         dist = 0;
     }
@@ -1167,12 +1280,18 @@ pub fn pit_radius_attack(state: &mut GameState, thing_id: MobjId) -> bool {
     }
     true
 }
-pub fn p_radius_attack(state: &mut GameState, spot: MobjId, source: Option<MobjId>, damage: i32) {
+pub fn p_radius_attack(
+    state: &mut GameState,
+    spot: MobjId,
+    source: Option<MobjId>,
+    damage: i32,
+) {
     let (spot_x, spot_y) = {
         let s = state.world.p_mobj.mo(spot);
         (s.x, s.y)
     };
-    // As in the original, the `MAXRADIUS` term is shifted by `FRACBITS` as well.
+    // As in the original, the `MAXRADIUS` term is shifted by `FRACBITS` as
+    // well.
     let dist = Fixed((damage + 32 * FRACUNIT.to_bits()) << FRACBITS);
     let yh = (spot_y + dist - state.world.p_setup.bmaporgy).to_block();
     let yl = (spot_y - dist - state.world.p_setup.bmaporgy).to_block();
@@ -1218,17 +1337,23 @@ pub fn pit_change_sector(state: &mut GameState, thing: MobjId) -> bool {
             (t.x, t.y, t.z, t.height)
         };
         let mo = spawn_mobj(state, x, y, z + height / 2, MobjType::Blood);
-        let momx =
-            (p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) << 12;
-        let momy =
-            (p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) << 12;
+        let momx = (p_random(&mut state.world.m_random)
+            - p_random(&mut state.world.m_random))
+            << 12;
+        let momy = (p_random(&mut state.world.m_random)
+            - p_random(&mut state.world.m_random))
+            << 12;
         let m = state.world.p_mobj.mo_mut(mo);
         m.momx = Fixed(momx);
         m.momy = Fixed(momy);
     }
     true
 }
-pub fn p_change_sector(state: &mut GameState, sector: SectorId, crunch: bool) -> bool {
+pub fn p_change_sector(
+    state: &mut GameState,
+    sector: SectorId,
+    crunch: bool,
+) -> bool {
     state.world.p_map.nofit = false;
     state.world.p_map.crushchange = crunch;
     let blockbox = state.world.p_setup.sector_mut(sector).blockbox;
@@ -1254,7 +1379,8 @@ fn spechit_overrun(
             p_map.baseaddr = DEFAULT_SPECHIT_MAGIC;
         }
     }
-    let addr: u32 = (i64::from(p_map.baseaddr) + i64::from(ld.0) * 0x3e).cast_unsigned() as u32;
+    let addr: u32 = (i64::from(p_map.baseaddr) + i64::from(ld.0) * 0x3e)
+        .cast_unsigned() as u32;
     match p_map.numspechit {
         9..=12 => {
             p_map.tmbbox[(p_map.numspechit - 9).idx()] = Fixed((addr) as i32);

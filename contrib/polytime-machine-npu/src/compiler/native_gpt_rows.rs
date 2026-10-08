@@ -1,6 +1,6 @@
 //! Row leaves of the GPT-OSS stage closures that the structural matchers of
-//! [`crate::compiler::native_codegen`] leave out: the GPT BF16 store carries a NaN
-//! branch (`(bits >> 16) | 0x40`), so `matmul_bf16`, `bias_rows`,
+//! [`crate::compiler::native_codegen`] leave out: the GPT BF16 store carries a
+//! NaN branch (`(bits >> 16) | 0x40`), so `matmul_bf16`, `bias_rows`,
 //! `add_bf16`, `rms_norm_rows`, `transform_pairs`, `scatter_rows` and
 //! `greedy_sample` keep their compiled bodies there. Each record here is
 //! selected by running a generated case on the interpreter against the
@@ -17,8 +17,8 @@
 //! | `greedy_sample(words)` | first strict BF16 maximum among allowed tokens, −1 for an all-masked row |
 //!
 //! Operands move between HBM and three SCM buffers through the embedded
-//! [`crate::compiler::native_copy`] routine; the core's Advanced SIMD unit computes
-//! eight lanes a step (scalar tails, scalar `Σx²` and maximum scans).
+//! [`crate::compiler::native_copy`] routine; the core's Advanced SIMD unit
+//! computes eight lanes a step (scalar tails, scalar `Σx²` and maximum scans).
 
 use polyasm_format::executable::Opcode;
 
@@ -28,40 +28,39 @@ use crate::compiler::{
     isa::{Condition, Label, RngdAssembler, Width},
     native_core::{self, three, widen},
     native_matmul::{self, MatmulArguments, MatmulPlan, MatrixOutput},
-    native_moe::{copy, ldp_q_post, ldr_q_post, narrow, round_scalar, splat_register,
-        str_q_post, vector_constants},
-    native_probe::{CASE_LIMIT, Generator, Probe, bf16_bits, bf16_value, reached_opcodes,
-        run_case, signature},
+    native_moe::{
+        copy, ldp_q_post, ldr_q_post, narrow, round_scalar, splat_register,
+        str_q_post, vector_constants,
+    },
+    native_probe::{
+        CASE_LIMIT, Generator, Probe, bf16_bits, bf16_value, reached_opcodes,
+        run_case, signature,
+    },
 };
-
-/// Bytes of one SCM buffer: four BF16 rows of up to 3072 elements.
-const BUFFER: u64 = 24 * 1024;
-const L_ARENA: u32 = 96;
-const L_A: u32 = 104;
-const L_B: u32 = 112;
-const L_C: u32 = 120;
-const L_N: u32 = 128;
-const L_W: u32 = 136;
-const L_EPS: u32 = 144;
-const L_I: u32 = 152;
-const L_K: u32 = 160;
-const L_S: u32 = 168;
-/// FP32 square sums of the rows of one chunk.
-const L_SUMS: u32 = 176;
-const SUM_ROWS: u64 = 16;
+pub use crate::consts::compiler::native_gpt_rows::STACK_BYTES;
+use crate::consts::compiler::native_gpt_rows::{
+    BUFFER, FRAME, L_A, L_ARENA, L_B, L_C, L_EPS, L_I, L_K, L_N, L_S, L_SUMS,
+    L_W, LOCALS, SQUARE_SUM_ZERO, SUM_ROWS,
+};
 const _: () = assert!(L_SUMS as u64 + 4 * SUM_ROWS <= LOCALS as u64);
-const LOCALS: u32 = 256;
-const FRAME: u32 = LOCALS + 256 + 3 * BUFFER as u32;
-/// Native stack of every row body here.
-pub const STACK_BYTES: usize = FRAME as usize + crate::compiler::native_copy::STACK_BYTES + 64;
 
 /// The leaves of this file.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RowLeaf { MatmulBf16, BiasRows, AddBf16, RmsNormRows, TransformPairs, ScatterRows, GreedySample }
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum RowLeaf {
+    MatmulBf16,
+    BiasRows,
+    AddBf16,
+    RmsNormRows,
+    TransformPairs,
+    ScatterRows,
+    GreedySample,
+}
 
 fn buffer(a: &mut RngdAssembler, dst: u8, index: u64) -> Result<(), String> {
     a.load(Width::Dword, dst, 31, L_ARENA)?;
-    if index == 0 { return Ok(()); }
+    if index == 0 {
+        return Ok(());
+    }
     a.mov_imm64(10, index * BUFFER)?;
     a.add_reg64(dst, dst, 10)
 }
@@ -69,7 +68,11 @@ fn buffer(a: &mut RngdAssembler, dst: u8, index: u64) -> Result<(), String> {
 /// Prologue: save X19..X30, the arena base, operands `pointers` (guest
 /// slots turned into PE addresses) into L_A, L_B, L_C and `values` into
 /// L_N, L_W.
-fn prologue(a: &mut RngdAssembler, pointers: &[u32], values: &[u32]) -> Result<(), String> {
+fn prologue(
+    a: &mut RngdAssembler,
+    pointers: &[u32],
+    values: &[u32],
+) -> Result<(), String> {
     a.reserve_stack(FRAME)?;
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
@@ -89,19 +92,25 @@ fn prologue(a: &mut RngdAssembler, pointers: &[u32], values: &[u32]) -> Result<(
     Ok(())
 }
 
-fn epilogue(a: &mut RngdAssembler, copy_entry: Label) -> Result<NativeDeviceTask, String> {
+fn epilogue(
+    a: &mut RngdAssembler,
+    copy_entry: Label,
+) -> Result<NativeDeviceTask, String> {
     for register in 19..=30_u8 {
         a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
     a.release_stack(FRAME)?;
     a.ret(30)?;
     native_core::append_copy(a, copy_entry)?;
-    Ok(NativeDeviceTask { bytes: std::mem::take(a).finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: std::mem::take(a).finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 /// `bias_rows(p, b, y, rows, width)`: `y = bf16(p + b[c])` over whole rows
 /// staged up to 16 KiB of FP32 at a time; status 1 for a width above 4096.
-pub fn emit_bias_rows() -> Result<NativeDeviceTask, String> {
+pub(crate) fn emit_bias_rows() -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let copy_entry = a.label();
     let (outside, done, returned) = (a.label(), a.label(), a.label());
@@ -204,7 +213,11 @@ pub fn emit_bias_rows() -> Result<NativeDeviceTask, String> {
 
 /// Store bf16(s{src}) at X{target} as the source rounds it (NaN keeps a
 /// quiet NaN). Uses X5..X7.
-fn store_bf16_scalar(a: &mut RngdAssembler, src: u8, target: u8) -> Result<(), String> {
+fn store_bf16_scalar(
+    a: &mut RngdAssembler,
+    src: u8,
+    target: u8,
+) -> Result<(), String> {
     let (nan, stored) = (a.label(), a.label());
     a.fcmp_s(src, src)?;
     a.b_cond(Condition::Vs, nan)?;
@@ -222,7 +235,7 @@ fn store_bf16_scalar(a: &mut RngdAssembler, src: u8, target: u8) -> Result<(), S
 }
 
 /// `add_bf16(a, b, y, n)`: `y = bf16(a + b)`, 8192 elements a chunk.
-pub fn emit_add_bf16() -> Result<NativeDeviceTask, String> {
+pub(crate) fn emit_add_bf16() -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let copy_entry = a.label();
     let done = a.label();
@@ -302,16 +315,20 @@ pub fn emit_add_bf16() -> Result<NativeDeviceTask, String> {
 /// of eight; its sum lands in lane r of v{target}, lanes past the rows hold
 /// 0. Per eight columns: the rows' 8-wide loads widen to FP32 and two 4×4
 /// TRN transposes turn them into column vectors. Uses X5, v0..v16, v26..v29.
-pub(crate) fn column_square_sums(a: &mut RngdAssembler, pointers: &[u8], columns: u8, target: u8)
-    -> Result<(), String>
-{
-    if pointers.is_empty() || pointers.len() > 4 { return Err(String::from("square-sum rows")); }
-    const ZERO: u8 = 16;
+pub(crate) fn column_square_sums(
+    a: &mut RngdAssembler,
+    pointers: &[u8],
+    columns: u8,
+    target: u8,
+) -> Result<(), String> {
+    if pointers.is_empty() || pointers.len() > 4 {
+        return Err(String::from("square-sum rows"));
+    }
     let lows = [4_u8, 5, 6, 7];
     let highs = [8_u8, 9, 10, 11];
     let t = [12_u8, 13, 14, 15];
     let c = [26_u8, 27, 28, 29];
-    a.emit_word(0x6f00_e400 | u32::from(ZERO)); // movi v16.2d, #0
+    a.emit_word(0x6f00_e400 | u32::from(SQUARE_SUM_ZERO)); // movi v16.2d, #0
     a.emit_word(0x6f00_e400 | u32::from(target));
     a.mov_reg64(5, columns)?;
     let (step, done) = (a.label(), a.label());
@@ -327,7 +344,7 @@ pub(crate) fn column_square_sums(a: &mut RngdAssembler, pointers: &[u8], columns
     }
     let rows = pointers.len();
     for half in [&lows, &highs] {
-        let v = |r: usize| if r < rows { half[r] } else { ZERO };
+        let v = |r: usize| if r < rows { half[r] } else { SQUARE_SUM_ZERO };
         a.emit_word(three(0x4e80_2800, t[0], v(0), v(1))); // trn1 .4s
         a.emit_word(three(0x4e80_6800, t[1], v(0), v(1))); // trn2 .4s
         a.emit_word(three(0x4e80_2800, t[2], v(2), v(3)));
@@ -552,7 +569,7 @@ pub fn emit_rms_norm_rows(epsilon: u32) -> Result<NativeDeviceTask, String> {
 /// `transform_pairs(x, c, y, pairs, groups)` over one staged row: four
 /// pairs a step, coefficients de-interleaved by `ld4`. Status 1 for a row
 /// above 16 KiB or pairs off the multiples of four.
-pub fn emit_transform_pairs() -> Result<NativeDeviceTask, String> {
+pub(crate) fn emit_transform_pairs() -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let copy_entry = a.label();
     let (outside, done, returned) = (a.label(), a.label(), a.label());
@@ -643,7 +660,7 @@ pub fn emit_transform_pairs() -> Result<NativeDeviceTask, String> {
 
 /// `scatter_rows(rows, slots, cache, count, width)`: row r to slot
 /// `slots[r]` for every nonnegative slot, in row order.
-pub fn emit_scatter_rows() -> Result<NativeDeviceTask, String> {
+pub(crate) fn emit_scatter_rows() -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let copy_entry = a.label();
     let done = a.label();
@@ -704,7 +721,7 @@ pub fn emit_scatter_rows() -> Result<NativeDeviceTask, String> {
 /// [N, V], 3 result [N], 4 N, 5 V. Per sample: logits row `indices[s]`,
 /// the first allowed token, then each allowed token strictly above the
 /// maximum; −1 for a row whose mask allows zero tokens.
-pub fn emit_greedy_sample() -> Result<NativeDeviceTask, String> {
+pub(crate) fn emit_greedy_sample() -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let copy_entry = a.label();
     let done = a.label();
@@ -717,10 +734,18 @@ pub fn emit_greedy_sample() -> Result<NativeDeviceTask, String> {
     a.store(Width::Dword, 1, 31, L_ARENA)?;
     a.load(Width::Dword, 2, 19, 0)?;
     a.add_reg64(2, 2, 20)?;
-    for (index, local, guest) in [(0_u32, L_A, true), (1, L_B, true), (2, L_C, true), (3, L_S, true),
-        (4, L_N, false), (5, L_W, false)] {
+    for (index, local, guest) in [
+        (0_u32, L_A, true),
+        (1, L_B, true),
+        (2, L_C, true),
+        (3, L_S, true),
+        (4, L_N, false),
+        (5, L_W, false),
+    ] {
         a.load(Width::Dword, 1, 2, 8 * index)?;
-        if guest { a.add_reg64(1, 1, 20)?; }
+        if guest {
+            a.add_reg64(1, 1, 20)?;
+        }
         a.store(Width::Dword, 1, 31, local)?;
     }
     a.store(Width::Dword, 31, 31, L_I)?;
@@ -768,7 +793,8 @@ pub fn emit_greedy_sample() -> Result<NativeDeviceTask, String> {
     buffer(&mut a, 1, 0)?;
     buffer(&mut a, 2, 1)?;
     a.mov_imm64(4, 0)?;
-    let (token, tokens_done, skip, take) = (a.label(), a.label(), a.label(), a.label());
+    let (token, tokens_done, skip, take) =
+        (a.label(), a.label(), a.label(), a.label());
     a.bind(token)?;
     a.cmp_reg64(4, 23)?;
     a.b_cond(Condition::Cs, tokens_done)?;
@@ -813,14 +839,25 @@ pub fn emit_greedy_sample() -> Result<NativeDeviceTask, String> {
 // ---------------------------------------------------------------------------
 // Selection by execution.
 
-fn bf16_vector(generator: &mut Generator, count: usize, scale: f32) -> Vec<u16> {
-    (0..count).map(|_| bf16_bits(generator.unit() * scale)).collect()
+fn bf16_vector(
+    generator: &mut Generator,
+    count: usize,
+    scale: f32,
+) -> Vec<u16> {
+    (0..count)
+        .map(|_| bf16_bits(generator.unit() * scale))
+        .collect()
 }
 
-fn le16(values: &[u16]) -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() }
+fn le16(values: &[u16]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
 
 fn words16(bytes: &[u8]) -> Vec<u16> {
-    bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect()
+    bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .collect()
 }
 
 /// Run one candidate on its case; `Some(true)` when the written bytes equal
@@ -832,25 +869,38 @@ fn case(probe: &mut Probe, record: u32, leaf: RowLeaf) -> Option<bool> {
             let (rows, outputs, columns) = (3, 5, 40);
             let x = bf16_vector(&mut g, rows * columns, 1.0);
             let w = bf16_vector(&mut g, outputs * columns, 1.0);
-            let expected: Vec<u16> = (0..rows * outputs).map(|at| {
-                let (r, o) = (at / outputs, at % outputs);
-                let mut sum = 0.0_f32;
-                for c in 0..columns { sum += bf16_value(w[o * columns + c]) * bf16_value(x[r * columns + c]); }
-                bf16_bits(sum)
-            }).collect();
-            let [xa, wa, ya] = [le16(&x), le16(&w), vec![0; 2 * rows * outputs]].map(|b| probe.place(&b));
+            let expected: Vec<u16> = (0..rows * outputs)
+                .map(|at| {
+                    let (r, o) = (at / outputs, at % outputs);
+                    let mut sum = 0.0_f32;
+                    for c in 0..columns {
+                        sum += bf16_value(w[o * columns + c])
+                            * bf16_value(x[r * columns + c]);
+                    }
+                    bf16_bits(sum)
+                })
+                .collect();
+            let [xa, wa, ya] =
+                [le16(&x), le16(&w), vec![0; 2 * rows * outputs]]
+                    .map(|b| probe.place(&b));
             let (xa, wa, ya) = (xa.ok()?, wa.ok()?, ya.ok()?);
-            probe.call(record, &[xa, wa, ya, rows as u64, outputs as u64, columns as u64])?;
+            probe.call(
+                record,
+                &[xa, wa, ya, rows as u64, outputs as u64, columns as u64],
+            )?;
             Some(words16(&probe.read(ya, 2 * rows * outputs).ok()?) == expected)
         }
         RowLeaf::BiasRows => {
             let (rows, width) = (3, 12);
-            let p: Vec<f32> = (0..rows * width).map(|_| g.unit() * 3.0).collect();
+            let p: Vec<f32> =
+                (0..rows * width).map(|_| g.unit() * 3.0).collect();
             let b = bf16_vector(&mut g, width, 1.0);
-            let expected: Vec<u16> = (0..rows * width).map(|at| bf16_bits(p[at] + bf16_value(b[at % width])))
+            let expected: Vec<u16> = (0..rows * width)
+                .map(|at| bf16_bits(p[at] + bf16_value(b[at % width])))
                 .collect();
             let pb: Vec<u8> = p.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let [pa, ba, ya] = [pb, le16(&b), vec![0; 2 * rows * width]].map(|x| probe.place(&x));
+            let [pa, ba, ya] = [pb, le16(&b), vec![0; 2 * rows * width]]
+                .map(|x| probe.place(&x));
             let (pa, ba, ya) = (pa.ok()?, ba.ok()?, ya.ok()?);
             probe.call(record, &[pa, ba, ya, rows as u64, width as u64])?;
             Some(words16(&probe.read(ya, 2 * rows * width).ok()?) == expected)
@@ -859,8 +909,11 @@ fn case(probe: &mut Probe, record: u32, leaf: RowLeaf) -> Option<bool> {
             let n = 21;
             let x = bf16_vector(&mut g, n, 2.0);
             let y = bf16_vector(&mut g, n, 2.0);
-            let expected: Vec<u16> = (0..n).map(|i| bf16_bits(bf16_value(x[i]) + bf16_value(y[i]))).collect();
-            let [xa, ya, za] = [le16(&x), le16(&y), vec![0; 2 * n]].map(|b| probe.place(&b));
+            let expected: Vec<u16> = (0..n)
+                .map(|i| bf16_bits(bf16_value(x[i]) + bf16_value(y[i])))
+                .collect();
+            let [xa, ya, za] =
+                [le16(&x), le16(&y), vec![0; 2 * n]].map(|b| probe.place(&b));
             let (xa, ya, za) = (xa.ok()?, ya.ok()?, za.ok()?);
             probe.call(record, &[xa, ya, za, n as u64])?;
             Some(words16(&probe.read(za, 2 * n).ok()?) == expected)
@@ -872,15 +925,34 @@ fn case(probe: &mut Probe, record: u32, leaf: RowLeaf) -> Option<bool> {
             let mut expected = Vec::new();
             for r in 0..rows {
                 let mut sum = 0.0_f32;
-                for c in 0..width { let v = bf16_value(x[r * width + c]); sum += v * v; }
+                for c in 0..width {
+                    let v = bf16_value(x[r * width + c]);
+                    sum += v * v;
+                }
                 let inverse = 1.0 / (sum / width as f32 + epsilon).sqrt();
                 for c in 0..width {
-                    expected.push(bf16_bits(bf16_value(x[r * width + c]) * inverse * bf16_value(gamma[c])));
+                    expected.push(bf16_bits(
+                        bf16_value(x[r * width + c])
+                            * inverse
+                            * bf16_value(gamma[c]),
+                    ));
                 }
             }
-            let [xa, ga, ya] = [le16(&x), le16(&gamma), vec![0; 2 * rows * width]].map(|b| probe.place(&b));
+            let [xa, ga, ya] =
+                [le16(&x), le16(&gamma), vec![0; 2 * rows * width]]
+                    .map(|b| probe.place(&b));
             let (xa, ga, ya) = (xa.ok()?, ga.ok()?, ya.ok()?);
-            probe.call(record, &[xa, ga, ya, rows as u64, width as u64, u64::from(epsilon.to_bits())])?;
+            probe.call(
+                record,
+                &[
+                    xa,
+                    ga,
+                    ya,
+                    rows as u64,
+                    width as u64,
+                    u64::from(epsilon.to_bits()),
+                ],
+            )?;
             Some(words16(&probe.read(ya, 2 * rows * width).ok()?) == expected)
         }
         RowLeaf::TransformPairs => {
@@ -890,14 +962,17 @@ fn case(probe: &mut Probe, record: u32, leaf: RowLeaf) -> Option<bool> {
             let mut expected = vec![0_u16; 2 * pairs * groups];
             for group in 0..groups {
                 for p in 0..pairs {
-                    let (li, ri) = (group * 2 * pairs + p, group * 2 * pairs + p + pairs);
+                    let (li, ri) =
+                        (group * 2 * pairs + p, group * 2 * pairs + p + pairs);
                     let (l, r) = (bf16_value(x[li]), bf16_value(x[ri]));
                     let k = |i: usize| bf16_value(c[p * 4 + i]);
                     expected[li] = bf16_bits(l * k(0) + r * k(1));
                     expected[ri] = bf16_bits(l * k(2) + r * k(3));
                 }
             }
-            let [xa, ca, ya] = [le16(&x), le16(&c), vec![0; 4 * pairs * groups]].map(|b| probe.place(&b));
+            let [xa, ca, ya] =
+                [le16(&x), le16(&c), vec![0; 4 * pairs * groups]]
+                    .map(|b| probe.place(&b));
             let (xa, ca, ya) = (xa.ok()?, ca.ok()?, ya.ok()?);
             probe.call(record, &[xa, ca, ya, pairs as u64, groups as u64])?;
             Some(words16(&probe.read(ya, 4 * pairs * groups).ok()?) == expected)
@@ -910,11 +985,15 @@ fn case(probe: &mut Probe, record: u32, leaf: RowLeaf) -> Option<bool> {
             for (r, &s) in slot.iter().enumerate() {
                 if s >= 0 {
                     let s = s as usize;
-                    expected[s * width..(s + 1) * width].copy_from_slice(&rows[r * width..(r + 1) * width]);
+                    expected[s * width..(s + 1) * width]
+                        .copy_from_slice(&rows[r * width..(r + 1) * width]);
                 }
             }
-            let sb: Vec<u8> = slot.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let [ra, sa, ca] = [le16(&rows), sb, le16(&vec![0x5555; slots * width])].map(|b| probe.place(&b));
+            let sb: Vec<u8> =
+                slot.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let [ra, sa, ca] =
+                [le16(&rows), sb, le16(&vec![0x5555; slots * width])]
+                    .map(|b| probe.place(&b));
             let (ra, sa, ca) = (ra.ok()?, sa.ok()?, ca.ok()?);
             probe.call(record, &[ra, sa, ca, count as u64, width as u64])?;
             Some(words16(&probe.read(ca, 2 * slots * width).ok()?) == expected)
@@ -923,27 +1002,49 @@ fn case(probe: &mut Probe, record: u32, leaf: RowLeaf) -> Option<bool> {
             let (rows, samples, vocabulary) = (3, 3, 37);
             let logits = bf16_vector(&mut g, rows * vocabulary, 4.0);
             let indices: Vec<i32> = vec![2, 0, 1];
-            let mut mask: Vec<u8> = (0..samples * vocabulary).map(|_| u8::from(g.below(3) != 0)).collect();
-            for token in 0..vocabulary { mask[2 * vocabulary + token] = 0; }
-            let expected: Vec<i32> = (0..samples).map(|s| {
-                let row = indices[s] as usize;
-                let (mut best, mut maximum) = (-1_i32, f32::NEG_INFINITY);
-                for token in 0..vocabulary {
-                    if mask[s * vocabulary + token] == 0 { continue; }
-                    let score = bf16_value(logits[row * vocabulary + token]);
-                    if best < 0 || score > maximum { maximum = score; best = token as i32; }
-                }
-                best
-            }).collect();
-            let ib: Vec<u8> = indices.iter().flat_map(|v| v.to_le_bytes()).collect();
-            let [la, ia, ma, ra] = [le16(&logits), ib, mask, vec![0x77; 4 * samples]].map(|b| probe.place(&b));
+            let mut mask: Vec<u8> = (0..samples * vocabulary)
+                .map(|_| u8::from(g.below(3) != 0))
+                .collect();
+            for token in 0..vocabulary {
+                mask[2 * vocabulary + token] = 0;
+            }
+            let expected: Vec<i32> = (0..samples)
+                .map(|s| {
+                    let row = indices[s] as usize;
+                    let (mut best, mut maximum) = (-1_i32, f32::NEG_INFINITY);
+                    for token in 0..vocabulary {
+                        if mask[s * vocabulary + token] == 0 {
+                            continue;
+                        }
+                        let score =
+                            bf16_value(logits[row * vocabulary + token]);
+                        if best < 0 || score > maximum {
+                            maximum = score;
+                            best = token as i32;
+                        }
+                    }
+                    best
+                })
+                .collect();
+            let ib: Vec<u8> =
+                indices.iter().flat_map(|v| v.to_le_bytes()).collect();
+            let [la, ia, ma, ra] =
+                [le16(&logits), ib, mask, vec![0x77; 4 * samples]]
+                    .map(|b| probe.place(&b));
             let (la, ia, ma, ra) = (la.ok()?, ia.ok()?, ma.ok()?, ra.ok()?);
-            let words: Vec<u8> = [la, ia, ma, ra, samples as u64, vocabulary as u64].iter()
-                .flat_map(|w| w.to_le_bytes()).collect();
+            let words: Vec<u8> =
+                [la, ia, ma, ra, samples as u64, vocabulary as u64]
+                    .iter()
+                    .flat_map(|w| w.to_le_bytes())
+                    .collect();
             let wa = probe.place(&words).ok()?;
             probe.call(record, &[wa])?;
-            let got: Vec<i32> = probe.read(ra, 4 * samples).ok()?.chunks_exact(4)
-                .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+            let got: Vec<i32> = probe
+                .read(ra, 4 * samples)
+                .ok()?
+                .chunks_exact(4)
+                .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+                .collect();
             Some(got == expected)
         }
     }
@@ -951,19 +1052,41 @@ fn case(probe: &mut Probe, record: u32, leaf: RowLeaf) -> Option<bool> {
 
 /// The candidates of each leaf by signature and reached arithmetic.
 fn candidates(image: &polytime::RuntimeImage, record: u32) -> Vec<RowLeaf> {
-    let Some(shape) = signature(image, record) else { return Vec::new() };
-    if shape.returns != 0 { return Vec::new(); }
+    let Some(shape) = signature(image, record) else {
+        return Vec::new();
+    };
+    if shape.returns != 0 {
+        return Vec::new();
+    }
     let ops = reached_opcodes(image, record);
     let has = |op: Opcode| ops.contains(&op);
     let transcendental = has(Opcode::Fexp32) || has(Opcode::Fsqrt32);
     match (shape.integers, shape.floats) {
-        (6, 0) if has(Opcode::Fmul32) && has(Opcode::Fadd32) && !transcendental => vec![RowLeaf::MatmulBf16],
-        (5, 0) if has(Opcode::Fmul32) && !transcendental => vec![RowLeaf::TransformPairs],
-        (5, 0) if has(Opcode::Fadd32) && !has(Opcode::Fmul32) => vec![RowLeaf::BiasRows],
-        (5, 0) if !has(Opcode::Fadd32) && !has(Opcode::Fmul32) => vec![RowLeaf::ScatterRows],
-        (4, 0) if has(Opcode::Fadd32) && !has(Opcode::Fmul32) => vec![RowLeaf::AddBf16],
-        (5, 1) if has(Opcode::Fsqrt32) && !has(Opcode::Fexp32) => vec![RowLeaf::RmsNormRows],
-        (1, 0) if !has(Opcode::Fmul32) && !has(Opcode::Fadd32) => vec![RowLeaf::GreedySample],
+        (6, 0)
+            if has(Opcode::Fmul32)
+                && has(Opcode::Fadd32)
+                && !transcendental =>
+        {
+            vec![RowLeaf::MatmulBf16]
+        }
+        (5, 0) if has(Opcode::Fmul32) && !transcendental => {
+            vec![RowLeaf::TransformPairs]
+        }
+        (5, 0) if has(Opcode::Fadd32) && !has(Opcode::Fmul32) => {
+            vec![RowLeaf::BiasRows]
+        }
+        (5, 0) if !has(Opcode::Fadd32) && !has(Opcode::Fmul32) => {
+            vec![RowLeaf::ScatterRows]
+        }
+        (4, 0) if has(Opcode::Fadd32) && !has(Opcode::Fmul32) => {
+            vec![RowLeaf::AddBf16]
+        }
+        (5, 1) if has(Opcode::Fsqrt32) && !has(Opcode::Fexp32) => {
+            vec![RowLeaf::RmsNormRows]
+        }
+        (1, 0) if !has(Opcode::Fmul32) && !has(Opcode::Fadd32) => {
+            vec![RowLeaf::GreedySample]
+        }
         _ => Vec::new(),
     }
 }
@@ -971,20 +1094,38 @@ fn candidates(image: &polytime::RuntimeImage, record: u32) -> Vec<RowLeaf> {
 /// The `matmul_bf16` records of an image (BF16 rows times BF16 weights
 /// into BF16 outputs, one sequential FP32 sum each), each selected by its
 /// case.
-pub fn find_matmul_bf16(image: &polytime::RuntimeImage, polyasm: &[u8]) -> Vec<u32> {
+pub(crate) fn find_matmul_bf16(
+    image: &polytime::RuntimeImage,
+    polyasm: &[u8],
+) -> Vec<u32> {
     let polyasm = std::sync::Arc::new(polyasm.to_vec());
-    image.program().records().filter(|&record| candidates(image, record).contains(&RowLeaf::MatmulBf16))
-        .filter(|&record| run_case(&polyasm, CASE_LIMIT, move |probe| case(probe, record, RowLeaf::MatmulBf16)))
+    image
+        .program()
+        .records()
+        .filter(|&record| {
+            candidates(image, record).contains(&RowLeaf::MatmulBf16)
+        })
+        .filter(|&record| {
+            run_case(&polyasm, CASE_LIMIT, move |probe| {
+                case(probe, record, RowLeaf::MatmulBf16)
+            })
+        })
         .collect()
 }
 
 /// The row leaves of a closure, each selected by its case.
-pub fn find_rows(image: &polytime::RuntimeImage, polyasm: &[u8], closure: &[u32]) -> Vec<(u32, RowLeaf)> {
+pub(crate) fn find_rows(
+    image: &polytime::RuntimeImage,
+    polyasm: &[u8],
+    closure: &[u32],
+) -> Vec<(u32, RowLeaf)> {
     let polyasm = std::sync::Arc::new(polyasm.to_vec());
     let mut found = Vec::new();
     for &record in closure {
         for leaf in candidates(image, record) {
-            if run_case(&polyasm, CASE_LIMIT, move |probe| case(probe, record, leaf)) {
+            if run_case(&polyasm, CASE_LIMIT, move |probe| {
+                case(probe, record, leaf)
+            }) {
                 found.push((record, leaf));
                 break;
             }
@@ -999,9 +1140,13 @@ pub fn find_rows(image: &polytime::RuntimeImage, polyasm: &[u8], closure: &[u32]
 pub struct GptRowLeaves;
 
 impl LeafLowering for GptRowLeaves {
-    fn name(&self) -> &str { "GPT row leaves" }
+    fn name(&self) -> &str {
+        "GPT row leaves"
+    }
 
-    fn stage_key(&self) -> Option<&str> { Some("rows") }
+    fn stage_key(&self) -> Option<&str> {
+        Some("rows")
+    }
 
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String> {
         let columns = context.stage.get("rows").and_then(|object| object.get("columns"))
@@ -1011,33 +1156,71 @@ impl LeafLowering for GptRowLeaves {
             .ok_or("a rows stage names the K widths of its matrix bodies (rows.columns)")?;
         let mut bodies = Vec::new();
         let mut workspace_bytes = 0;
-        for (record, leaf) in find_rows(context.image, context.polyasm_bytes, context.closure) {
+        for (record, leaf) in
+            find_rows(context.image, context.polyasm_bytes, context.closure)
+        {
             let (task, stack) = match leaf {
                 RowLeaf::MatmulBf16 => {
                     let plan = MatmulPlan::default();
-                    workspace_bytes = workspace_bytes.max(native_matmul::workspace_bytes_planned(
-                        &columns, MatrixOutput::Bf16, plan)?);
-                    (native_matmul::emit_callable_planned(MatmulArguments { input: 0, weights: 1,
-                        output: 2, rows: 3, outputs: 4, columns: 5, input_stride: None,
-                        weight_stride: None }, &columns, context.workspace_offset, &[],
-                        MatrixOutput::Bf16, plan)?, native_matmul::STACK_BYTES)
+                    workspace_bytes = workspace_bytes.max(
+                        native_matmul::workspace_bytes_planned(
+                            &columns,
+                            MatrixOutput::Bf16,
+                            plan,
+                        )?,
+                    );
+                    (
+                        native_matmul::emit_callable_planned(
+                            MatmulArguments {
+                                input: 0,
+                                weights: 1,
+                                output: 2,
+                                rows: 3,
+                                outputs: 4,
+                                columns: 5,
+                                input_stride: None,
+                                weight_stride: None,
+                            },
+                            &columns,
+                            context.workspace_offset,
+                            &[],
+                            MatrixOutput::Bf16,
+                            plan,
+                        )?,
+                        native_matmul::STACK_BYTES,
+                    )
                 }
                 RowLeaf::BiasRows => (emit_bias_rows()?, STACK_BYTES),
                 RowLeaf::AddBf16 => (emit_add_bf16()?, STACK_BYTES),
-                RowLeaf::RmsNormRows => (emit_rms_norm_rows(epsilon_slot(context.image, record))?, STACK_BYTES),
-                RowLeaf::TransformPairs => (emit_transform_pairs()?, STACK_BYTES),
+                RowLeaf::RmsNormRows => (
+                    emit_rms_norm_rows(epsilon_slot(context.image, record))?,
+                    STACK_BYTES,
+                ),
+                RowLeaf::TransformPairs => {
+                    (emit_transform_pairs()?, STACK_BYTES)
+                }
                 RowLeaf::ScatterRows => (emit_scatter_rows()?, STACK_BYTES),
                 RowLeaf::GreedySample => (emit_greedy_sample()?, STACK_BYTES),
             };
-            bodies.push(LeafBody { record, task, native_stack_bytes: stack });
+            bodies.push(LeafBody {
+                record,
+                task,
+                native_stack_bytes: stack,
+            });
         }
-        Ok(LeafLowered { bodies, workspace_bytes })
+        Ok(LeafLowered {
+            bodies,
+            workspace_bytes,
+        })
     }
 }
 
 /// Register-file byte of the first float argument: the frontend numbers
 /// integer and float arguments separately, float argument 0 in floating
 /// register 0.
-pub fn epsilon_slot(_image: &polytime::RuntimeImage, _record: u32) -> u32 {
+pub(crate) fn epsilon_slot(
+    _image: &polytime::RuntimeImage,
+    _record: u32,
+) -> u32 {
     polytime_machine_host::file::Region::Floating.offset() as u32
 }

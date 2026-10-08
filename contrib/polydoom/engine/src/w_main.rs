@@ -8,7 +8,11 @@ pub fn parse_command_line(state: &mut GameState) -> bool {
         modifiedgame = true;
         // Every argument up to the next option is a file to add.
         for file in files {
-            let filename = try_find_wadby_name(&mut state.game.d_iwad, &*state.assets.fs, &file);
+            let filename = try_find_wadby_name(
+                &mut state.game.d_iwad,
+                &*state.assets.fs,
+                &file,
+            );
             doom_println!(state.io.platform, " adding {}", filename);
             w_add_file(
                 &mut *state.assets.fs,

@@ -3,7 +3,7 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -e -o pipefail
 
 ###########################################################
@@ -14,7 +14,7 @@ set -e -o pipefail
 WORKDIR="${WORKDIR:-$(realpath "$(dirname "$0")/../../")}"
 
 # Set kernel package environment variables
-# NOTE: The kernel packages are produced by `build-ubuntu-kernel.sh`.
+# `build-ubuntu-kernel.sh` produces the kernel packages.
 LINUX_KERNEL_ARCH="${LINUX_KERNEL_ARCH:-$(dpkg --print-architecture)}"
 LINUX_KERNEL_DEBS_PATH="${LINUX_KERNEL_DEBS_PATH:-${WORKDIR}/target/linux}"
 LINUX_KERNEL_VERSION="${LINUX_KERNEL_VERSION:-}"
@@ -56,7 +56,7 @@ echo "GUEST_IMAGE_SLACK_MB=${GUEST_IMAGE_SLACK_MB}  "
 echo
 
 ###########################################################
-#   Detect and Validate Host OS                           #
+#   Detect and Check Host OS                              #
 ###########################################################
 
 if ! cat /etc/os-release | grep -Posq '^ID_LIKE=debian$' ||
@@ -246,8 +246,8 @@ useradd -m -s /bin/bash -G sudo user
 echo 'user:${GUEST_IMAGE_PASSWORD}' | chpasswd
 
 # SSH: permit root + password auth, and run a persistent daemon. Ubuntu 24.04
-# socket-activates ssh, which under QEMU user-net forwarding commonly yields
-# 'kex_exchange_identification: Connection reset by peer'; run ssh.service instead.
+# socket-activates ssh, which under QEMU user-net forwarding yields
+# 'kex_exchange_identification: Connection reset by peer', so ssh.service runs.
 mkdir -p /etc/ssh/sshd_config.d
 printf 'PermitRootLogin yes\nPasswordAuthentication yes\n' > /etc/ssh/sshd_config.d/10-cxl.conf
 ssh-keygen -A
@@ -267,8 +267,8 @@ Type=ether
 DHCP=yes
 NET
 
-# Root filesystem is a whole-disk ext4 on /dev/vda (no partition table). The
-# read-only 9p share (when launched with one) carries extra files at /opt/cxl.
+# Root filesystem is a whole-disk ext4 on /dev/vda. The read-only 9p share
+# (when launched with one) carries extra files at /opt/cxl.
 mkdir -p /opt/cxl
 printf 'LABEL=cxlroot / ext4 defaults 0 1\ncxlhost /opt/cxl 9p trans=virtio,version=9p2000.L,ro,nofail,x-systemd.device-timeout=3 0 0\n' > /etc/fstab
 
@@ -276,16 +276,16 @@ printf 'LABEL=cxlroot / ext4 defaults 0 1\ncxlhost /opt/cxl 9p trans=virtio,vers
 printf 'cxl_acpi\ncxl_pci\ncxl_mem\ncxl_port\ncxl_core\ndax\ndax_cxl\ndevice_dax\nkmem\n9pnet_virtio\n9p\n' \
     > /etc/modules-load.d/cxl.conf
 
-# Force the boot-critical drivers into the initramfs so the result never depends
-# on the build host's hardware (virtio_blk + ext4 for the /dev/vda root).
+# Force the boot-critical drivers into the initramfs so the result boots on any
+# host hardware (virtio_blk + ext4 for the /dev/vda root).
 printf 'virtio_pci\nvirtio_blk\nvirtio_net\nvirtio_scsi\next4\n' >> /etc/initramfs-tools/modules
 
 # Install the locally-compiled custom kernel (image + modules [+ extra]); its
 # postinst builds an initramfs able to mount the ext4 root on /dev/vda.
 dpkg -i /tmp/debs/*.deb || apt-get install -f -y --no-install-recommends
 
-# Belt-and-suspenders: refresh module dependency data + the initramfs so the
-# forced boot modules are actually included.
+# Refresh module dependency data + the initramfs so the forced boot modules land
+# in it.
 depmod '${LINUX_KERNEL_VERSION}'
 update-initramfs -u -k '${LINUX_KERNEL_VERSION}' 2>/dev/null || update-initramfs -c -k '${LINUX_KERNEL_VERSION}'
 
@@ -311,7 +311,7 @@ _umount_chroot
 #   Build the disk images                                 #
 ###########################################################
 
-# Whole-disk ext4 (no partition table); `-d` populates it directly (no loop/udev).
+# Whole-disk ext4; `-d` populates it directly from the root filesystem tree.
 USED_MB="$(du -sm "${ROOTFS}" | awk '{print $1}')"
 SIZE_MB="$(( USED_MB + GUEST_IMAGE_SLACK_MB ))"
 echo "* rootfs ${USED_MB} MiB -> image ${SIZE_MB} MiB"
@@ -319,8 +319,8 @@ rm -f "${RAW}"
 truncate -s "${SIZE_MB}M" "${RAW}"
 mkfs.ext4 -q -L cxlroot -d "${ROOTFS}" "${RAW}"
 
-# Two independent, self-contained qcow2 disks (one per VM) — the paths the
-# launcher expects. Independent copies, so neither disk needs a backing file.
+# Two independent, self-contained qcow2 disks (one per VM) at the paths the
+# launcher expects; each disk stands alone.
 qemu-img convert -O qcow2 -c "${RAW}" "${DST_DIR}/guest1.qcow2"
 qemu-img convert -O qcow2 -c "${RAW}" "${DST_DIR}/guest2.qcow2"
 rm -f "${RAW}"
@@ -334,8 +334,8 @@ cat >"${DST_DIR}/bundle.env" <<ENV
 # sourced by lib-launch.sh — built guest image bundle.
 # Paths are file names resolved against the bundle directory (IMAGE_DIR) by the
 # launcher, so the whole image/ folder can be moved or copied anywhere.
-# Root filesystem is whole-disk ext4 on /dev/vda; booted via QEMU direct-kernel
-# boot (no in-image bootloader), so the kernel + initrd are kept alongside.
+# Root filesystem is whole-disk ext4 on /dev/vda; QEMU direct-kernel boot
+# starts it, so the kernel + initrd sit alongside.
 GUEST_KERNEL="vmlinuz"
 GUEST_INITRD="initrd.img"
 GUEST_DISK1="guest1.qcow2"

@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -21,9 +21,10 @@ workspace = true
 crate-type = ["cdylib", "rlib"]
 
 [features]
-default = []
+default = ["unwind"]
 tracing = ["wasm-direct-core/tracing", "wasm-direct-http/tracing"]
-tracing-debug = ["tracing"]
+tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
+unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }

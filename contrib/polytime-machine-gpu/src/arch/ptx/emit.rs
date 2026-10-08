@@ -2,14 +2,14 @@
 use crate::{
     consts::{
         ADDRESS, ANSWER, BASE, BODY, FRAME, MEMORY, NARROW, POINTER,
-        PREDICATES, WORD,
+        PREDICATES, STATE_CELL_BYTES, WORD,
     },
     float,
     options::GpuMachineOptions,
     sink::Sink,
 };
 use polytime_core::Result;
-use wasm_direct_core::error::bail;
+use wasm_direct_core::{error::bail, primitive::BigPrimitive};
 
 pub fn header(sink: &mut Sink<'_>, options: &GpuMachineOptions) -> Result<()> {
     sink.text(".version 8.0\n.target ")?;
@@ -176,22 +176,22 @@ pub fn entry(
     sink.indent(BODY)?;
     sink.text("ld.param.u32 %which, [record];\n")?;
     sink.text("    setp.ge.u32 %q, %which, ")?;
-    sink.decimal(records.len() as u64)?;
+    sink.decimal(u64::from_usize(records.len()))?;
     sink.text(";\n    @%q trap;\n")?;
     sink.indent(BODY)?;
     sink.text("ld.param.u64 %out, [answer];\n")?;
     sink.text("    .local .align 8 .b8 register_state[")?;
-    sink.decimal(initial.len() as u64 * 24)?;
+    sink.decimal(u64::from_usize(initial.len()) * STATE_CELL_BYTES)?;
     sink.text("];\n    .reg .b64 %state;\n    cvta.local.u64 %state, register_state;\n")?;
-    for (index, value) in initial.iter().enumerate() {
+    for (index, value) in (0_u64..).zip(initial) {
         sink.text("    st.u64 [%state+")?;
-        sink.decimal(index as u64 * 24)?;
+        sink.decimal(index * STATE_CELL_BYTES)?;
         sink.text("], ")?;
         sink.decimal(*value)?;
         sink.text(";\n")?;
         for offset in [8, 16] {
             sink.text("    st.u64 [%state+")?;
-            sink.decimal(index as u64 * 24 + offset)?;
+            sink.decimal(index * STATE_CELL_BYTES + offset)?;
             sink.text("], 0;\n")?;
         }
     }

@@ -1,10 +1,24 @@
 //! The contract a guest library keeps with the host process that loads it.
 //!
-//! Two emitters write a guest library: the native machine emitter of
-//! `wasm-direct-dylib-polytime` and the LLVM emitter of `polytime-llvm-aot`.
-//! Both take the symbols a library imports, the way it is linked and the
-//! resident call bindings it enters from this module, so both libraries keep
-//! one contract.
+//! The native machine emitter of `wasm-direct-dylib-polytime` writes a guest
+//! library. It takes the symbols a library imports, the way it is linked and
+//! the resident call bindings it enters from this module, so every library
+//! keeps one contract.
+
+#[cfg(any(
+    target_arch = "aarch64",
+    target_arch = "arm",
+    target_arch = "riscv64",
+    target_arch = "x86_64",
+))]
+pub use crate::consts::library::LINKER_ENVIRONMENT;
+pub use crate::consts::library::{
+    ELEMENTARY_SYMBOL_PREFIX, EPIPE_RUN_HOST_SYMBOL, HOST_CALL_SYMBOL_PREFIX,
+    LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_PROGRAM,
+    OFFLOAD_DECLINED, OPERATOR_SYMBOL_PREFIX, RUNTIME_WORK_ABORT_SYMBOL,
+    RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
+    RUNTIME_WORK_WAKE_SYMBOL,
+};
 
 /// Expands to the literal every host operation symbol begins with.
 ///
@@ -53,46 +67,6 @@ macro_rules! linear_memory_base_symbol {
     };
 }
 
-/// What every host operation an emitted body enters is named under.
-///
-/// The registered numeric identity of the operation follows the prefix.
-pub const HOST_CALL_SYMBOL_PREFIX: &str = host_call_symbol_prefix!();
-
-/// The thread-local word an emitted body reads its linear memory base from.
-///
-/// The host defines it and the library imports it strongly, so a library
-/// opens only in a process that publishes the base.
-pub const LINEAR_MEMORY_BASE_SYMBOL: &str = linear_memory_base_symbol!();
-
-/// The host entry a dedicated `EpipeRunHost` instruction calls.
-///
-/// Its C ABI is `fn(*mut Return, *const u8, u64) -> WorkId`. The symbol names
-/// the official eDMA builtin `wasm-direct::interface::e-pipe::run-host-raw`
-/// that `wasm-direct-core` declares in `src/builtins/epipe.rs`.
-pub const EPIPE_RUN_HOST_SYMBOL: &str =
-    "wasm-direct::interface::e-pipe::run-host-raw";
-
-/// The host entry a dedicated `RuntimeWorkAbort` instruction calls, with the
-/// C ABI `fn(WorkId)`.
-pub const RUNTIME_WORK_ABORT_SYMBOL: &str = "wasm-direct::runtime::abort";
-
-/// The host entry a dedicated `RuntimeWorkRead` instruction calls, with the
-/// C ABI `fn() -> WorkId`.
-pub const RUNTIME_WORK_READ_SYMBOL: &str = "wasm-direct::runtime::current::id";
-
-/// The host entry a dedicated `RuntimeWorkWake` instruction calls, with the
-/// C ABI `fn(WorkId)`.
-pub const RUNTIME_WORK_WAKE_SYMBOL: &str = "wasm-direct::runtime::wake";
-
-/// The host entry a dedicated `RuntimeWorkWakeCurrent` instruction calls,
-/// with the C ABI `fn()`.
-pub const RUNTIME_WORK_WAKE_CURRENT_SYMBOL: &str =
-    "wasm-direct::runtime::current::wake";
-
-/// What every elementary host entry is named under: the prefix, then the
-/// registry name of the row it answers.
-pub const ELEMENTARY_SYMBOL_PREFIX: &str = elementary_symbol_prefix!();
-
 /// Answers the host entry an elementary row is answered by.
 ///
 /// The row's registry name follows [`ELEMENTARY_SYMBOL_PREFIX`], so the
@@ -104,16 +78,6 @@ pub fn elementary_symbol(
     ::alloc::format!("{ELEMENTARY_SYMBOL_PREFIX}{opcode:?}")
 }
 
-/// What every operator host entry is named under: the prefix, then the
-/// registry name of the row it answers.
-///
-/// The entry has the C ABI `fn(descriptor: u64, memory: u64) -> u64`, the
-/// host-call convention's second argument being the base of guest linear
-/// memory: it reads the descriptor at that guest address, answers the
-/// operator over the guest memory the calling thread maps, and returns the
-/// status word the call the row is answers in guest register zero.
-pub const OPERATOR_SYMBOL_PREFIX: &str = operator_symbol_prefix!();
-
 /// Answers the host entry an operator row is answered by.
 #[must_use]
 pub fn operator_symbol(
@@ -122,54 +86,11 @@ pub fn operator_symbol(
     ::alloc::format!("{OPERATOR_SYMBOL_PREFIX}{opcode:?}")
 }
 
-/// What the objects of a guest library are linked with.
-///
-/// `-nostdlib` keeps the startup objects out. The library leaves the linear
-/// memory base and the host operations undefined, and the loader resolves
-/// them at open time: `-z now` binds every one of them when the library
-/// opens. `-Bsymbolic` binds the library's own symbols to its own
-/// definitions, which a stub's instruction-relative reference into the
-/// register file requires. The stack is marked non-executable explicitly.
-pub const LINKER_ARGUMENTS: &[&str] = &[
-    "-shared",
-    "-nostdlib",
-    "-Wl,-Bsymbolic",
-    "-Wl,-z,noexecstack",
-    "-Wl,-z,now",
-];
-
-/// The compiler driver that links a guest library.
-///
-/// The driver knows where this host's linker lives and which flavour it is.
-pub const LINKER_PROGRAM: &str = "cc";
-
-/// The Cargo target linker override that names the driver in place of
-/// [`LINKER_PROGRAM`], so a cross-run process links with the driver of its
-/// own architecture.
-#[cfg(target_arch = "x86_64")]
-pub const LINKER_ENVIRONMENT: &str = "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER";
-
-/// The Cargo target linker override that names the driver in place of
-/// [`LINKER_PROGRAM`].
-#[cfg(target_arch = "aarch64")]
-pub const LINKER_ENVIRONMENT: &str = "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER";
-
-/// The Cargo target linker override that names the driver in place of
-/// [`LINKER_PROGRAM`].
-#[cfg(target_arch = "riscv64")]
-pub const LINKER_ENVIRONMENT: &str =
-    "CARGO_TARGET_RISCV64GC_UNKNOWN_LINUX_GNU_LINKER";
-
-/// The status a resident offload entry answers when the call stays with its
-/// source body: the call site then enters the callee record as an ordinary
-/// call, so a call the runtime declines runs on the CPU.
-pub const OFFLOAD_DECLINED: u64 = 0x4445_434c;
-
 /// One admitted source call site and its resident execution entry.
 ///
 /// The call at `call_pc` of `caller_record` into `callee_record` enters
 /// `entry` with `context` in place of the guest body.
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct OffloadBinding {
     /// The record the call site stands in.
     pub caller_record: u32,
@@ -195,6 +116,3 @@ pub struct OffloadBinding {
     /// fourth word.
     pub linear: bool,
 }
-
-#[cfg(target_arch = "arm")]
-pub const LINKER_ENVIRONMENT: &str = "CARGO_TARGET_ARMV7_UNKNOWN_LINUX_GNUEABIHF_LINKER";

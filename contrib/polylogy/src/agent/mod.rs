@@ -47,28 +47,19 @@ use polylogy_graph::{
 };
 use polylogy_kube::{clock::Instant, json, quantity};
 use serde_json::{Map, Value, json};
-use wasm_direct_core::{builtins, error::ErrorKind, print};
+use wasm_direct_core::{builtins, error::ErrorKind};
 use wasm_direct_http::HttpClient;
 
 pub use self::sync::{
     Applied, ObjectRef, StatusWrite, Sync, View, apply, view,
 };
+use crate::consts::agent::{LAUNCH_SCHEME, VM_SCHEME};
+pub use crate::consts::agent::{VFIO_RUNTIME, VM_ANNOTATION, WORK_RUNTIME};
 use crate::{
     Fault, Result,
     node::{Local, Node, VmRequest},
     peers::Peer,
 };
-
-/// The runtime class whose containers are wasm-direct works.
-pub const WORK_RUNTIME: &str = "polylogy-work";
-/// The runtime class whose pods run as the VM of a VFIO lease.
-pub const VFIO_RUNTIME: &str = "polylogy-vfio";
-/// The pod annotation holding the VM spec of a `polylogy-vfio` pod.
-pub const VM_ANNOTATION: &str = "polylogy.io/vm";
-/// The container id scheme of a launch.
-const LAUNCH_SCHEME: &str = "polylogy://";
-/// The container id scheme of a lease VM.
-const VM_SCHEME: &str = "polylogy-vm://";
 
 /// Where the store lives.
 enum Api {
@@ -294,27 +285,26 @@ impl Agent {
         loop {
             let now = process::now_ms().await?;
             let heartbeat = now >= next_beat;
-            let started = now;
             match self.pass(heartbeat).await {
-                Ok(line) if heartbeat => {
-                    let mut line = line;
-                    if let Some(object) = line.as_object_mut() {
+                Ok(mut line) if heartbeat => {
+                    if ::wasm_direct_core::tracing::enabled!(
+                        ::wasm_direct_core::tracing::Level::INFO
+                    ) && let Some(object) = line.as_object_mut()
+                    {
                         object.insert(
                             "passMs".into(),
-                            json!(
-                                process::now_ms()
-                                    .await?
-                                    .saturating_sub(started)
-                            ),
+                            json!(process::now_ms().await?.saturating_sub(now)),
                         );
                     }
-                    print::println!("{line}");
+                    ::wasm_direct_core::tracing::info!("{line}");
                 }
                 Ok(_) => {}
-                Err(failure) => print::println!(
-                    "{}",
-                    json!({ "node": self.name, "error": crate::io::error(&failure) })
-                ),
+                Err(failure) => {
+                    ::wasm_direct_core::tracing::warn!(
+                        "{}",
+                        json!({ "node": self.name, "error": crate::io::error(&failure) })
+                    );
+                }
             }
             if heartbeat {
                 self.beats = self.beats.saturating_add(1);

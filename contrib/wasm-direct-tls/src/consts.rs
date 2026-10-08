@@ -1,0 +1,173 @@
+//! Every constant this crate defines.
+
+pub(crate) mod client {
+    /// The default https port.
+    pub(crate) const PORT: u16 = 443;
+
+    /// Body bytes sent between two checks of the halt.
+    pub(crate) const HALT_SLICE: usize = 1 << 20;
+
+    /// The plaintext HTTP port.
+    pub(crate) const PLAIN_PORT: u16 = 80;
+
+    pub(crate) mod meter {
+        /// Longest head the meter keeps while it waits for the blank line.
+        pub(crate) const HEAD_MAX: usize = 64 << 10;
+
+        /// Longest chunk size line the meter keeps.
+        pub(crate) const LINE_MAX: usize = 4096;
+    }
+}
+
+pub(crate) mod dns {
+    /// The resolver configuration read by every query.
+    pub(crate) const RESOLV_CONF: &str = "/etc/resolv.conf";
+
+    /// The resolver port.
+    pub(crate) const PORT: u16 = 53;
+}
+
+pub(crate) mod handshake {
+    /// The trust bundle the checker anchors paths in.
+    pub(crate) const TRUST_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
+
+    /// The AES-GCM cipher suite the client offers.
+    pub(crate) const AES_128_GCM: u16 = 0x1301;
+
+    /// The ChaCha20-Poly1305 cipher suite the client offers.
+    pub(crate) const CHACHA20_POLY1305: u16 = 0x1303;
+    pub(crate) const ECDHE_ECDSA_AES_128_GCM: u16 = 0xc02b;
+
+    pub(crate) const ECDHE_RSA_AES_128_GCM: u16 = 0xc02f;
+
+    /// The group whose public value the first ClientHello carries.
+    pub(crate) const X25519: u16 = 0x001d;
+
+    /// The additional group available after a HelloRetryRequest.
+    pub(crate) const SECP256R1: u16 = 0x0017;
+
+    /// The handshake message type of a `ClientHello`.
+    pub(crate) const CLIENT_HELLO: u8 = 1;
+
+    /// The handshake message type of a `ServerHello`.
+    pub(crate) const SERVER_HELLO: u8 = 2;
+
+    /// The handshake message type of an `EncryptedExtensions`.
+    pub(crate) const ENCRYPTED_EXTENSIONS: u8 = 8;
+
+    /// The handshake message type of a `Certificate`.
+    pub(crate) const CERTIFICATE: u8 = 11;
+
+    /// The handshake message type of a `CertificateRequest`.
+    pub(crate) const CERTIFICATE_REQUEST: u8 = 13;
+
+    /// The handshake message type of a `CertificateSignature`.
+    pub(crate) const CERTIFICATE_SIGNATURE: u8 = 15;
+
+    /// The handshake message type of a `Finished`.
+    pub(crate) const FINISHED: u8 = 20;
+
+    /// The handshake message type of a `KeyUpdate`.
+    pub(crate) const KEY_UPDATE: u8 = 24;
+
+    /// The random a `HelloRetryRequest` carries in place of a server random.
+    pub(crate) const RETRY_REQUEST: [u8; 32] = [
+        0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02,
+        0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e,
+        0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
+    ];
+
+    /// The prefix a `CertificateSignature` signature covers.
+    pub(crate) const SIGNATURE_CONTEXT: &[u8] =
+        b"TLS 1.3, server CertificateVerify";
+
+    /// The client CertificateSignature context mandated by TLS 1.3.
+    pub(crate) const CLIENT_SIGNATURE_CONTEXT: &[u8] =
+        b"TLS 1.3, client CertificateVerify";
+}
+
+pub(crate) mod host {
+    /// The bytes one host read moves at most.
+    pub(crate) const CHUNK: u64 = 1 << 16;
+}
+
+pub(crate) mod identity {
+    /// The TLS signature scheme for an rsaEncryption certificate.
+    pub const RSA_PSS_RSAE_SHA256: u16 = 0x0804;
+    pub(crate) const PKCS8_BEGIN: &[u8] = b"-----BEGIN PRIVATE KEY-----";
+
+    pub(crate) const PKCS8_END: &[u8] = b"-----END PRIVATE KEY-----";
+}
+
+pub(crate) mod record {
+    /// The record content type of a handshake message.
+    pub const HANDSHAKE: u8 = 22;
+
+    /// The record content type of application data.
+    pub const APPLICATION: u8 = 23;
+
+    /// The record content type of an alert.
+    pub const ALERT: u8 = 21;
+
+    /// The record content type of the compatibility change cipher spec.
+    pub const CHANGE_CIPHER_SPEC: u8 = 20;
+
+    /// The longest plaintext a record carries.
+    pub const PLAINTEXT_MAX: usize = 16384;
+
+    /// The length of either record algorithm's authentication tag.
+    pub(crate) const TAG_LEN: usize = 16;
+}
+
+pub(crate) mod schedule {
+    use crate::schedule::Sum;
+
+    /// The length of every secret the schedule derives.
+    pub const SUM_LEN: usize = 32;
+
+    /// The length of a record nonce.
+    pub const IV_LEN: usize = 12;
+
+    /// The all zero secret the schedule starts from.
+    pub const ZERO: Sum = [0; SUM_LEN];
+}
+
+#[cfg(feature = "works")]
+pub(crate) mod works {
+    pub(crate) const CHUNK: u64 = 1 << 16;
+}
+
+pub(crate) mod x509 {
+    /// The longest trust path the checker walks.
+    pub(crate) const DEPTH_MAX: usize = 8;
+
+    /// The RSA modulus sizes a signature key takes, in bits.
+    pub(crate) const RSA_BITS: core::ops::RangeInclusive<usize> = 2048..=8192;
+
+    /// The PEM lines around one certificate.
+    pub(crate) const CERTIFICATE_BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
+    pub(crate) const CERTIFICATE_END: &[u8] = b"-----END CERTIFICATE-----";
+
+    /// The PEM lines around one PKCS#1 RSA private key.
+    pub(crate) const RSA_KEY_BEGIN: &[u8] = b"-----BEGIN RSA PRIVATE KEY-----";
+    pub(crate) const RSA_KEY_END: &[u8] = b"-----END RSA PRIVATE KEY-----";
+}
+
+pub(crate) mod x25519 {
+    use crate::x25519::Element;
+
+    pub(crate) const MASK: u64 = (1 << 51) - 1;
+    pub(crate) const ZERO: Element = [0; 5];
+
+    pub(crate) const ONE: Element = [1, 0, 0, 0, 0];
+
+    /// The length of a scalar and of a u-coordinate.
+    pub const LEN: usize = 32;
+
+    /// The u-coordinate of the curve's base point.
+    pub(crate) const BASE: [u8; LEN] = {
+        let mut base = [0; LEN];
+        base[0] = 9;
+        base
+    };
+}

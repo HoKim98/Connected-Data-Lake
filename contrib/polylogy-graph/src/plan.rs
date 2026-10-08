@@ -21,27 +21,25 @@
 //! pipeline). Equal costs take fewer groups, then the smaller largest
 //! segment. The cost is O(T²·S) per pool for T tasks and S groups.
 
-use alloc::{
-    collections::BTreeMap,
-    format,
-    string::String,
-    vec,
-    vec::Vec,
-};
+use alloc::{collections::BTreeMap, format, string::String, vec, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
 use crate::{
     class::AcceleratorClass,
+    consts::plan::TIE,
     graph::View,
     lease::{Demand, Form, PlacedDevice},
-    model::{Calibration, Candidate, Link, Ring, Workload, from_f64, placed_device, rank, ring, to_f64},
+    model::{
+        Calibration, Candidate, Link, Ring, Workload, from_f64, placed_device,
+        rank, ring, to_f64,
+    },
     vertex::{Body, Vertex},
 };
 
 /// One task of a step: a region of the work with what it keeps, reads and
 /// writes.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Task {
     pub id: u32,
     /// Position in one step; tasks run in this order.
@@ -70,7 +68,17 @@ const fn one() -> f64 {
 
 /// A group shape: `k` devices of a class, `units` processing-element
 /// clusters on each.
-#[derive(Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Debug,
+    Default,
+    Deserialize,
+    Eq,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+)]
 pub struct Shape {
     pub class: String,
     pub k: u32,
@@ -78,7 +86,7 @@ pub struct Shape {
 }
 
 /// What one call of a task takes on one shape.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Cost {
     /// Device seconds of one call.
     pub seconds: f64,
@@ -105,7 +113,9 @@ pub trait Costs {
 }
 
 /// What a plan minimizes.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Objective {
     /// The sum of the segments: one step runs them in turn.
@@ -116,7 +126,7 @@ pub enum Objective {
 }
 
 /// What a work asks the plan for.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct PlanDemand {
     pub tasks: Vec<Task>,
     /// Only devices below a vertex this selector names.
@@ -156,7 +166,7 @@ pub struct PlanDemand {
 }
 
 /// Where a task's constants live.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     /// Resident on the group's devices.
@@ -173,7 +183,7 @@ pub enum Tier {
 }
 
 /// One group of devices the plan deploys.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Group {
     pub id: u32,
     pub shape: Shape,
@@ -190,7 +200,7 @@ pub struct Group {
 }
 
 /// Where one task runs.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Assignment {
     pub task: u32,
     /// The group; `None` runs the task on the host lane.
@@ -202,7 +212,9 @@ pub struct Assignment {
 }
 
 /// How bytes cross between two places of a plan.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum PathKind {
     /// Device to device over PCIe.
@@ -215,7 +227,7 @@ pub enum PathKind {
 }
 
 /// Bytes one step moves into a group.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Transfer {
     pub bytes_per_step: u64,
     /// The group the bytes come from; `None` is host memory.
@@ -229,7 +241,7 @@ pub struct Transfer {
 }
 
 /// A layout the plan weighed and left.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Alternative {
     pub class: String,
     pub machine: String,
@@ -240,7 +252,7 @@ pub struct Alternative {
 }
 
 /// The answer to a plan demand.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Plan {
     pub groups: Vec<Group>,
     pub assignments: Vec<Assignment>,
@@ -254,9 +266,9 @@ pub struct Plan {
     /// The other layouts, fastest first.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub alternatives: Vec<Alternative>,
-    /// Pools the plan refused, each with its reason.
+    /// Pools the plan skipped, each with its reason.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub refused: Vec<String>,
+    pub skipped: Vec<String>,
 }
 
 impl Plan {
@@ -270,7 +282,7 @@ impl Plan {
 }
 
 /// Costs read from a table: rows a measurement or a cost model wrote.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Table {
     pub rows: Vec<Row>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -278,7 +290,7 @@ pub struct Table {
 }
 
 /// One call of a task on one shape of a class.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Row {
     /// The task; absent answers every task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,7 +304,7 @@ pub struct Row {
 }
 
 /// One call of a task on the host lane.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct HostRow {
     /// The task; absent answers every task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -305,7 +317,8 @@ pub struct HostRow {
 
 impl Row {
     fn names(&self, class: &AcceleratorClass) -> bool {
-        self.class == class.name || class.target.as_deref() == Some(self.class.as_str())
+        self.class == class.name
+            || class.target.as_deref() == Some(self.class.as_str())
     }
 }
 
@@ -330,8 +343,13 @@ impl Costs for TableCosts<'_> {
     }
 
     fn cost(&self, task: u32, shape: &Shape) -> Option<Cost> {
-        let class = self.classes.iter().find(|class| class.name == shape.class)?;
-        let fits = |row: &&Row| row.names(class) && row.k == shape.k && row.units == shape.units;
+        let class = self
+            .classes
+            .iter()
+            .find(|class| class.name == shape.class)?;
+        let fits = |row: &&Row| {
+            row.names(class) && row.k == shape.k && row.units == shape.units
+        };
         let rows = self.table.rows.iter().filter(fits);
         let mut general = None;
         for row in rows {
@@ -397,8 +415,6 @@ struct Cell {
     start: usize,
 }
 
-const TIE: f64 = 1e-9;
-
 /// Whether `value` runs faster than `known` beyond the tie tolerance.
 fn faster(value: f64, known: f64) -> bool {
     let scale = value.abs().max(known.abs()).max(1e-30);
@@ -408,7 +424,10 @@ fn faster(value: f64, known: f64) -> bool {
 /// Whether a cell beats the known one of the same group count: faster, or
 /// as fast with the smaller largest segment.
 fn better(value: f64, peak: u64, than: Option<&Cell>) -> bool {
-    than.is_none_or(|cell| faster(value, cell.value) || (!faster(cell.value, value) && peak < cell.peak))
+    than.is_none_or(|cell| {
+        faster(value, cell.value)
+            || (!faster(cell.value, value) && peak < cell.peak)
+    })
 }
 
 /// The plan of one demand over a view of the namespace.
@@ -428,22 +447,39 @@ pub fn plan(
         .collect();
     let producers = producers(&tasks);
 
-    let mut refused = Vec::new();
+    let mut skipped = Vec::new();
     let mut layouts = Vec::new();
     for class in classes.iter().filter(|class| class.target.is_some()) {
         let mut machines: BTreeMap<&str, Vec<&Vertex>> = BTreeMap::new();
         for (vertex, free) in view.accelerators(class) {
             if free && selected(view, vertex, demand) {
-                let machine = view.machine_of(&vertex.id).map_or("", |machine| machine.id.as_str());
+                let machine = view
+                    .machine_of(&vertex.id)
+                    .map_or("", |machine| machine.id.as_str());
                 machines.entry(machine).or_default().push(vertex);
             }
         }
         for (machine, devices) in machines {
             for (k, units) in costs.shapes(class) {
-                let shape = Shape { class: class.name.clone(), k, units };
-                match layout(view, calibration, class, demand, costs, &tasks, machine, &devices, shape, host_machine) {
+                let shape = Shape {
+                    class: class.name.clone(),
+                    k,
+                    units,
+                };
+                match layout(
+                    view,
+                    calibration,
+                    class,
+                    demand,
+                    costs,
+                    &tasks,
+                    machine,
+                    &devices,
+                    shape,
+                    host_machine,
+                ) {
                     Ok(layout) => layouts.push(layout),
-                    Err(reason) => refused.push(reason),
+                    Err(reason) => skipped.push(reason),
                 }
             }
         }
@@ -451,13 +487,24 @@ pub fn plan(
 
     let programs: Vec<Program<'_, '_, '_>> = layouts
         .iter()
-        .map(|layout| Program::new(view, calibration, layout, demand, &tasks, &host_seconds, &producers))
+        .map(|layout| {
+            Program::new(
+                view,
+                calibration,
+                layout,
+                demand,
+                &tasks,
+                &host_seconds,
+                &producers,
+            )
+        })
         .collect();
     let mut weighed: Vec<(f64, usize, Vec<usize>)> = Vec::new();
-    for (index, (layout, program)) in layouts.iter().zip(&programs).enumerate() {
+    for (index, (layout, program)) in layouts.iter().zip(&programs).enumerate()
+    {
         match program.solve() {
             Some((value, cuts)) => weighed.push((value, index, cuts)),
-            None => refused.push(format!(
+            None => skipped.push(format!(
                 "{} on {} k {} units {}: no segmentation fits the device memory",
                 layout.shape.class, layout.machine, layout.shape.k, layout.shape.units
             )),
@@ -469,14 +516,19 @@ pub fn plan(
             .then(a.1.cmp(&b.1))
     });
     let all_host = host_seconds.iter().all(Option::is_some).then(|| {
-        let times = tasks.iter().zip(&host_seconds).map(|(task, seconds)| seconds.unwrap_or(0.0) * task.calls);
+        let times = tasks
+            .iter()
+            .zip(&host_seconds)
+            .map(|(task, seconds)| seconds.unwrap_or(0.0) * task.calls);
         match demand.objective {
             Objective::Latency => times.sum::<f64>(),
             Objective::Throughput => times.fold(0.0, f64::max),
         }
     });
 
-    let best = weighed.first().filter(|(value, _, _)| all_host.is_none_or(|host| *value <= host));
+    let best = weighed
+        .first()
+        .filter(|(value, _, _)| all_host.is_none_or(|host| *value <= host));
     let mut alternatives: Vec<Alternative> = weighed
         .iter()
         .skip(usize::from(best.is_some()))
@@ -507,7 +559,7 @@ pub fn plan(
             objective: demand.objective,
             step_seconds: all_host.unwrap_or(0.0),
             alternatives,
-            refused,
+            skipped,
             ..Plan::default()
         };
     };
@@ -524,15 +576,19 @@ pub fn plan(
     }
     let mut plan = programs[*index].replay(view, cuts);
     plan.alternatives = alternatives;
-    plan.refused = refused;
+    plan.skipped = skipped;
     plan
 }
 
 /// The machine the host lane runs on.
 fn host_machine<'g>(view: &View<'g>, demand: &PlanDemand) -> Option<&'g str> {
-    let named = demand.host.as_deref().or_else(|| demand.gateways.first().map(String::as_str))?;
+    let named = demand
+        .host
+        .as_deref()
+        .or_else(|| demand.gateways.first().map(String::as_str))?;
     let vertex = view.select(named).into_iter().next()?;
-    view.machine_of(&vertex.id).map(|machine| machine.id.as_str())
+    view.machine_of(&vertex.id)
+        .map(|machine| machine.id.as_str())
 }
 
 /// For each task, the task that last wrote each buffer it reads.
@@ -542,7 +598,11 @@ fn producers(tasks: &[&Task]) -> Vec<Vec<Option<usize>>> {
         .iter()
         .enumerate()
         .map(|(at, task)| {
-            let read = task.reads.iter().map(|(identity, _)| last.get(identity).copied()).collect();
+            let read = task
+                .reads
+                .iter()
+                .map(|(identity, _)| last.get(identity).copied())
+                .collect();
             for (identity, _) in &task.writes {
                 last.insert(*identity, at);
             }
@@ -561,10 +621,9 @@ fn selected(view: &View<'_>, vertex: &Vertex, demand: &PlanDemand) -> bool {
     {
         return false;
     }
-    demand
-        .labels
-        .iter()
-        .all(|(key, value)| view.label_value(&vertex.id, key) == Some(value.as_str()))
+    demand.labels.iter().all(|(key, value)| {
+        view.label_value(&vertex.id, key) == Some(value.as_str())
+    })
 }
 
 /// Processing-element clusters a device leaves free, where it reports its
@@ -575,11 +634,15 @@ fn free_units(vertex: &Vertex, class: &AcceleratorClass) -> Option<u32> {
     };
     let pes = function.pes?;
     let width = class.cluster_width;
-    (width > 0).then(|| pes.saturating_sub(function.pes_busy.unwrap_or(0)) / width)
+    (width > 0)
+        .then(|| pes.saturating_sub(function.pes_busy.unwrap_or(0)) / width)
 }
 
 /// The pool of one machine, class and shape.
-#[expect(clippy::too_many_arguments, reason = "the pool reads every input of the plan")]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the pool reads every input of the plan"
+)]
 fn layout<'g, 'c>(
     view: &View<'g>,
     calibration: &Calibration,
@@ -592,23 +655,38 @@ fn layout<'g, 'c>(
     shape: Shape,
     host_machine: Option<&'g str>,
 ) -> Result<Layout<'g, 'c>, String> {
-    let name = format!("{} on {machine} k {} units {}", shape.class, shape.k, shape.units);
+    let name = format!(
+        "{} on {machine} k {} units {}",
+        shape.class, shape.k, shape.units
+    );
     if shape.k == 0 || shape.units == 0 {
         return Err(format!("{name}: empty shape"));
     }
     if class.peer_group_limit.is_some_and(|limit| shape.k > limit) {
-        return Err(format!("{name}: the class groups {} devices at most", class.peer_group_limit.unwrap_or(0)));
+        return Err(format!(
+            "{name}: the class groups {} devices at most",
+            class.peer_group_limit.unwrap_or(0)
+        ));
     }
     let mut eligible: Vec<&'g str> = devices
         .iter()
-        .filter(|vertex| free_units(vertex, class).is_none_or(|free| free >= shape.units))
+        .filter(|vertex| {
+            free_units(vertex, class).is_none_or(|free| free >= shape.units)
+        })
         .map(|vertex| vertex.id.as_str())
         .collect();
     let k = usize::try_from(shape.k).unwrap_or(usize::MAX);
     if eligible.len() < k {
-        return Err(format!("{name}: {} devices with {} free clusters", eligible.len(), shape.units));
+        return Err(format!(
+            "{name}: {} devices with {} free clusters",
+            eligible.len(),
+            shape.units
+        ));
     }
-    let task_costs: Vec<Option<Cost>> = tasks.iter().map(|task| costs.cost(task.id, &shape)).collect();
+    let task_costs: Vec<Option<Cost>> = tasks
+        .iter()
+        .map(|task| costs.cost(task.id, &shape))
+        .collect();
     if task_costs.iter().all(Option::is_none) {
         return Err(format!("{name}: the costs run no task on the shape"));
     }
@@ -616,12 +694,18 @@ fn layout<'g, 'c>(
     for (task, cost) in tasks.iter().zip(&task_costs) {
         let Some(cost) = cost else { continue };
         let scaled = |bytes: u64| scale(bytes, task.calls);
-        workload.allreduce_bytes = workload.allreduce_bytes.saturating_add(scaled(cost.workload.allreduce_bytes));
-        workload.allgather_bytes = workload.allgather_bytes.saturating_add(scaled(cost.workload.allgather_bytes));
-        workload.host_to_device_bytes =
-            workload.host_to_device_bytes.saturating_add(scaled(cost.workload.host_to_device_bytes));
-        workload.device_to_host_bytes =
-            workload.device_to_host_bytes.saturating_add(scaled(cost.workload.device_to_host_bytes));
+        workload.allreduce_bytes = workload
+            .allreduce_bytes
+            .saturating_add(scaled(cost.workload.allreduce_bytes));
+        workload.allgather_bytes = workload
+            .allgather_bytes
+            .saturating_add(scaled(cost.workload.allgather_bytes));
+        workload.host_to_device_bytes = workload
+            .host_to_device_bytes
+            .saturating_add(scaled(cost.workload.host_to_device_bytes));
+        workload.device_to_host_bytes = workload
+            .device_to_host_bytes
+            .saturating_add(scaled(cost.workload.device_to_host_bytes));
     }
     let ranking = Demand {
         class: class.name.clone(),
@@ -633,27 +717,59 @@ fn layout<'g, 'c>(
     let calls: f64 = tasks.iter().map(|task| task.calls).sum();
     let mut pool = Vec::new();
     while eligible.len() >= k && pool.len() < tasks.len().max(1) {
-        let Some(best) = rank(view, &eligible, k, &ranking, calibration).into_iter().next() else {
+        let Some(best) = rank(view, &eligible, k, &ranking, calibration)
+            .into_iter()
+            .next()
+        else {
             break;
         };
         let ordered: Vec<&'g str> = best
             .devices
             .iter()
-            .filter_map(|id| eligible.iter().copied().find(|member| member == id))
+            .filter_map(|id| {
+                eligible.iter().copied().find(|member| member == id)
+            })
             .collect();
         eligible.retain(|id| !ordered.contains(id));
-        let Some((form, launch, per_call)) = form(view, calibration, class, demand, machine, &ordered, calls) else {
+        let Some((form, launch, per_call)) =
+            form(view, calibration, class, demand, machine, &ordered, calls)
+        else {
             continue;
         };
         let head = ordered.first().copied().unwrap_or("");
-        let (down, up) = host_links(view, calibration, head, machine, host_machine, demand.host_numa);
+        let (down, up) = host_links(
+            view,
+            calibration,
+            head,
+            machine,
+            host_machine,
+            demand.host_numa,
+        );
         let ring = ring(view, &ordered, calibration, demand.translated);
-        pool.push(Pooled { candidate: best, devices: ordered, ring, form, launch, per_call, down, up });
+        pool.push(Pooled {
+            candidate: best,
+            devices: ordered,
+            ring,
+            form,
+            launch,
+            per_call,
+            down,
+            up,
+        });
     }
     if pool.is_empty() {
-        return Err(format!("{name}: no group runs in a form the class, the demand and the graph allow"));
+        return Err(format!(
+            "{name}: no group runs in a form the class, the demand and the graph allow"
+        ));
     }
-    Ok(Layout { class, machine, shape, pool, costs: task_costs, capacity: class.device_bytes })
+    Ok(Layout {
+        class,
+        machine,
+        shape,
+        pool,
+        costs: task_costs,
+        capacity: class.device_bytes,
+    })
 }
 
 /// `bytes × calls`, saturating.
@@ -672,11 +788,17 @@ fn host_links(
 ) -> (Link, Link) {
     match host_machine.filter(|host| *host != machine) {
         Some(host) => {
-            let down = view.route(host, head, false).map(|route| view.link(&route, calibration));
-            let up = view.route(head, host, false).map(|route| view.link(&route, calibration));
+            let down = view
+                .route(host, head, false)
+                .map(|route| view.link(&route, calibration));
+            let up = view
+                .route(head, host, false)
+                .map(|route| view.link(&route, calibration));
             (down.unwrap_or_default(), up.unwrap_or_default())
         }
-        None => view.host_links(head, host_numa, calibration).unwrap_or_default(),
+        None => view
+            .host_links(head, host_numa, calibration)
+            .unwrap_or_default(),
     }
 }
 
@@ -691,8 +813,11 @@ fn form(
     devices: &[&str],
     calls: f64,
 ) -> Option<(Form, f64, f64)> {
-    let vertices: Vec<&Vertex> = devices.iter().filter_map(|id| view.vertex(id)).collect();
-    let functions = vertices.iter().all(|vertex| matches!(vertex.body, Body::PciFunction(_)));
+    let vertices: Vec<&Vertex> =
+        devices.iter().filter_map(|id| view.vertex(id)).collect();
+    let functions = vertices
+        .iter()
+        .all(|vertex| matches!(vertex.body, Body::PciFunction(_)));
     let kube_writable = vertices.iter().all(|vertex| match &vertex.body {
         Body::KubeDevice(device) => view
             .vertex(&device.cluster)
@@ -708,7 +833,8 @@ fn form(
         .as_ref()
         .and_then(|module| module.vermagic.as_deref())
         .is_none_or(|release| kernel == Some(release));
-    let gateway = demand.gateways.is_empty() || demand.gateways.iter().any(|named| named == machine);
+    let gateway = demand.gateways.is_empty()
+        || demand.gateways.iter().any(|named| named == machine);
     let alone = vertices.iter().all(|vertex| {
         let Some(group) = vertex.pci().and_then(|pci| pci.iommu_group) else {
             return false;
@@ -719,8 +845,11 @@ fn form(
             .iter()
             .filter(|other| {
                 matches!(other.body, Body::PciFunction(_))
-                    && other.pci().and_then(|pci| pci.iommu_group) == Some(group)
-                    && view.machine_of(&other.id).is_some_and(|other| other.id == machine)
+                    && other.pci().and_then(|pci| pci.iommu_group)
+                        == Some(group)
+                    && view
+                        .machine_of(&other.id)
+                        .is_some_and(|other| other.id == machine)
             })
             .count();
         members == 1
@@ -735,11 +864,16 @@ fn form(
     };
     Form::ALL
         .into_iter()
-        .filter(|form| class.runs_in(*form) && (demand.forms.is_empty() || demand.forms.contains(form)))
+        .filter(|form| {
+            class.runs_in(*form)
+                && (demand.forms.is_empty() || demand.forms.contains(form))
+        })
         .filter(|form| match form {
             Form::Physical => functions && gateway && module_runs,
             Form::Virtual => functions && alone,
-            Form::Container => kube_writable || demand.forms.contains(&Form::Container),
+            Form::Container => {
+                kube_writable || demand.forms.contains(&Form::Container)
+            }
         })
         .map(|form| {
             let launch = latency(format!("launch_{}", form.key()));
@@ -765,8 +899,12 @@ fn between(
     let a = layout.pool[from].devices.first().copied().unwrap_or("");
     let b = layout.pool[to].devices.first().copied().unwrap_or("");
     match view.route(a, b, false) {
-        Some(route) if route.class == crate::model::NETWORK => (PathKind::Network, view.link(&route, calibration)),
-        Some(route) if layout.class.peer_dma => (PathKind::Peer, view.link(&route, calibration)),
+        Some(route) if route.class == crate::model::NETWORK => {
+            (PathKind::Network, view.link(&route, calibration))
+        }
+        Some(route) if layout.class.peer_dma => {
+            (PathKind::Peer, view.link(&route, calibration))
+        }
         _ => {
             let up = &layout.pool[from].up;
             let down = &layout.pool[to].down;
@@ -774,12 +912,18 @@ fn between(
                 (Some(a), Some(b)) => Some(1.0 / (1.0 / a + 1.0 / b)),
                 (a, b) => a.or(b),
             };
-            (PathKind::Host, Link {
-                gbps,
-                latency_seconds: up.latency_seconds + down.latency_seconds,
-                class: String::from("host"),
-                bottleneck: up.bottleneck.clone().or_else(|| down.bottleneck.clone()),
-            })
+            (
+                PathKind::Host,
+                Link {
+                    gbps,
+                    latency_seconds: up.latency_seconds + down.latency_seconds,
+                    class: String::from("host"),
+                    bottleneck: up
+                        .bottleneck
+                        .clone()
+                        .or_else(|| down.bottleneck.clone()),
+                },
+            )
         }
     }
 }
@@ -815,19 +959,40 @@ impl<'a, 'g, 'c> Program<'a, 'g, 'c> {
         producers: &'a [Vec<Option<usize>>],
     ) -> Self {
         let links = (0..layout.pool.len())
-            .map(|s| s.checked_sub(1).map(|from| between(view, calibration, layout, from, s)))
+            .map(|s| {
+                s.checked_sub(1)
+                    .map(|from| between(view, calibration, layout, from, s))
+            })
             .collect();
-        Self { layout, demand, tasks, host_seconds, producers, links }
+        Self {
+            layout,
+            demand,
+            tasks,
+            host_seconds,
+            producers,
+            links,
+        }
     }
 
     /// Task `t` joining the segment on group `s` that starts at `start`.
-    fn step(&self, s: usize, t: usize, start: usize, segment: &Segment) -> Step {
+    fn step(
+        &self,
+        s: usize,
+        t: usize,
+        start: usize,
+        segment: &Segment,
+    ) -> Step {
         let layout = self.layout;
         let task = self.tasks[t];
         let group = &layout.pool[s];
-        let bytes = |pairs: &[(u64, u64)]| pairs.iter().map(|(_, bytes)| to_f64(*bytes)).sum::<f64>();
-        let host_io = (group.up.seconds(bytes(&task.reads)) + group.down.seconds(bytes(&task.writes))) * task.calls;
-        let host = self.host_seconds[t].map(|seconds| seconds * task.calls + host_io);
+        let bytes = |pairs: &[(u64, u64)]| {
+            pairs.iter().map(|(_, bytes)| to_f64(*bytes)).sum::<f64>()
+        };
+        let host_io = (group.up.seconds(bytes(&task.reads))
+            + group.down.seconds(bytes(&task.writes)))
+            * task.calls;
+        let host =
+            self.host_seconds[t].map(|seconds| seconds * task.calls + host_io);
         let previous = self.links[s].as_ref().map(|(_, link)| link);
         let mut inbound = 0.0_f64;
         for ((_, read), producer) in task.reads.iter().zip(&self.producers[t]) {
@@ -840,30 +1005,68 @@ impl<'a, 'g, 'c> Program<'a, 'g, 'c> {
         }
         let device = layout.costs[t].as_ref().map(|cost| {
             let collectives = group.ring.seconds(&cost.workload);
-            let constants: u64 = task.constants.iter().map(|(_, bytes)| *bytes).fold(0, u64::saturating_add);
+            let constants: u64 = task
+                .constants
+                .iter()
+                .map(|(_, bytes)| *bytes)
+                .fold(0, u64::saturating_add);
             let per_device = if cost.per_device_bytes > 0 {
                 cost.per_device_bytes
             } else {
                 constants.div_ceil(u64::from(layout.shape.k.max(1)))
             };
-            ((cost.seconds + collectives + inbound) * task.calls, per_device, constants)
+            (
+                (cost.seconds + collectives + inbound) * task.calls,
+                per_device,
+                constants,
+            )
         });
-        let on_host = |seconds| Step { seconds, resident: 0, host: true, streamed: false };
+        let on_host = |seconds| Step {
+            seconds,
+            resident: 0,
+            host: true,
+            streamed: false,
+        };
         match (device, host) {
-            (Some((seconds, resident, constants)), host) if host.is_none_or(|host| seconds <= host) => {
+            (Some((seconds, resident, constants)), host)
+                if host.is_none_or(|host| seconds <= host) =>
+            {
                 let scratch = segment.scratch.max(task.scratch);
                 let fits = layout.capacity == 0
-                    || segment.resident.saturating_add(resident).saturating_add(scratch) <= layout.capacity;
+                    || segment
+                        .resident
+                        .saturating_add(resident)
+                        .saturating_add(scratch)
+                        <= layout.capacity;
                 if fits {
-                    return Step { seconds, resident, host: false, streamed: false };
+                    return Step {
+                        seconds,
+                        resident,
+                        host: false,
+                        streamed: false,
+                    };
                 }
                 if !self.demand.stream {
-                    return host.map_or(Step { seconds: f64::INFINITY, resident, host: false, streamed: false }, on_host);
+                    return host.map_or(
+                        Step {
+                            seconds: f64::INFINITY,
+                            resident,
+                            host: false,
+                            streamed: false,
+                        },
+                        on_host,
+                    );
                 }
-                let streamed = seconds + group.down.seconds(to_f64(constants)) * task.calls;
+                let streamed = seconds
+                    + group.down.seconds(to_f64(constants)) * task.calls;
                 match host {
                     Some(host) if host < streamed => on_host(host),
-                    _ => Step { seconds: streamed, resident: 0, host: false, streamed: true },
+                    _ => Step {
+                        seconds: streamed,
+                        resident: 0,
+                        host: false,
+                        streamed: true,
+                    },
                 }
             }
             (_, Some(seconds)) => on_host(seconds),
@@ -884,7 +1087,9 @@ impl<'a, 'g, 'c> Program<'a, 'g, 'c> {
     /// A segment's own seconds with its form's share.
     fn own(&self, s: usize, segment: &Segment) -> f64 {
         let group = &self.layout.pool[s];
-        segment.seconds + group.launch / self.demand.expected_steps.max(1.0) + group.per_call * segment.calls
+        segment.seconds
+            + group.launch / self.demand.expected_steps.max(1.0)
+            + group.per_call * segment.calls
     }
 
     /// The best objective value and the segment ends.
@@ -894,16 +1099,24 @@ impl<'a, 'g, 'c> Program<'a, 'g, 'c> {
             return Some((0.0, Vec::new()));
         }
         let groups = self.layout.pool.len();
-        let mut cells: Vec<Vec<Option<Cell>>> = vec![vec![None; count + 1]; groups + 1];
-        cells[0][0] = Some(Cell { value: 0.0, peak: 0, start: 0 });
+        let mut cells: Vec<Vec<Option<Cell>>> =
+            vec![vec![None; count + 1]; groups + 1];
+        cells[0][0] = Some(Cell {
+            value: 0.0,
+            peak: 0,
+            start: 0,
+        });
         for s in 0..groups {
             for start in 0..count {
-                let Some(base) = cells[s][start] else { continue };
+                let Some(base) = cells[s][start] else {
+                    continue;
+                };
                 let mut segment = Segment::default();
                 for t in start..count {
                     let step = self.step(s, t, start, &segment);
                     if !step.seconds.is_finite() {
-                        // The device memory is full: longer segments overflow too.
+                        // The device memory is full: longer segments overflow
+                        // too.
                         break;
                     }
                     self.grow(&mut segment, &step, t);
@@ -924,7 +1137,9 @@ impl<'a, 'g, 'c> Program<'a, 'g, 'c> {
         let mut best: Option<(usize, Cell)> = None;
         for (s, row) in cells.iter().enumerate().skip(1) {
             if let Some(cell) = row[count]
-                && best.as_ref().is_none_or(|(_, known)| faster(cell.value, known.value))
+                && best
+                    .as_ref()
+                    .is_none_or(|(_, known)| faster(cell.value, known.value))
             {
                 best = Some((s, cell));
             }
@@ -945,7 +1160,10 @@ impl<'a, 'g, 'c> Program<'a, 'g, 'c> {
     /// The plan of the chosen segment ends.
     fn replay(&self, view: &View<'_>, ends: &[usize]) -> Plan {
         let layout = self.layout;
-        let mut plan = Plan { objective: self.demand.objective, ..Plan::default() };
+        let mut plan = Plan {
+            objective: self.demand.objective,
+            ..Plan::default()
+        };
         let mut start = 0;
         let mut slowest: Option<(f64, usize)> = None;
         for (s, &end) in ends.iter().enumerate() {
@@ -958,11 +1176,19 @@ impl<'a, 'g, 'c> Program<'a, 'g, 'c> {
                 let step = self.step(s, t, start, &segment);
                 self.grow(&mut segment, &step, t);
                 if !step.host {
-                    for ((_, bytes), producer) in task.reads.iter().zip(&self.producers[t]) {
+                    for ((_, bytes), producer) in
+                        task.reads.iter().zip(&self.producers[t])
+                    {
                         match producer {
                             Some(at) if *at >= start => {}
-                            Some(_) => from_group = from_group.saturating_add(scale(*bytes, task.calls)),
-                            None => from_host = from_host.saturating_add(scale(*bytes, task.calls)),
+                            Some(_) => {
+                                from_group = from_group
+                                    .saturating_add(scale(*bytes, task.calls))
+                            }
+                            None => {
+                                from_host = from_host
+                                    .saturating_add(scale(*bytes, task.calls))
+                            }
                         }
                     }
                 }
@@ -1014,7 +1240,9 @@ impl<'a, 'g, 'c> Program<'a, 'g, 'c> {
                     .devices
                     .iter()
                     .enumerate()
-                    .map(|(ordinal, device)| placed_device(view, layout.machine, device, ordinal))
+                    .map(|(ordinal, device)| {
+                        placed_device(view, layout.machine, device, ordinal)
+                    })
                     .collect(),
                 score: pooled.candidate.clone(),
                 seconds,
@@ -1022,16 +1250,19 @@ impl<'a, 'g, 'c> Program<'a, 'g, 'c> {
             start = end;
         }
         plan.step_seconds = match self.demand.objective {
-            Objective::Latency => plan.groups.iter().map(|group| group.seconds).sum(),
-            Objective::Throughput => slowest.map_or(0.0, |(seconds, _)| seconds),
+            Objective::Latency => {
+                plan.groups.iter().map(|group| group.seconds).sum()
+            }
+            Objective::Throughput => {
+                slowest.map_or(0.0, |(seconds, _)| seconds)
+            }
         };
         plan.bottleneck = slowest.map(|(_, s)| {
             let group = &plan.groups[s];
-            group
-                .score
-                .bottleneck
-                .clone()
-                .map_or_else(|| format!("group {}", group.id), |edge| format!("group {} at {edge}", group.id))
+            group.score.bottleneck.clone().map_or_else(
+                || format!("group {}", group.id),
+                |edge| format!("group {} at {edge}", group.id),
+            )
         });
         plan
     }

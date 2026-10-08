@@ -2,13 +2,13 @@
 
 `contrib/polytime-machine-npu/src/runtime/resident.rs`의 `InputResidency`는 입력 포트가 장치 allocation을 고르는 규칙이다. Tensor 주소·layout 소유는 [RESIDENT_MEMORY.md](RESIDENT_MEMORY.md)에 있다.
 
-| `InputResidency` | 선택하는 값 |
-|---|---|
-| `ReadOnly` | 주소에 묶인 상수·일치하는 allocation |
-| `HostUpdated` | guest byte와 generation이 맞는 allocation 또는 H2D |
-| `Mutable` | PE가 갱신하는 입력과 guest byte 사본 |
-| `DeviceResident` | 같은 generation·Copy 배치의 출력 allocation |
-| `DeviceResidentMutable` | 같은 조건의 PE 갱신 입력 allocation |
+| `InputResidency`        | 선택하는 값                                        |
+| ----------------------- | -------------------------------------------------- |
+| `ReadOnly`              | 주소에 묶인 상수·일치하는 allocation               |
+| `HostUpdated`           | guest byte와 generation이 맞는 allocation 또는 H2D |
+| `Mutable`               | PE가 갱신하는 입력과 guest byte 사본               |
+| `DeviceResident`        | 같은 generation·Copy 배치의 출력 allocation        |
+| `DeviceResidentMutable` | 같은 조건의 PE 갱신 입력 allocation                |
 
 `can_reuse_device_input`은 guest identity, generation, 물리 크기, `covers_prefix`, 출력 padding 상태를 결합한다. `can_defer_output`은 출력의 독립 할당 조건을, `holds_output`은 활성 I/O block과 tensor allocation의 물리 주소 동등을 계산한다. `record_device_outputs`는 실행 결과의 generation·buffer 연결을 기록한다. `record_host_contents`는 D2H로 guest에 전달한 byte를 보관한다.
 

@@ -1,4 +1,4 @@
-//! Typed refusal at an external device boundary.
+//! Typed errors at an external device boundary.
 
 use ::std::{fmt, io, path::PathBuf, string::String, vec::Vec};
 
@@ -23,7 +23,7 @@ pub enum Tool {
     P4Simulator,
 }
 
-/// Every way a device runner can refuse without reporting a false success.
+/// Every way a device runner stops short of a success it never observed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     InvalidRequest {

@@ -7,7 +7,8 @@
 use ::polytime_core::{Result, packet::Context};
 use ::wasm_direct_core::error::{bail, error};
 
-/// Refuses inconsistent storage before an instruction uses its addresses.
+/// Stops with an error at inconsistent storage before an instruction uses its
+/// addresses.
 pub(crate) fn validate(context: Context<'_>) -> Result<()> {
     let initial_end =
         u64::try_from(context.storage.bytes.len()).map_err(|_| {
@@ -113,21 +114,6 @@ pub struct Packets<'a> {
     /// Context tokens and their separately allocated packet storage.
     pub contexts: &'a [Context<'a>],
 }
-
-/// An instruction envelope for the existing twenty PolyASM packet tags.
-///
-/// The offset halfword contains the exact PolyASM opcode tag. The register
-/// byte contains answer and context; the immediate contains an absolute
-/// displacement or an indirect register name. This userspace encoding is
-/// intentionally outside the Linux eBPF vocabulary and is never a helper.
-pub(crate) const NATIVE_PACKET: u8 = 0xf8;
-
-/// Dedicated userspace `PacketDataRange` word, outside Linux's LD vocabulary.
-/// The register byte names answer/start; the offset is `0x1500 | end` and the
-/// immediate contains the exact unsigned u32 prefix. The marker rejects raw
-/// Linux opcode sweeps and malformed words instead of inferring an extension.
-pub(crate) const NATIVE_PACKET_RANGE: u8 = 0xe8;
-pub(crate) const PACKET_RANGE_MARKER: i16 = 0x1500;
 
 /// Raw Linux offset normalization occurs at the adopted instruction boundary.
 pub(crate) struct LinuxPosition<'a> {

@@ -10,7 +10,10 @@ use crate::{
 };
 use alloc::vec::Vec;
 use polytime_core::Result;
-use wasm_direct_core::error::{bail, error};
+use wasm_direct_core::{
+    error::{bail, error},
+    primitive::{SplitPrimitive, U64Primitive},
+};
 
 impl super::Machine<'_> {
     pub(crate) fn executable(plan: &Plan) -> Result<Vec<u8>> {
@@ -120,7 +123,7 @@ impl super::Machine<'_> {
         let mut addresses = Vec::new();
         for (record, offset) in &placements {
             let native =
-                crate::sys::linux::executable::TEXT_ADDRESS + *offset as u64;
+                crate::sys::linux::executable::TEXT_ADDRESS + offset.to_u64();
             let guest = plan
                 .function_entries
                 .iter()
@@ -216,7 +219,7 @@ impl super::Machine<'_> {
         self.assembler.addi(super::IntegerImmediate {
             destination: Register::A0,
             source: Register::Zero,
-            immediate: crate::sys::linux::executable::TRAPPED as i32,
+            immediate: i32::from(crate::sys::linux::executable::TRAPPED),
         })?;
         self.assembler.resolve(Resolved {
             transfer: exit,
@@ -225,7 +228,7 @@ impl super::Machine<'_> {
         self.assembler.addi(super::IntegerImmediate {
             destination: Register::A7,
             source: Register::Zero,
-            immediate: crate::sys::linux::executable::EXIT_RISCV64 as i32,
+            immediate: i32::from(crate::sys::linux::executable::EXIT_RISCV64),
         })?;
         self.assembler.word(0x0000_0073)
     }
@@ -234,7 +237,7 @@ impl super::Machine<'_> {
 impl super::Machine<'_> {
     fn resolve_function_address(&mut self, resolved: Resolved) -> Result<()> {
         let Resolved { transfer, landing } = resolved;
-        let delta = landing as i64 - transfer.patch as i64;
+        let delta = landing.to_u64().cast_signed() - transfer.patch.to_u64().cast_signed();
         let high = (delta + 0x800) >> 12;
         if !(-(1_i64 << 19)..(1_i64 << 19)).contains(&high) {
             bail!(Unsupported, "CPU function address exceeds AUIPC range")
@@ -253,10 +256,10 @@ impl super::Machine<'_> {
         let upper = u32::from_le_bytes(bytes[..4].try_into().unwrap());
         let lower = u32::from_le_bytes(bytes[4..].try_into().unwrap());
         bytes[..4].copy_from_slice(
-            &((upper & 0xfff) | ((high as u32) << 12)).to_le_bytes(),
+            &((upper & 0xfff) | (high.cast_unsigned().low_half() << 12)).to_le_bytes(),
         );
         bytes[4..].copy_from_slice(
-            &((lower & 0xfffff) | (((low as u32) & 0xfff) << 20)).to_le_bytes(),
+            &((lower & 0xfffff) | ((low.cast_unsigned().low_half() & 0xfff) << 20)).to_le_bytes(),
         );
         Ok(())
     }

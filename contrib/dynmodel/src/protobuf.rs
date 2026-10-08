@@ -1,9 +1,9 @@
-//! Bounded borrowed protobuf wire traversal, without generated code.
+//! Bounded borrowed protobuf wire traversal over hand-written field readers.
 
 use crate::consts::*;
-use wasm_direct_core::math::consts::{ONE, ZERO};
+use wasm_direct_core::math::consts::ONE;
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) enum Value<'a> {
     Integer(u64),
     Bytes(&'a [u8]),
@@ -46,15 +46,15 @@ impl<'a> Cursor<'a> {
     }
 
     pub(crate) fn integer(&mut self) -> Option<u64> {
-        let mut value = u64::try_from(ZERO).ok()?;
-        let mut shift = u32::try_from(ZERO).ok()?;
+        let mut value = PROTO_ZERO;
+        let mut shift = PROTO_SHIFT_START;
         loop {
             let byte = *self.take(ONE)?.first()?;
-            if shift == PROTO_LAST_SHIFT && byte > u8::try_from(ONE).ok()? {
+            if shift == PROTO_LAST_SHIFT && byte > PROTO_LAST_MAX {
                 return None;
             }
             value |= u64::from(byte & PROTO_VARINT_MASK) << shift;
-            if byte & PROTO_CONTINUATION == u8::try_from(ZERO).ok()? {
+            if byte & PROTO_CONTINUATION == PROTO_FINAL {
                 return Some(value);
             }
             shift += PROTO_VARINT_BITS;
@@ -67,7 +67,7 @@ impl<'a> Cursor<'a> {
         }
         let key = self.integer()?;
         let field = key >> PROTO_FIELD_SHIFT;
-        if field == u64::try_from(ZERO).ok()? || field > PROTO_FIELD_MAX {
+        if field == PROTO_ZERO || field > PROTO_FIELD_MAX {
             return None;
         }
         let value = match key & PROTO_WIRE_MASK {

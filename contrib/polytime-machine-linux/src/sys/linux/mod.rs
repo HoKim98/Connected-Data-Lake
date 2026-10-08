@@ -16,14 +16,10 @@ use ::wasm_direct_core::{error::bail, result::Result};
 use crate::Program;
 
 pub use self::data::DataUpdate;
-
-const ATTRIBUTE_BYTES: usize = 160;
-const BPF_ATTACH_TYPE_XDP: u32 = 37;
-const BPF_LINK_CREATE: usize = 28;
-const BPF_PROG_LOAD: usize = 5;
-const BPF_PROG_TEST_RUN: usize = 10;
-const LICENSE: &[u8] = b"GPL\0";
-const LOG_BYTES: usize = 64 * 1024;
+use crate::consts::sys::linux::{
+    ATTRIBUTE_BYTES, BPF_ATTACH_TYPE_XDP, BPF_LINK_CREATE, BPF_PROG_LOAD,
+    BPF_PROG_TEST_RUN, LICENSE, LOG_BYTES,
+};
 
 /// Which Linux verifier context an eBPF image is loaded for.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -148,13 +144,12 @@ pub struct LinuxProgram {
 
 impl LinuxProgram {
     /// Loads and verifies one emitted image.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "linux_bpf_load",
-        level = tracing::Level::INFO,
-        skip(request),
+        level = Level::INFO,
         fields(program_type = ?request.program_type),
         err(Display),
-    ))]
+    )]
     pub fn load(request: Load<'_>) -> Result<Self> {
         let Load {
             program,
@@ -173,7 +168,7 @@ impl LinuxProgram {
                 word.registers |= 0x20; // BPF_PSEUDO_MAP_VALUE, not a register.
                 word.immediate = map.descriptor();
                 instructions[relocation.instruction + 1].immediate =
-                    relocation.data_offset as i32;
+                    relocation.data_offset.cast_signed();
             }
         }
         let code: Vec<_> =
@@ -186,10 +181,15 @@ impl LinuxProgram {
             })?;
         let mut attribute = [0_u8; ATTRIBUTE_BYTES];
         let mut log = vec![0_u8; LOG_BYTES];
+        #[allow(
+            clippy::as_conversions,
+            reason = "the `repr(u32)` discriminant is the kernel's program type"
+        )]
+        let kind = program_type as u32;
         write_u32(Write32 {
             buffer: &mut attribute,
             offset: 0,
-            value: program_type as u32,
+            value: kind,
         })?;
         write_u32(Write32 {
             buffer: &mut attribute,
@@ -214,7 +214,11 @@ impl LinuxProgram {
         write_u32(Write32 {
             buffer: &mut attribute,
             offset: 28,
-            value: LOG_BYTES as u32,
+            value: u32::try_from(log.len()).map_err(|_| {
+                ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::OutOfMemory,
+                )
+            })?,
         })?;
         write_pointer(WritePointer {
             buffer: &mut attribute,
@@ -222,11 +226,16 @@ impl LinuxProgram {
             address: log.as_mut_ptr().addr(),
         })?;
 
-        let descriptor = call_bpf(BpfCall { command: BPF_PROG_LOAD, attribute: &mut attribute }).map_err(|error| {
-            #[cfg(feature = "tracing")]
-            ::tracing::error!(%error, verifier = %verifier_log(&log), "Linux refused an eBPF program");
-            #[cfg(not(feature = "tracing"))]
-            let _ = error;
+        let descriptor = call_bpf(BpfCall {
+            command: BPF_PROG_LOAD,
+            attribute: &mut attribute,
+        })
+        .map_err(|error| {
+            ::wasm_direct_core::tracing::error!(
+                %error,
+                verifier = %verifier_log(&log),
+                "the Linux verifier stopped an eBPF program"
+            );
             ::wasm_direct_core::error::Error::from_kind(
                 ::wasm_direct_core::error::ErrorKind::PermissionDenied,
             )
@@ -395,10 +404,15 @@ impl LinuxProgram {
             offset: 8,
             value: BPF_ATTACH_TYPE_XDP,
         })?;
+        #[allow(
+            clippy::as_conversions,
+            reason = "the `repr(u32)` discriminant is the kernel's XDP flag"
+        )]
+        let flags = mode as u32;
         write_u32(Write32 {
             buffer: &mut attribute,
             offset: 12,
-            value: mode as u32,
+            value: flags,
         })?;
         let descriptor = call_bpf(BpfCall {
             command: BPF_LINK_CREATE,
@@ -481,7 +495,7 @@ fn map_system_error(_error: io::Error) -> ::wasm_direct_core::error::Error {
     )
 }
 
-#[cfg(feature = "tracing")]
+/// The verifier log up to its terminating NUL, as text.
 fn verifier_log(log: &[u8]) -> String {
     let end = log.iter().position(|byte| *byte == 0).unwrap_or(log.len());
     String::from_utf8_lossy(&log[..end]).into_owned()

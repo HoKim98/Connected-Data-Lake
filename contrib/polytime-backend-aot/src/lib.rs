@@ -18,13 +18,8 @@
 //! It is **hardware-neutral**. The walk is this backend's and the object is
 //! the machine's: nothing here spells an instruction, and every byte a record
 //! becomes is written by whichever [`::polytime_core::machine::Machine`] the
-//! caller handed over.
-//!
-//! It has no exception any more. The one inherent method that reached
-//! `polytime-jit` for a host object went with that crate, so every byte a
-//! record becomes is now written by the machine the caller handed over and by
-//! nothing else. What this crate answers is a machine that is driven, never
-//! an artifact of its own devising.
+//! caller handed over. What this crate answers is a machine that is driven,
+//! never an artifact of its own devising.
 
 mod consts;
 mod global;
@@ -97,7 +92,7 @@ impl<J> AotBackend<J> {
     ///
     /// Not a method of [`Backend`], and deliberately: a backend is
     /// hardware-neutral and has no target to name. This is what the emitted
-    /// object is stamped with so a reader can refuse one it cannot load, and
+    /// object is stamped with so a reader can stop one it cannot load, and
     /// it is asked of the concrete backend rather than of the boundary.
     #[inline]
     pub fn triple(&self) -> &str {
@@ -107,7 +102,7 @@ impl<J> AotBackend<J> {
     /// Answers every record this image defines, in image order.
     ///
     /// An imported record has no body to compile, so it is left out here
-    /// rather than being refused later by whatever is asked to open it.
+    /// rather than being stopped later by whatever is asked to open it.
     pub fn defined(&self, image: &Image) -> Result<Vec<u32>> {
         let mut defined = Vec::new();
         for (record, function) in image.functions().iter().enumerate() {
@@ -201,13 +196,12 @@ where
     /// The sum over every record, because that is what the walk opens. The
     /// widest is a maximum: a caller sizing one record's scratch needs the
     /// largest body and not the total.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "aot_extent",
-        level = tracing::Level::INFO,
-        skip(self, extending),
+        level = Level::INFO,
         fields(reach = ?extending.reach),
         err(Display),
-    ))]
+    )]
     fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
@@ -245,13 +239,12 @@ where
     /// asymmetry is the definition of eagerness:
     /// a caller that enters a record after this ran finds a body already
     /// there.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "aot_reach",
-        level = tracing::Level::INFO,
-        skip(self, directing),
+        level = Level::INFO,
         fields(reach = ?directing.reach),
         err(Display),
-    ))]
+    )]
     fn reach<G, D>(&self, directing: Directing<'_, [u8], G, D>) -> Result<usize>
     where
         G: Guard + ?Sized,
@@ -276,8 +269,10 @@ where
                 reach: Reach::Entered(record),
             })?;
         }
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(opened, "every record of an image is opened");
+        ::wasm_direct_core::tracing::debug!(
+            opened,
+            "every record of an image is opened"
+        );
         Ok(opened)
     }
 }
@@ -304,7 +299,7 @@ where
     /// caller landed on.
     ///
     /// A record the placement left to the interpreter contributes no bytes.
-    /// That is not a refusal: an interpreter needs no compiled body, and
+    /// That is not a stop: an interpreter needs no compiled body, and
     /// writing an empty one would claim the record is compiled.
     ///
     /// Each record is lent [`options::AotBackendOptions::record_scratch`]
@@ -313,12 +308,11 @@ where
     /// how many bytes those emits become is the encoding's answer and not a
     /// number anything can give beforehand, so the byte ceiling is the
     /// caller's to state.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "aot_compile",
-        level = tracing::Level::INFO,
-        skip(self, compiling),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     fn compile(
         &self,
         compiling: Compiling<'_, P, Self>,
@@ -338,8 +332,7 @@ where
             into: &mut placed,
         })?;
         let mut object = Vec::new();
-        #[cfg(feature = "tracing")]
-        let mut compiled = 0;
+        let mut compiled = 0_usize;
         let mut scratch = vec![0_u8; self.options.record_scratch];
         for record in self.ordinals(program)? {
             let Some(cell) = placed.get(record.to_usize()) else {
@@ -373,14 +366,10 @@ where
                 )
             };
             object.extend_from_slice(body);
-            #[cfg(feature = "tracing")]
-            {
-                compiled += 1;
-            }
+            compiled += 1;
         }
 
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
+        ::wasm_direct_core::tracing::debug!(
             records = program.records(),
             compiled,
             interpreted = program.records().saturating_sub(compiled),
@@ -391,13 +380,12 @@ where
     }
 
     /// Answers what [`Self::reach_ir`] would ask of a machine.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "aot_extent_ir",
-        level = tracing::Level::INFO,
-        skip(self, extending),
+        level = Level::INFO,
         fields(reach = ?extending.reach),
         err(Display),
-    ))]
+    )]
     fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
@@ -432,13 +420,12 @@ where
     /// The path a frontend that never encoded anything takes. What the walk
     /// does is the same walk `Reach` names above; only where the records are
     /// read from differs, and this backend cannot tell the two apart.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "aot_reach_ir",
-        level = tracing::Level::INFO,
-        skip(self, directing),
+        level = Level::INFO,
         fields(reach = ?directing.reach),
         err(Display),
-    ))]
+    )]
     fn reach_ir<G, D>(&self, directing: Directing<'_, P, G, D>) -> Result<usize>
     where
         G: Guard + ?Sized,
@@ -462,8 +449,10 @@ where
                 reach: Reach::Entered(ordinal),
             })?;
         }
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(opened, "every record of an IR is opened");
+        ::wasm_direct_core::tracing::debug!(
+            opened,
+            "every record of an IR is opened"
+        );
         Ok(opened)
     }
 }
@@ -508,7 +497,7 @@ pub fn decode_image(program: &[u8]) -> Result<Image> {
 /// and looking for a section table in it opens only a container whose payload
 /// begins with that table, and a source-language artifact writes its domain
 /// records ahead of it, so every guest a real compilation produced was
-/// refused here while the loader opened the same bytes. Two readers of one
+/// stopped here while the loader opened the same bytes. Two readers of one
 /// format disagreed and the one nothing measured was the one that was wrong.
 pub fn decode_program(program: &[u8]) -> Result<(Header, Image)> {
     let Ok(::polytime_core::portable::container::ExecutableContainer {

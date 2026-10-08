@@ -25,48 +25,20 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::session::{
+    ATOM_ATOM, ATOM_STRING, ATOM_WM_CLASS, ATOM_WM_NAME, ATOM_WM_NORMAL_HINTS,
+    ATOM_WM_SIZE_HINTS, BUTTON_PRESS, BUTTON_RELEASE, CLIENT_MESSAGE,
+    CONFIGURE_NOTIFY, DESTROY_NOTIFY, EXPOSE, FOCUS_IN, FOCUS_OUT, IN_FLIGHT,
+    KEY_PRESS, KEY_RELEASE, MAPPING_NOTIFY, MASK_BUTTON_MOTION,
+    MASK_BUTTON_PRESS, MASK_BUTTON_RELEASE, MASK_EXPOSURE, MASK_FOCUS_CHANGE,
+    MASK_KEY_PRESS, MASK_KEY_RELEASE, MASK_POINTER_MOTION,
+    MASK_STRUCTURE_NOTIFY, MOTION_NOTIFY,
+};
 use crate::{
     display::{COOKIE_NAME, Display},
     keysym::Keymap,
     wire::{self, Conn, Setup, i16_at, pad4, u16_at, u32_at},
 };
-
-/// GetInputFocus requests allowed in flight: each step waits for the reply
-/// of the step before it, so one frame travels while the next one renders.
-const IN_FLIGHT: usize = 2;
-
-// Event codes
-const KEY_PRESS: u8 = 2;
-const KEY_RELEASE: u8 = 3;
-const BUTTON_PRESS: u8 = 4;
-const BUTTON_RELEASE: u8 = 5;
-const MOTION_NOTIFY: u8 = 6;
-const FOCUS_IN: u8 = 9;
-const FOCUS_OUT: u8 = 10;
-const EXPOSE: u8 = 12;
-const DESTROY_NOTIFY: u8 = 17;
-const CONFIGURE_NOTIFY: u8 = 22;
-const CLIENT_MESSAGE: u8 = 33;
-const MAPPING_NOTIFY: u8 = 34;
-
-// Event masks
-const MASK_KEY_PRESS: u32 = 1 << 0;
-const MASK_KEY_RELEASE: u32 = 1 << 1;
-const MASK_BUTTON_PRESS: u32 = 1 << 2;
-const MASK_BUTTON_RELEASE: u32 = 1 << 3;
-const MASK_POINTER_MOTION: u32 = 1 << 6;
-const MASK_BUTTON_MOTION: u32 = 1 << 13;
-const MASK_EXPOSURE: u32 = 1 << 15;
-const MASK_STRUCTURE_NOTIFY: u32 = 1 << 17;
-const MASK_FOCUS_CHANGE: u32 = 1 << 21;
-
-// Predefined atoms
-const ATOM_ATOM: u32 = 4;
-const ATOM_STRING: u32 = 31;
-const ATOM_WM_NAME: u32 = 39;
-const ATOM_WM_NORMAL_HINTS: u32 = 40;
-const ATOM_WM_SIZE_HINTS: u32 = 41;
-const ATOM_WM_CLASS: u32 = 67;
 
 /// The window a [`Session`] opens.
 #[derive(Clone, Copy, Debug)]
@@ -109,7 +81,7 @@ impl<'a> WindowSpec<'a> {
 }
 
 /// One input or window event, in arrival order.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Event {
     /// A key by keysym: `keysym` of the plain level, `shifted` of the
     /// shifted level. A held key reports one press (autorepeat stays
@@ -149,7 +121,7 @@ pub struct Stats {
     pub errors: u32,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Kind {
     Indexed,
     Rgba,

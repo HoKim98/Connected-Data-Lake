@@ -1,3 +1,4 @@
+//! The bucket-level `GET` guest of the S3 service.
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
@@ -13,63 +14,71 @@ use alloc::string::String;
 use cdl::prelude::{models::api::list_objects_v2::Delimiter, *};
 use serde::Deserialize;
 
+/// The `list-type` query parameter.
 #[derive(Default, Deserialize)]
 enum ListType {
+    /// `list-type=2`: `ListObjectsV2`.
     #[default]
     #[serde(rename = "2")]
     V2,
 }
 
+/// The `location` query parameter.
 #[derive(Default, Deserialize)]
 enum Location {
+    /// `?location`: a `GetBucketLocation` request.
     #[default]
     #[serde(rename = "")]
     Request,
 }
 
+/// The `object-lock` query parameter.
 #[derive(Default, Deserialize)]
 enum ObjectLock {
+    /// `?object-lock`: a `GetObjectLockConfiguration` request.
     #[default]
     #[serde(rename = "")]
     Request,
 }
 
+/// The `versioning` query parameter.
 #[derive(Default, Deserialize)]
 enum Versioning {
+    /// `?versioning`: a `GetBucketVersioning` request.
     #[default]
     #[serde(rename = "")]
     Request,
 }
 
+/// The query of a bucket-level `GET`.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct Query {
+    /// The character that groups keys into common prefixes.
     #[serde(default)]
     delimiter: Delimiter,
-    #[serde(default)]
-    encoding_type: self::list_objects_v2::EncodingType,
-    // #[serde(default = "Query::default_fetch_owner")]
-    // fetch_owner: bool,
+    /// The listing version.
     #[serde(default)]
     list_type: ListType,
+    /// The `GetBucketLocation` switch.
     #[serde(default)]
     location: Option<Location>,
+    /// The `GetObjectLockConfiguration` switch.
     #[serde(default)]
     object_lock: Option<ObjectLock>,
+    /// The prefix the listed keys start with.
     #[serde(default)]
     prefix: Option<String>,
+    /// The `GetBucketVersioning` switch.
     #[serde(default)]
     versioning: Option<Versioning>,
+    /// The object versions the listing covers.
     #[serde(default)]
     versions: self::list_objects_v2::Versions,
 }
 
-// impl Query {
-//     const fn default_fetch_owner() -> bool {
-//         true
-//     }
-// }
-
+/// Serves the bucket-level `GET` family: `GetBucketLocation`,
+/// `GetObjectLockConfiguration`, `GetBucketVersioning` and `ListObjectsV2`.
 #[cfg_attr(
     feature = "export",
     offload(
@@ -83,8 +92,6 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
     // Parse the user query
     let Query {
         delimiter,
-        encoding_type,
-        // fetch_owner,
         list_type,
         location,
         object_lock,
@@ -95,7 +102,7 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
 
     // Call API
     if let Some(Location::Request) = location {
-        // GetObjectLocation
+        // GetBucketLocation
         let api = self::get_bucket_location::Api { handle };
         api.handle().await
     } else if let Some(ObjectLock::Request) = object_lock {
@@ -112,7 +119,6 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
             ListType::V2 => {
                 let api = self::list_objects_v2::Api {
                     delimiter,
-                    encoding_type,
                     handle,
                     prefix: prefix.unwrap_or_default(),
                     versions,

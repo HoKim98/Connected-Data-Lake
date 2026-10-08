@@ -359,7 +359,7 @@ pub const UNSETTLED: i32 = -11;
 pub const UNIDENTIFIED: u64 = 0;
 
 /// Why a claim, a release or a read did not happen.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// No management device carries that function, or no element that index.
     Absent,
@@ -386,7 +386,7 @@ impl Refusal {
 }
 
 /// What rendering one attribute into a caller-supplied buffer answered.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Fill {
     /// The attribute rendered, and this many bytes were written.
     Wrote(usize),
@@ -426,7 +426,7 @@ impl Fill {
 /// firmware and disagree on a firmware that stalls its heartbeat while still
 /// answering admin commands, which is why this substitution is named here
 /// rather than hidden.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Health {
     /// Two heartbeat samples from doorbell `0x270`, in the order taken.
     Heartbeat {
@@ -459,7 +459,7 @@ impl Health {
 /// [`Reading::Unestablished`] until a reader hands one in through
 /// [`establish`]. Nothing else writes this record: no default, no module
 /// parameter and no attribute a writer could set.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Reading {
     /// Nothing has read this function's doorbell window.
     Unestablished,
@@ -475,7 +475,7 @@ pub enum Reading {
 }
 
 /// One element of the holder table: which process holds which element.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Holder {
     /// The processing element, counting from zero.
     pub element: usize,
@@ -902,7 +902,9 @@ pub fn release_process_everywhere(process: u32) -> Result<usize, Refusal> {
         return Err(Refusal::NotHeld);
     }
     let mut released = 0;
-    TABLE.each(|chip, _| released += release_process(chip, process).unwrap_or(0));
+    TABLE.each(|chip, _| {
+        released += release_process(chip, process).unwrap_or(0)
+    });
     Ok(released)
 }
 

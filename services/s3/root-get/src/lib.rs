@@ -1,3 +1,4 @@
+//! The `ListBuckets` guest of the S3 service.
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
@@ -6,6 +7,7 @@ use cdl::prelude::{
     *,
 };
 
+/// Lists the buckets of the signed-in user (`ListBuckets`).
 #[cfg_attr(
     feature = "export",
     offload(

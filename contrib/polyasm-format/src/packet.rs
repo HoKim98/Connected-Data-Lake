@@ -6,7 +6,7 @@
 //! computed signed `i64` displacement from its `offset` register. Address
 //! arithmetic does not wrap: underflow, overflow, missing MAC origin or a
 //! range outside packet storage ends the current guest program with result
-//! zero. It does not return to a guest caller and does not raise a refusal.
+//! zero, ending the guest program instead of returning to a guest caller.
 //!
 //! A successful read zero-extends its answer through the complete integer
 //! register. Sixteen- and thirty-two-bit reads interpret network byte order;

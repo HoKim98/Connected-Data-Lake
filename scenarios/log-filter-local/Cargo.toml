@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -49,6 +49,4 @@ clap = { workspace = true, features = [
 ] }
 
 # Pipes
-wasm-direct-scenario-log-filter-pipe = { path = "../log-filter-pipe", features = [
-    "std",
-] }
+wasm-direct-scenario-log-filter-pipe = { workspace = true, features = ["std"] }

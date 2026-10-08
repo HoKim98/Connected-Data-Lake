@@ -493,8 +493,8 @@ pub fn table(frame: Instruction<'_>, pc: u32, index: u32) -> Result<u32> {
 /// families whose address is a base register and a four-byte displacement are
 /// answered: a guarded access carries a bound this design has no port to
 /// check, and an eight-byte address is wider than the port it would drive, so
-/// both are refused where they are met rather than silently spelled as an
-/// access this design can make.
+/// both end with an error where they are met, and every access this design
+/// spells is one its port makes.
 pub fn access(opcode: Opcode) -> Option<Access> {
     let shape = ::polyasm_format::access::access(opcode).filter(|shape| {
         shape.atomic.is_none()
@@ -658,9 +658,8 @@ pub fn seek(
 ///
 /// Three register numbers share one sixteen-bit operand, each
 /// [`PACKED_REGISTER_BITS`] wide. The mask is applied before the narrowing so
-/// the narrowing cannot lose anything, and it refuses rather than truncating
-/// because a field wider than a register number means the operand is not the
-/// one this layout describes.
+/// the narrowing keeps every bit, and a field wider than a register number
+/// ends with an error, because such an operand belongs to another layout.
 fn packed_register(bits: u16, shift: u16) -> Result<Register> {
     let field = (bits >> shift) & PACKED_REGISTER_MASK;
     u8::try_from(field)

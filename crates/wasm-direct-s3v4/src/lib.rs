@@ -2,6 +2,8 @@
 
 extern crate alloc;
 
+mod consts;
+
 use alloc::{
     format,
     string::{String, ToString},
@@ -15,8 +17,9 @@ use ring::{digest, hmac};
 use wasm_direct_core::{error::bail, result::Result};
 use wasm_direct_http::{HeaderMap, HttpMethod, Url};
 
-const LONG_DATETIME: &str = "%Y%m%dT%H%M%SZ";
-const SHORT_DATE: &str = "%Y%m%d";
+use crate::consts::{
+    AUTHORIZATION_PREFIX, HEADER_AUTHORIZATION, HEX, LONG_DATETIME, SHORT_DATE,
+};
 
 fn canonical_query_component(input: &str) -> String {
     fn hex(byte: u8) -> Option<u8> {
@@ -63,8 +66,6 @@ fn canonical_query_component(input: &str) -> String {
 }
 
 fn uri_encode(input: &str) -> String {
-    const HEX: &[u8; 16] = b"0123456789ABCDEF";
-
     let mut output = String::with_capacity(input.len().saturating_mul(2));
     for &byte in input.as_bytes() {
         match byte {
@@ -122,12 +123,11 @@ fn string_to_sign(
     canonical_request: &str,
     service: &str,
 ) -> String {
-    let hash = digest::digest(&digest::SHA256, canonical_request.as_bytes());
     format!(
         "AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{hash}",
         timestamp = datetime.to_zoned(TimeZone::UTC).strftime(LONG_DATETIME),
         scope = scope_string(datetime, region, service),
-        hash = hex::encode(hash.as_ref()),
+        hash = payload_hash(canonical_request.as_bytes()),
     )
 }
 
@@ -164,7 +164,8 @@ fn canonical_request(
     payload_hash: &str,
 ) -> String {
     format!(
-        "{method}\n{uri}\n{query_string}\n{headers}\n\n{signed_headers}\n{payload_hash}",
+        "{method}\n{uri}\n{query_string}\n{headers}\n\n{signed_headers}\n\
+         {payload_hash}",
         uri = url.normalized_path(),
         query_string = canonical_query_string(url),
     )
@@ -179,30 +180,17 @@ pub fn payload_hash(payload: &[u8]) -> String {
     ::hex::encode(digest::digest(&digest::SHA256, payload).as_ref())
 }
 
-/// A decomposed credential.
-#[derive(Debug)]
-struct Credential<'a> {
-    access_key: &'a str,
-    // datetime: DateTime<Utc>,
-    // region: String,
-    // service: String,
-    // terminal: String,
-}
-
 /// A decomposed authorization.
 #[derive(Debug)]
 pub struct Auth<'a> {
-    credential: Credential<'a>,
-    // payload_hash: String,
-    // signature: String,
-    // signed_headers: BTreeMap<String, String>,
+    access_key: &'a str,
 }
 
 impl<'a> Auth<'a> {
     /// Returns the access key.
     #[inline]
     pub const fn access_key(&'a self) -> &'a str {
-        self.credential.access_key
+        self.access_key
     }
 }
 
@@ -255,7 +243,8 @@ impl Signer<'_> {
     pub fn sign_chunk(&self, previous: &str, chunk: &[u8]) -> String {
         let zoned = self.datetime.to_zoned(TimeZone::UTC);
         let string_to_sign = format!(
-            "AWS4-HMAC-SHA256-PAYLOAD\n{datetime}\n{scope}\n{previous}\n{unsigned_headers}\n{payload}",
+            "AWS4-HMAC-SHA256-PAYLOAD\n{datetime}\n{scope}\n{previous}\n\
+             {unsigned_headers}\n{payload}",
             datetime = zoned.strftime(LONG_DATETIME),
             scope = scope_string(&self.datetime, self.region, self.service),
             unsigned_headers = payload_hash(&[]),
@@ -298,7 +287,8 @@ impl Signer<'_> {
         );
         let signature = self.sign_string(&string_to_sign);
         let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential={access_key}/{scope},SignedHeaders={signed_headers},Signature={signature}",
+            "AWS4-HMAC-SHA256 Credential={access_key}/{scope},\
+             SignedHeaders={signed_headers},Signature={signature}",
             access_key = self.access_key,
             scope = scope_string(&self.datetime, self.region, self.service),
         );
@@ -322,6 +312,11 @@ impl Signer<'_> {
     }
 }
 
+/// Signs a request in by its `AWS4-HMAC-SHA256` authorization header.
+///
+/// `get_secret_key` answers the secret key of the access key the credential
+/// names, and the request signs in when the signature this side rebuilds
+/// equals the one the header carries.
 pub async fn login<'a, F, Fut, M>(
     url: &Url<'_>,
     method: &HttpMethod,
@@ -333,9 +328,6 @@ where
     Fut: Future<Output = Option<String>>,
     M: HeaderMap<'a>,
 {
-    const AUTHORIZATION_PREFIX: &str = "AWS4-HMAC-SHA256 ";
-    const HEADER_AUTHORIZATION: &str = "authorization"; // NOTE: should be lowercase
-
     // Parse authorization header
     let auth_header = match headers.get_str(HEADER_AUTHORIZATION) {
         Some(value) => value,
@@ -443,26 +435,19 @@ where
 
         let string_to_sign =
             string_to_sign(&datetime, region, &canonical_request, service);
-        let signing_key = signing_key(&datetime, &secret_key, region, service);
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &signing_key);
-        let tag = hmac::sign(&key, string_to_sign.as_bytes());
-        ::hex::encode(tag.as_ref())
+        let signer = Signer {
+            access_key,
+            datetime,
+            region,
+            secret_key: &secret_key,
+            service,
+        };
+        signer.sign_string(&string_to_sign)
     };
     if expected_signature != signature {
         bail!(PermissionDenied, "Invalid signature");
     }
 
     // Complete
-    Ok(Auth {
-        credential: Credential {
-            access_key,
-            // datetime,
-            // region: region.into(),
-            // service: service.into(),
-            // terminal: terminal.into(),
-        },
-        // payload_hash: payload_hash.into(),
-        // signature: expected_signature,
-        // signed_headers,
-    })
+    Ok(Auth { access_key })
 }

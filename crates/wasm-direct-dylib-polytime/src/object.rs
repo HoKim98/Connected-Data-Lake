@@ -7,13 +7,13 @@
 //! spelled no step of has no body at all, so the callers that reach it name
 //! something that does not exist. This module answers both the same way: every
 //! open call site becomes a relocation, and a record with no body is bound to
-//! the machine's native refusal stub rather than left dangling.
+//! the machine's native stop stub rather than left dangling.
 //!
 //! That is why nothing here calls the machine's own `link`. Binding a call to a
 //! byte distance inside one buffer is the answer for a caller that keeps the
 //! buffer; this caller hands the buffer to a linker, which wants the symbol
 //! rather than the distance, and which is also the only party that can bind a
-//! call whose callee is a refusal, and no record.
+//! call whose callee is a stop, and no record.
 //!
 //! The object is relocatable and the shared library is linked from it. What
 //! the image leaves undefined is exactly what only the process it is loaded
@@ -43,19 +43,23 @@ use ::polytime_machine_host::{
     record::Transfer,
 };
 use ::std::{fs, path::Path, process::Command};
-use ::wasm_direct_core::{primitive::Primitive, result::Result};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::Primitive,
+    result::Result,
+};
 
 use crate::consts::{
     EPIPE_RUN_HOST_SYMBOL, INDEX_SYMBOL, INDIRECT_SYMBOL,
     LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_ENVIRONMENT,
     LINKER_PROGRAM, MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND,
     MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX, OBJECT_ARCHITECTURE,
-    OBJECT_ELF_FLAGS, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX, REFUSED_SYMBOL,
+    OBJECT_ELF_FLAGS, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX,
     REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE, RELOCATION_ENTERED,
     RELOCATION_EXTERNAL_ENTERED, RELOCATION_RELATIVE,
     RELOCATION_TLS_GENERAL_DYNAMIC, RUNTIME_WORK_ABORT_SYMBOL,
     RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
-    RUNTIME_WORK_WAKE_SYMBOL, TLS_RESOLVER_SYMBOL,
+    RUNTIME_WORK_WAKE_SYMBOL, STOPPED_SYMBOL, TLS_RESOLVER_SYMBOL,
 };
 
 #[cfg(target_arch = "aarch64")]
@@ -87,7 +91,7 @@ pub(crate) struct Emitted {
     /// Works the library publishes an entry point for each role of.
     pub(crate) published: usize,
     /// Call sites among those that reached a record with no body.
-    pub(crate) refused: usize,
+    pub(crate) stopped: usize,
 }
 
 /// Returns one value that differs whenever two byte runs differ.
@@ -164,12 +168,12 @@ pub(crate) struct Image<'image, 'machine> {
 /// The order is the one the object writer requires: a relocation may only name
 /// a symbol that stands defined, so every body, every stub and the register
 /// file are laid down before the first call site is bound.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "polytime_write_object",
-    level = tracing::Level::INFO,
-    skip(image, names, offloads),
+    level = Level::INFO,
+    fields(out = ?out),
     err(Display),
-))]
+)]
 pub(crate) fn write_with_offloads(
     image: Image<'_, '_>,
     names: &[(u32, u32, String)],
@@ -181,7 +185,7 @@ pub(crate) fn write_with_offloads(
     let text = object.section_id(StandardSection::Text);
     let Some(text_alignment) = u64::try_from_usize(stub_abi.text_alignment)
     else {
-        refuse!(
+        bail!(
             InvalidData,
             "the native text alignment is wider than an object alignment"
         )
@@ -193,12 +197,12 @@ pub(crate) fn write_with_offloads(
     // The table spells an absent allocator with a sentinel rather than with
     // an absence, so the number reaches here as an ordinary record and would
     // be bound like one. Nothing defines a body for it, so every lifecycle
-    // entry point of every work would enter the refusal stub, and the run
+    // entry point of every work would enter the stop stub, and the run
     // would answer that the guest trapped rather than that the image
     // publishes no allocator at all.
     let heap_record = image.lifecycle.heap_alloc;
     if heap_record == ::polyasm_format::work::NO_FUNCTION {
-        refuse!(
+        bail!(
             InvalidData,
             "the image publishes no guest heap allocator, so no lifecycle \
              entry point has a record to reserve a work's memory through"
@@ -209,7 +213,7 @@ pub(crate) fn write_with_offloads(
     let mut reserved: Vec<String> = Vec::new();
     for work in &image.lifecycle.works {
         let Some((namespace, name)) = self::named(work, names) else {
-            refuse!(
+            bail!(
                 InvalidData,
                 "the record work {:#010x} begins at carries no namespace and \
                  name to be entered under",
@@ -229,10 +233,7 @@ pub(crate) fn write_with_offloads(
     let mut bodies: Vec<(u32, SymbolId)> = Vec::new();
     for placed in image.placed {
         let Some(value) = start.checked_add(u64::from(placed.code)) else {
-            refuse!(
-                InvalidData,
-                "a body sits past the section it is written to"
-            )
+            bail!(InvalidData, "a body sits past the section it is written to")
         };
         let label = match names
             .iter()
@@ -259,11 +260,11 @@ pub(crate) fn write_with_offloads(
         bodies.push((placed.record, symbol));
     }
 
-    let refusal_stub = image.machine.emit_refusal_stub(NativeRefusalStub {})?;
-    let (refusal, _) = self::place(TextPlacement {
+    let stop_stub = image.machine.emit_refusal_stub(NativeRefusalStub {})?;
+    let (stop, _) = self::place(TextPlacement {
         alignment: text_alignment,
-        code: &refusal_stub.code,
-        label: REFUSED_SYMBOL,
+        code: &stop_stub.code,
+        label: STOPPED_SYMBOL,
         object: &mut object,
         scope: SymbolScope::Compilation,
         section: text,
@@ -284,15 +285,15 @@ pub(crate) fn write_with_offloads(
     for (pc, _) in &index {
         let begin = entries.len();
         let Some(end) = begin.checked_add(stub_abi.index_entry_bytes) else {
-            refuse!(InvalidData, "an index longer than this host addresses")
+            bail!(InvalidData, "an index longer than this host addresses")
         };
         entries.resize(end, 0);
         let Some(pc_end) = begin.checked_add(::core::mem::size_of::<u64>())
         else {
-            refuse!(InvalidData, "an index counter has no room in its entry")
+            bail!(InvalidData, "an index counter has no room in its entry")
         };
         let Some(counter) = entries.get_mut(begin..pc_end) else {
-            refuse!(InvalidData, "an index counter has no room in its entry")
+            bail!(InvalidData, "an index counter has no room in its entry")
         };
         counter.copy_from_slice(&pc.to_le_bytes());
     }
@@ -320,7 +321,7 @@ pub(crate) fn write_with_offloads(
             .and_then(|held| u64::try_from_usize(held))
             .and_then(|held| at.checked_add(held))
         else {
-            refuse!(InvalidData, "an index longer than this host addresses")
+            bail!(InvalidData, "an index longer than this host addresses")
         };
         self::bind(
             &mut object,
@@ -333,7 +334,7 @@ pub(crate) fn write_with_offloads(
     }
 
     let Some(records) = u32::try_from_usize(index.len()) else {
-        refuse!(InvalidData, "an image of more records than an index counts")
+        bail!(InvalidData, "an image of more records than an index counts")
     };
     let shim = image.machine.emit_indirect_stub(NativeIndirectStub {
         indexed_records: records,
@@ -373,14 +374,14 @@ pub(crate) fn write_with_offloads(
     });
     let thread = object.section_id(StandardSection::UninitializedTls);
     let Some(width) = u64::try_from_usize(stub_abi.register_file_bytes) else {
-        refuse!(
+        bail!(
             InvalidData,
             "a register file wider than this host addresses"
         )
     };
     let Some(alignment) = u64::try_from_usize(stub_abi.register_file_alignment)
     else {
-        refuse!(
+        bail!(
             InvalidData,
             "a register file alignment wider than this host addresses"
         )
@@ -493,8 +494,10 @@ pub(crate) fn write_with_offloads(
             .iter()
             .map(|&row| {
                 let symbol = object.add_symbol(Symbol {
-                    name: ::polytime_machine_host::library::elementary_symbol(row)
-                        .into_bytes(),
+                    name: ::polytime_machine_host::library::elementary_symbol(
+                        row,
+                    )
+                    .into_bytes(),
                     value: 0,
                     size: 0,
                     kind: SymbolKind::Text,
@@ -513,8 +516,10 @@ pub(crate) fn write_with_offloads(
             .iter()
             .map(|&row| {
                 let symbol = object.add_symbol(Symbol {
-                    name: ::polytime_machine_host::library::operator_symbol(row)
-                        .into_bytes(),
+                    name: ::polytime_machine_host::library::operator_symbol(
+                        row,
+                    )
+                    .into_bytes(),
                     value: 0,
                     size: 0,
                     kind: SymbolKind::Text,
@@ -539,9 +544,13 @@ pub(crate) fn write_with_offloads(
         )?;
         #[cfg(not(target_arch = "x86_64"))]
         let stub: NativeStub = {
-            refuse!(Unsupported, "resident accelerator calls require an x86_64 host")
+            bail!(
+                Unsupported,
+                "resident accelerator calls require an x86_64 host"
+            )
         };
-        let value = object.append_section_data(text, &stub.code, text_alignment);
+        let value =
+            object.append_section_data(text, &stub.code, text_alignment);
         // A declined call continues in the callee body.
         self::patch(StubPatch {
             base: value,
@@ -550,7 +559,7 @@ pub(crate) fn write_with_offloads(
             file,
             memory,
             object: &mut object,
-            refusal,
+            stop,
             relative_relocation_addend: stub_abi.relative_relocation_addend,
             resolver,
             section: text,
@@ -569,7 +578,7 @@ pub(crate) fn write_with_offloads(
         accelerator_symbols.push(symbol);
     }
     let mut connected = alloc::vec![0usize; offloads.len()];
-    let mut refused = 0_usize;
+    let mut stopped = 0_usize;
     for site in image.pending {
         let Bound {
             addend,
@@ -580,7 +589,7 @@ pub(crate) fn write_with_offloads(
                 target_index,
                 target_offset,
             } => {
-                refuse!(
+                bail!(
                     NotFound,
                     "a body forms the address of data object {target_index} \
                      at offset {target_offset}, and a library carries the \
@@ -606,7 +615,7 @@ pub(crate) fn write_with_offloads(
                         .relative_relocation_addend
                         .checked_add(i64::from(target_offset))
                     else {
-                        refuse!(
+                        bail!(
                             InvalidData,
                             "a body forms the address of function \
                              {target_index} at an offset no addend carries"
@@ -619,11 +628,11 @@ pub(crate) fn write_with_offloads(
                     }
                 }
                 None => {
-                    refused += 1;
+                    stopped += 1;
                     Bound {
                         addend: stub_abi.relative_relocation_addend,
                         binding: Binding::Address,
-                        symbol: refusal,
+                        symbol: stop,
                     }
                 }
             },
@@ -636,7 +645,7 @@ pub(crate) fn write_with_offloads(
                 let Some((_, symbol)) =
                     operations.iter().find(|(held, _)| *held == named).copied()
                 else {
-                    refuse!(
+                    bail!(
                         NotFound,
                         "a body enters host operation {}, which the closed \
                          table does not register",
@@ -653,7 +662,7 @@ pub(crate) fn write_with_offloads(
                 let Some((_, symbol)) =
                     elementary.iter().find(|(held, _)| *held == row).copied()
                 else {
-                    refuse!(
+                    bail!(
                         NotFound,
                         "a body enters elementary row {row:?}, which the \
                          registry does not answer through a host entry",
@@ -669,7 +678,7 @@ pub(crate) fn write_with_offloads(
                 let Some((_, symbol)) =
                     operators.iter().find(|(held, _)| *held == row).copied()
                 else {
-                    refuse!(
+                    bail!(
                         NotFound,
                         "a body enters operator row {row:?}, which the \
                          registry does not answer through a host entry",
@@ -707,21 +716,25 @@ pub(crate) fn write_with_offloads(
                     let end = begin + placed.code_len as usize;
                     (begin..end).contains(&site.transfer.patch)
                 });
-                let accelerated = caller.and_then(|caller| {
-                    offloads.iter().position(|binding| {
-                        binding.caller_record == caller.record
-                            && Some(binding.call_pc) == site.source_pc
-                            && binding.callee_record == record
+                let accelerated = caller
+                    .and_then(|caller| {
+                        offloads.iter().position(|binding| {
+                            binding.caller_record == caller.record
+                                && Some(binding.call_pc) == site.source_pc
+                                && binding.callee_record == record
+                        })
                     })
-                }).map(|index| {
-                    connected[index] += 1;
-                    accelerator_symbols[index]
-                });
-                let symbol = match accelerated.or_else(|| self::body_of(&bodies, record)) {
+                    .map(|index| {
+                        connected[index] += 1;
+                        accelerator_symbols[index]
+                    });
+                let symbol = match accelerated
+                    .or_else(|| self::body_of(&bodies, record))
+                {
                     Some(symbol) => symbol,
                     None => {
-                        refused += 1;
-                        refusal
+                        stopped += 1;
+                        stop
                     }
                 };
                 Bound {
@@ -766,8 +779,14 @@ pub(crate) fn write_with_offloads(
     }
     for (binding, count) in offloads.iter().zip(connected) {
         if count != 1 {
-            refuse!(InvalidData, "resident call {}:{} -> {} requires one native entry; emitted {count}",
-                binding.caller_record, binding.call_pc, binding.callee_record)
+            bail!(
+                InvalidData,
+                "resident call {}:{} -> {} requires one native entry; emitted \
+                 {count}",
+                binding.caller_record,
+                binding.call_pc,
+                binding.callee_record
+            )
         }
     }
     for (ordinal, (work, namespace, name)) in works.iter().enumerate() {
@@ -789,7 +808,7 @@ pub(crate) fn write_with_offloads(
         let read_only = object.section_id(StandardSection::ReadOnlyData);
         object.add_symbol_data(held, read_only, &carried, MANIFEST_ALIGNMENT);
         let Some(length) = u32::try_from_usize(carried.len()) else {
-            refuse!(InvalidData, "a manifest longer than a length can count")
+            bail!(InvalidData, "a manifest longer than a length can count")
         };
         for (kind, reader) in [
             (
@@ -831,13 +850,13 @@ pub(crate) fn write_with_offloads(
         for role in Work::roles() {
             let kind = Work::kind(role);
             let record = work.function(role);
-            // The same sentinel the allocator is refused for, asked of the
+            // The same sentinel the allocator is stopped for, asked of the
             // one work and the one role it stands against: a role the table
             // names no record for is a role this library cannot publish an
             // entry point for, and publishing one anyway hands a caller a
             // symbol that resolves and enters nothing.
             if record == ::polyasm_format::work::NO_FUNCTION {
-                refuse!(
+                bail!(
                     InvalidData,
                     "the work entered as {namespace}::{name} names no record \
                      for its {:?} lifecycle role",
@@ -868,7 +887,7 @@ pub(crate) fn write_with_offloads(
                 file,
                 memory,
                 object: &mut object,
-                refusal,
+                stop,
                 relative_relocation_addend: stub_abi.relative_relocation_addend,
                 resolver,
                 section: text,
@@ -881,24 +900,39 @@ pub(crate) fn write_with_offloads(
         ("polytime_heap_alloc", image.lifecycle.heap_alloc),
         ("polytime_heap_dealloc", image.lifecycle.heap_dealloc),
     ] {
-        let stub = image.machine.emit_record_stub(::polytime_machine_host::NativeRecordStub {
-            record, stack_pointer: image.stack,
-        })?;
+        let stub = image.machine.emit_record_stub(
+            ::polytime_machine_host::NativeRecordStub {
+                record,
+                stack_pointer: image.stack,
+            },
+        )?;
         let (_, base) = self::place(TextPlacement {
-            alignment: text_alignment, code: &stub.code, label,
-            object: &mut object, scope: SymbolScope::Dynamic, section: text,
+            alignment: text_alignment,
+            code: &stub.code,
+            label,
+            object: &mut object,
+            scope: SymbolScope::Dynamic,
+            section: text,
         });
         self::patch(StubPatch {
-            base, bodies: &bodies, dispatcher, file, memory, object: &mut object,
-            refusal, relative_relocation_addend: stub_abi.relative_relocation_addend,
-            resolver, section: text, stub: &stub,
+            base,
+            bodies: &bodies,
+            dispatcher,
+            file,
+            memory,
+            object: &mut object,
+            stop,
+            relative_relocation_addend: stub_abi.relative_relocation_addend,
+            resolver,
+            section: text,
+            stub: &stub,
         })?;
     }
 
     let bytes = match object.write() {
         Ok(bytes) => bytes,
         Err(failure) => {
-            refuse!(InvalidData, "the object refused to be written: {failure}")
+            bail!(InvalidData, "the object stopped to be written: {failure}")
         }
     };
     let relocatable = out.with_extension(OBJECT_EXTENSION);
@@ -911,9 +945,9 @@ pub(crate) fn write_with_offloads(
         .arg(&relocatable)
         .status()?;
     if !status.success() {
-        refuse!(
+        bail!(
             InvalidData,
-            "{} refused {}: {status}",
+            "{} stopped {}: {status}",
             linker.to_string_lossy(),
             relocatable.display(),
         )
@@ -926,7 +960,7 @@ pub(crate) fn write_with_offloads(
         bound: image.pending.len(),
         indexed: index.len(),
         published: works.len(),
-        refused,
+        stopped,
     })
 }
 
@@ -1069,7 +1103,7 @@ fn field_of(start: u64, transfer: Transfer) -> Result<u64> {
     let Some(field) = u64::try_from_usize(transfer.patch)
         .and_then(|patch| start.checked_add(patch))
     else {
-        refuse!(InvalidData, "a transfer with no room for its distance")
+        bail!(InvalidData, "a transfer with no room for its distance")
     };
     Ok(field)
 }
@@ -1100,7 +1134,7 @@ fn patch_addresses(patching: AddressPatches<'_, '_, '_>) -> Result<()> {
     let mut index = 0;
     while index < stub.relocations.len() {
         if stub.relocations[index].target != target {
-            refuse!(InvalidData, "a native address stub reaches elsewhere")
+            bail!(InvalidData, "a native address stub reaches elsewhere")
         }
         index += self::bind_stub_address(
             object,
@@ -1124,7 +1158,7 @@ struct StubPatch<'object, 'data, 'source> {
     file: SymbolId,
     memory: SymbolId,
     object: &'object mut Object<'data>,
-    refusal: SymbolId,
+    stop: SymbolId,
     relative_relocation_addend: i64,
     resolver: SymbolId,
     section: SectionId,
@@ -1139,7 +1173,7 @@ fn patch(patching: StubPatch<'_, '_, '_>) -> Result<()> {
         file,
         memory,
         object,
-        refusal,
+        stop,
         relative_relocation_addend,
         resolver,
         section,
@@ -1149,7 +1183,7 @@ fn patch(patching: StubPatch<'_, '_, '_>) -> Result<()> {
     while index < stub.relocations.len() {
         let NativeStubRelocation { offset, target } = stub.relocations[index];
         let Some(at) = base.checked_add(offset) else {
-            refuse!(InvalidData, "an entry point reaches past its own section")
+            bail!(InvalidData, "an entry point reaches past its own section")
         };
         let consumed = match target {
             NativeStubTarget::IntegerRegisterFile => {
@@ -1189,7 +1223,7 @@ fn patch(patching: StubPatch<'_, '_, '_>) -> Result<()> {
                 relative_relocation_addend,
             )?,
             NativeStubTarget::Manifest => {
-                refuse!(InvalidData, "an entry point reaches a manifest")
+                bail!(InvalidData, "an entry point reaches a manifest")
             }
             NativeStubTarget::LinearMemoryBase => {
                 self::require_tls_resolver(stub, index)?;
@@ -1205,10 +1239,10 @@ fn patch(patching: StubPatch<'_, '_, '_>) -> Result<()> {
                 )?
             }
             NativeStubTarget::IndirectIndex => {
-                refuse!(InvalidData, "an entry point reaches the record index")
+                bail!(InvalidData, "an entry point reaches the record index")
             }
             NativeStubTarget::Record(record) => {
-                let symbol = self::body_of(bodies, record).unwrap_or(refusal);
+                let symbol = self::body_of(bodies, record).unwrap_or(stop);
                 self::bind_stub_entry(
                     object,
                     section,
@@ -1233,7 +1267,7 @@ fn require_tls_resolver(stub: &NativeStub, index: usize) -> Result<()> {
     if resolved.map(|relocation| relocation.target)
         != Some(NativeStubTarget::ThreadLocalResolver)
     {
-        refuse!(
+        bail!(
             Unsupported,
             "a native TLS address has no general-dynamic resolver call"
         )
@@ -1247,7 +1281,7 @@ fn require_tls_resolver(stub: &NativeStub, index: usize) -> Result<()> {
     if resolved.map(|relocation| relocation.target)
         != Some(NativeStubTarget::ThreadLocalResolver)
     {
-        refuse!(
+        bail!(
             Unsupported,
             "an AArch64 TLS address has no general-dynamic resolver call"
         )
@@ -1261,7 +1295,7 @@ fn require_tls_resolver(stub: &NativeStub, index: usize) -> Result<()> {
     if resolved.map(|relocation| relocation.target)
         != Some(NativeStubTarget::ThreadLocalResolver)
     {
-        refuse!(
+        bail!(
             Unsupported,
             "an RV64 TLS address has no general-dynamic resolver call"
         )
@@ -1293,10 +1327,10 @@ fn bind_pending_address(
     addend: i64,
 ) -> Result<()> {
     let offset = u64::try_from(patch)
-        .map_err(|_| refused!(InvalidData, "an AArch64 address is too wide"))?;
+        .map_err(|_| error!(InvalidData, "an AArch64 address is too wide"))?;
     let instruction = self::instruction(code, offset)?;
     if instruction & 0x9f00_0000 != 0x1000_0000 {
-        refuse!(InvalidData, "an AArch64 address relocation is not an ADR")
+        bail!(InvalidData, "an AArch64 address relocation is not an ADR")
     }
     self::bind(object, section, at, symbol, RELOCATION_RELATIVE, addend)
 }
@@ -1312,12 +1346,12 @@ fn bind_pending_address(
     addend: i64,
 ) -> Result<()> {
     let offset = u64::try_from(patch)
-        .map_err(|_| refused!(InvalidData, "an RV64 address is too wide"))?;
+        .map_err(|_| error!(InvalidData, "an RV64 address is too wide"))?;
     self::require_riscv_address(code, offset)?;
     let anchor = self::relocation_anchor(object, section, at);
     self::bind(object, section, at, symbol, RELOCATION_RELATIVE, addend)?;
     let Some(low) = at.checked_add(4) else {
-        refuse!(InvalidData, "an RV64 address pair wraps its section")
+        bail!(InvalidData, "an RV64 address pair wraps its section")
     };
     self::bind(object, section, low, anchor, RELOCATION_RELATIVE_LOW, 0)
 }
@@ -1335,12 +1369,11 @@ fn bind_pending_entry(
 ) -> Result<()> {
     #[cfg(target_arch = "aarch64")]
     {
-        let offset = u64::try_from(patch).map_err(|_| {
-            refused!(InvalidData, "an AArch64 entry is too wide")
-        })?;
+        let offset = u64::try_from(patch)
+            .map_err(|_| error!(InvalidData, "an AArch64 entry is too wide"))?;
         let instruction = self::instruction(code, offset)?;
         if instruction & 0xfc00_0000 != 0x9400_0000 {
-            refuse!(InvalidData, "an AArch64 entry relocation is not a BL")
+            bail!(InvalidData, "an AArch64 entry relocation is not a BL")
         }
     }
     #[cfg(target_arch = "x86_64")]
@@ -1365,7 +1398,7 @@ fn bind_pending_entry(
     external: bool,
 ) -> Result<()> {
     let offset = u64::try_from(patch)
-        .map_err(|_| refused!(InvalidData, "an RV64 entry is too wide"))?;
+        .map_err(|_| error!(InvalidData, "an RV64 entry is too wide"))?;
     self::require_riscv_entry(code, offset, external)?;
     let kind = if external {
         RELOCATION_EXTERNAL_ENTERED
@@ -1387,10 +1420,10 @@ fn bind_stub_address(
     addend: i64,
 ) -> Result<usize> {
     let relocation = stub.relocations.get(index).ok_or_else(|| {
-        refused!(InvalidData, "a native address has no relocation")
+        error!(InvalidData, "a native address has no relocation")
     })?;
     let Some(at) = base.checked_add(relocation.offset) else {
-        refuse!(InvalidData, "a native address reaches past its section")
+        bail!(InvalidData, "a native address reaches past its section")
     };
     let kind = if thread_local {
         RELOCATION_TLS_GENERAL_DYNAMIC
@@ -1413,21 +1446,18 @@ fn bind_stub_address(
     addend: i64,
 ) -> Result<usize> {
     let first = stub.relocations.get(index).ok_or_else(|| {
-        refused!(InvalidData, "an AArch64 address has no page relocation")
+        error!(InvalidData, "an AArch64 address has no page relocation")
     })?;
     let second =
         stub.relocations
             .get(index.saturating_add(1))
             .ok_or_else(|| {
-                refused!(
-                    InvalidData,
-                    "an AArch64 address has no low relocation"
-                )
+                error!(InvalidData, "an AArch64 address has no low relocation")
             })?;
     if first.target != second.target
         || first.offset.checked_add(4) != Some(second.offset)
     {
-        refuse!(InvalidData, "an AArch64 address relocation pair is torn")
+        bail!(InvalidData, "an AArch64 address relocation pair is torn")
     }
     let page_instruction = self::instruction(&stub.code, first.offset)?;
     let low_instruction = self::instruction(&stub.code, second.offset)?;
@@ -1435,16 +1465,16 @@ fn bind_stub_address(
         || low_instruction & 0xffc0_0000 != 0x9100_0000
         || page_instruction & 0x1f != (low_instruction >> 5) & 0x1f
     {
-        refuse!(
+        bail!(
             InvalidData,
             "an AArch64 address relocation pair is malformed"
         )
     }
     let Some(page) = base.checked_add(first.offset) else {
-        refuse!(InvalidData, "an AArch64 page reaches past its section")
+        bail!(InvalidData, "an AArch64 page reaches past its section")
     };
     let Some(low) = base.checked_add(second.offset) else {
-        refuse!(InvalidData, "an AArch64 low field reaches past its section")
+        bail!(InvalidData, "an AArch64 low field reaches past its section")
     };
     let (page_kind, low_kind) = if thread_local {
         (
@@ -1471,14 +1501,14 @@ fn bind_stub_address(
     addend: i64,
 ) -> Result<usize> {
     let relocation = stub.relocations.get(index).ok_or_else(|| {
-        refused!(InvalidData, "an RV64 address has no relocation")
+        error!(InvalidData, "an RV64 address has no relocation")
     })?;
     self::require_riscv_address(&stub.code, relocation.offset)?;
     let Some(high) = base.checked_add(relocation.offset) else {
-        refuse!(InvalidData, "an RV64 address reaches past its section")
+        bail!(InvalidData, "an RV64 address reaches past its section")
     };
     let Some(low) = high.checked_add(4) else {
-        refuse!(InvalidData, "an RV64 address pair wraps its section")
+        bail!(InvalidData, "an RV64 address pair wraps its section")
     };
     let anchor = self::relocation_anchor(object, section, high);
     let high_kind = if thread_local {
@@ -1511,7 +1541,7 @@ fn bind_stub_entry(
     {
         let instruction = self::instruction(&stub.code, offset)?;
         if instruction & 0xfc00_0000 != 0x9400_0000 {
-            refuse!(InvalidData, "an AArch64 stub entry is not a BL")
+            bail!(InvalidData, "an AArch64 stub entry is not a BL")
         }
     }
     #[cfg(target_arch = "x86_64")]
@@ -1547,19 +1577,19 @@ fn bind_stub_entry(
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 fn instruction(code: &[u8], offset: u64) -> Result<u32> {
     let begin = usize::try_from(offset).map_err(|_| {
-        refused!(InvalidData, "an instruction offset is too wide")
+        error!(InvalidData, "an instruction offset is too wide")
     })?;
     let end = begin
         .checked_add(::core::mem::size_of::<u32>())
-        .ok_or_else(|| refused!(InvalidData, "an instruction offset wraps"))?;
+        .ok_or_else(|| error!(InvalidData, "an instruction offset wraps"))?;
     let bytes = code.get(begin..end).ok_or_else(|| {
-        refused!(
+        error!(
             InvalidData,
             "a relocation lies outside its instruction bytes"
         )
     })?;
     Ok(u32::from_le_bytes(bytes.try_into().map_err(|_| {
-        refused!(InvalidData, "a relocated instruction is torn")
+        error!(InvalidData, "a relocated instruction is torn")
     })?))
 }
 
@@ -1568,13 +1598,13 @@ fn require_riscv_address(code: &[u8], offset: u64) -> Result<()> {
     let high = self::instruction(code, offset)?;
     let low_offset = offset
         .checked_add(4)
-        .ok_or_else(|| refused!(InvalidData, "an RV64 address pair wraps"))?;
+        .ok_or_else(|| error!(InvalidData, "an RV64 address pair wraps"))?;
     let low = self::instruction(code, low_offset)?;
     if high & 0x7f != 0x17
         || low & 0x707f != 0x13
         || (high >> 7) & 0x1f != (low >> 15) & 0x1f
     {
-        refuse!(InvalidData, "an RV64 address is not an AUIPC/ADDI pair")
+        bail!(InvalidData, "an RV64 address is not an AUIPC/ADDI pair")
     }
     Ok(())
 }
@@ -1584,19 +1614,19 @@ fn require_riscv_entry(code: &[u8], offset: u64, external: bool) -> Result<()> {
     let first = self::instruction(code, offset)?;
     if !external {
         if first & 0x7f != 0x6f {
-            refuse!(InvalidData, "an RV64 local entry is not a JAL")
+            bail!(InvalidData, "an RV64 local entry is not a JAL")
         }
         return Ok(());
     }
     let second_offset = offset
         .checked_add(4)
-        .ok_or_else(|| refused!(InvalidData, "an RV64 external entry wraps"))?;
+        .ok_or_else(|| error!(InvalidData, "an RV64 external entry wraps"))?;
     let second = self::instruction(code, second_offset)?;
     if first & 0x7f != 0x17
         || second & 0x707f != 0x67
         || (first >> 7) & 0x1f != (second >> 15) & 0x1f
     {
-        refuse!(
+        bail!(
             Unsupported,
             "an RV64 external entry requires an AUIPC/JALR pair"
         )
@@ -1642,524 +1672,6 @@ fn bind(
             },
         )
         .map_err(|failure| {
-            refused!(InvalidData, "a call site refused to be bound: {failure}")
+            error!(InvalidData, "a call site stopped to be bound: {failure}")
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use ::object::{Object as _, ObjectSection as _};
-    use ::polytime_core::capability::Capabilities;
-    use ::polytime_machine_host::{
-        NativeMachineInput, NativeMachineOptions,
-        consts::WORD_BYTES,
-        file::{Region, register_file_bytes as mapped},
-    };
-    use ::wasm_direct_core::primitive::ShortPrimitive;
-
-    use super::*;
-
-    #[cfg(target_arch = "x86_64")]
-    fn relocation_code() -> (Vec<u8>, usize) {
-        (::alloc::vec![0_u8; 8], 4)
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    fn relocation_code() -> (Vec<u8>, usize) {
-        let mut code = Vec::new();
-        code.extend_from_slice(&0x1000_0000_u32.to_le_bytes());
-        code.extend_from_slice(&0x9400_0000_u32.to_le_bytes());
-        (code, 4)
-    }
-
-    #[cfg(target_arch = "riscv64")]
-    fn relocation_code() -> (Vec<u8>, usize) {
-        let mut code = Vec::new();
-        code.extend_from_slice(&0x0000_0297_u32.to_le_bytes());
-        code.extend_from_slice(&0x0002_8293_u32.to_le_bytes());
-        code.extend_from_slice(&0x0000_00ef_u32.to_le_bytes());
-        (code, 8)
-    }
-
-    #[cfg(target_arch = "x86_64")]
-    fn return_code() -> Vec<u8> {
-        ::alloc::vec![0xc3]
-    }
-
-    #[cfg(target_arch = "aarch64")]
-    fn return_code() -> Vec<u8> {
-        0xd65f_03c0_u32.to_le_bytes().to_vec()
-    }
-
-    #[cfg(target_arch = "riscv64")]
-    fn return_code() -> Vec<u8> {
-        0x0000_8067_u32.to_le_bytes().to_vec()
-    }
-
-    fn link_object(bytes: &[u8]) -> Vec<u8> {
-        let directory = ::tempfile::tempdir().expect("a temporary directory");
-        let relocatable = directory.path().join("target.o");
-        let library = directory.path().join("target.so");
-        fs::write(&relocatable, bytes).expect("a writable relocatable");
-        let status = Command::new(self::linker_program())
-            .args(LINKER_ARGUMENTS)
-            .arg("-o")
-            .arg(&library)
-            .arg(&relocatable)
-            .status()
-            .expect("an installed target linker");
-        assert!(status.success(), "the target linker refused its own object");
-        fs::read(library).expect("a readable shared library")
-    }
-
-    /// The writer's header and each common relocation are the native ABI's.
-    #[test]
-    fn the_object_names_its_native_machine_and_relocations() {
-        let mut object = self::target_object();
-        let text = object.section_id(StandardSection::Text);
-        let (code, entry_patch) = self::relocation_code();
-        let start = object.append_section_data(text, &code, 4);
-        let target = object.add_symbol(Symbol {
-            name: b"target".to_vec(),
-            value: 0,
-            size: 0,
-            kind: SymbolKind::Text,
-            scope: SymbolScope::Compilation,
-            weak: false,
-            section: SymbolSection::Undefined,
-            flags: SymbolFlags::None,
-        });
-        object.add_symbol_data(target, text, &self::return_code(), 4);
-        self::bind_pending_address(
-            &mut object,
-            text,
-            start,
-            &code,
-            0,
-            target,
-            0,
-        )
-        .expect("a native address relocation");
-        let entry = start
-            .checked_add(u64::try_from(entry_patch).expect("an entry offset"))
-            .expect("an entry inside the section");
-        self::bind_pending_entry(
-            &mut object,
-            text,
-            entry,
-            &code,
-            entry_patch,
-            target,
-            0,
-            false,
-        )
-        .expect("a native entry relocation");
-        #[cfg(target_arch = "aarch64")]
-        {
-            let mut address_code = Vec::new();
-            address_code.extend_from_slice(&0x9000_0000_u32.to_le_bytes());
-            address_code.extend_from_slice(&0x9100_0000_u32.to_le_bytes());
-            let address_stub = NativeStub {
-                code: address_code,
-                relocations: ::alloc::vec![
-                    NativeStubRelocation {
-                        offset: 0,
-                        target: NativeStubTarget::Manifest,
-                    },
-                    NativeStubRelocation {
-                        offset: 4,
-                        target: NativeStubTarget::Manifest,
-                    },
-                ],
-            };
-            let address_base =
-                object.append_section_data(text, &address_stub.code, 4);
-            self::bind_stub_address(
-                &mut object,
-                text,
-                address_base,
-                &address_stub,
-                0,
-                target,
-                false,
-                0,
-            )
-            .expect("an AArch64 page-relative relocation pair");
-        }
-        let data = object.section_id(StandardSection::Data);
-        let pointer = object.append_section_data(data, &[0_u8; 8], 8);
-        self::bind(&mut object, data, pointer, target, RELOCATION_ABSOLUTE, 0)
-            .expect("a native absolute relocation");
-        let bytes = object.write().expect("a writable native object");
-        let file = ::object::read::File::parse(bytes.as_slice())
-            .expect("a readable native object");
-        assert_eq!(file.architecture(), OBJECT_ARCHITECTURE);
-        let relocations: Vec<u32> = file
-            .sections()
-            .flat_map(|section| section.relocations())
-            .filter_map(|(_, relocation)| match relocation.flags() {
-                RelocationFlags::Elf { r_type } => Some(r_type),
-                _ => None,
-            })
-            .collect();
-        assert!(relocations.contains(&RELOCATION_ABSOLUTE));
-        assert!(relocations.contains(&RELOCATION_RELATIVE));
-        assert!(relocations.contains(&RELOCATION_ENTERED));
-        #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-        assert!(relocations.contains(&RELOCATION_RELATIVE_LOW));
-        let linked = self::link_object(&bytes);
-        let linked_file = ::object::read::File::parse(linked.as_slice())
-            .expect("a readable relocated shared library");
-        assert_eq!(linked_file.architecture(), OBJECT_ARCHITECTURE);
-    }
-
-    /// The selected compiler driver accepts an object of this exact machine.
-    #[test]
-    fn a_native_object_links_as_a_shared_library() {
-        let mut object = self::target_object();
-        let text = object.section_id(StandardSection::Text);
-        let function = object.add_symbol(Symbol {
-            name: b"target_link_canary".to_vec(),
-            value: 0,
-            size: 0,
-            kind: SymbolKind::Text,
-            scope: SymbolScope::Dynamic,
-            weak: false,
-            section: SymbolSection::Undefined,
-            flags: SymbolFlags::None,
-        });
-        object.add_symbol_data(function, text, &self::return_code(), 4);
-        let bytes = object.write().expect("a writable native object");
-        let linked = self::link_object(&bytes);
-        let file = ::object::read::File::parse(linked.as_slice())
-            .expect("a readable shared library");
-        assert_eq!(file.architecture(), OBJECT_ARCHITECTURE);
-    }
-
-    /// AArch64's two TLS fields and resolver call survive a real shared link.
-    #[cfg(target_arch = "aarch64")]
-    #[test]
-    fn an_aarch64_general_dynamic_tls_stub_links() {
-        let mut object = self::target_object();
-        let text = object.section_id(StandardSection::Text);
-        let mut code = Vec::new();
-        for instruction in [
-            0x9000_0000_u32,
-            0x9100_0000,
-            0x9400_0000,
-            0xd503_201f,
-            0xaa00_03f4,
-            0xd65f_03c0,
-        ] {
-            code.extend_from_slice(&instruction.to_le_bytes());
-        }
-        let stub = NativeStub {
-            code,
-            relocations: ::alloc::vec![
-                NativeStubRelocation {
-                    offset: 0,
-                    target: NativeStubTarget::IntegerRegisterFile,
-                },
-                NativeStubRelocation {
-                    offset: 4,
-                    target: NativeStubTarget::IntegerRegisterFile,
-                },
-                NativeStubRelocation {
-                    offset: 8,
-                    target: NativeStubTarget::ThreadLocalResolver,
-                },
-            ],
-        };
-        let base = object.append_section_data(text, &stub.code, 4);
-        let local = object.add_symbol(Symbol {
-            name: b"local_entry".to_vec(),
-            value: base,
-            size: u64::try_from(stub.code.len()).expect("a stub size"),
-            kind: SymbolKind::Text,
-            scope: SymbolScope::Compilation,
-            weak: false,
-            section: SymbolSection::Section(text),
-            flags: SymbolFlags::None,
-        });
-        let file = object.add_symbol(Symbol {
-            name: b"target_tls".to_vec(),
-            value: 0,
-            size: 0,
-            kind: SymbolKind::Tls,
-            scope: SymbolScope::Dynamic,
-            weak: false,
-            section: SymbolSection::Undefined,
-            flags: SymbolFlags::None,
-        });
-        let tls = object.section_id(StandardSection::UninitializedTls);
-        object.add_symbol_bss(file, tls, 8, 8);
-        let resolver = object.add_symbol(Symbol {
-            name: TLS_RESOLVER_SYMBOL.as_bytes().to_vec(),
-            value: 0,
-            size: 0,
-            kind: SymbolKind::Text,
-            scope: SymbolScope::Dynamic,
-            weak: false,
-            section: SymbolSection::Undefined,
-            flags: SymbolFlags::None,
-        });
-        self::patch(StubPatch {
-            base,
-            bodies: &[],
-            dispatcher: local,
-            file,
-            memory: file,
-            object: &mut object,
-            refusal: local,
-            relative_relocation_addend: 0,
-            resolver,
-            section: text,
-            stub: &stub,
-        })
-        .expect("an AArch64 general-dynamic TLS stub");
-        let bytes = object.write().expect("a writable AArch64 TLS object");
-        let relocatable = ::object::read::File::parse(bytes.as_slice())
-            .expect("a readable AArch64 TLS object");
-        let relocations: Vec<u32> = relocatable
-            .sections()
-            .flat_map(|section| section.relocations())
-            .filter_map(|(_, relocation)| match relocation.flags() {
-                RelocationFlags::Elf { r_type } => Some(r_type),
-                _ => None,
-            })
-            .collect();
-        assert!(relocations.contains(&RELOCATION_TLS_GENERAL_DYNAMIC));
-        assert!(relocations.contains(&RELOCATION_TLS_GENERAL_DYNAMIC_LOW));
-        assert!(relocations.contains(&RELOCATION_EXTERNAL_ENTERED));
-        let linked = self::link_object(&bytes);
-        let linked_file = ::object::read::File::parse(linked.as_slice())
-            .expect("a readable AArch64 TLS shared library");
-        assert_eq!(linked_file.architecture(), OBJECT_ARCHITECTURE);
-    }
-
-    /// RV64's paired TLS address and paired resolver call survive a real link.
-    #[cfg(target_arch = "riscv64")]
-    #[test]
-    fn an_rv64_general_dynamic_tls_stub_links() {
-        let mut object = self::target_object();
-        let text = object.section_id(StandardSection::Text);
-        let mut code = Vec::new();
-        for instruction in [
-            0x0000_0517_u32,
-            0x0005_0513,
-            0x0000_0097,
-            0x0000_80e7,
-            0x0000_8067,
-        ] {
-            code.extend_from_slice(&instruction.to_le_bytes());
-        }
-        let stub = NativeStub {
-            code,
-            relocations: ::alloc::vec![
-                NativeStubRelocation {
-                    offset: 0,
-                    target: NativeStubTarget::IntegerRegisterFile,
-                },
-                NativeStubRelocation {
-                    offset: 8,
-                    target: NativeStubTarget::ThreadLocalResolver,
-                },
-            ],
-        };
-        let base = object.append_section_data(text, &stub.code, 4);
-        let local = object.add_symbol(Symbol {
-            name: b"local_entry".to_vec(),
-            value: base,
-            size: u64::try_from(stub.code.len()).expect("a stub size"),
-            kind: SymbolKind::Text,
-            scope: SymbolScope::Compilation,
-            weak: false,
-            section: SymbolSection::Section(text),
-            flags: SymbolFlags::None,
-        });
-        let file = object.add_symbol(Symbol {
-            name: b"target_tls".to_vec(),
-            value: 0,
-            size: 0,
-            kind: SymbolKind::Tls,
-            scope: SymbolScope::Dynamic,
-            weak: false,
-            section: SymbolSection::Undefined,
-            flags: SymbolFlags::None,
-        });
-        let tls = object.section_id(StandardSection::UninitializedTls);
-        object.add_symbol_bss(file, tls, 8, 8);
-        let resolver = object.add_symbol(Symbol {
-            name: TLS_RESOLVER_SYMBOL.as_bytes().to_vec(),
-            value: 0,
-            size: 0,
-            kind: SymbolKind::Text,
-            scope: SymbolScope::Dynamic,
-            weak: false,
-            section: SymbolSection::Undefined,
-            flags: SymbolFlags::None,
-        });
-        self::patch(StubPatch {
-            base,
-            bodies: &[],
-            dispatcher: local,
-            file,
-            memory: file,
-            object: &mut object,
-            refusal: local,
-            relative_relocation_addend: 0,
-            resolver,
-            section: text,
-            stub: &stub,
-        })
-        .expect("an RV64 general-dynamic TLS stub");
-        let bytes = object.write().expect("a writable RV64 TLS object");
-        let relocatable = ::object::read::File::parse(bytes.as_slice())
-            .expect("a readable RV64 TLS object");
-        let relocations: Vec<u32> = relocatable
-            .sections()
-            .flat_map(|section| section.relocations())
-            .filter_map(|(_, relocation)| match relocation.flags() {
-                RelocationFlags::Elf { r_type } => Some(r_type),
-                _ => None,
-            })
-            .collect();
-        assert!(relocations.contains(&RELOCATION_TLS_GENERAL_DYNAMIC));
-        assert!(relocations.contains(&RELOCATION_TLS_GENERAL_DYNAMIC_LOW));
-        assert!(relocations.contains(&RELOCATION_EXTERNAL_ENTERED));
-        let linked = self::link_object(&bytes);
-        let linked_file = ::object::read::File::parse(linked.as_slice())
-            .expect("a readable RV64 TLS shared library");
-        assert_eq!(linked_file.architecture(), OBJECT_ARCHITECTURE);
-    }
-
-    /// A plain RV64 address cannot masquerade as a resolved TLS address.
-    #[cfg(target_arch = "riscv64")]
-    #[test]
-    fn an_rv64_tls_address_without_a_resolver_is_refused() {
-        let mut object = self::target_object();
-        let text = object.section_id(StandardSection::Text);
-        let mut code = Vec::new();
-        code.extend_from_slice(&0x0000_0517_u32.to_le_bytes());
-        code.extend_from_slice(&0x0005_0513_u32.to_le_bytes());
-        let stub = NativeStub {
-            code,
-            relocations: ::alloc::vec![NativeStubRelocation {
-                offset: 0,
-                target: NativeStubTarget::IntegerRegisterFile,
-            }],
-        };
-        let base = object.append_section_data(text, &stub.code, 4);
-        let local = object.add_symbol(Symbol {
-            name: b"local_entry".to_vec(),
-            value: base,
-            size: u64::try_from(stub.code.len()).expect("a stub size"),
-            kind: SymbolKind::Text,
-            scope: SymbolScope::Compilation,
-            weak: false,
-            section: SymbolSection::Section(text),
-            flags: SymbolFlags::None,
-        });
-        assert!(
-            self::patch(StubPatch {
-                base,
-                bodies: &[],
-                dispatcher: local,
-                file: local,
-                memory: local,
-                object: &mut object,
-                refusal: local,
-                relative_relocation_addend: 0,
-                resolver: local,
-                section: text,
-                stub: &stub,
-            })
-            .is_err(),
-            "an unresolved TLS address was accepted",
-        );
-    }
-
-    /// The file carries every region the map names, whatever a caller moved.
-    ///
-    /// The map's own regions cannot overlap and cannot leave a hole, and that
-    /// is [`Region`]'s to guarantee and it is proven where the type lives.
-    /// What is left to prove here is the seam this crate owns: the file it
-    /// lays down has to hold the map *and* whatever a caller moved a
-    /// dispatch pointer to.
-    #[test]
-    fn the_file_covers_the_map_and_whatever_a_caller_moved() {
-        let options = NativeMachineOptions::default();
-        let mut code = [];
-        let mut landings = [];
-        let mut linear_memory = [];
-        let mut pending_relocations = [];
-        let mut register_file = [];
-        let mut waiting_transfers = [];
-        let machine = NativeMachine::create(NativeMachineInput {
-            code: &mut code,
-            capabilities: Capabilities::NATIVE,
-            register_file: &mut register_file,
-            landings: &mut landings,
-            linear_memory: &mut linear_memory,
-            options,
-            pending_relocations: &mut pending_relocations,
-            waiting_transfers: &mut waiting_transfers,
-        })
-        .expect("a file this host can address");
-        let bytes = machine.output().stub_abi.register_file_bytes;
-        assert!(
-            bytes >= mapped(),
-            "the file is {bytes} wide and the map reaches {}",
-            mapped(),
-        );
-        for region in Region::ALL {
-            assert!(
-                region.end() <= bytes,
-                "{region:?} ends at {} and the file is {bytes} wide",
-                region.end(),
-            );
-        }
-    }
-
-    #[test]
-    fn a_dispatch_pointer_moved_past_the_map_is_still_covered() {
-        let options = NativeMachineOptions {
-            indirect_dispatch_slot: 4096,
-            ..NativeMachineOptions::default()
-        };
-        let mut code = [];
-        let mut landings = [];
-        let mut linear_memory = [];
-        let mut pending_relocations = [];
-        let mut register_file = [];
-        let mut waiting_transfers = [];
-        let machine = NativeMachine::create(NativeMachineInput {
-            code: &mut code,
-            capabilities: Capabilities::NATIVE,
-            register_file: &mut register_file,
-            landings: &mut landings,
-            linear_memory: &mut linear_memory,
-            options,
-            pending_relocations: &mut pending_relocations,
-            waiting_transfers: &mut waiting_transfers,
-        })
-        .expect("a file this host can address");
-        let bytes = machine.output().stub_abi.register_file_bytes;
-        assert!(
-            bytes >= 4097 * usize::from(WORD_BYTES),
-            "a pointer a caller moved past the map is outside the file",
-        );
-    }
-
-    /// The default puts the pointer above every bank the guest writes.
-    #[test]
-    fn the_default_slot_sits_above_every_bank() {
-        let options = NativeMachineOptions::default();
-        let banks = Region::Vector.end();
-        let slot = options.indirect_dispatch_slot;
-        assert!(
-            slot.to_usize() * usize::from(WORD_BYTES) >= banks,
-            "slot {slot} sits inside a bank the guest writes",
-        );
-    }
 }

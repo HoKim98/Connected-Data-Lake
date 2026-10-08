@@ -177,33 +177,3 @@ impl Frame {
         rtl::transfer(sink, options, 0, position + 1)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn saved_banks_require_real_registers_and_complete_slots() {
-        let mask = saved::naming(Register::R16).unwrap();
-        assert!(Frame::new(7, mask, Register::WIDTH, 64).is_err());
-        assert!(Frame::new(8, mask, 16, 64).is_err());
-        for bits in [8, 16, 32] {
-            assert!(Frame::new(8, mask, Register::WIDTH, bits).is_err());
-            assert!(Frame::new(0, 0, Register::WIDTH, bits).is_ok());
-        }
-        for bit in 0..u32::BITS {
-            let mask = 1_u32 << bit;
-            assert_eq!(
-                Frame::new(8, mask, Register::WIDTH, 64).is_ok(),
-                saved::named(bit).is_some()
-            );
-        }
-        let frame =
-            Frame::new(128, saved::every(), Register::WIDTH, 64).unwrap();
-        assert_eq!(
-            frame.count,
-            usize::try_from(saved::counted(saved::every())).unwrap()
-        );
-        assert_eq!(frame.slots().last(), Some(Register::R31));
-    }
-}

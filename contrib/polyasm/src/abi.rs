@@ -18,7 +18,7 @@ use crate::{
 /// memory-safety proof. The executable has no aggregate-size field for this
 /// argument. A caller must obtain the layout from its typed call contract and
 /// provide suitably aligned, writable storage before invoking the function.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct AggregateReturn {
     /// The leading argument carrying the destination address.
     pub parameter_index: usize,
@@ -27,7 +27,7 @@ pub struct AggregateReturn {
     pub pointer_type: ValueType,
 }
 
-/// Reads an aggregate-return convention, refusing an ambiguous boundary.
+/// Reads an aggregate-return convention, and stops on an ambiguous boundary.
 ///
 /// One leading `StructReturn` pointer and no register returns describe this
 /// convention. Remaining arguments must be normal scalar values. Other

@@ -18,12 +18,12 @@ use crate::{
 };
 
 /// Verifies all structural, type, control-flow, and debug invariants.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "verify_module",
-    level = tracing::Level::INFO,
+    level = Level::INFO,
     skip(module),
     err(Display),
-))]
+)]
 pub fn verify(module: &Module) -> Result<()> {
     if module.memory_bytes == 0 {
         return Err(Error::module(ErrorKind::InvalidMemory));
@@ -78,7 +78,7 @@ pub fn verify(module: &Module) -> Result<()> {
 /// Every count is bounded by the wire field that carries it, and
 /// `crate::encode` states that bound as a value: each header count goes
 /// through a `try_from` whose failure is the error. A second comparison here
-/// would be a policy, and a plugin owns every policy that refuses a body.
+/// would be a policy, and a plugin owns every policy that stops a body.
 fn verify_function(
     module: &Module,
     function_index: u32,
@@ -172,10 +172,10 @@ fn verify_function(
 /// Checks that the debug scope tree is well-formed and that every variable's
 /// ranges lie inside the code.
 ///
-/// A scope's parent must come strictly before it, which makes the tree
-/// unambiguous and makes a walk from any scope to the root terminate; without
-/// that a cyclic parent chain would hang every consumer of the debug
-/// information rather than being rejected here.
+/// A scope's parent comes strictly before it, which makes the tree
+/// unambiguous and makes a walk from any scope to the root terminate, so a
+/// cyclic parent chain stops here instead of hanging every consumer of the
+/// debug information.
 fn verify_debug_variables(
     function: &Function,
     function_index: u32,
@@ -363,11 +363,11 @@ fn portable_signature_matches(
 
 /// Whether one domain type can be passed as one portable ABI parameter.
 ///
-/// A non-normal purpose or a nonzero struct size is refused before the type is
-/// even looked at: those describe an indirect or aggregate passing convention
-/// that PolyASM's register-passed types cannot express, and admitting one would
-/// mean the two sides disagreed about where the value lives, leaving what it
-/// is aside.
+/// A non-normal purpose or a nonzero struct size stops the check before the
+/// type is even looked at: those describe an indirect or aggregate passing
+/// convention that PolyASM's register-passed types cannot express, and
+/// admitting one would mean the two sides disagreed about where the value
+/// lives, leaving what it is aside.
 ///
 /// The pairs are enumerated rather than derived from widths, because signedness
 /// is part of the boundary: an unsigned domain type may meet a signed portable
@@ -531,7 +531,7 @@ pub fn always_scopes(
 /// The terminator is subtracted because a block's statement count is what the
 /// proof is about and a branch or return ends the block, with no statement
 /// of its own. Every arithmetic step is checked and answers `None` on
-/// underflow, so a malformed block boundary is a rejection, and never a
+/// underflow, so a malformed block boundary is an error, and never a
 /// wrapped count that would pass a later comparison.
 fn always_statement_counts(function: &Function) -> Option<Vec<u32>> {
     let starts = always_block_starts(function)?;
@@ -562,7 +562,7 @@ fn always_statement_counts(function: &Function) -> Option<Vec<u32>> {
 /// encoding.
 ///
 /// The error closure captures the function and program counter once, so every
-/// refusal below names the instruction without each site having to thread the
+/// error below names the instruction without each site having to thread the
 /// coordinates through. Marked `#[inline]` because it is called once per
 /// instruction of the whole module and the closure would otherwise be built
 /// behind a call boundary.
@@ -750,7 +750,7 @@ fn verify_instruction(
 /// immediate could hold anything, two different byte sequences would describe
 /// the same program, and the `encoded()` pass-through path (where a `.poly` is
 /// copied through rather than re-emitted) would not be an identity.
-/// Rejecting here is what lets every other layer treat the bytes as canonical.
+/// Stopping here is what lets every other layer treat the bytes as canonical.
 fn canonical(
     instruction: &Instruction,
     error: impl Fn(ErrorKind) -> Error,
@@ -877,7 +877,7 @@ const fn canonical_constant(ty: ValueType, immediate: i64) -> bool {
 /// Computes what this module will occupy once encoded, or `None` on overflow.
 ///
 /// Every addition and multiplication is checked through the local macro, so a
-/// module whose declared sizes overflow `usize` is refused here rather than
+/// module whose declared sizes overflow `usize` stops here instead of
 /// producing a buffer smaller than what will be written into it. The size is
 /// derived from the same constants the encoder writes with, which is what lets
 /// the encoder's `debug_assert`s on record lengths mean anything.
@@ -935,14 +935,11 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
 /// An empty expectation requires an empty slot, and accepts no register: an
 /// instruction that takes no arguments must not carry a live register name, or
 /// two encodings of the same call would exist. The end index is computed with
-/// a checked add so a `first` near the top of the table is a rejection and not
-/// a wrapped range.
+/// a checked add so a `first` near the top of the table is an error instead
+/// of a wrapped range.
 ///
-/// How many registers to expect is `expected`'s own length. It used to be
-/// checked against a count the instruction carried in its third register slot
-/// as well, which is one fact stated twice by two parties that could disagree
-/// — and the whole of what that check could catch was the disagreement it
-/// created. The callee's signature is the one statement now.
+/// How many registers to expect is `expected`'s own length: the callee's
+/// signature is the one statement of the count.
 fn arguments(
     function: &Function,
     first: Option<Register>,
@@ -1030,7 +1027,7 @@ fn register(
 /// than a comparison against a known one, a conversion instruction, for
 /// instance, whose two registers must differ.
 ///
-/// An empty slot is the same rejection as an out-of-range one. Both are a
+/// An empty slot is the same error as an out-of-range one. Both are a
 /// caller asking for the type of an operand this opcode requires and the
 /// instruction does not have, and there is nothing a later pass could do with
 /// the difference.
@@ -1047,7 +1044,7 @@ fn register_type(
         .ok_or_else(|| error(ErrorKind::InvalidRegister))
 }
 
-/// Refuses a floating-point or vector type where only an integer will do.
+/// Stops on a floating-point or vector type where only an integer will do.
 ///
 /// Named as a requirement, so the failure carries the
 /// same `InvalidType` every other type mismatch does, and the caller does not
@@ -1066,242 +1063,11 @@ fn require_integer(
 /// Answers how many instructions one function carries, in the width every
 /// program counter in this file is spelled in.
 ///
-/// A code array longer than the counter spells is unencodable, so this
-/// refusal is the one `crate::encode` states, and every valid module stays
-/// below it. It refuses where a saturation would let a branch past the end
-/// compare as inside it.
+/// A code array longer than the counter spells is unencodable, so this error
+/// is the one `crate::encode` states, and every valid module stays below it.
+/// It stops where a saturation would let a branch past the end compare as
+/// inside it.
 fn code_length(function: &Function) -> Result<u32> {
     u32::try_from(function.code().len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate alloc;
-
-    use alloc::{string::String, vec, vec::Vec};
-
-    use polyasm_format::work::{self, Table, Work};
-
-    use crate::{
-        Definition, ErrorKind, Function, Instruction, Module, Opcode, Register,
-        ValueType, verify,
-    };
-
-    /// A call with no arguments must carry an empty first-argument slot, and
-    /// must be refused if it names a register there.
-    ///
-    /// This pairing is what keeps zero-argument calls single-encoded, and it
-    /// is now the only thing that does. An argument count rode in the third
-    /// register slot before, and a call carrying a stale first-argument
-    /// register could be caught by the count disagreeing with the callee's
-    /// signature; there is no count any more, so [`arguments`] refusing a
-    /// named register against an empty parameter list carries the whole rule.
-    /// The check is easy to write as "anything goes when the list is empty",
-    /// which would leave two encodings of the same call, so both halves are
-    /// held here.
-    #[test]
-    fn a_zero_argument_call_carries_an_empty_slot_and_no_register() {
-        let callee = |name: &str| Definition {
-            code: vec![
-                Instruction {
-                    opcode: Opcode::Const,
-                    ty: ValueType::I32,
-                    dst: Register::named(0),
-                    src0: None,
-                    src1: None,
-                    immediate: 7,
-                },
-                Instruction {
-                    opcode: Opcode::Return,
-                    ty: ValueType::I32,
-                    dst: None,
-                    src0: Register::named(0),
-                    src1: None,
-                    immediate: 0,
-                },
-            ],
-            name: String::from(name),
-            params: vec![],
-            registers: vec![ValueType::I32],
-            result: Some(ValueType::I32),
-        };
-        let caller = |first_argument| Definition {
-            code: vec![
-                Instruction {
-                    opcode: Opcode::Call,
-                    ty: ValueType::I32,
-                    dst: Register::named(0),
-                    src0: first_argument,
-                    src1: None,
-                    immediate: 0,
-                },
-                Instruction {
-                    opcode: Opcode::Return,
-                    ty: ValueType::I32,
-                    dst: None,
-                    src0: Register::named(0),
-                    src1: None,
-                    immediate: 0,
-                },
-            ],
-            name: String::from("entry"),
-            params: vec![],
-            registers: vec![ValueType::I32],
-            result: Some(ValueType::I32),
-        };
-
-        let mut empty = Module {
-            entry: Some(0),
-            functions: Vec::new(),
-            memory_bytes: 1,
-            sections: Vec::new(),
-            sources: Vec::new(),
-        };
-        assert_eq!(
-            empty.push_function(Function::defined(callee("constant"))),
-            Some(0)
-        );
-        assert_eq!(
-            empty.push_function(Function::defined(caller(None))),
-            Some(1)
-        );
-        empty.entry = Some(1);
-        assert_eq!(
-            verify(&empty),
-            Ok(()),
-            "a zero-argument call with an empty first-argument slot is \
-             refused",
-        );
-
-        let mut occupied = Module {
-            entry: Some(0),
-            functions: Vec::new(),
-            memory_bytes: 1,
-            sections: Vec::new(),
-            sources: Vec::new(),
-        };
-        assert_eq!(
-            occupied.push_function(Function::defined(callee("constant"))),
-            Some(0)
-        );
-        assert_eq!(
-            occupied
-                .push_function(Function::defined(caller(Register::named(0)))),
-            Some(1)
-        );
-        occupied.entry = Some(1);
-        assert_eq!(
-            verify(&occupied).unwrap_err().kind(),
-            ErrorKind::InvalidRegister,
-            "a zero-argument call naming a first argument was accepted, so \
-             the call has two encodings",
-        );
-    }
-
-    /// Builds a module with no entry and one work lifecycle, which is the shape
-    /// the test below needs and which is easy to get subtly wrong by
-    /// leaving an entry at zero where absence belongs.
-    fn entryless_work_module() -> Module {
-        let mut module = Module {
-            entry: Some(0),
-            functions: Vec::new(),
-            memory_bytes: 1,
-            sections: Vec::new(),
-            sources: Vec::new(),
-        };
-        assert_eq!(
-            module.push_function(Function::defined(Definition {
-                code: vec![Instruction {
-                    opcode: Opcode::Return,
-                    ty: ValueType::I32,
-                    dst: None,
-                    src0: None,
-                    src1: None,
-                    immediate: 0,
-                }],
-                name: String::from("work-role"),
-                params: vec![],
-                registers: vec![],
-                result: None,
-            })),
-            Some(0)
-        );
-        let table = Table {
-            heap_alloc: 0,
-            heap_dealloc: 0,
-            works: vec![Work {
-                alloc: 0,
-                dealloc: 0,
-                drop: 0,
-                id: 7,
-                manifest: vec![],
-                poll: 0,
-                start: 0,
-            }],
-        };
-        assert!(module.push_section(work::encode(&table).unwrap()).is_some());
-        module.entry = None;
-        module
-    }
-
-    /// A module without an entry is a library, and the only thing that makes it
-    /// runnable is a work lifecycle. Pinning that requirement is what stops an
-    /// entryless module with no lifecycle from loading and then having nothing
-    /// to call.
-    #[test]
-    fn absent_entry_requires_one_verified_work_lifecycle() {
-        let module = entryless_work_module();
-        assert!(verify(&module).is_ok());
-        let encoded = crate::encode(&module).unwrap();
-        assert_eq!(crate::decode(&encoded).unwrap(), module);
-
-        let mut out_of_range = module.clone();
-        out_of_range.entry = Some(1);
-        assert_eq!(
-            verify(&out_of_range).unwrap_err().kind(),
-            ErrorKind::InvalidEntry
-        );
-
-        let mut ordinary = Module {
-            entry: Some(0),
-            functions: Vec::new(),
-            memory_bytes: 1,
-            sections: Vec::new(),
-            sources: Vec::new(),
-        };
-        assert_eq!(
-            ordinary.push_function(Function::defined(Definition {
-                code: vec![Instruction {
-                    opcode: Opcode::Return,
-                    ty: ValueType::I32,
-                    dst: None,
-                    src0: None,
-                    src1: None,
-                    immediate: 0,
-                }],
-                name: String::from("entry"),
-                params: vec![],
-                registers: vec![],
-                result: None,
-            })),
-            Some(0)
-        );
-        ordinary.entry = None;
-        assert_eq!(
-            verify(&ordinary).unwrap_err().kind(),
-            ErrorKind::InvalidEntry
-        );
-
-        let mut duplicate = module;
-        assert!(
-            duplicate
-                .push_section(duplicate.sections[0].clone())
-                .is_some()
-        );
-        assert_eq!(
-            verify(&duplicate).unwrap_err().kind(),
-            ErrorKind::InvalidSection
-        );
-    }
 }

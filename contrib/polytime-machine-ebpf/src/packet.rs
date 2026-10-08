@@ -15,9 +15,9 @@
 //! offsets need a dominating numeric range proof inside the same record.
 //! Constants, register moves, nonnegative immediate masks and logical right
 //! shifts provide that proof. Unproved control-flow joins and offsets outside
-//! the fixed origin's range are refused instead of truncated or redirected.
+//! the fixed origin's range end with an error, unrelocated and untruncated.
 //! The generic signed packet address space is wider than Linux's ABS/IND
-//! encoding, so these refusals are part of this machine's current boundary.
+//! encoding, so these errors mark this machine's boundary.
 //!
 //! PacketDataStart and PacketDataEnd use the Linux XDP context ABI. They are
 //! emitted as the context-field loads the XDP verifier turns into full-width
@@ -29,24 +29,16 @@
 //! the candidate end; only the named answer is overwritten. Native unsigned
 //! branches reject reversed windows, wrapping sums and short prefixes before
 //! writing canonical zero or one. Linux limits packet range proofs to 65535
-//! bytes, so wider constants are refused before any instruction is written.
-//! The caller retains the original pointer through native moves, typed stack
-//! spills and BPF calls. A scalar or reloaded pointer gains no verifier proof.
+//! bytes, so wider constants end with an error before any instruction is
+//! written. The caller retains the original pointer through native moves, typed
+//! stack spills and BPF calls. A scalar or reloaded pointer gains no verifier
+//! proof.
 
 use ::polyasm_format::register::Register;
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
-use crate::Insn;
-
-pub(crate) const EMPTY_SLOT: Insn = Insn {
-    opcode: 0x05,
-    registers: 0,
-    offset: 0,
-    immediate: 0,
-};
-
-pub(crate) const RANGE_SLOTS: usize = 8;
+use crate::{Insn, consts::EMPTY_SLOT};
 
 pub(crate) struct Holding {
     pub register: Register,
@@ -62,7 +54,7 @@ pub(crate) fn held(holding: Holding) -> Result<Register> {
             "the packet operand names no writable eBPF register"
         )
     }
-    Ok(crate::abi::REGISTERS[usize::from(holding.register.number())])
+    Ok(crate::consts::GUEST_REGISTERS[usize::from(holding.register.number())])
 }
 
 pub(crate) struct Absolute {
@@ -184,7 +176,9 @@ fn jump_target(index: usize, instruction: Insn) -> Option<usize> {
     } else {
         i64::from(instruction.offset)
     };
-    usize::try_from(index as i64 + 1 + distance).ok()
+    i64::try_from(index)
+        .ok()
+        .and_then(|index| usize::try_from(index + 1 + distance).ok())
 }
 
 struct Range {
@@ -192,7 +186,7 @@ struct Range {
     maximum: i64,
 }
 
-/// A straight-line numeric proof refuses branch joins instead of assuming
+/// A straight-line numeric range ends at branch joins instead of assuming
 /// that a value last emitted is the value every execution will observe.
 fn range_before(
     code: &[Insn],
@@ -240,18 +234,18 @@ fn range_before(
                 maximum: i64::from(instruction.immediate),
             }),
             0xb4 => Some(Range {
-                minimum: i64::from(instruction.immediate as u32),
-                maximum: i64::from(instruction.immediate as u32),
+                minimum: i64::from(instruction.immediate.cast_unsigned()),
+                maximum: i64::from(instruction.immediate.cast_unsigned()),
             }),
             0xbf => {
                 wanted = source(instruction);
                 range_before(code, index, wanted)
             }
             0x18 => {
-                let high = code.get(index + 1)?.immediate as u32;
+                let high = code.get(index + 1)?.immediate.cast_unsigned();
                 let value = ((u64::from(high) << 32)
-                    | u64::from(instruction.immediate as u32))
-                    as i64;
+                    | u64::from(instruction.immediate.cast_unsigned()))
+                .cast_signed();
                 Some(Range {
                     minimum: value,
                     maximum: value,
@@ -271,7 +265,7 @@ fn range_before(
             }),
             0x77 if (1..64).contains(&instruction.immediate) => Some(Range {
                 minimum: 0,
-                maximum: (u64::MAX >> instruction.immediate) as i64,
+                maximum: (u64::MAX >> instruction.immediate).cast_signed(),
             }),
             _ => None,
         };
@@ -386,7 +380,7 @@ pub(crate) fn resolve<const SLOTS: usize>(
     for record in records.iter().flatten() {
         let outgoing = live.get(record.first + 19).copied().unwrap_or(0);
         let preserved = outgoing & !bit(record.answer);
-        for (slot, register) in [
+        for ((slot, register), offset) in [
             Register::R0,
             Register::R1,
             Register::R2,
@@ -397,11 +391,11 @@ pub(crate) fn resolve<const SLOTS: usize>(
         ]
         .into_iter()
         .enumerate()
+        .zip((-512_i16..).step_by(8))
         {
             if preserved & bit(register) == 0 {
                 continue;
             }
-            let offset = -512 + (slot as i16 * 8);
             code[record.first + slot] = Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (register.number() << 4),

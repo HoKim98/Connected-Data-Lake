@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -31,11 +31,7 @@ full = ["opentelemetry-otlp"]
 opentelemetry-otlp = ["tracing", "wasm-direct-core/opentelemetry-otlp"]
 
 # Tracing
-tracing = [
-    "dep:tracing",
-    "wasm-direct-core/opentelemetry-all",
-    "wasm-direct-core/tracing",
-]
+tracing = ["wasm-direct-core/opentelemetry-all", "wasm-direct-core/tracing"]
 
 # severe performance regression!
 tracing-debug = ["wasm-direct-core/tracing-debug"]
@@ -52,6 +48,3 @@ wasm-direct-core = { workspace = true, features = [
 
 # fio
 fio-ioengine = { workspace = true }
-
-# Tracing
-tracing = { workspace = true, optional = true, features = ["std"] }

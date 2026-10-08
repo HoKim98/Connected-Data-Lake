@@ -1,11 +1,11 @@
 [package]
-name = "pico-http-guest"
-version.workspace = true
+name = "wasm-direct-example-pico-guest"
 edition.workspace = true
 license.workspace = true
+version.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-wasm-direct-core = { workspace = true, features = ["alloc", "polyasm-portable-math", "builtins-fs", "builtins-pipe", "builtins-clock", "builtins-time", "builtins-socket", "macros"] }
+wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-fs", "builtins-pipe", "builtins-socket", "builtins-time", "macros", "polyasm-portable-math"] }

@@ -28,8 +28,8 @@ fn read(path: &Path) -> Result<String> {
 }
 
 impl Device {
-    /// Probe a specific driver instance. `sysfs` is normally `/sys`.
-    /// The caller may supply a guest's mounted sysfs or a test fixture.
+    /// Probe a specific driver instance. `sysfs` is `/sys` on a host and the
+    /// mounted sysfs inside a guest.
     pub fn probe(
         sysfs: &Path,
         architecture: Architecture,
@@ -41,7 +41,7 @@ impl Device {
             .join(architecture.management_name(index));
         if read(&mgmt.join("platform_type"))?.trim() != "FuriosaAI" {
             return Err(Error::Invalid(
-                "management device is not a FuriosaAI platform",
+                "management device names a platform other than FuriosaAI",
             ));
         }
         // RNGD reports an error flag (0 = OK); Warboy reports alive (1).
@@ -50,7 +50,9 @@ impl Device {
             Architecture::Rngd => "0",
         };
         if read(&mgmt.join(architecture.health_attribute()))?.trim() != ready {
-            return Err(Error::Unavailable("Furiosa device is not ready"));
+            return Err(Error::Unavailable(
+                "Furiosa device reports an unhealthy state",
+            ));
         }
         let address = read(&mgmt.join("busname"))?
             .trim()
@@ -58,8 +60,8 @@ impl Device {
             .map_err(|_| Error::Invalid("invalid Furiosa PCI bus address"))?;
         let pci = sysfs.join("bus/pci/devices").join(address.to_string());
         let config_path = pci.join("config");
-        // Linux may restrict config reads to the 64-byte header for non-root
-        // users.
+        // Linux gives a user other than root the 64-byte header of the
+        // config space.
         let mut config = [0; 64];
         use std::io::Read;
         fs::File::open(&config_path)
@@ -72,11 +74,11 @@ impl Device {
             .ok_or(Error::Invalid("invalid PCI endpoint header"))?;
         if identity.vendor != PCI_VENDOR_ID {
             return Err(Error::Invalid(
-                "PCI endpoint is not a FuriosaAI device",
+                "PCI endpoint carries a vendor other than FuriosaAI",
             ));
         }
-        // A VF passed through to a guest need not expose physfn. Its absence
-        // says nothing about whether the endpoint is physical or virtual.
+        // A physfn link names the physical function of a VF; a VF passed
+        // through to a guest may lack the link, so `None` covers both kinds.
         let physfn = pci.join("physfn");
         let physical_function = match fs::read_link(&physfn) {
             Ok(path) => Some(
@@ -95,8 +97,7 @@ impl Device {
                 });
             }
         };
-        #[cfg(feature = "tracing")]
-        tracing::debug!(architecture = architecture.name(), index, %address,
+        ::wasm_direct_core::tracing::debug!(architecture = architecture.name(), index, %address,
             "discovered Furiosa NPU");
         Ok(Self {
             architecture,
@@ -164,8 +165,12 @@ pub fn discover(sysfs: &Path) -> Result<Vec<Device>> {
     Ok(devices)
 }
 
-/// Driver-owned paths only; this API does not bind VFIO or change PCI state.
-pub fn device_directory(devfs: &Path, architecture: Architecture) -> PathBuf {
+/// The device node directory of the driver, read only: VFIO binding and PCI
+/// state stay with their owners.
+pub(crate) fn device_directory(
+    devfs: &Path,
+    architecture: Architecture,
+) -> PathBuf {
     match architecture {
         Architecture::Warboy => devfs.into(),
         Architecture::Rngd => devfs.join("rngd"),

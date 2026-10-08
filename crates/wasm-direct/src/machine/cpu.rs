@@ -3,7 +3,7 @@
 use super::*;
 use polytime_machine_host::executable::{Architecture, Build};
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(super) struct Inputs<'a> {
     pub(super) packet: &'a packet::Options,
     pub(super) registers: &'a [RegisterValue],
@@ -49,9 +49,17 @@ fn compile(compiling: Compiling<'_>) -> Result<Vec<u8>> {
         Target::Rv64 => Architecture::Riscv64,
         _ => bail!(InvalidInput, "no CPU instruction set selected"),
     };
-    let container = std::fs::read(source)?;
+    let read = std::fs::read(source)?;
+    let container = match polyasm_format::port::port(&read, target.width()) {
+        Ok(container) => container,
+        Err(error) => bail!(
+            InvalidData,
+            "porting the image to a {}-bit CPU answered {error}",
+            u8::from(target.width())
+        ),
+    };
     let build = Build {
-        container: &container,
+        container,
         architecture,
         entry,
     };
@@ -107,8 +115,11 @@ pub(super) fn build(building: Building<'_>) -> Result<()> {
     })?;
     std::fs::write(output, image)?;
     executable(output)?;
-    #[cfg(feature = "tracing")]
-    tracing::info!(machine = target.name(), output = %output.display(), "compiled standalone CPU executable");
+    ::wasm_direct_core::tracing::info!(
+        machine = target.name(),
+        output = %output.display(),
+        "compiled standalone CPU executable",
+    );
     Ok(())
 }
 pub(super) fn execute(execution: Execution<'_>) -> Result<Vec<f64>> {
@@ -163,13 +174,23 @@ pub(super) fn execute(execution: Execution<'_>) -> Result<Vec<f64>> {
         })
     }
 }
-#[cfg(unix)]
-fn executable(path: &Path) -> Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))?;
-    Ok(())
-}
-#[cfg(not(unix))]
-fn executable(_path: &Path) -> Result<()> {
-    Ok(())
+
+cfg_select! {
+    unix => {
+        /// Marks `path` executable by its owner, group and others.
+        fn executable(path: &Path) -> Result<()> {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(
+                path,
+                std::fs::Permissions::from_mode(0o755),
+            )?;
+            Ok(())
+        }
+    },
+    _ => {
+        /// Leaves `path` as it is: the file system holds no mode bits.
+        fn executable(_path: &Path) -> Result<()> {
+            Ok(())
+        }
+    },
 }

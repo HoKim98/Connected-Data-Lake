@@ -5,21 +5,17 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
 workspace = true
-
-[[bench]]
-name = "emit"
-harness = false
 
 [features]
 default = []
@@ -27,31 +23,22 @@ default = []
 # forwards the choice to the crates below; the empty default remains the
 # complete emulator and emitter.
 std = ["polytime-core/std", "wasm-direct-core/std"]
-
-# Never on in a measured build. A subscriber that is linked is a subscriber
-# whose spans are entered, and the entering is what the measurement would be
-# reading. So the dependency is optional and every site behind
-# `cfg(feature = "tracing")`, which makes an ungated call a build error rather
-# than a cost that shows up as a slower number.
-tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
+# Switches the spans of `::wasm_direct_core::tracing` on; a measuring build
+# leaves it off and every span costs nothing.
+tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true, features = ["alloc"] }
 
 [dev-dependencies]
-# The test harness links `std`, which owns `panic_impl`, while
-# `wasm-direct-core` defines that lang item itself for a guest that has no
-# `std` to hand it to. Naming `foreign-lang-items` here hands it over for
-# the test and bench targets alone, so a normal build of this crate keeps
-# the guest configuration it is written for.
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
 criterion = { workspace = true }
-# The census beside `machine.rs` runs one instruction of every registry row
-# through this design's own evaluation, and an instruction it built here
-# would be a second reading of the wire format. The PolyASM machine's encoder
-# writes the operand bytes instead, so what the census walks is what the
-# format says the row is.
-polytime-machine-polyasm = { workspace = true }
+# The bench harness links `std`, which owns `panic_impl`; the
+# `foreign-lang-items` feature hands that lang item to `std` for the bench
+# target alone, and a normal build keeps the guest configuration.
+wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+
+[[bench]]
+name = "emit"
+harness = false

@@ -1,12 +1,13 @@
+pub use crate::consts::hu_lib::HU_MAXLINELENGTH;
 use crate::doomdef::SCREENWIDTH;
 use crate::game_state::GameState;
 use crate::index::ToIndex;
 use crate::m_controls::KEY_BACKSPACE;
 use crate::m_controls::KEY_ENTER;
 use crate::r_draw::video_erase;
+use crate::v_video::Screen;
 use crate::v_video::cache_loaded_patch;
 use crate::v_video::draw_patch_direct;
-use crate::v_video::Screen;
 use alloc::string::String;
 #[derive(Clone)]
 pub struct HuTextLine {
@@ -29,7 +30,6 @@ pub struct HuIText {
     pub lm: i32,
     pub laston: bool,
 }
-pub const HU_MAXLINELENGTH: i32 = 80;
 pub fn hulib_clear_text_line(t: &mut HuTextLine) {
     t.l.clear();
     t.needsupdate = 1;
@@ -58,13 +58,24 @@ pub fn hulib_del_char_from_text_line(t: &mut HuTextLine) -> bool {
         true
     }
 }
-pub fn hulib_draw_text_line(state: &mut GameState, l: &HuTextLine, drawcursor: bool) {
+pub fn hulib_draw_text_line(
+    state: &mut GameState,
+    l: &HuTextLine,
+    drawcursor: bool,
+) {
     let mut x = l.x;
     for i in 0..l.l.len() {
         let c = l.l.as_bytes()[i].to_ascii_uppercase();
-        if i32::from(c) != ' ' as i32 && i32::from(c) >= l.sc && i32::from(c) <= '_' as i32 {
+        if i32::from(c) != ' ' as i32
+            && i32::from(c) >= l.sc
+            && i32::from(c) <= '_' as i32
+        {
             let glyph = state.ui.hu_stuff.hu_font[(i32::from(c) - l.sc).idx()];
-            let patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, glyph);
+            let patch = cache_loaded_patch(
+                &*state.assets.fs,
+                &mut state.assets.w_wad,
+                glyph,
+            );
             let w = patch.width();
             if x + w > SCREENWIDTH {
                 break;
@@ -80,23 +91,33 @@ pub fn hulib_draw_text_line(state: &mut GameState, l: &HuTextLine, drawcursor: b
     }
     if drawcursor {
         let cursor_glyph = state.ui.hu_stuff.hu_font[('_' as i32 - l.sc).idx()];
-        let cursor_patch =
-            cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, cursor_glyph);
+        let cursor_patch = cache_loaded_patch(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            cursor_glyph,
+        );
         if x + cursor_patch.width() <= SCREENWIDTH {
             draw_patch_direct(state, Screen::Video, x, l.y, &cursor_patch);
         }
     }
 }
 pub fn hulib_erase_text_line(state: &mut GameState, l: &mut HuTextLine) {
-    if !state.ui.am_map.automapactive && state.render.r_draw.viewwindowx != 0 && l.needsupdate != 0
+    if !state.ui.am_map.automapactive
+        && state.render.r_draw.viewwindowx != 0
+        && l.needsupdate != 0
     {
         let glyph = state.ui.hu_stuff.hu_font[0];
-        let patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, glyph);
+        let patch = cache_loaded_patch(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            glyph,
+        );
         let lh = patch.height() + 1;
         for y in l.y..l.y + lh {
             let yoffset = y * SCREENWIDTH;
             if y < state.render.r_draw.viewwindowy
-                || y >= state.render.r_draw.viewwindowy + state.render.r_draw.viewheight
+                || y >= state.render.r_draw.viewwindowy
+                    + state.render.r_draw.viewheight
             {
                 video_erase(
                     &mut state.io.i_video,
@@ -106,9 +127,10 @@ pub fn hulib_erase_text_line(state: &mut GameState, l: &mut HuTextLine) {
                 );
             } else {
                 let viewwindowx = state.render.r_draw.viewwindowx;
-                let second_ofs =
-                    (yoffset + state.render.r_draw.viewwindowx + state.render.r_draw.viewwidth)
-                        .cast_unsigned();
+                let second_ofs = (yoffset
+                    + state.render.r_draw.viewwindowx
+                    + state.render.r_draw.viewwidth)
+                    .cast_unsigned();
                 video_erase(
                     &mut state.io.i_video,
                     &state.render.r_draw,
@@ -140,7 +162,12 @@ pub fn hulib_init_stext(
     s.laston = true;
     s.cl = 0;
     for i in 0..h {
-        hulib_init_text_line(&mut s.l[i.idx()], x, y - i * (font0_height + 1), startchar);
+        hulib_init_text_line(
+            &mut s.l[i.idx()],
+            x,
+            y - i * (font0_height + 1),
+            startchar,
+        );
     }
 }
 pub fn hulib_add_line_to_stext(s: &mut HuSText) {
@@ -153,7 +180,11 @@ pub fn hulib_add_line_to_stext(s: &mut HuSText) {
         s.l[i].needsupdate = 4;
     }
 }
-pub fn hulib_add_message_to_stext(s: &mut HuSText, prefix: Option<&str>, msg: &str) {
+pub fn hulib_add_message_to_stext(
+    s: &mut HuSText,
+    prefix: Option<&str>,
+    msg: &str,
+) {
     hulib_add_line_to_stext(s);
     let cl = s.cl.idx();
     if let Some(prefix) = prefix {

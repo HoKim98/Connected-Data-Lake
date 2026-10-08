@@ -1,15 +1,16 @@
 use std::{fs, path::PathBuf, process::Command};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a: Vec<_> = example_runner::arguments();
+    let a: Vec<_> = wasm_direct_example_base::arguments();
     if a.len() != 4 {
         return Err("usage: retention-admission-runner WASM_DIRECT GUEST_SO NEW_OUTPUT_ROOT".into());
     }
     let root = PathBuf::from(&a[3]);
     fs::create_dir(&root)?;
-    let reps: usize = example_runner::setting("RETENTION_REPETITIONS")
-        .unwrap_or("10".into())
-        .parse()?;
-    let policy_text = example_runner::setting("RETENTION_POLICIES")
+    let reps: usize =
+        wasm_direct_example_base::setting("RETENTION_REPETITIONS")
+            .unwrap_or("10".into())
+            .parse()?;
+    let policy_text = wasm_direct_example_base::setting("RETENTION_POLICIES")
         .unwrap_or("zero,eager,smallest,group,headroom".into());
     let policies: Vec<_> = policy_text.split(',').collect();
     for rep in 0..reps {

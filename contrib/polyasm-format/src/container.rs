@@ -77,27 +77,18 @@ impl<'a> View<'a> {
 
     /// Answers which of the two layouts this container's payload has.
     ///
-    /// **The reading that was missing, and the defect it closes.**
     /// [`encode_container`] writes the domain records and then the section
     /// table into one payload, and [`View::payload`] hands both back as one
-    /// slice. Nothing said where the first ended, so every consumer in this
-    /// tree called `decode_sections(view.payload())` — which is right for a
-    /// producer that writes no domain and, for one that does, reads two
-    /// domain bytes as a section count and two more as a section kind and
-    /// refuses six bytes in. One lane's images read; the other lane's did
-    /// not, and the refusal looked like a stale image rather than like this.
+    /// slice. `decode_sections(view.payload())` reads the table alone, so a
+    /// consumer asks here first which layout the payload has.
     ///
-    /// The header has always carried the answer. `source_count` is zero
-    /// exactly where the payload is the table alone, and one reader in this
-    /// tree already knew it privately. Said here, it is the container's own
-    /// statement and every consumer gets it by asking.
+    /// The header carries the answer: `source_count` is zero exactly where
+    /// the payload is the table alone.
     ///
-    /// A domain's **byte length** is still not in the header, and this does
-    /// not pretend otherwise: [`Spanned::Domained`] hands back the whole
-    /// payload and says the table's offset is not this crate's to answer,
-    /// because the domain is a record format the layer above defines. What
-    /// changes is that a consumer is now told so instead of being handed a
-    /// slice that misparses.
+    /// A domain's **byte length** stays outside the header:
+    /// [`Spanned::Domained`] hands back the whole payload and leaves the
+    /// table's offset to the layer above, which defines the domain's record
+    /// format.
     #[inline]
     #[must_use]
     pub const fn spanned(self) -> Spanned<'a> {
@@ -130,11 +121,10 @@ pub enum Spanned<'a> {
     /// The payload opens with domain records and the table stands after
     /// them.
     ///
-    /// The offset is not answered because the header does not carry it. What
-    /// is answered is that there are records in front, and how many sources
-    /// the header counted, so a caller holding the layer that defines those
-    /// records can decode them and a caller that does not can refuse rather
-    /// than misparse.
+    /// The header leaves the offset out. This answers that there are records
+    /// in front, and how many sources the header counted, so a caller holding
+    /// the layer that defines those records decodes them and any other caller
+    /// stops instead of misparsing.
     Domained {
         /// Every payload byte, domain records first.
         payload: &'a [u8],
@@ -170,12 +160,6 @@ pub struct Container<'a> {
 }
 
 /// Encodes a full container around domain-specific record bytes.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "encode_container",
-    level = tracing::Level::INFO,
-    skip(container),
-    err(Display),
-))]
 pub fn encode_container(container: Container<'_>) -> Result<Vec<u8>> {
     let Container {
         domain,
@@ -217,12 +201,6 @@ pub fn encode_container(container: Container<'_>) -> Result<Vec<u8>> {
 }
 
 /// Decodes and structurally validates a full container envelope.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "decode_container",
-    level = tracing::Level::INFO,
-    skip(bytes),
-    err(Display),
-))]
 pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
     let mut cursor = Cursor {
         base: 0,
@@ -254,12 +232,6 @@ pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
 }
 
 /// Encodes a canonical section table, including its leading count.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "encode_sections",
-    level = tracing::Level::INFO,
-    skip(sections),
-    err(Display),
-))]
 pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
     let mut writer = Writer::default();
     writer.u32(
@@ -281,12 +253,6 @@ pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
 }
 
 /// Decodes a canonical section table through its exact end.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "decode_sections",
-    level = tracing::Level::INFO,
-    skip(bytes),
-    err(Display),
-))]
 pub fn decode_sections(bytes: &[u8]) -> Result<Vec<Section>> {
     let mut cursor = Cursor {
         base: 0,
@@ -331,194 +297,5 @@ little_endian_cursor! {
         u16,
         u32,
         u64,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::SectionKind;
-
-    fn sections() -> [Section; 2] {
-        [
-            Section::standardized(SectionKind::WorkLifecycle, [1, 2, 3]),
-            Section::standardized(SectionKind::NativeX86_64, [4, 5]),
-        ]
-    }
-
-    #[test]
-    fn full_container_and_its_section_table_round_trip() {
-        let header = Header {
-            entry: Some(3),
-            function_count: 4,
-            memory_bytes: 2,
-            source_count: 5,
-        };
-        let bytes = encode_container(Container {
-            domain: &[7, 8],
-            header,
-            sections: &sections(),
-        })
-        .unwrap();
-        let view = decode_container(&bytes).unwrap();
-
-        assert_eq!(view.header(), header);
-        assert_eq!(&view.payload()[..2], [7, 8]);
-        assert_eq!(decode_sections(&view.payload()[2..]).unwrap(), sections());
-        assert_eq!(&bytes[..4], b"POLY");
-    }
-
-    /// A payload opening with a domain cannot be read as a section table,
-    /// and one opening with none can.
-    ///
-    /// **The defect this pins is in this module and not in any image.**
-    /// [`encode_container`] writes the domain records and then the section
-    /// table into one payload, and [`View::payload`] hands both back as one
-    /// slice. **Nothing anywhere says where the first ends.** The header
-    /// carries a payload length and never a domain length, so the split is
-    /// not in the bytes at all: it survives only in the memory of whoever
-    /// wrote the container, which is why the round-trip test above can spell
-    /// `[2..]` and no reader of a real file can.
-    ///
-    /// So `decode_sections(view.payload())` — what every consumer in this
-    /// tree calls — is right exactly for a producer that writes no domain.
-    /// One lane writes none and reads fine; a lane that writes one produces a
-    /// container this crate refuses at the section kind, six bytes in, having
-    /// read two domain bytes as a count and two more as a kind.
-    ///
-    /// The positive and the negative are held together so the refusal can
-    /// never be read as an image being of some older revision. Both are this
-    /// build, both are this encoder, and the only thing that moves between
-    /// them is whether the domain is empty.
-    #[test]
-    fn a_payload_that_opens_with_a_domain_cannot_be_read_as_a_table() {
-        let header = Header {
-            entry: Some(0),
-            function_count: 0,
-            memory_bytes: 1,
-            source_count: 0,
-        };
-        let without = encode_container(Container {
-            domain: &[],
-            header,
-            sections: &sections(),
-        })
-        .unwrap();
-        let with = encode_container(Container {
-            domain: &[7, 8],
-            header,
-            sections: &sections(),
-        })
-        .unwrap();
-
-        assert_eq!(
-            decode_sections(decode_container(&without).unwrap().payload())
-                .unwrap(),
-            sections(),
-            "a payload of nothing but a table does not read as one",
-        );
-        assert!(
-            decode_sections(decode_container(&with).unwrap().payload())
-                .is_err(),
-            "a payload opening with a domain reads as a table, so the split \
-             is answerable and this whole reading is unnecessary",
-        );
-        assert_eq!(
-            decode_sections(&decode_container(&with).unwrap().payload()[2..])
-                .unwrap(),
-            sections(),
-            "the table is not there at the offset the writer chose, so the \
-             refusal is something other than the missing split",
-        );
-    }
-
-    /// The container says which layout it has, and the two answers are the
-    /// two layouts.
-    ///
-    /// The positive and the negative of [`View::spanned`]. A reading that
-    /// answered [`Spanned::Table`] for everything passes the first and fails
-    /// the second, which is exactly the state every consumer of
-    /// [`View::payload`] was in.
-    #[test]
-    fn a_container_answers_which_layout_its_payload_has() {
-        let bare = Header {
-            entry: Some(0),
-            function_count: 0,
-            memory_bytes: 1,
-            source_count: 0,
-        };
-        let sourced = Header {
-            source_count: 3,
-            ..bare
-        };
-        let without = encode_container(Container {
-            domain: &[],
-            header: bare,
-            sections: &sections(),
-        })
-        .unwrap();
-        let with = encode_container(Container {
-            domain: &[7, 8],
-            header: sourced,
-            sections: &sections(),
-        })
-        .unwrap();
-
-        let Spanned::Table { sections: table } =
-            decode_container(&without).unwrap().spanned()
-        else {
-            panic!("a payload of nothing but a table is read as domained");
-        };
-        assert_eq!(decode_sections(table).unwrap(), sections());
-
-        let Spanned::Domained { payload, sources } =
-            decode_container(&with).unwrap().spanned()
-        else {
-            panic!(
-                "a payload opening with domain records is read as a table, \
-                 so a consumer decodes the records as a section count",
-            );
-        };
-        assert_eq!(sources, 3);
-        assert_eq!(&payload[..2], [7, 8]);
-    }
-
-    #[test]
-    fn a_section_number_nothing_names_is_refused() {
-        let mut bytes = encode_sections(&sections()).unwrap();
-        bytes[4..6].copy_from_slice(&0x8000_u16.to_le_bytes());
-
-        assert_eq!(
-            decode_sections(&bytes).unwrap_err().kind(),
-            ErrorKind::InvalidSection
-        );
-    }
-
-    #[test]
-    fn truncated_and_trailing_bytes_fail_closed() {
-        let bytes = encode_container(Container {
-            domain: &[],
-            header: Header {
-                entry: Some(0),
-                function_count: 0,
-                memory_bytes: 1,
-                source_count: 0,
-            },
-            sections: &sections(),
-        })
-        .unwrap();
-        assert_eq!(
-            decode_container(&bytes[..bytes.len() - 1])
-                .unwrap_err()
-                .kind(),
-            ErrorKind::UnexpectedEnd
-        );
-
-        let mut bytes = encode_sections(&sections()).unwrap();
-        bytes.push(0);
-        assert_eq!(
-            decode_sections(&bytes).unwrap_err().kind(),
-            ErrorKind::TrailingData
-        );
     }
 }

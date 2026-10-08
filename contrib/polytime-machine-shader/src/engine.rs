@@ -33,7 +33,7 @@ pub enum Error {
 }
 
 /// Adapter selection for a standalone native or browser engine.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct Request {
     pub fallback_adapter: bool,
 }

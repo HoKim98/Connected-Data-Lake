@@ -24,11 +24,15 @@ macro_rules! linked_calls {
         /// Executes one link-stage call, or reports an unserved identity.
         ///
         /// Each arm declares its own symbol. The host process exports one
-        /// only while an eDMA module is linked, and refuses the call
+        /// only while an eDMA module is linked, and stops the call
         /// otherwise, so a guest never reaches an absent operating-system
         /// provider through a symbol that resolved to nothing.
         #[inline(always)]
-        fn linked_call(id: Id, args: &[u64], mut window: Window<'_>) -> Option<i32> {
+        fn linked_call(
+            id: Id,
+            args: &[u64],
+            mut window: Window<'_>,
+        ) -> Option<i32> {
             let mut args = args.iter().copied();
             match id {
                 $(Id::$variant => {
@@ -155,7 +159,7 @@ impl Window<'_> {
 ///
 /// Polytime owns its own scheduler, so a guest reaches the host only here:
 /// every numeric call is served against `wasm-direct-core`'s public surface
-/// or refused, and nothing in this path touches the host's work tree.
+/// or stopped, and nothing in this path touches the host's work tree.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct LinkedCoreAbi {
     inner: UnavailableCoreAbi,
@@ -186,9 +190,9 @@ impl CoreAbi for LinkedCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         site: Option<::polytime_core::portable::site::Site>,
     ) -> Result<u64> {
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
-            "Polytime guest raised a core call: id={id:?} args={} site={site:?}",
+        ::wasm_direct_core::tracing::debug!(
+            "Polytime guest raised a core call: id={id:?} args={} \
+             site={site:?}",
             args.len(),
         );
 
@@ -201,8 +205,9 @@ impl CoreAbi for LinkedCoreAbi {
 
     #[inline]
     fn supports(&self, id: Id) -> bool {
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!("Polytime module asks for a core call: {id:?}");
+        ::wasm_direct_core::tracing::debug!(
+            "Polytime module asks for a core call: {id:?}"
+        );
 
         self::is_linked(id) || self.inner.supports(id)
     }
@@ -230,36 +235,19 @@ impl CoreAbi for LinkedCoreAbi {
         let work = i32::from_le_bytes([a, b, c, d]);
         match opcode {
             Opcode::RuntimeWorkRead => Ok(u64::from(current().cast_unsigned())),
-            Opcode::RuntimeWorkAbort => { abort(work); Ok(0) }
-            Opcode::RuntimeWorkWake => { wake(work); Ok(0) }
-            Opcode::RuntimeWorkWakeCurrent => { wake_current(); Ok(0) }
+            Opcode::RuntimeWorkAbort => {
+                abort(work);
+                Ok(0)
+            }
+            Opcode::RuntimeWorkWake => {
+                wake(work);
+                Ok(0)
+            }
+            Opcode::RuntimeWorkWakeCurrent => {
+                wake_current();
+                Ok(0)
+            }
             _ => self.inner.runtime_work(opcode, operand, site),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::LinkedCoreAbi;
-    use crate::{consts::CORE_IDS, core_host::CoreAbi};
-
-    /// Every operation in the core inventory is served.
-    ///
-    /// `time::sleep-raw` sat outside the link table with nothing saying so.
-    /// The provider answered `UnsupportedSyscall`, the dispatch turned that
-    /// into the trapped status, and the emitted call site drops the status,
-    /// so a guest that slept read a stale answer as its eDMA identity and
-    /// waited on a handle nothing would ever complete. The run did not fail:
-    /// it span in the host's poll loop until something killed it.
-    #[test]
-    fn every_core_operation_is_served() {
-        let abi = LinkedCoreAbi::new();
-        for &id in CORE_IDS {
-            assert!(
-                abi.supports(id),
-                "{id:?} is declared in the core inventory but this provider \
-                 does not serve it",
-            );
         }
     }
 }

@@ -15,7 +15,7 @@ use ::polytime_core::{
 };
 use ::wasm_direct_core::{
     error::{bail, error},
-    primitive::ShortPrimitive,
+    primitive::{Primitive, ShortPrimitive, SplitPrimitive, U64Primitive},
 };
 
 use super::{
@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// Which file one elementary operand or answer word sits in.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Seat {
     /// An integer guest register.
     Integer(::polyasm_format::register::Register),
@@ -40,7 +40,7 @@ enum Seat {
     Float(::polyasm_format::register::Register),
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Opened {
     record: u32,
     code: usize,
@@ -110,11 +110,11 @@ impl<'lent> Emission<'lent> {
         })
     }
 
-    fn return_fault(&mut self, refusal: u32) -> Result<()> {
+    fn return_fault(&mut self, reason: u32) -> Result<()> {
         if self.freestanding {
             self.assembler.immediate(Immediate {
                 destination: scratch(),
-                value: u64::from(refusal),
+                value: u64::from(reason),
             })?;
             self.assembler.store_guest(GuestStore {
                 destination: ::polyasm_format::register::Register::R0,
@@ -123,7 +123,7 @@ impl<'lent> Emission<'lent> {
             })?;
             self.assembler.trap(self.options.status_trapped)
         } else {
-            self.assembler.fault(refusal)
+            self.assembler.fault(reason)
         }
     }
 
@@ -209,15 +209,22 @@ impl<'lent> Emission<'lent> {
         for (argument, seat) in [(0_u32, Some(left)), (1, right)] {
             match seat {
                 None => {}
-                Some(Seat::Integer(register)) => self.assembler.load_guest(GuestLoad {
-                    destination: if argument == 0 { super::Register::X0 } else { super::Register::X1 },
-                    source: register,
-                    width: Width::Doubleword,
-                })?,
+                Some(Seat::Integer(register)) => {
+                    self.assembler.load_guest(GuestLoad {
+                        destination: if argument == 0 {
+                            super::Register::X0
+                        } else {
+                            super::Register::X1
+                        },
+                        source: register,
+                        width: Width::Doubleword,
+                    })?
+                }
                 Some(Seat::Float(register)) => {
                     let offset = super::floating_offset(register)?;
                     self.assembler.immediate(Immediate {
-                        destination: scratch(), value: u64::from(offset),
+                        destination: scratch(),
+                        value: u64::from(offset),
                     })?;
                     self.assembler.word(0x8b09_0269)?; // add x9, x19, x9
                     self.assembler.word(0xf940_0120 | argument)?; // ldr x<n>, [x9]
@@ -245,7 +252,8 @@ impl<'lent> Emission<'lent> {
             Seat::Float(register) => {
                 let offset = super::floating_offset(register)?;
                 self.assembler.immediate(Immediate {
-                    destination: scratch(), value: u64::from(offset),
+                    destination: scratch(),
+                    value: u64::from(offset),
                 })?;
                 self.assembler.word(0x8b09_0269)?; // add x9, x19, x9
                 self.assembler.word(0xf900_0120) // str x0, [x9]
@@ -263,9 +271,15 @@ impl<'lent> Emission<'lent> {
     /// opcode with the descriptor in guest R0, and takes the `Call1` the row
     /// carries where the routine declines the row or where the target holds
     /// no routine for it.
-    fn operator(&mut self, row: Opcode, call: ::polyasm_format::operands::Call1) -> Result<()> {
+    fn operator(
+        &mut self,
+        row: Opcode,
+        call: ::polyasm_format::operands::Call1,
+    ) -> Result<()> {
         if self.freestanding {
-            let routed = ::polyasm_format::operator::ROWS.iter().position(|held| *held == row)
+            let routed = ::polyasm_format::operator::ROWS
+                .iter()
+                .position(|held| *held == row)
                 .is_some_and(|index| self.operators & (1 << index) != 0);
             if !routed {
                 return self.emit_Call1(&call);
@@ -281,18 +295,25 @@ impl<'lent> Emission<'lent> {
                 width: Width::Doubleword,
             })?;
             // X1 = 0 enters the routine's row answer, X1 = 1 its exit.
-            self.assembler.immediate(Immediate { destination: super::Register::X1, value: 0 })?;
+            self.assembler.immediate(Immediate {
+                destination: super::Register::X1,
+                value: 0,
+            })?;
             self.operator_routine(row)?;
             self.assembler.immediate(Immediate {
                 destination: super::Register::X9,
                 value: crate::raw::OPERATOR_DECLINED,
             })?;
             self.assembler.word(0xeb09_001f)?; // cmp x0, x9
-            let declined = self.assembler.pending_conditional(Condition::Equal)?;
+            let declined =
+                self.assembler.pending_conditional(Condition::Equal)?;
             self.continue_when_returned()?;
             let answered = self.assembler.pending_jump()?;
             let landing = self.assembler.written;
-            self.assembler.resolve(Resolved { transfer: declined, landing })?;
+            self.assembler.resolve(Resolved {
+                transfer: declined,
+                landing,
+            })?;
             // The call the row carries, the descriptor kept on the native
             // stack across it; then the routine's exit with the descriptor
             // in X0, and the call's status.
@@ -309,9 +330,14 @@ impl<'lent> Emission<'lent> {
             })?;
             self.assembler.word(0xf81f_0ffe)?; // str x30, [sp, #-16]!
             let transfer = self.assembler.pending_call()?;
-            let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
+            let Some(cell) =
+                self.pending.iter_mut().find(|cell| cell.is_none())
             else {
-                bail!(OutOfMemory, "no relocation slot remains for record {}", call.record)
+                bail!(
+                    OutOfMemory,
+                    "no relocation slot remains for record {}",
+                    call.record
+                )
             };
             *cell = Some(Pending {
                 source_pc: None,
@@ -322,12 +348,18 @@ impl<'lent> Emission<'lent> {
             self.assembler.word(0xaa00_03ea)?; // mov x10, x0
             self.assembler.word(0xf841_07e0)?; // ldr x0, [sp], #16
             self.assembler.word(0xf81f_0fea)?; // str x10, [sp, #-16]!
-            self.assembler.immediate(Immediate { destination: super::Register::X1, value: 1 })?;
+            self.assembler.immediate(Immediate {
+                destination: super::Register::X1,
+                value: 1,
+            })?;
             self.operator_routine(row)?;
             self.assembler.word(0xf841_07e0)?; // ldr x0, [sp], #16
             self.continue_when_returned()?;
             let landing = self.assembler.written;
-            return self.assembler.resolve(Resolved { transfer: answered, landing });
+            return self.assembler.resolve(Resolved {
+                transfer: answered,
+                landing,
+            });
         }
         let descriptor = call.argument0.register;
         self.assembler.load_guest(GuestLoad {
@@ -336,7 +368,8 @@ impl<'lent> Emission<'lent> {
             width: Width::Doubleword,
         })?;
         self.assembler.immediate(Immediate {
-            destination: super::Register::X1, value: 0,
+            destination: super::Register::X1,
+            value: 0,
         })?;
         self.assembler.word(0xf81f_0ffe)?;
         let transfer = self.assembler.pending_call()?;
@@ -364,7 +397,10 @@ impl<'lent> Emission<'lent> {
         let transfer = self.assembler.pending_call()?;
         let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
         else {
-            bail!(OutOfMemory, "no relocation slot remains for an operator routine")
+            bail!(
+                OutOfMemory,
+                "no relocation slot remains for an operator routine"
+            )
         };
         *cell = Some(Pending {
             source_pc: None,
@@ -439,6 +475,8 @@ impl Emitter for Emission<'_> {
 
     const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
+    ::polyasm_format::operator_table!(host_operators);
+
     #[inline]
     fn emit_XSpill64(
         &mut self,
@@ -453,7 +491,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(
             0xf900_0000
-                | ((offset as u32 / 8) << 10)
+                | ((offset.cast_unsigned() / 8) << 10)
                 | (super::Register::X28.bits() << 5)
                 | scratch().bits(),
         )?;
@@ -463,7 +501,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(
             0xf900_0000
-                | (((offset as u32 + 8) / 8) << 10)
+                | (((offset.cast_unsigned() + 8) / 8) << 10)
                 | (super::Register::X28.bits() << 5)
                 | scratch().bits(),
         )
@@ -478,7 +516,7 @@ impl Emitter for Emission<'_> {
         let offset = self.private.offset(slot)?;
         self.assembler.word(
             0xf940_0000
-                | (((offset as u32 + 8) / 8) << 10)
+                | (((offset.cast_unsigned() + 8) / 8) << 10)
                 | (super::Register::X28.bits() << 5)
                 | scratch().bits(),
         )?;
@@ -486,7 +524,9 @@ impl Emitter for Emission<'_> {
         let initialized =
             self.assembler.pending_conditional(Condition::NotEqual)?;
         if self.freestanding {
-            self.return_fault(::polyasm_format::fault::Refusal::Unsupported.code())?;
+            self.return_fault(
+                ::polyasm_format::fault::Reason::Unsupported.code(),
+            )?;
         } else {
             self.assembler.word(0xd420_0000)?;
         }
@@ -497,7 +537,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(
             0xf940_0000
-                | ((offset as u32 / 8) << 10)
+                | ((offset.cast_unsigned() / 8) << 10)
                 | (super::Register::X28.bits() << 5)
                 | scratch().bits(),
         )?;
@@ -1254,7 +1294,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0x6b00_001f
@@ -1318,7 +1359,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0x6b00_001f
@@ -1384,7 +1426,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0x6b00_001f
@@ -1448,7 +1491,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0x6b00_001f
@@ -1514,7 +1558,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0x6b00_001f
@@ -1580,7 +1625,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0x6b00_001f
@@ -1912,7 +1958,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -1944,7 +1991,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -1976,7 +2024,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2009,7 +2058,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2042,7 +2092,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2074,7 +2125,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2106,7 +2158,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2139,7 +2192,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2172,7 +2226,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2205,7 +2260,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2238,7 +2294,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2272,7 +2329,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xeb00_001f
@@ -2572,7 +2630,7 @@ impl Emitter for Emission<'_> {
             let Some(landing) = *arm else { continue };
             self.assembler.immediate(Immediate {
                 destination: second_scratch(),
-                value: ordinal as u64,
+                value: ordinal.to_u64(),
             })?;
             self.assembler.word(0x6b0a_013f)?;
             let transfer =
@@ -2638,7 +2696,7 @@ impl Emitter for Emission<'_> {
         let carried::Xconst8 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -2655,7 +2713,7 @@ impl Emitter for Emission<'_> {
         let carried::Xconst16 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -2672,7 +2730,7 @@ impl Emitter for Emission<'_> {
         let carried::Xconst32 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -2689,7 +2747,7 @@ impl Emitter for Emission<'_> {
         let carried::Xconst64 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: immediate as u64,
+            value: immediate.cast_unsigned(),
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -3175,7 +3233,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.word(
             0x1b00_7c00
@@ -3265,7 +3323,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.word(
             0x9b00_7c00
@@ -3297,7 +3355,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(immediate.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(immediate.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0x9b00_7c00
@@ -3505,7 +3564,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: by as u64,
+            value: i64::from(by).cast_unsigned(),
         })?;
         self.assembler.word(0x0b0a_0129)?;
         self.assembler.store_guest(GuestStore {
@@ -3546,7 +3605,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: by as i64 as u64,
+            value: i64::from(by).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.store_guest(GuestStore {
@@ -3556,7 +3615,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: rhs as i64 as u64,
+            value: i64::from(rhs).cast_unsigned(),
         })?;
         self.assembler.word(0xeb0a_013f)?;
         let transfer =
@@ -5009,7 +5068,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3940_012a)?;
@@ -5038,7 +5097,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x39c0_012a)?;
@@ -5067,7 +5126,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x7940_012a)?;
@@ -5096,7 +5155,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x79c0_012a)?;
@@ -5125,7 +5184,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -5154,7 +5213,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -5183,7 +5242,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -5212,7 +5271,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -5241,7 +5300,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -5270,7 +5329,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -5305,7 +5364,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3940_012a)?;
@@ -5340,7 +5399,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x39c0_012a)?;
@@ -5375,7 +5434,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x7940_012a)?;
@@ -5410,7 +5469,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x79c0_012a)?;
@@ -5445,7 +5504,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -5480,7 +5539,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -5515,7 +5574,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -5550,7 +5609,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -5585,7 +5644,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -5620,7 +5679,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -5667,7 +5726,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3940_012a)?;
@@ -5714,7 +5773,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x39c0_012a)?;
@@ -5761,7 +5820,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x7940_012a)?;
@@ -5808,7 +5867,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x79c0_012a)?;
@@ -5855,7 +5914,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -5902,7 +5961,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -5949,7 +6008,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -5996,7 +6055,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -6043,7 +6102,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -6090,7 +6149,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -6689,7 +6748,7 @@ impl Emitter for Emission<'_> {
             self.assembler.word(0x8b15_028a)?;
             self.assembler.immediate(Immediate {
                 destination: super::Register::X11,
-                value: offset as u64,
+                value: offset.cast_unsigned(),
             })?;
             self.assembler.word(0x8b0b_014a)?;
             self.assembler.word(0xf900_0149)?;
@@ -6763,7 +6822,7 @@ impl Emitter for Emission<'_> {
             self.assembler.word(0x8b15_028a)?;
             self.assembler.immediate(Immediate {
                 destination: super::Register::X11,
-                value: offset as u64,
+                value: offset.cast_unsigned(),
             })?;
             self.assembler.word(0x8b0b_014a)?;
             self.assembler.word(0xf940_0149)?;
@@ -7318,7 +7377,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.word(
             0x0a00_0000
@@ -7408,7 +7467,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.word(
             0x8a00_0000
@@ -7440,7 +7499,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(immediate.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(immediate.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0x8a00_0000
@@ -7498,7 +7558,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.word(
             0x2a00_0000
@@ -7588,7 +7648,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.word(
             0xaa00_0000
@@ -7620,7 +7680,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(immediate.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(immediate.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xaa00_0000
@@ -7678,7 +7739,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.word(
             0x4a00_0000
@@ -7768,7 +7829,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.word(
             0xca00_0000
@@ -7800,7 +7861,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(immediate.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(immediate.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         self.assembler.word(
             0xca00_0000
@@ -8161,11 +8223,11 @@ impl Emitter for Emission<'_> {
         let Some(declared) = fault(Opcode::Trap) else {
             bail!(
                 InvalidData,
-                "the registry answers no refusal for the one row whose whole \
-                 meaning is to refuse"
+                "the registry answers no reason for the one row whose whole \
+                 meaning is to stop"
             )
         };
-        self.return_fault(declared.refusal().code())
+        self.return_fault(declared.reason().code())
     }
 
     #[inline]
@@ -8481,7 +8543,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x7940_012a)?;
@@ -8511,7 +8573,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x7940_012a)?;
@@ -8542,7 +8604,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -8572,7 +8634,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -8602,7 +8664,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -8632,7 +8694,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -8662,7 +8724,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -8692,7 +8754,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -8724,7 +8786,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -8756,7 +8818,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -8788,7 +8850,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -8820,7 +8882,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -8851,7 +8913,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -8882,7 +8944,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -8913,7 +8975,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -8944,7 +9006,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -8975,7 +9037,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -9006,7 +9068,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -9037,7 +9099,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -9074,7 +9136,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -9111,7 +9173,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -9148,7 +9210,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -9185,7 +9247,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -9234,7 +9296,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -9283,7 +9345,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -9332,7 +9394,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -9381,7 +9443,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::floating_offset(value.register)?;
@@ -9412,7 +9474,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3dc0_0120)?;
@@ -9443,7 +9505,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::vector_offset(value.register)?;
@@ -9480,7 +9542,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3dc0_0120)?;
@@ -9517,7 +9579,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::vector_offset(value.register)?;
@@ -9566,7 +9628,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3dc0_0120)?;
@@ -9615,7 +9677,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         let offset = super::vector_offset(value.register)?;
@@ -9774,7 +9836,7 @@ impl Emitter for Emission<'_> {
         let carried::FConst64 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as u64,
+            value: immediate.cast_unsigned(),
         })?;
         let offset = super::floating_offset(into.register)?;
         self.assembler.immediate(Immediate {
@@ -11405,84 +11467,111 @@ impl Emitter for Emission<'_> {
         let carried::Fexp32 { into, from } = *operands;
         let offset = super::floating_offset(from.register)?;
         self.assembler.immediate(Immediate {
-            destination: scratch(), value: u64::from(offset),
+            destination: scratch(),
+            value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?; // add x9, x19, x9
         self.assembler.word(0xbd40_0120)?; // ldr s0, [x9]
         self.assembler.word(0x1e22_c000)?; // fcvt d0, s0
         self.assembler.word(0x1e60_2000)?; // fcmp d0, d0
-        let number = self.assembler.pending_conditional(Condition::NoOverflow)?;
+        let number =
+            self.assembler.pending_conditional(Condition::NoOverflow)?;
         let nan = self.assembler.pending_jump()?;
         let landing = self.assembler.written;
-        self.assembler.resolve(Resolved { transfer: number, landing })?;
+        self.assembler.resolve(Resolved {
+            transfer: number,
+            landing,
+        })?;
         self.assembler.immediate(Immediate {
-            destination: scratch(), value: ELEMENTARY_EXP_UPPER.to_bits(),
+            destination: scratch(),
+            value: ELEMENTARY_EXP_UPPER.to_bits(),
         })?;
         self.assembler.word(0x9e67_0122)?; // fmov d2, x9
         self.assembler.word(0x1e62_2000)?; // fcmp d0, d2
         let upper = self.assembler.pending_conditional(Condition::Greater)?;
         self.assembler.immediate(Immediate {
-            destination: scratch(), value: ELEMENTARY_EXP_LOWER.to_bits(),
+            destination: scratch(),
+            value: ELEMENTARY_EXP_LOWER.to_bits(),
         })?;
         self.assembler.word(0x9e67_0122)?; // fmov d2, x9
         self.assembler.word(0x1e62_2000)?; // fcmp d0, d2
         let lower = self.assembler.pending_conditional(Condition::Less)?;
 
         self.assembler.immediate(Immediate {
-            destination: scratch(), value: ELEMENTARY_LOG2_E.to_bits(),
+            destination: scratch(),
+            value: ELEMENTARY_LOG2_E.to_bits(),
         })?;
         self.assembler.word(0x9e67_0122)?; // fmov d2, x9
         self.assembler.word(0x1e62_0801)?; // fmul d1, d0, d2
         self.assembler.immediate(Immediate {
-            destination: scratch(), value: 0.5_f64.to_bits(),
+            destination: scratch(),
+            value: 0.5_f64.to_bits(),
         })?;
         self.assembler.word(0x9e67_0122)?; // fmov d2, x9
         self.assembler.word(0x1e60_2028)?; // fcmp d1, #0
-        let positive = self.assembler.pending_conditional(Condition::GreaterOrEqual)?;
+        let positive = self
+            .assembler
+            .pending_conditional(Condition::GreaterOrEqual)?;
         self.assembler.word(0x1e61_4042)?; // fneg d2, d2
         let landing = self.assembler.written;
-        self.assembler.resolve(Resolved { transfer: positive, landing })?;
+        self.assembler.resolve(Resolved {
+            transfer: positive,
+            landing,
+        })?;
         self.assembler.word(0x1e62_2821)?; // fadd d1, d1, d2
         self.assembler.word(0x1e78_002a)?; // fcvtzs w10, d1
         self.assembler.word(0x1e62_0141)?; // scvtf d1, w10
         self.assembler.immediate(Immediate {
-            destination: scratch(), value: ELEMENTARY_LN_2.to_bits(),
+            destination: scratch(),
+            value: ELEMENTARY_LN_2.to_bits(),
         })?;
         self.assembler.word(0x9e67_0122)?; // fmov d2, x9
         self.assembler.word(0x1e62_0821)?; // fmul d1, d1, d2
         self.assembler.word(0x1e61_3800)?; // fsub d0, d0, d1
         self.assembler.immediate(Immediate {
-            destination: scratch(), value: 1.0_f64.to_bits(),
+            destination: scratch(),
+            value: 1.0_f64.to_bits(),
         })?;
         self.assembler.word(0x9e67_0121)?; // fmov d1, x9: term
         self.assembler.word(0x9e67_0123)?; // fmov d3, x9: sum
         for divisor in 1..=ELEMENTARY_EXP_TERMS {
             self.assembler.immediate(Immediate {
-                destination: scratch(), value: (divisor as f64).to_bits(),
+                destination: scratch(),
+                value: divisor.to_f64_rounded().to_bits(),
             })?;
             self.assembler.word(0x9e67_0122)?; // fmov d2, x9
             self.assembler.word(0x1e62_1804)?; // fdiv d4, d0, d2
             self.assembler.word(0x1e64_0821)?; // fmul d1, d1, d4
             self.assembler.word(0x1e61_2863)?; // fadd d3, d3, d1
         }
-        self.assembler.word(0x1100_014a | ((ELEMENTARY_F64_BIAS as u32) << 10))?;
+        self.assembler
+            .word(0x1100_014a | (ELEMENTARY_F64_BIAS.cast_unsigned() << 10))?;
         // Form the binary64 scale from the reduced exponent.
-        self.assembler.word(0xd340_014a
-            | ((64 - ELEMENTARY_F64_SHIFT) << 16)
-            | ((63 - ELEMENTARY_F64_SHIFT) << 10))?;
+        self.assembler.word(
+            0xd340_014a
+                | ((64 - ELEMENTARY_F64_SHIFT) << 16)
+                | ((63 - ELEMENTARY_F64_SHIFT) << 10),
+        )?;
         self.assembler.word(0x9e67_0142)?; // fmov d2, x10
         self.assembler.word(0x1e62_0860)?; // fmul d0, d3, d2
         let computed = self.assembler.pending_jump()?;
 
         let landing = self.assembler.written;
-        self.assembler.resolve(Resolved { transfer: upper, landing })?;
+        self.assembler.resolve(Resolved {
+            transfer: upper,
+            landing,
+        })?;
         self.assembler.immediate(Immediate {
-            destination: scratch(), value: f64::INFINITY.to_bits(),
+            destination: scratch(),
+            value: f64::INFINITY.to_bits(),
         })?;
         self.assembler.word(0x9e67_0120)?; // fmov d0, x9
         let infinite = self.assembler.pending_jump()?;
         let landing = self.assembler.written;
-        self.assembler.resolve(Resolved { transfer: lower, landing })?;
+        self.assembler.resolve(Resolved {
+            transfer: lower,
+            landing,
+        })?;
         self.assembler.word(0x9e67_03e0)?; // fmov d0, xzr
         let landing = self.assembler.written;
         for transfer in [nan, computed, infinite] {
@@ -11491,7 +11580,8 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x1e62_4000)?; // fcvt s0, d0
         let offset = super::floating_offset(into.register)?;
         self.assembler.immediate(Immediate {
-            destination: scratch(), value: u64::from(offset),
+            destination: scratch(),
+            value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0xbd00_0120)
@@ -11862,11 +11952,11 @@ impl Emitter for Emission<'_> {
         let carried::Vconst128 { into, value } = *operands;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: value as u64,
+            value: value.low_half(),
         })?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: (value >> 64) as u64,
+            value: value.high_half(),
         })?;
         let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
@@ -11902,7 +11992,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x0c40_7120)?;
@@ -11940,7 +12030,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x0c40_7120)?;
@@ -11978,7 +12068,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x0c40_7520)?;
@@ -12016,7 +12106,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x0c40_7520)?;
@@ -12054,7 +12144,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x0c40_7920)?;
@@ -12092,7 +12182,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x0c40_7920)?;
@@ -12119,7 +12209,7 @@ impl Emitter for Emission<'_> {
         let offset = super::vector_offset(from.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: u64::from(offset) + u64::from(immediate) * 1,
+            value: u64::from(offset) + u64::from(immediate),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3940_012a)?;
@@ -12287,7 +12377,7 @@ impl Emitter for Emission<'_> {
         let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: u64::from(offset) + u64::from(lane) * 1,
+            value: u64::from(offset) + u64::from(lane),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3900_012a)
@@ -12520,12 +12610,12 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x3dc00122)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: mask as u64,
+            value: mask.low_half(),
         })?;
         self.assembler.word(0x9e67_0123)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: (mask >> 64) as u64,
+            value: mask.high_half(),
         })?;
         self.assembler.word(0x4e18_1d43)?;
         self.assembler.word(0x4e03_2020)?;
@@ -12734,7 +12824,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x08df_fd2a)?;
@@ -12763,7 +12853,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x48df_fd2a)?;
@@ -12792,7 +12882,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x48df_fd2a)?;
@@ -12826,7 +12916,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x88df_fd2a)?;
@@ -12855,7 +12945,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0x88df_fd2a)?;
@@ -12889,7 +12979,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0xc8df_fd2a)?;
@@ -12918,7 +13008,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0xc8df_fd2a)?;
@@ -12952,7 +13042,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -12981,7 +13071,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13010,7 +13100,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13044,7 +13134,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13073,7 +13163,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13107,7 +13197,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13136,7 +13226,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13171,7 +13261,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13235,7 +13325,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13299,7 +13389,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13373,7 +13463,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13436,7 +13526,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13509,7 +13599,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13572,7 +13662,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13645,7 +13735,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13690,7 +13780,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13735,7 +13825,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13790,7 +13880,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13835,7 +13925,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13890,7 +13980,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13935,7 +14025,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -13990,7 +14080,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14035,7 +14125,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14080,7 +14170,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14135,7 +14225,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14180,7 +14270,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14235,7 +14325,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14280,7 +14370,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14335,7 +14425,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14380,7 +14470,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14425,7 +14515,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14480,7 +14570,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14525,7 +14615,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14580,7 +14670,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14625,7 +14715,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14680,7 +14770,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14726,7 +14816,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14772,7 +14862,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14828,7 +14918,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14874,7 +14964,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14930,7 +15020,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -14976,7 +15066,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15032,7 +15122,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15077,7 +15167,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15122,7 +15212,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15177,7 +15267,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15222,7 +15312,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15277,7 +15367,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15322,7 +15412,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15377,7 +15467,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15422,7 +15512,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15467,7 +15557,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15522,7 +15612,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15567,7 +15657,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15622,7 +15712,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15667,7 +15757,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15722,7 +15812,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15767,7 +15857,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15812,7 +15902,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15867,7 +15957,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15912,7 +16002,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -15967,7 +16057,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16012,7 +16102,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16067,7 +16157,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16121,7 +16211,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16175,7 +16265,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16239,7 +16329,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16291,7 +16381,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16353,7 +16443,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16405,7 +16495,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16467,7 +16557,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16521,7 +16611,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16575,7 +16665,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16639,7 +16729,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16691,7 +16781,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16753,7 +16843,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16805,7 +16895,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16867,7 +16957,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16920,7 +17010,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -16973,7 +17063,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17036,7 +17126,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17088,7 +17178,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17150,7 +17240,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17202,7 +17292,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17264,7 +17354,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17317,7 +17407,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17370,7 +17460,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17433,7 +17523,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17485,7 +17575,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17547,7 +17637,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17599,7 +17689,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -17663,7 +17753,7 @@ impl Emitter for Emission<'_> {
             width: Width::Doubleword,
         })?;
         self.assembler.word(0x4e01_0d20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17690,12 +17780,12 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0xaa09_03ec)?;
         self.assembler.word(0x3dc00180)?;
-        let offset = super::vector_offset(value.register)? + 0;
+        let offset = super::vector_offset(value.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17723,10 +17813,10 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0c_028c)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_018c)?;
-        let offset = super::vector_offset(value.register)? + 0;
+        let offset = super::vector_offset(value.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17743,14 +17833,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorCompareEq8X128<'_>,
     ) -> Result<()> {
         let carried::VectorCompareEq8X128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17758,7 +17848,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x6e22_8c20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17774,14 +17864,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorAndX128<'_>,
     ) -> Result<()> {
         let carried::VectorAndX128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17789,7 +17879,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4e22_1c20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17805,14 +17895,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorOrX128<'_>,
     ) -> Result<()> {
         let carried::VectorOrX128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17820,7 +17910,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4ea2_1c20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17840,7 +17930,7 @@ impl Emitter for Emission<'_> {
             destination: second_scratch(),
             value: 0,
         })?;
-        let offset = super::vector_offset(from.register)? + 0;
+        let offset = super::vector_offset(from.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -17987,14 +18077,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorSwizzle8X128<'_>,
     ) -> Result<()> {
         let carried::VectorSwizzle8X128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00120)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18002,7 +18092,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00124)?;
         self.assembler.word(0x4e04_0005)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18018,7 +18108,7 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorShiftLeft8X128<'_>,
     ) -> Result<()> {
         let carried::VectorShiftLeft8X128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18035,7 +18125,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x9a8b_314a)?;
         self.assembler.word(0x4e01_0d42)?;
         self.assembler.word(0x6e22_4420)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18052,7 +18142,7 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::VectorShiftRightUnsigned8X128 { into, lhs, rhs } =
             *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18070,7 +18160,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xcb0a_03ea)?;
         self.assembler.word(0x4e01_0d42)?;
         self.assembler.word(0x6e22_4420)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18086,7 +18176,7 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorShiftRightSigned8X128<'_>,
     ) -> Result<()> {
         let carried::VectorShiftRightSigned8X128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18104,7 +18194,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xcb0a_03ea)?;
         self.assembler.word(0x4e01_0d42)?;
         self.assembler.word(0x4e22_4420)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18127,22 +18217,22 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: mask as u64,
+            value: mask.low_half(),
         })?;
         self.assembler.word(0x9e67_0123)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: (mask >> 64) as u64,
+            value: mask.high_half(),
         })?;
         self.assembler.word(0x4e18_1d43)?;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18150,7 +18240,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4e03_2020)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18166,14 +18256,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorCompareSlt8X128<'_>,
     ) -> Result<()> {
         let carried::VectorCompareSlt8X128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18181,7 +18271,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4e21_3440)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18196,14 +18286,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorCompareSlteq8X128<'_>,
     ) -> Result<()> {
         let carried::VectorCompareSlteq8X128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18211,7 +18301,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4e21_3c40)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18226,14 +18316,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorCompareUlt8X128<'_>,
     ) -> Result<()> {
         let carried::VectorCompareUlt8X128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18241,7 +18331,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x6e21_3440)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18256,14 +18346,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorCompareUlteq8X128<'_>,
     ) -> Result<()> {
         let carried::VectorCompareUlteq8X128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18271,7 +18361,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x6e21_3c40)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18292,7 +18382,7 @@ impl Emitter for Emission<'_> {
             width: Width::Doubleword,
         })?;
         self.assembler.word(0x4e01_0d20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18326,12 +18416,12 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0xaa09_03ec)?;
         self.assembler.word(0x3dc00180)?;
-        let offset = super::vector_offset(value.register)? + 0;
+        let offset = super::vector_offset(value.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18367,10 +18457,10 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0c_028c)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_018c)?;
-        let offset = super::vector_offset(value.register)? + 0;
+        let offset = super::vector_offset(value.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18395,14 +18485,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorCompareEq8X256<'_>,
     ) -> Result<()> {
         let carried::VectorCompareEq8X256 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18410,7 +18500,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x6e22_8c20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18448,14 +18538,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorAndX256<'_>,
     ) -> Result<()> {
         let carried::VectorAndX256 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18463,7 +18553,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4e22_1c20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18501,14 +18591,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorOrX256<'_>,
     ) -> Result<()> {
         let carried::VectorOrX256 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18516,7 +18606,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4ea2_1c20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18558,7 +18648,7 @@ impl Emitter for Emission<'_> {
             destination: second_scratch(),
             value: 0,
         })?;
-        let offset = super::vector_offset(from.register)? + 0;
+        let offset = super::vector_offset(from.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18833,7 +18923,7 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorSwizzle8X256<'_>,
     ) -> Result<()> {
         let carried::VectorSwizzle8X256 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18847,7 +18937,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18855,7 +18945,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00124)?;
         self.assembler.word(0x4e04_2005)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18886,7 +18976,7 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorShiftLeft8X256<'_>,
     ) -> Result<()> {
         let carried::VectorShiftLeft8X256 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18903,7 +18993,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x9a8b_314a)?;
         self.assembler.word(0x4e01_0d42)?;
         self.assembler.word(0x6e22_4420)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18935,7 +19025,7 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::VectorShiftRightUnsigned8X256 { into, lhs, rhs } =
             *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18953,7 +19043,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xcb0a_03ea)?;
         self.assembler.word(0x4e01_0d42)?;
         self.assembler.word(0x6e22_4420)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -18984,7 +19074,7 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorShiftRightSigned8X256<'_>,
     ) -> Result<()> {
         let carried::VectorShiftRightSigned8X256 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19002,7 +19092,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xcb0a_03ea)?;
         self.assembler.word(0x4e01_0d42)?;
         self.assembler.word(0x4e22_4420)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19040,22 +19130,22 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: mask as u64,
+            value: mask.low_half(),
         })?;
         self.assembler.word(0x9e67_0123)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: (mask >> 64) as u64,
+            value: mask.high_half(),
         })?;
         self.assembler.word(0x4e18_1d43)?;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19063,7 +19153,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4e03_2020)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19107,7 +19197,7 @@ impl Emitter for Emission<'_> {
             width: Width::Doubleword,
         })?;
         self.assembler.word(0x4e01_0d20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19155,12 +19245,12 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.word(0xaa09_03ec)?;
         self.assembler.word(0x3dc00180)?;
-        let offset = super::vector_offset(value.register)? + 0;
+        let offset = super::vector_offset(value.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19212,10 +19302,10 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0c_028c)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0a_018c)?;
-        let offset = super::vector_offset(value.register)? + 0;
+        let offset = super::vector_offset(value.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19256,14 +19346,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorCompareEq8X512<'_>,
     ) -> Result<()> {
         let carried::VectorCompareEq8X512 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19271,7 +19361,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x6e22_8c20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19353,14 +19443,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorAndX512<'_>,
     ) -> Result<()> {
         let carried::VectorAndX512 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19368,7 +19458,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4e22_1c20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19450,14 +19540,14 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorOrX512<'_>,
     ) -> Result<()> {
         let carried::VectorOrX512 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19465,7 +19555,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4ea2_1c20)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -19551,7 +19641,7 @@ impl Emitter for Emission<'_> {
             destination: second_scratch(),
             value: 0,
         })?;
-        let offset = super::vector_offset(from.register)? + 0;
+        let offset = super::vector_offset(from.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20082,7 +20172,7 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorSwizzle8X512<'_>,
     ) -> Result<()> {
         let carried::VectorSwizzle8X512 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20110,7 +20200,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00123)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20118,7 +20208,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00124)?;
         self.assembler.word(0x4e04_6005)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20179,7 +20269,7 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorShiftLeft8X512<'_>,
     ) -> Result<()> {
         let carried::VectorShiftLeft8X512 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20196,7 +20286,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x9a8b_314a)?;
         self.assembler.word(0x4e01_0d42)?;
         self.assembler.word(0x6e22_4420)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20258,7 +20348,7 @@ impl Emitter for Emission<'_> {
     ) -> Result<()> {
         let carried::VectorShiftRightUnsigned8X512 { into, lhs, rhs } =
             *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20276,7 +20366,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xcb0a_03ea)?;
         self.assembler.word(0x4e01_0d42)?;
         self.assembler.word(0x6e22_4420)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20337,7 +20427,7 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorShiftRightSigned8X512<'_>,
     ) -> Result<()> {
         let carried::VectorShiftRightSigned8X512 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20355,7 +20445,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xcb0a_03ea)?;
         self.assembler.word(0x4e01_0d42)?;
         self.assembler.word(0x4e22_4420)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20423,22 +20513,22 @@ impl Emitter for Emission<'_> {
         } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: mask as u64,
+            value: mask.low_half(),
         })?;
         self.assembler.word(0x9e67_0123)?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: (mask >> 64) as u64,
+            value: mask.high_half(),
         })?;
         self.assembler.word(0x4e18_1d43)?;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
         })?;
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00121)?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20446,7 +20536,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler.word(0x3dc00122)?;
         self.assembler.word(0x4e03_2020)?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -20540,7 +20630,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3940_012a)?;
@@ -20569,7 +20659,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x39c0_012a)?;
@@ -20598,7 +20688,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x7940_012a)?;
@@ -20627,7 +20717,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x79c0_012a)?;
@@ -20656,7 +20746,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -20685,7 +20775,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -20714,7 +20804,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -20743,7 +20833,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -20772,7 +20862,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -20801,7 +20891,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -20848,7 +20938,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3940_012a)?;
@@ -20895,7 +20985,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x39c0_012a)?;
@@ -20942,7 +21032,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x7940_012a)?;
@@ -20989,7 +21079,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x79c0_012a)?;
@@ -21036,7 +21126,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -21083,7 +21173,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -21130,7 +21220,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -21177,7 +21267,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -21224,7 +21314,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -21271,7 +21361,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -21300,7 +21390,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb980_012a)?;
@@ -21335,7 +21425,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb980_012a)?;
@@ -21382,7 +21472,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb980_012a)?;
@@ -21463,7 +21553,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb980_012a)?;
@@ -21510,7 +21600,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0149)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb980_012a)?;
@@ -21539,7 +21629,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0289)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -21558,7 +21648,7 @@ impl Emitter for Emission<'_> {
         operands: &carried::VectorXorX128<'_>,
     ) -> Result<()> {
         let carried::VectorXorX128 { into, lhs, rhs } = *operands;
-        let offset = super::vector_offset(lhs.register)? + 0;
+        let offset = super::vector_offset(lhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -21566,7 +21656,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b09_0269)?;
         self.assembler
             .word(0x3dc0_0120 | VectorRegister::V1.bits())?;
-        let offset = super::vector_offset(rhs.register)? + 0;
+        let offset = super::vector_offset(rhs.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -21580,7 +21670,7 @@ impl Emitter for Emission<'_> {
                 | (VectorRegister::V1.bits() << 5)
                 | VectorRegister::V0.bits(),
         )?;
-        let offset = super::vector_offset(into.register)? + 0;
+        let offset = super::vector_offset(into.register)?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
             value: u64::from(offset),
@@ -21622,7 +21712,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3940_012a)?;
@@ -21664,7 +21754,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x39c0_012a)?;
@@ -21706,7 +21796,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x7940_012a)?;
@@ -21748,7 +21838,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x79c0_012a)?;
@@ -21790,7 +21880,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -21832,7 +21922,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -21874,7 +21964,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb980_012a)?;
@@ -21916,7 +22006,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -21958,7 +22048,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -22000,7 +22090,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -22042,7 +22132,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -22084,7 +22174,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x3940_012a)?;
@@ -22126,7 +22216,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x39c0_012a)?;
@@ -22168,7 +22258,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x7940_012a)?;
@@ -22210,7 +22300,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0x79c0_012a)?;
@@ -22252,7 +22342,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb940_012a)?;
@@ -22294,7 +22384,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xf940_012a)?;
@@ -22336,7 +22426,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.word(0xb980_012a)?;
@@ -22378,7 +22468,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -22420,7 +22510,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -22462,7 +22552,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -22504,7 +22594,7 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x8b0a_0129)?;
         self.assembler.immediate(Immediate {
             destination: super::Register::X11,
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.word(0x8b0b_0129)?;
         self.assembler.load_guest(GuestLoad {
@@ -22550,12 +22640,17 @@ impl Emitter for Emission<'_> {
                 value: threshold,
             })?;
             self.assembler.word(0xeb0c_017f)?; // cmp x11, x12
-            let small = self.assembler.pending_conditional(Condition::CarryClear)?;
+            let small =
+                self.assembler.pending_conditional(Condition::CarryClear)?;
             self.assembler.word(0xf81f_0ffe)?; // str x30, [sp, #-16]!
             let transfer = self.assembler.pending_call()?;
-            let Some(cell) = self.pending.iter_mut().find(|cell| cell.is_none())
+            let Some(cell) =
+                self.pending.iter_mut().find(|cell| cell.is_none())
             else {
-                bail!(OutOfMemory, "no relocation slot remains for the bulk copy")
+                bail!(
+                    OutOfMemory,
+                    "no relocation slot remains for the bulk copy"
+                )
             };
             *cell = Some(Pending {
                 source_pc: None,
@@ -22564,16 +22659,21 @@ impl Emitter for Emission<'_> {
             });
             self.assembler.word(0xf841_07fe)?; // ldr x30, [sp], #16
             let landing = self.assembler.written;
-            self.assembler.resolve(Resolved { transfer: small, landing })?;
+            self.assembler.resolve(Resolved {
+                transfer: small,
+                landing,
+            })?;
         }
         // Doublewords move while both addresses share 8-byte alignment, so
         // every access stays aligned on Device and Normal memory alike.
         self.assembler.word(0xaa0a_012c)?; // orr x12, x9, x10
         self.assembler.word(0xf240_099f)?; // tst x12, #7
-        let unaligned = self.assembler.pending_conditional(Condition::NotEqual)?;
+        let unaligned =
+            self.assembler.pending_conditional(Condition::NotEqual)?;
         let wide_start = self.assembler.written;
         self.assembler.word(0xf100_217f)?; // cmp x11, #8
-        let narrow = self.assembler.pending_conditional(Condition::CarryClear)?;
+        let narrow =
+            self.assembler.pending_conditional(Condition::CarryClear)?;
         self.assembler.word(0xf840_854c)?; // ldr x12, [x10], #8
         self.assembler.word(0xf800_852c)?; // str x12, [x9], #8
         self.assembler.word(0xd100_216b)?; // sub x11, x11, #8
@@ -22725,10 +22825,12 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0xb200_c3ea)?; // mov x10, #0x0101010101010101
         self.assembler.word(0x9b0a_7d8c)?; // mul x12, x12, x10
         self.assembler.word(0xf240_093f)?; // tst x9, #7
-        let unaligned = self.assembler.pending_conditional(Condition::NotEqual)?;
+        let unaligned =
+            self.assembler.pending_conditional(Condition::NotEqual)?;
         let wide_start = self.assembler.written;
         self.assembler.word(0xf100_217f)?; // cmp x11, #8
-        let narrow = self.assembler.pending_conditional(Condition::CarryClear)?;
+        let narrow =
+            self.assembler.pending_conditional(Condition::CarryClear)?;
         self.assembler.word(0xf800_852c)?; // str x12, [x9], #8
         self.assembler.word(0xd100_216b)?; // sub x11, x11, #8
         let wide_repeated = self.assembler.pending_jump()?;
@@ -22799,40 +22901,64 @@ impl Emitter for Emission<'_> {
         // finds its first differing byte.
         self.assembler.word(0xaa0a_012c)?; // orr x12, x9, x10
         self.assembler.word(0xf240_059f)?; // tst x12, #3
-        let unaligned = self.assembler.pending_conditional(Condition::NotEqual)?;
+        let unaligned =
+            self.assembler.pending_conditional(Condition::NotEqual)?;
         // 128-byte spans fold their differences into one register and test
         // it once; a span with a difference returns to its start for the
         // 32-byte blocks, which find the differing block.
         let wide_start = self.assembler.written;
         self.assembler.word(0xf102_017f)?; // cmp x11, #128
-        let narrow = self.assembler.pending_conditional(Condition::CarryClear)?;
+        let narrow =
+            self.assembler.pending_conditional(Condition::CarryClear)?;
         for word in [
             0x4cdf_2920_u32, // ld1 {v0.4s-v3.4s}, [x9], #64
             0x4cdf_2944,     // ld1 {v4.4s-v7.4s}, [x10], #64
             0x4cdf_2930,     // ld1 {v16.4s-v19.4s}, [x9], #64
             0x4cdf_2954,     // ld1 {v20.4s-v23.4s}, [x10], #64
-            0x6e24_1c00, 0x6e25_1c21, 0x6e26_1c42, 0x6e27_1c63, // eor v0..v3
-            0x6e34_1e10, 0x6e35_1e31, 0x6e36_1e52, 0x6e37_1e73, // eor v16..v19
-            0x4ea1_1c00, 0x4ea3_1c42, 0x4eb1_1e10, 0x4eb3_1e52, // orr pairs
-            0x4ea2_1c00, 0x4eb2_1e10, 0x4eb0_1c00,              // orr into v0
-            0x6eb0_a800,     // umaxv s0, v0.4s
-            0x1e26_000c,     // fmov w12, s0
-            0x7100_019f,     // cmp w12, #0
+            0x6e24_1c00,
+            0x6e25_1c21,
+            0x6e26_1c42,
+            0x6e27_1c63, // eor v0..v3
+            0x6e34_1e10,
+            0x6e35_1e31,
+            0x6e36_1e52,
+            0x6e37_1e73, // eor v16..v19
+            0x4ea1_1c00,
+            0x4ea3_1c42,
+            0x4eb1_1e10,
+            0x4eb3_1e52, // orr pairs
+            0x4ea2_1c00,
+            0x4eb2_1e10,
+            0x4eb0_1c00, // orr into v0
+            0x6eb0_a800, // umaxv s0, v0.4s
+            0x1e26_000c, // fmov w12, s0
+            0x7100_019f, // cmp w12, #0
         ] {
             self.assembler.word(word)?;
         }
-        let wide_differs = self.assembler.pending_conditional(Condition::NotEqual)?;
+        let wide_differs =
+            self.assembler.pending_conditional(Condition::NotEqual)?;
         self.assembler.word(0xd102_016b)?; // sub x11, x11, #128
         let wide_repeated = self.assembler.pending_jump()?;
-        self.assembler.resolve(Resolved { transfer: wide_repeated, landing: wide_start })?;
+        self.assembler.resolve(Resolved {
+            transfer: wide_repeated,
+            landing: wide_start,
+        })?;
         let rewind = self.assembler.written;
-        self.assembler.resolve(Resolved { transfer: wide_differs, landing: rewind })?;
+        self.assembler.resolve(Resolved {
+            transfer: wide_differs,
+            landing: rewind,
+        })?;
         self.assembler.word(0xd102_0129)?; // sub x9, x9, #128
         self.assembler.word(0xd102_014a)?; // sub x10, x10, #128
         let block_start = self.assembler.written;
-        self.assembler.resolve(Resolved { transfer: narrow, landing: block_start })?;
+        self.assembler.resolve(Resolved {
+            transfer: narrow,
+            landing: block_start,
+        })?;
         self.assembler.word(0xf100_817f)?; // cmp x11, #32
-        let short = self.assembler.pending_conditional(Condition::CarryClear)?;
+        let short =
+            self.assembler.pending_conditional(Condition::CarryClear)?;
         self.assembler.word(0x4c40_a920)?; // ld1 {v0.4s, v1.4s}, [x9]
         self.assembler.word(0x4c40_a942)?; // ld1 {v2.4s, v3.4s}, [x10]
         self.assembler.word(0x6e22_8c00)?; // cmeq v0.16b, v0.16b, v2.16b
@@ -22846,10 +22972,16 @@ impl Emitter for Emission<'_> {
         self.assembler.word(0x9100_814a)?; // add x10, x10, #32
         self.assembler.word(0xd100_816b)?; // sub x11, x11, #32
         let block_repeated = self.assembler.pending_jump()?;
-        self.assembler.resolve(Resolved { transfer: block_repeated, landing: block_start })?;
+        self.assembler.resolve(Resolved {
+            transfer: block_repeated,
+            landing: block_start,
+        })?;
         let loop_start = self.assembler.written;
         for transfer in [unaligned, short, differs] {
-            self.assembler.resolve(Resolved { transfer, landing: loop_start })?;
+            self.assembler.resolve(Resolved {
+                transfer,
+                landing: loop_start,
+            })?;
         }
         self.assembler.word(0xf100_017f)?;
         let equal = self.assembler.pending_conditional(Condition::Equal)?;
@@ -22984,7 +23116,7 @@ impl Emitter for Emission<'_> {
             .ok_or_else(|| error!(InvalidData, "data address has no bound placement: {target_index}+{target_offset}"))?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: u64::from(address),
+            value: address,
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -23003,7 +23135,9 @@ impl Emitter for Emission<'_> {
             target_index,
             target_offset,
         } = *operands;
-        if let Some((_, address)) = self.function_placements.iter()
+        if let Some((_, address)) = self
+            .function_placements
+            .iter()
             .find(|(record, _)| *record == target_index)
         {
             self.assembler.immediate(Immediate {
@@ -23117,163 +23251,306 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Fexp64(&mut self, operands: &carried::Fexp64<'_>) -> Result<()> {
         let carried::Fexp64 { into, from } = *operands;
-        self.elementary(Opcode::Fexp64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fexp64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Flog32` through its elementary host entry.
     #[inline]
     fn emit_Flog32(&mut self, operands: &carried::Flog32<'_>) -> Result<()> {
         let carried::Flog32 { into, from } = *operands;
-        self.elementary(Opcode::Flog32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Flog32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Flog64` through its elementary host entry.
     #[inline]
     fn emit_Flog64(&mut self, operands: &carried::Flog64<'_>) -> Result<()> {
         let carried::Flog64 { into, from } = *operands;
-        self.elementary(Opcode::Flog64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Flog64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fsin32` through its elementary host entry.
     #[inline]
     fn emit_Fsin32(&mut self, operands: &carried::Fsin32<'_>) -> Result<()> {
         let carried::Fsin32 { into, from } = *operands;
-        self.elementary(Opcode::Fsin32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fsin32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fsin64` through its elementary host entry.
     #[inline]
     fn emit_Fsin64(&mut self, operands: &carried::Fsin64<'_>) -> Result<()> {
         let carried::Fsin64 { into, from } = *operands;
-        self.elementary(Opcode::Fsin64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fsin64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fcos32` through its elementary host entry.
     #[inline]
     fn emit_Fcos32(&mut self, operands: &carried::Fcos32<'_>) -> Result<()> {
         let carried::Fcos32 { into, from } = *operands;
-        self.elementary(Opcode::Fcos32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fcos32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fcos64` through its elementary host entry.
     #[inline]
     fn emit_Fcos64(&mut self, operands: &carried::Fcos64<'_>) -> Result<()> {
         let carried::Fcos64 { into, from } = *operands;
-        self.elementary(Opcode::Fcos64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fcos64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
-
-    ::polyasm_format::operator_table!(host_operators);
 
     /// Answers `Ftanh32` through its elementary host entry.
     #[inline]
     fn emit_Ftanh32(&mut self, operands: &carried::Ftanh32<'_>) -> Result<()> {
         let carried::Ftanh32 { into, from } = *operands;
-        self.elementary(Opcode::Ftanh32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Ftanh32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Ftanh64` through its elementary host entry.
     #[inline]
     fn emit_Ftanh64(&mut self, operands: &carried::Ftanh64<'_>) -> Result<()> {
         let carried::Ftanh64 { into, from } = *operands;
-        self.elementary(Opcode::Ftanh64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Ftanh64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Ferf32` through its elementary host entry.
     #[inline]
     fn emit_Ferf32(&mut self, operands: &carried::Ferf32<'_>) -> Result<()> {
         let carried::Ferf32 { into, from } = *operands;
-        self.elementary(Opcode::Ferf32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Ferf32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Ferf64` through its elementary host entry.
     #[inline]
     fn emit_Ferf64(&mut self, operands: &carried::Ferf64<'_>) -> Result<()> {
         let carried::Ferf64 { into, from } = *operands;
-        self.elementary(Opcode::Ferf64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Ferf64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fround32` through its elementary host entry.
     #[inline]
-    fn emit_Fround32(&mut self, operands: &carried::Fround32<'_>) -> Result<()> {
+    fn emit_Fround32(
+        &mut self,
+        operands: &carried::Fround32<'_>,
+    ) -> Result<()> {
         let carried::Fround32 { into, from } = *operands;
-        self.elementary(Opcode::Fround32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fround32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fround64` through its elementary host entry.
     #[inline]
-    fn emit_Fround64(&mut self, operands: &carried::Fround64<'_>) -> Result<()> {
+    fn emit_Fround64(
+        &mut self,
+        operands: &carried::Fround64<'_>,
+    ) -> Result<()> {
         let carried::Fround64 { into, from } = *operands;
-        self.elementary(Opcode::Fround64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fround64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fpow32` through its elementary host entry.
     #[inline]
     fn emit_Fpow32(&mut self, operands: &carried::Fpow32<'_>) -> Result<()> {
         let carried::Fpow32 { into, lhs, rhs } = *operands;
-        self.elementary(Opcode::Fpow32, Seat::Float(into.register), Seat::Float(lhs.register), Some(Seat::Float(rhs.register)))
+        self.elementary(
+            Opcode::Fpow32,
+            Seat::Float(into.register),
+            Seat::Float(lhs.register),
+            Some(Seat::Float(rhs.register)),
+        )
     }
 
     /// Answers `Fpow64` through its elementary host entry.
     #[inline]
     fn emit_Fpow64(&mut self, operands: &carried::Fpow64<'_>) -> Result<()> {
         let carried::Fpow64 { into, lhs, rhs } = *operands;
-        self.elementary(Opcode::Fpow64, Seat::Float(into.register), Seat::Float(lhs.register), Some(Seat::Float(rhs.register)))
+        self.elementary(
+            Opcode::Fpow64,
+            Seat::Float(into.register),
+            Seat::Float(lhs.register),
+            Some(Seat::Float(rhs.register)),
+        )
     }
 
     /// Answers `F32FromF16` through its elementary host entry.
     #[inline]
-    fn emit_F32FromF16(&mut self, operands: &carried::F32FromF16<'_>) -> Result<()> {
+    fn emit_F32FromF16(
+        &mut self,
+        operands: &carried::F32FromF16<'_>,
+    ) -> Result<()> {
         let carried::F32FromF16 { into, from } = *operands;
-        self.elementary(Opcode::F32FromF16, Seat::Float(into.register), Seat::Integer(from.register), None)
+        self.elementary(
+            Opcode::F32FromF16,
+            Seat::Float(into.register),
+            Seat::Integer(from.register),
+            None,
+        )
     }
 
     /// Answers `F32FromBf16` through its elementary host entry.
     #[inline]
-    fn emit_F32FromBf16(&mut self, operands: &carried::F32FromBf16<'_>) -> Result<()> {
+    fn emit_F32FromBf16(
+        &mut self,
+        operands: &carried::F32FromBf16<'_>,
+    ) -> Result<()> {
         let carried::F32FromBf16 { into, from } = *operands;
-        self.elementary(Opcode::F32FromBf16, Seat::Float(into.register), Seat::Integer(from.register), None)
+        self.elementary(
+            Opcode::F32FromBf16,
+            Seat::Float(into.register),
+            Seat::Integer(from.register),
+            None,
+        )
     }
 
     /// Answers `F32FromF8E4m3` through its elementary host entry.
     #[inline]
-    fn emit_F32FromF8E4m3(&mut self, operands: &carried::F32FromF8E4m3<'_>) -> Result<()> {
+    fn emit_F32FromF8E4m3(
+        &mut self,
+        operands: &carried::F32FromF8E4m3<'_>,
+    ) -> Result<()> {
         let carried::F32FromF8E4m3 { into, from } = *operands;
-        self.elementary(Opcode::F32FromF8E4m3, Seat::Float(into.register), Seat::Integer(from.register), None)
+        self.elementary(
+            Opcode::F32FromF8E4m3,
+            Seat::Float(into.register),
+            Seat::Integer(from.register),
+            None,
+        )
     }
 
     /// Answers `F32FromF8E5m2` through its elementary host entry.
     #[inline]
-    fn emit_F32FromF8E5m2(&mut self, operands: &carried::F32FromF8E5m2<'_>) -> Result<()> {
+    fn emit_F32FromF8E5m2(
+        &mut self,
+        operands: &carried::F32FromF8E5m2<'_>,
+    ) -> Result<()> {
         let carried::F32FromF8E5m2 { into, from } = *operands;
-        self.elementary(Opcode::F32FromF8E5m2, Seat::Float(into.register), Seat::Integer(from.register), None)
+        self.elementary(
+            Opcode::F32FromF8E5m2,
+            Seat::Float(into.register),
+            Seat::Integer(from.register),
+            None,
+        )
     }
 
     /// Answers `F16FromF32` through its elementary host entry.
     #[inline]
-    fn emit_F16FromF32(&mut self, operands: &carried::F16FromF32<'_>) -> Result<()> {
+    fn emit_F16FromF32(
+        &mut self,
+        operands: &carried::F16FromF32<'_>,
+    ) -> Result<()> {
         let carried::F16FromF32 { into, from } = *operands;
-        self.elementary(Opcode::F16FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::F16FromF32,
+            Seat::Integer(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Bf16FromF32` through its elementary host entry.
     #[inline]
-    fn emit_Bf16FromF32(&mut self, operands: &carried::Bf16FromF32<'_>) -> Result<()> {
+    fn emit_Bf16FromF32(
+        &mut self,
+        operands: &carried::Bf16FromF32<'_>,
+    ) -> Result<()> {
         let carried::Bf16FromF32 { into, from } = *operands;
-        self.elementary(Opcode::Bf16FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Bf16FromF32,
+            Seat::Integer(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `F8E4m3FromF32` through its elementary host entry.
     #[inline]
-    fn emit_F8E4m3FromF32(&mut self, operands: &carried::F8E4m3FromF32<'_>) -> Result<()> {
+    fn emit_F8E4m3FromF32(
+        &mut self,
+        operands: &carried::F8E4m3FromF32<'_>,
+    ) -> Result<()> {
         let carried::F8E4m3FromF32 { into, from } = *operands;
-        self.elementary(Opcode::F8E4m3FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::F8E4m3FromF32,
+            Seat::Integer(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `F8E5m2FromF32` through its elementary host entry.
     #[inline]
-    fn emit_F8E5m2FromF32(&mut self, operands: &carried::F8E5m2FromF32<'_>) -> Result<()> {
+    fn emit_F8E5m2FromF32(
+        &mut self,
+        operands: &carried::F8E5m2FromF32<'_>,
+    ) -> Result<()> {
         let carried::F8E5m2FromF32 { into, from } = *operands;
-        self.elementary(Opcode::F8E5m2FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::F8E5m2FromF32,
+            Seat::Integer(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     #[inline]
@@ -23546,7 +23823,7 @@ impl Emitter for Emission<'_> {
                 opened.record
             )
         }
-        while self.assembler.written % vector_bytes() != 0 {
+        while !self.assembler.written.is_multiple_of(vector_bytes()) {
             self.assembler.nop()?;
         }
         self.private = crate::private::Layout::default();
@@ -23623,7 +23900,7 @@ impl Emitter for Emission<'_> {
 
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        self.return_fault(trapped.refusal.code())
+        self.return_fault(trapped.reason.code())
     }
 }
 

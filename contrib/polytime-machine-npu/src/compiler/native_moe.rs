@@ -45,15 +45,34 @@ use crate::compiler::{
     device::NativeDeviceTask,
     isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
     native_core::{self, ELEMENTWISE_EXP, exp8, three, widen},
-    native_matmul::{self, MatmulArguments, MatmulPlan, MatrixOutput, Placement},
+    native_matmul::{
+        self, MatmulArguments, MatmulPlan, MatrixOutput, Placement,
+    },
     native_mxfp4,
-    native_probe::{CASE_LIMIT, Generator, Probe, bf16_bits, bf16_round, bf16_value, reached_opcodes,
-        run_case, signature},
+    native_probe::{
+        CASE_LIMIT, Generator, Probe, bf16_bits, bf16_round, bf16_value,
+        reached_opcodes, run_case, signature,
+    },
+};
+pub(crate) use crate::consts::compiler::native_moe::MASK;
+pub use crate::consts::compiler::native_moe::PHASE_NAMES;
+use crate::consts::compiler::native_moe::{
+    CALLBACK_PAGE, DQ, EMPTY_SLOT, F_ACTIVE, F_ALPHA, F_EPSILON, F_EXPERTS,
+    F_HEAD_WIDTH, F_HIDDEN, F_INTERMEDIATE, F_LIMIT, F_PITCH, F_QUERY_HEADS,
+    F_TOKENS, FLAG_POLLS, FLOAT_FIELDS, GO_EXPERTS, GO_SOLO, GROUP, GV,
+    INVERSE, L_ALPHA, L_ARENA, L_CALL, L_COUNT, L_E, L_EPS, L_EXCHANGE,
+    L_FIRST, L_HI, L_J, L_LIMIT, L_LO, L_OUTPUT, L_PHASE, L_PITCH, L_POSTED,
+    L_RANK, L_REQUESTS, L_SHAPE, L_STATUS, L_SUMS, L_T, L_T0, L_TB, L_TOKEN,
+    L_WORDS, LIMIT, LOCAL_HBM, LOCALS, MAILBOX_POLLS, MAILBOX_STATE,
+    MAX_ACTIVE, MB_DONE, MB_FRAME, MB_GO, MB_LEAD, MB_WORKER, NEG_ALPHA,
+    NEG_LIMIT, NORM_ROWS, ONE, PEER_DMA_SLOT, PORTS, QSAVE, READER_FIRST,
+    REMOTE_WINDOWS, RF, ROUTE_EXPONENT, ROUTE_NONFINITE, ROUTE_ROWS,
+    ROUTE_SIGN, STATE_END, STATE_FIRST, WEIGHT, WINDOW_SLOTS, YIELD_SLOT,
 };
 
 /// Compile-time geometry of one mixture body.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MoePlan {
+pub(crate) struct MoePlan {
     pub hidden: u64,
     pub intermediate: u64,
     /// Query heads × head width: the output projection's K.
@@ -79,13 +98,6 @@ pub struct MoePlan {
     pub clusters: u64,
 }
 
-/// Phases of a phased mixture body.
-/// With the fused expert GEMV, `expert matrix` holds its calls.
-pub const PHASE_NAMES: [&str; crate::compiler::descriptor::LEAF_PHASES as usize] = ["output projection", "output exchange", "residual norm",
-    "router matrix", "route", "gather", "dequantize", "expert matrix", "swiglu", "stash",
-    "stash exchange", "combine", "setup"];
-
-
 /// Expert placement of a mixture body that every chip of a stage runs.
 ///
 /// Chip `c` holds experts `c·slice .. min((c+1)·slice, E)`: its expert
@@ -104,12 +116,13 @@ pub const PHASE_NAMES: [&str; crate::compiler::descriptor::LEAF_PHASES as usize]
 /// every peer's token in its own flags, clears them, and reads the peers'
 /// rows from its regions. Alternating parities keep a region's rows until
 /// every reader has added them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Shard {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Shard {
     pub chips: u64,
     /// Experts per chip.
     pub slice: u64,
-    /// Guest offset of the placement words ([`crate::compiler::descriptor::ChipPlacement`]).
+    /// Guest offset of the placement words
+    /// ([`crate::compiler::descriptor::ChipPlacement`]).
     pub words: u64,
     /// Offset of this body's exchange area in the shared block.
     pub area: u64,
@@ -117,29 +130,14 @@ pub struct Shard {
     pub tag: u32,
 }
 
-/// PE runtime slot of `peer_dma(source, destination, bytes)`, which answers
-/// a request identity, and of `yield_task(code, 0, 0)`, which with code
-/// `0x300 | identity` returns once that request completes. The supplied GPT
-/// mid image (`mid_tokenwise_moe_tw4` PE text `0x1aa40..0x1aa64`) issues the
-/// same yield and proceeds at its return.
-const PEER_DMA_SLOT: u32 = 0x4f90;
-const YIELD_SLOT: u32 = 0x4fc0;
-const CALLBACK_PAGE: u64 = 0xfb000;
-/// PE address of local HBM and of the peer windows: chip `v` of `n` chips
-/// appears at `(REMOTE_WINDOWS + n + v·((16 − n)/n)) << 32`, plus the
-/// 32-bit task offset of a shared block.
-const LOCAL_HBM: u64 = 0xc0_0000_0000;
-const REMOTE_WINDOWS: u64 = 0x80;
-const WINDOW_SLOTS: u64 = 16;
-/// Flag polls before a missing peer token reports a stall.
-const FLAG_POLLS: u64 = 1 << 26;
-
 impl Shard {
     fn region_bytes(&self, plan: &MoePlan) -> u64 {
         round256(plan.tokens * plan.active * plan.hidden * 2)
     }
 
-    fn flags_offset(&self, plan: &MoePlan) -> u64 { 2 * self.chips * self.region_bytes(plan) }
+    fn flags_offset(&self, plan: &MoePlan) -> u64 {
+        2 * self.chips * self.region_bytes(plan)
+    }
 
     /// Shared-block bytes of the exchange area.
     pub fn exchange_bytes(&self, plan: &MoePlan) -> u64 {
@@ -151,91 +149,28 @@ impl Shard {
     fn window(&self, peer: u64) -> Result<u64, String> {
         let chips = self.chips;
         if chips < 2 || chips > WINDOW_SLOTS / 2 || peer >= chips {
-            return Err(format!("peer window of chip {peer} among {chips} chips"));
+            return Err(format!(
+                "peer window of chip {peer} among {chips} chips"
+            ));
         }
-        Ok(((REMOTE_WINDOWS + chips + peer * ((WINDOW_SLOTS - chips) / chips)) << 32)
-            .wrapping_sub(LOCAL_HBM))
+        Ok(
+            ((REMOTE_WINDOWS
+                + chips
+                + peer * ((WINDOW_SLOTS - chips) / chips))
+                << 32)
+                .wrapping_sub(LOCAL_HBM),
+        )
     }
 }
 
 /// Byte offsets of the `Mixture` fields in source order: tokens, hidden,
 /// intermediate, query heads, KV heads, head width, experts, active,
 /// epsilon, alpha, limit, pitch.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ShapeLayout(pub [u32; 12]);
-
-const F_TOKENS: usize = 0;
-const F_HIDDEN: usize = 1;
-const F_INTERMEDIATE: usize = 2;
-const F_QUERY_HEADS: usize = 3;
-const F_HEAD_WIDTH: usize = 5;
-const F_EXPERTS: usize = 6;
-const F_ACTIVE: usize = 7;
-const F_EPSILON: usize = 8;
-const F_ALPHA: usize = 9;
-const F_LIMIT: usize = 10;
-const F_PITCH: usize = 11;
-/// FP32 fields of the record; the others are 64-bit integers.
-const FLOAT_FIELDS: [usize; 3] = [F_EPSILON, F_ALPHA, F_LIMIT];
-
-/// Rows of one SCM stage group.
-const GROUP: u64 = 2;
-const EMPTY_SLOT: u64 = 0xffff_ffff;
-/// Most active experts a token takes in one body.
-const MAX_ACTIVE: u64 = 8;
-
-// Frame: X19..X30 at 0, q8..q15 at 96, then the locals.
-const QSAVE: u32 = 96;
-const L_WORDS: u32 = 224;
-const L_OUTPUT: u32 = 232;
-const L_SHAPE: u32 = 240;
-const L_T: u32 = 248;
-const L_EPS: u32 = 256;
-const L_ALPHA: u32 = 264;
-const L_LIMIT: u32 = 272;
-const L_PITCH: u32 = 280;
-const L_T0: u32 = 288;
-const L_TB: u32 = 296;
-const L_E: u32 = 304;
-const L_COUNT: u32 = 312;
-const L_FIRST: u32 = 320;
-const L_J: u32 = 328;
-/// First and end expert of this chip.
-const L_LO: u32 = 336;
-const L_ARENA: u32 = 344;
-const L_TOKEN: u32 = 352;
-const L_STATUS: u32 = 360;
-const L_HI: u32 = 368;
-/// Token of the current exchange.
-const L_EXCHANGE: u32 = 376;
-/// Guest offsets of the sixteen mixture operands (words 0..15).
-const PORTS: u32 = 384;
-/// Register file of the embedded matrix body: X, W, Y, M, N, K.
-const RF: u32 = 512;
-/// Register file of the embedded dequantization.
-const DQ: u32 = 560;
-/// CNTVCT of the last phase mark of a phased body.
-const L_PHASE: u32 = 616;
-/// Register file of the embedded fused expert GEMV.
-const GV: u32 = 624;
-/// FP32 square sums of one norm group's rows.
-const L_SUMS: u32 = 704;
-/// Two-cluster plans: experts with rows seen so far, this call's count, and
-/// whether the lead posted.
-const L_RANK: u32 = 720;
-const L_CALL: u32 = 728;
-const L_POSTED: u32 = 736;
-/// Request identities of one exchange round, a word per peer chip.
-const L_REQUESTS: u32 = 752;
-const LOCALS: u32 = 816;
-/// Rows of one RMSNorm group: the lanes of
-/// [`crate::compiler::native_gpt_rows::column_square_sums`].
-const NORM_ROWS: u64 = 4;
-/// Score rows of one router batch.
-const ROUTE_ROWS: u64 = 32;
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ShapeLayout(pub [u32; 12]);
 
 /// SCM arena offsets for one plan.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct Arena {
     buf0: u64,
     buf1: u64,
@@ -264,7 +199,7 @@ struct Arena {
 }
 
 /// Linear-memory workspace offsets for one plan.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct Workspace {
     projected: u64,
     normalized: u64,
@@ -283,7 +218,7 @@ struct Workspace {
 }
 
 /// The worker cluster's expert matrices and the shared mailbox.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct WorkerAreas {
     gathered: u64,
     up: u64,
@@ -294,68 +229,83 @@ struct WorkerAreas {
     matrix: u64,
     mailbox: u64,
 }
+const _: () =
+    assert!(MB_FRAME + (STATE_END - STATE_FIRST) as u64 <= MAILBOX_STATE);
 
-/// Mailbox of a two-cluster mixture in linear memory: the lead's and the
-/// worker's call counts (each side counts its own calls), the lead's post
-/// `count << 8 | state` (1 experts posted, 2 the lead runs every expert),
-/// the worker's done `count << 8 | 1`, the published frame locals
-/// [`STATE_FIRST`]..[`STATE_END`], then the published arena span.
-const MB_LEAD: u64 = 0;
-const MB_WORKER: u64 = 64;
-const MB_GO: u64 = 128;
-const MB_DONE: u64 = 192;
-const MB_FRAME: u64 = 256;
-const STATE_FIRST: u32 = L_WORDS;
-const STATE_END: u32 = PORTS + 128;
-const MAILBOX_STATE: u64 = 1024;
-const _: () = assert!(MB_FRAME + (STATE_END - STATE_FIRST) as u64 <= MAILBOX_STATE);
-const GO_EXPERTS: u64 = 1;
-const GO_SOLO: u64 = 2;
-/// Mailbox polls before a missing post or done reports a stall.
-const MAILBOX_POLLS: u64 = 1 << 18;
-
-fn round256(bytes: u64) -> u64 { bytes.next_multiple_of(256) }
+fn round256(bytes: u64) -> u64 {
+    bytes.next_multiple_of(256)
+}
 
 impl MoePlan {
-    fn padded_hidden(&self) -> u64 { native_mxfp4::padded_columns(self.hidden) }
-    fn padded_intermediate(&self) -> u64 { native_mxfp4::padded_columns(self.intermediate) }
+    fn padded_hidden(&self) -> u64 {
+        native_mxfp4::padded_columns(self.hidden)
+    }
+
+    fn padded_intermediate(&self) -> u64 {
+        native_mxfp4::padded_columns(self.intermediate)
+    }
 
     fn check(&self) -> Result<(), String> {
-        let ok = self.hidden % 64 == 0 && self.intermediate % 64 == 0 && self.query_width % 8 == 0
-            && self.experts > 0 && self.experts % 4 == 0 && self.experts <= 1024
-            && (1..=MAX_ACTIVE).contains(&self.active) && self.active <= self.experts
-            && self.tokens > 0 && self.tokens <= 1024 && (1..=4).contains(&self.pes)
-            && self.hidden <= 0xffff && self.intermediate <= 0xffff
+        let ok = self.hidden % 64 == 0
+            && self.intermediate % 64 == 0
+            && self.query_width % 8 == 0
+            && self.experts > 0
+            && self.experts % 4 == 0
+            && self.experts <= 1024
+            && (1..=MAX_ACTIVE).contains(&self.active)
+            && self.active <= self.experts
+            && self.tokens > 0
+            && self.tokens <= 1024
+            && (1..=4).contains(&self.pes)
+            && self.hidden <= 0xffff
+            && self.intermediate <= 0xffff
             && (1..=2).contains(&self.clusters);
         let shard_ok = self.shard.is_none_or(|shard| shard.chips >= 2 && shard.slice > 0
             && shard.slice * shard.chips >= self.experts && shard.tag != 0
             && shard.words % 256 == 0 && shard.area % 256 == 0)
             // An FP32 partial row fits the region of a stash row block.
             && (!self.query_split || (self.shard.is_some() && self.active >= 2));
-        if ok && shard_ok { Ok(()) }
-        else { Err(format!("mixture geometry {self:?} outside the device form")) }
+        if ok && shard_ok {
+            Ok(())
+        } else {
+            Err(format!("mixture geometry {self:?} outside the device form"))
+        }
     }
 
     fn widths(&self) -> Vec<u64> {
-        let mut widths = vec![self.query_width, self.hidden, self.padded_hidden(),
-            self.padded_intermediate()];
+        let mut widths = vec![
+            self.query_width,
+            self.hidden,
+            self.padded_hidden(),
+            self.padded_intermediate(),
+        ];
         widths.sort_unstable();
         widths.dedup();
         widths
     }
 
     fn matmul_plan(&self) -> MatmulPlan {
-        MatmulPlan { placement: Placement { fused_pes: self.pes as u8 }, ..MatmulPlan::default() }
+        MatmulPlan {
+            placement: Placement {
+                fused_pes: self.pes as u8,
+            },
+            ..MatmulPlan::default()
+        }
     }
 
     fn arena(&self) -> Arena {
         let wide = self.hidden.max(self.intermediate);
         let mut at = 0;
-        let mut take = |bytes: u64| { let start = at; at = round256(at + bytes); start };
+        let mut take = |bytes: u64| {
+            let start = at;
+            at = round256(at + bytes);
+            start
+        };
         let buf0 = take((GROUP * wide * 4).max(self.active * self.hidden * 2));
         let buf1 = take(GROUP * wide * 2);
         let buf2 = take(GROUP * wide * 2);
-        // buf3 also holds NORM_ROWS normalized BF16 rows (2·GROUP·wide ≥ NORM_ROWS·H).
+        // buf3 also holds NORM_ROWS normalized BF16 rows (2·GROUP·wide ≥
+        // NORM_ROWS·H).
         let buf3 = take(GROUP * wide * 4);
         let buf4 = take(GROUP * self.hidden * 4);
         let row0 = take(2 * 2 * wide);
@@ -373,15 +323,39 @@ impl MoePlan {
         let descriptor = take(256);
         let topk = take(8 * MAX_ACTIVE);
         let buf0_bytes = buf1 - buf0;
-        Arena { buf0, buf1, buf2, buf3, buf4, row0, row1, router_bias, scores, keys, routes,
-            route_count, counts, offsets, cursor, entries, zero, descriptor, topk, buf0_bytes,
-            bytes: at }
+        Arena {
+            buf0,
+            buf1,
+            buf2,
+            buf3,
+            buf4,
+            row0,
+            row1,
+            router_bias,
+            scores,
+            keys,
+            routes,
+            route_count,
+            counts,
+            offsets,
+            cursor,
+            entries,
+            zero,
+            descriptor,
+            topk,
+            buf0_bytes,
+            bytes: at,
+        }
     }
 
     fn workspace(&self, base: u64) -> Result<Workspace, String> {
         let (t, h, i) = (self.tokens, self.hidden, self.intermediate);
         let mut at = base;
-        let mut take = |bytes: u64| { let start = at; at = round256(at + bytes); start };
+        let mut take = |bytes: u64| {
+            let start = at;
+            at = round256(at + bytes);
+            start
+        };
         let projected = take(4 * t * h);
         let normalized = take(2 * t * h);
         let scores = take(4 * t * self.experts);
@@ -391,11 +365,29 @@ impl MoePlan {
         let activated = take(2 * t * self.padded_intermediate());
         let down = take(4 * t * h);
         let stash = take(2 * t * self.active * h);
-        let dequantized = take(2 * h.max(i) * self.padded_hidden().max(self.padded_intermediate()));
-        let matrix = take(native_matmul::workspace_bytes_planned(&self.widths(), MatrixOutput::F32,
-            self.matmul_plan())?);
-        let mut lead = Workspace { projected, normalized, scores, gathered, up, gate, activated,
-            down, stash, dequantized, matrix, bytes: 0, worker: None };
+        let dequantized = take(
+            2 * h.max(i) * self.padded_hidden().max(self.padded_intermediate()),
+        );
+        let matrix = take(native_matmul::workspace_bytes_planned(
+            &self.widths(),
+            MatrixOutput::F32,
+            self.matmul_plan(),
+        )?);
+        let mut lead = Workspace {
+            projected,
+            normalized,
+            scores,
+            gathered,
+            up,
+            gate,
+            activated,
+            down,
+            stash,
+            dequantized,
+            matrix,
+            bytes: 0,
+            worker: None,
+        };
         if self.clusters == 2 {
             // The worker's expert matrices beside the lead's, then the mailbox.
             let mut worker = lead;
@@ -404,14 +396,28 @@ impl MoePlan {
             worker.gate = take(4 * t * i);
             worker.activated = take(2 * t * self.padded_intermediate());
             worker.down = take(4 * t * h);
-            worker.dequantized = take(2 * h.max(i)
-                * self.padded_hidden().max(self.padded_intermediate()));
-            worker.matrix = take(native_matmul::workspace_bytes_planned(&self.widths(),
-                MatrixOutput::F32, self.matmul_plan())?);
-            let mailbox = take(MAILBOX_STATE + (self.arena_span().1 - self.arena_span().0));
-            lead.worker = Some(WorkerAreas { gathered: worker.gathered, up: worker.up,
-                gate: worker.gate, activated: worker.activated, down: worker.down,
-                dequantized: worker.dequantized, matrix: worker.matrix, mailbox });
+            worker.dequantized = take(
+                2 * h.max(i)
+                    * self.padded_hidden().max(self.padded_intermediate()),
+            );
+            worker.matrix = take(native_matmul::workspace_bytes_planned(
+                &self.widths(),
+                MatrixOutput::F32,
+                self.matmul_plan(),
+            )?);
+            let mailbox = take(
+                MAILBOX_STATE + (self.arena_span().1 - self.arena_span().0),
+            );
+            lead.worker = Some(WorkerAreas {
+                gathered: worker.gathered,
+                up: worker.up,
+                gate: worker.gate,
+                activated: worker.activated,
+                down: worker.down,
+                dequantized: worker.dequantized,
+                matrix: worker.matrix,
+                mailbox,
+            });
         }
         lead.bytes = at - base;
         Ok(lead)
@@ -421,10 +427,22 @@ impl MoePlan {
     /// normalized rows and stash.
     fn worker_workspace(&self, base: u64) -> Result<(Workspace, u64), String> {
         let lead = self.workspace(base)?;
-        let areas = lead.worker.ok_or("mixture worker workspace of a one-cluster plan")?;
-        Ok((Workspace { gathered: areas.gathered, up: areas.up, gate: areas.gate,
-            activated: areas.activated, down: areas.down, dequantized: areas.dequantized,
-            matrix: areas.matrix, ..lead }, areas.mailbox))
+        let areas = lead
+            .worker
+            .ok_or("mixture worker workspace of a one-cluster plan")?;
+        Ok((
+            Workspace {
+                gathered: areas.gathered,
+                up: areas.up,
+                gate: areas.gate,
+                activated: areas.activated,
+                down: areas.down,
+                dequantized: areas.dequantized,
+                matrix: areas.matrix,
+                ..lead
+            },
+            areas.mailbox,
+        ))
     }
 
     /// Arena span the lead publishes to the worker: routes through entries.
@@ -434,36 +452,43 @@ impl MoePlan {
     }
 
     /// Linear-memory bytes of the body's workspace.
-    pub fn workspace_bytes(&self) -> Result<u64, String> { Ok(self.workspace(0)?.bytes) }
+    pub fn workspace_bytes(&self) -> Result<u64, String> {
+        Ok(self.workspace(0)?.bytes)
+    }
 
     /// Guest offset of a two-cluster plan's mailbox done word for a body at
     /// guest `workspace`.
-    pub fn mailbox_done(&self, workspace: u64) -> Result<Option<u64>, String> {
-        Ok(self.workspace(workspace)?.worker.map(|areas| areas.mailbox + MB_DONE))
+    pub(crate) fn mailbox_done(
+        &self,
+        workspace: u64,
+    ) -> Result<Option<u64>, String> {
+        Ok(self
+            .workspace(workspace)?
+            .worker
+            .map(|areas| areas.mailbox + MB_DONE))
     }
 
-    fn frame(&self) -> u32 { (LOCALS + 256 + self.arena().bytes as u32).next_multiple_of(16) }
+    fn frame(&self) -> u32 {
+        (LOCALS + 256 + self.arena().bytes as u32).next_multiple_of(16)
+    }
 
     /// Native stack of the body and its embedded callables.
     pub fn stack_bytes(&self) -> usize {
-        self.frame() as usize + native_matmul::STACK_BYTES
-            .max(native_mxfp4::DEQUANTIZE_STACK_BYTES).max(native_mxfp4::GEMV_STACK_BYTES)
-            .max(crate::compiler::native_copy::STACK_BYTES) + 64
+        self.frame() as usize
+            + native_matmul::STACK_BYTES
+                .max(native_mxfp4::DEQUANTIZE_STACK_BYTES)
+                .max(native_mxfp4::GEMV_STACK_BYTES)
+                .max(crate::compiler::native_copy::STACK_BYTES)
+            + 64
     }
 }
 
-// Vector registers: v17 splat 0x7fff, v30 splat 0x10000, v31 splat
-// 0xffff0000, v19..v25 the exponential constants (v25 = 1.0), v8 limit,
-// v9 −limit, v10 −alpha, v11 the route weight, v12 the inverse RMS.
-pub(crate) const MASK: u8 = 31;
-const LIMIT: u8 = 8;
-const NEG_LIMIT: u8 = 9;
-const NEG_ALPHA: u8 = 10;
-const WEIGHT: u8 = 11;
-const INVERSE: u8 = 12;
-const ONE: u8 = 25;
-
-pub(crate) fn splat(a: &mut RngdAssembler, vector: u8, scratch: u8, bits: u32) -> Result<(), String> {
+pub(crate) fn splat(
+    a: &mut RngdAssembler,
+    vector: u8,
+    scratch: u8,
+    bits: u32,
+) -> Result<(), String> {
     a.mov_imm64(scratch, u64::from(bits))?;
     a.emit_word(three(0x4e04_0c00, vector, scratch, 0)); // dup v.4s, w
     Ok(())
@@ -490,35 +515,66 @@ pub(crate) fn round_bf16(a: &mut RngdAssembler, v: u8, scratch: u8) {
 }
 
 pub(crate) fn ldr_q_post(a: &mut RngdAssembler, t: u8, n: u8, bytes: u32) {
-    a.emit_word(0x3cc0_0400 | ((bytes & 0x1ff) << 12) | (u32::from(n) << 5) | u32::from(t));
+    a.emit_word(
+        0x3cc0_0400
+            | ((bytes & 0x1ff) << 12)
+            | (u32::from(n) << 5)
+            | u32::from(t),
+    );
 }
 
 pub(crate) fn str_q_post(a: &mut RngdAssembler, t: u8, n: u8, bytes: u32) {
-    a.emit_word(0x3c80_0400 | ((bytes & 0x1ff) << 12) | (u32::from(n) << 5) | u32::from(t));
+    a.emit_word(
+        0x3c80_0400
+            | ((bytes & 0x1ff) << 12)
+            | (u32::from(n) << 5)
+            | u32::from(t),
+    );
 }
 
 pub(crate) fn ldp_q_post(a: &mut RngdAssembler, t1: u8, t2: u8, n: u8) {
-    a.emit_word(0xacc1_0000 | (u32::from(t2) << 10) | (u32::from(n) << 5) | u32::from(t1));
+    a.emit_word(
+        0xacc1_0000
+            | (u32::from(t2) << 10)
+            | (u32::from(n) << 5)
+            | u32::from(t1),
+    );
 }
 
-pub(crate) fn ldr_q(a: &mut RngdAssembler, t: u8, n: u8) { a.emit_word(0x3dc0_0000 | (u32::from(n) << 5) | u32::from(t)); }
+pub(crate) fn ldr_q(a: &mut RngdAssembler, t: u8, n: u8) {
+    a.emit_word(0x3dc0_0000 | (u32::from(n) << 5) | u32::from(t));
+}
 
 /// `vD.8h = bf16(vLo : vHi)` through [`native_core::narrow8`].
-pub(crate) fn narrow(a: &mut RngdAssembler, lo: u8, hi: u8, dst: u8, scratch: u8) {
+pub(crate) fn narrow(
+    a: &mut RngdAssembler,
+    lo: u8,
+    hi: u8,
+    dst: u8,
+    scratch: u8,
+) {
     native_core::narrow8(a, lo, hi, dst, scratch);
 }
 
 /// X{dst} = arena + offset. Uses X10 for large offsets.
 fn arena(a: &mut RngdAssembler, dst: u8, offset: u64) -> Result<(), String> {
     a.load(Width::Dword, dst, 31, L_ARENA)?;
-    if offset == 0 { return Ok(()); }
-    if offset < 4096 { return a.add_imm64(dst, dst, offset as u16); }
+    if offset == 0 {
+        return Ok(());
+    }
+    if offset < 4096 {
+        return a.add_imm64(dst, dst, offset as u16);
+    }
     a.mov_imm64(10, offset)?;
     a.add_reg64(dst, dst, 10)
 }
 
 /// X{dst} = X20 + guest constant `offset`.
-fn guest(a: &mut RngdAssembler, dst: u8, offset: u64) -> Result<(), String> {
+pub(crate) fn guest(
+    a: &mut RngdAssembler,
+    dst: u8,
+    offset: u64,
+) -> Result<(), String> {
     a.mov_imm64(dst, offset)?;
     a.add_reg64(dst, dst, 20)
 }
@@ -530,13 +586,24 @@ fn port(a: &mut RngdAssembler, dst: u8, index: u32) -> Result<(), String> {
 }
 
 /// X{dst} = X{src} · constant. Uses X10.
-fn scale(a: &mut RngdAssembler, dst: u8, src: u8, factor: u64) -> Result<(), String> {
+fn scale(
+    a: &mut RngdAssembler,
+    dst: u8,
+    src: u8,
+    factor: u64,
+) -> Result<(), String> {
     a.mov_imm64(10, factor)?;
     a.mul_reg64(dst, src, 10)
 }
 
 /// Copy X{bytes} bytes from X{src} to X{dst} through the embedded routine.
-pub(crate) fn copy(a: &mut RngdAssembler, entry: Label, dst: u8, src: u8, bytes: u8) -> Result<(), String> {
+pub(crate) fn copy(
+    a: &mut RngdAssembler,
+    entry: Label,
+    dst: u8,
+    src: u8,
+    bytes: u8,
+) -> Result<(), String> {
     a.mov_reg64(11, bytes)?;
     a.mov_reg64(10, src)?;
     a.mov_reg64(9, dst)?;
@@ -547,32 +614,57 @@ pub(crate) fn copy(a: &mut RngdAssembler, entry: Label, dst: u8, src: u8, bytes:
 /// Status X0: 0 done; 1 a record value outside the compiled geometry or
 /// MXFP4 planes outside the device form; other values from the embedded
 /// callables (37 a device stall).
-pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
-    -> Result<NativeDeviceTask, String>
-{
+pub(crate) fn emit_mixture(
+    plan: &MoePlan,
+    layout: &ShapeLayout,
+    workspace: u64,
+) -> Result<NativeDeviceTask, String> {
     plan.check()?;
     let arena_map = plan.arena();
     let ws = plan.workspace(workspace)?;
     let frame = plan.frame();
-    let (h, i, e, act) = (plan.hidden, plan.intermediate, plan.experts, plan.active);
+    let (h, i, e, act) =
+        (plan.hidden, plan.intermediate, plan.experts, plan.active);
     let (kph, kpi) = (plan.padded_hidden(), plan.padded_intermediate());
-    let matrix = native_matmul::emit_callable_planned(MatmulArguments { input: 0, weights: 1,
-        output: 2, rows: 3, outputs: 4, columns: 5, input_stride: None, weight_stride: None },
-        &plan.widths(), ws.matrix, &[], MatrixOutput::F32, plan.matmul_plan())?;
+    let matrix = native_matmul::emit_callable_planned(
+        MatmulArguments {
+            input: 0,
+            weights: 1,
+            output: 2,
+            rows: 3,
+            outputs: 4,
+            columns: 5,
+            input_stride: None,
+            weight_stride: None,
+        },
+        &plan.widths(),
+        ws.matrix,
+        &[],
+        MatrixOutput::F32,
+        plan.matmul_plan(),
+    )?;
     let dequantize = native_mxfp4::emit_dequantize(plan.pes)?;
     let gemv = native_mxfp4::emit_gemv(plan.pes, &[h, i])?;
 
     let mut a = RngdAssembler::new();
     let (copy_entry, matrix_entry, dequantize_entry, gemv_entry) =
         (a.label(), a.label(), a.label(), a.label());
-    let (outside, finished, stalled, returned) = (a.label(), a.label(), a.label(), a.label());
+    let (outside, finished, stalled, returned) =
+        (a.label(), a.label(), a.label(), a.label());
     a.reserve_stack(frame)?;
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
-    for pair in 0..4_u32 { // stp q8+2p, q9+2p, [sp, #QSAVE + 32p]
+    for pair in 0..4_u32 {
+        // stp q8+2p, q9+2p, [sp, #QSAVE + 32p]
         let (t1, t2) = (8 + 2 * pair, 9 + 2 * pair);
-        a.emit_word(0xad00_0000 | (((QSAVE + 32 * pair) / 16) << 15) | (t2 << 10) | (31 << 5) | t1);
+        a.emit_word(
+            0xad00_0000
+                | (((QSAVE + 32 * pair) / 16) << 15)
+                | (t2 << 10)
+                | (31 << 5)
+                | t1,
+        );
     }
     a.store(Width::Dword, 31, 31, L_STATUS)?;
     for (slot, local) in [(0_u32, L_WORDS), (1, L_OUTPUT)] {
@@ -594,11 +686,20 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     }
     // Record values: the compiled geometry, then the runtime scalars.
     a.load(Width::Dword, 2, 31, L_SHAPE)?;
-    let field = |a: &mut RngdAssembler, dst: u8, index: usize| -> Result<(), String> {
-        if FLOAT_FIELDS.contains(&index) { a.load(Width::Word, dst, 2, layout.0[index]) }
-        else { a.load(Width::Dword, dst, 2, layout.0[index]) }
-    };
-    for (index, expected) in [(F_HIDDEN, h), (F_INTERMEDIATE, i), (F_EXPERTS, e), (F_ACTIVE, act)] {
+    let field =
+        |a: &mut RngdAssembler, dst: u8, index: usize| -> Result<(), String> {
+            if FLOAT_FIELDS.contains(&index) {
+                a.load(Width::Word, dst, 2, layout.0[index])
+            } else {
+                a.load(Width::Dword, dst, 2, layout.0[index])
+            }
+        };
+    for (index, expected) in [
+        (F_HIDDEN, h),
+        (F_INTERMEDIATE, i),
+        (F_EXPERTS, e),
+        (F_ACTIVE, act),
+    ] {
         field(&mut a, 1, index)?;
         a.mov_imm64(3, expected)?;
         a.cmp_reg64(1, 3)?;
@@ -610,8 +711,13 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     a.mov_imm64(3, plan.query_width)?;
     a.cmp_reg64(1, 3)?;
     a.b_cond(Condition::Ne, outside)?;
-    for (index, local) in [(F_TOKENS, L_T), (F_EPSILON, L_EPS), (F_ALPHA, L_ALPHA),
-        (F_LIMIT, L_LIMIT), (F_PITCH, L_PITCH)] {
+    for (index, local) in [
+        (F_TOKENS, L_T),
+        (F_EPSILON, L_EPS),
+        (F_ALPHA, L_ALPHA),
+        (F_LIMIT, L_LIMIT),
+        (F_PITCH, L_PITCH),
+    ] {
         field(&mut a, 1, index)?;
         a.store(Width::Dword, 1, 31, local)?;
     }
@@ -623,7 +729,11 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     // This chip's experts: lo = chip · slice, hi = min(lo + slice, E).
     match plan.shard {
         Some(shard) => {
-            guest(&mut a, 1, shard.words + crate::compiler::descriptor::PLACEMENT_CHIP)?;
+            guest(
+                &mut a,
+                1,
+                shard.words + crate::compiler::descriptor::PLACEMENT_CHIP,
+            )?;
             a.load(Width::Dword, 1, 1, 0)?;
             a.mov_imm64(2, shard.chips)?;
             a.cmp_reg64(1, 2)?;
@@ -657,8 +767,24 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     }
     phase_start(&mut a, plan)?;
     // Zero columns of the gathered and activated matrices past H and I.
-    zero_columns(&mut a, &arena_map, ws.gathered, 2 * h, 2 * kph, plan.tokens, stalled)?;
-    zero_columns(&mut a, &arena_map, ws.activated, 2 * i, 2 * kpi, plan.tokens, stalled)?;
+    zero_columns(
+        &mut a,
+        &arena_map,
+        ws.gathered,
+        2 * h,
+        2 * kph,
+        plan.tokens,
+        stalled,
+    )?;
+    zero_columns(
+        &mut a,
+        &arena_map,
+        ws.activated,
+        2 * i,
+        2 * kpi,
+        plan.tokens,
+        stalled,
+    )?;
     // The router bias stays in its own arena row for the call.
     stage_row(&mut a, copy_entry, arena_map.router_bias, 6, 2 * e)?;
     phase_mark(&mut a, plan, 12)?;
@@ -683,8 +809,19 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     a.load(Width::Dword, 2, 31, PORTS)?;
     a.add_reg64(1, 1, 2)?;
     a.load(Width::Dword, 3, 31, L_TB)?;
-    matrix_call(&mut a, matrix_entry, returned, [Arg::Reg(1), Arg::Port(2), Arg::Const(ws.projected),
-        Arg::Reg(3), Arg::Const(h), Arg::Const(plan.query_width)])?;
+    matrix_call(
+        &mut a,
+        matrix_entry,
+        returned,
+        [
+            Arg::Reg(1),
+            Arg::Port(2),
+            Arg::Const(ws.projected),
+            Arg::Reg(3),
+            Arg::Const(h),
+            Arg::Const(plan.query_width),
+        ],
+    )?;
     // O bias and post-attention gamma: the expert passes reuse these rows.
     stage_row(&mut a, copy_entry, arena_map.row0, 3, 2 * h)?;
     stage_row(&mut a, copy_entry, arena_map.row1, 4, 2 * h)?;
@@ -697,14 +834,29 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     phase_mark(&mut a, plan, 2)?;
     // Router scores S = N · R^T.
     a.load(Width::Dword, 3, 31, L_TB)?;
-    matrix_call(&mut a, matrix_entry, returned, [Arg::Const(ws.normalized), Arg::Port(5),
-        Arg::Const(ws.scores), Arg::Reg(3), Arg::Const(e), Arg::Const(h)])?;
+    matrix_call(
+        &mut a,
+        matrix_entry,
+        returned,
+        [
+            Arg::Const(ws.normalized),
+            Arg::Port(5),
+            Arg::Const(ws.scores),
+            Arg::Reg(3),
+            Arg::Const(e),
+            Arg::Const(h),
+        ],
+    )?;
     phase_mark(&mut a, plan, 3)?;
     route(&mut a, copy_entry, &arena_map, &ws, e, act)?;
     dispatch_lists(&mut a, &arena_map, e, act)?;
     phase_mark(&mut a, plan, 4)?;
-    let entries = Entries { copy: copy_entry, matrix: matrix_entry, dequantize: dequantize_entry,
-        gemv: gemv_entry };
+    let entries = Entries {
+        copy: copy_entry,
+        matrix: matrix_entry,
+        dequantize: dequantize_entry,
+        gemv: gemv_entry,
+    };
     match ws.worker {
         Some(WorkerAreas { mailbox, .. }) => {
             // One block a call: the worker takes every other expert with rows;
@@ -719,12 +871,30 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
             a.b_cond(Condition::Ne, solo)?;
             publish(&mut a, copy_entry, plan, mailbox)?;
             post(&mut a, mailbox, GO_EXPERTS)?;
-            experts(&mut a, entries, &arena_map, &ws, plan, returned, outside, Some(0))?;
+            experts(
+                &mut a,
+                entries,
+                &arena_map,
+                &ws,
+                plan,
+                returned,
+                outside,
+                Some(0),
+            )?;
             let (arrived, missing) = (a.label(), a.label());
             await_word(&mut a, mailbox + MB_DONE, 1, arrived, missing)?;
             // A worker past its polls leaves its experts here.
             a.bind(missing)?;
-            experts(&mut a, entries, &arena_map, &ws, plan, returned, outside, Some(1))?;
+            experts(
+                &mut a,
+                entries,
+                &arena_map,
+                &ws,
+                plan,
+                returned,
+                outside,
+                Some(1),
+            )?;
             a.bind(arrived)?;
             a.b(joined)?;
             a.bind(solo)?;
@@ -734,10 +904,14 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
             a.b_cond(Condition::Ne, posted)?;
             post(&mut a, mailbox, GO_SOLO)?;
             a.bind(posted)?;
-            experts(&mut a, entries, &arena_map, &ws, plan, returned, outside, None)?;
+            experts(
+                &mut a, entries, &arena_map, &ws, plan, returned, outside, None,
+            )?;
             a.bind(joined)?;
         }
-        None => experts(&mut a, entries, &arena_map, &ws, plan, returned, outside, None)?,
+        None => experts(
+            &mut a, entries, &arena_map, &ws, plan, returned, outside, None,
+        )?,
     }
     if let Some(shard) = plan.shard {
         exchange(&mut a, plan, &shard, stalled, ws.stash, 2 * act * h)?;
@@ -771,9 +945,16 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
         a.mov_reg64(0, 19)?;
         a.bind(posted)?;
     }
-    for pair in 0..4_u32 { // ldp q8+2p, q9+2p, [sp, #QSAVE + 32p]
+    for pair in 0..4_u32 {
+        // ldp q8+2p, q9+2p, [sp, #QSAVE + 32p]
         let (t1, t2) = (8 + 2 * pair, 9 + 2 * pair);
-        a.emit_word(0xad40_0000 | (((QSAVE + 32 * pair) / 16) << 15) | (t2 << 10) | (31 << 5) | t1);
+        a.emit_word(
+            0xad40_0000
+                | (((QSAVE + 32 * pair) / 16) << 15)
+                | (t2 << 10)
+                | (31 << 5)
+                | t1,
+        );
     }
     for register in 19..=30_u8 {
         a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
@@ -784,11 +965,19 @@ pub fn emit_mixture(plan: &MoePlan, layout: &ShapeLayout, workspace: u64)
     native_mxfp4::append_callable(&mut a, dequantize_entry, &dequantize)?;
     native_mxfp4::append_callable(&mut a, gemv_entry, &gemv)?;
     native_mxfp4::append_callable(&mut a, matrix_entry, &matrix)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 /// Publish the frame state and the arena span the worker's experts read.
-fn publish(a: &mut RngdAssembler, entry: Label, plan: &MoePlan, mailbox: u64) -> Result<(), String> {
+fn publish(
+    a: &mut RngdAssembler,
+    entry: Label,
+    plan: &MoePlan,
+    mailbox: u64,
+) -> Result<(), String> {
     let (first, end) = plan.arena_span();
     guest(a, 1, mailbox + MB_FRAME)?;
     a.add_imm64(2, 31, STATE_FIRST as u16)?;
@@ -818,9 +1007,13 @@ fn post(a: &mut RngdAssembler, mailbox: u64, state: u64) -> Result<(), String> {
 /// Poll the mailbox word at guest `offset` until it holds
 /// `L_CALL << 8 | state` (then `arrived`) or [`MAILBOX_POLLS`] pass (then
 /// `missing`). Uses X1..X4.
-fn await_word(a: &mut RngdAssembler, offset: u64, state: u64, arrived: Label, missing: Label)
-    -> Result<(), String>
-{
+fn await_word(
+    a: &mut RngdAssembler,
+    offset: u64,
+    state: u64,
+    arrived: Label,
+    missing: Label,
+) -> Result<(), String> {
     let poll = a.label();
     a.load(Width::Dword, 2, 31, L_CALL)?;
     a.lsl_imm64(2, 2, 8)?;
@@ -846,31 +1039,58 @@ fn await_word(a: &mut RngdAssembler, offset: u64, state: u64, arrived: Label, mi
 /// rows ([`experts`] parity 1) into its own matrices and the shared stash,
 /// then post done. X20 holds the linear memory base. Status X0: 0 done, 1 a
 /// geometry outside the device form, 37 a device stall or a missing post.
-pub fn emit_worker(plan: &MoePlan, workspace: u64) -> Result<NativeDeviceTask, String> {
+pub fn emit_worker(
+    plan: &MoePlan,
+    workspace: u64,
+) -> Result<NativeDeviceTask, String> {
     plan.check()?;
-    let plan = &MoePlan { phases: None, ..plan.clone() };
+    let plan = &MoePlan {
+        phases: None,
+        ..plan.clone()
+    };
     let arena_map = plan.arena();
     let (ws, mailbox) = plan.worker_workspace(workspace)?;
     let frame = plan.frame();
     let (h, i) = (plan.hidden, plan.intermediate);
     let (kph, kpi) = (plan.padded_hidden(), plan.padded_intermediate());
-    let matrix = native_matmul::emit_callable_planned(MatmulArguments { input: 0, weights: 1,
-        output: 2, rows: 3, outputs: 4, columns: 5, input_stride: None, weight_stride: None },
-        &plan.widths(), ws.matrix, &[], MatrixOutput::F32, plan.matmul_plan())?;
+    let matrix = native_matmul::emit_callable_planned(
+        MatmulArguments {
+            input: 0,
+            weights: 1,
+            output: 2,
+            rows: 3,
+            outputs: 4,
+            columns: 5,
+            input_stride: None,
+            weight_stride: None,
+        },
+        &plan.widths(),
+        ws.matrix,
+        &[],
+        MatrixOutput::F32,
+        plan.matmul_plan(),
+    )?;
     let dequantize = native_mxfp4::emit_dequantize(plan.pes)?;
     let gemv = native_mxfp4::emit_gemv(plan.pes, &[h, i])?;
 
     let mut a = RngdAssembler::new();
     let (copy_entry, matrix_entry, dequantize_entry, gemv_entry) =
         (a.label(), a.label(), a.label(), a.label());
-    let (outside, finished, stalled, returned) = (a.label(), a.label(), a.label(), a.label());
+    let (outside, finished, stalled, returned) =
+        (a.label(), a.label(), a.label(), a.label());
     a.reserve_stack(frame)?;
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
     for pair in 0..4_u32 {
         let (t1, t2) = (8 + 2 * pair, 9 + 2 * pair);
-        a.emit_word(0xad00_0000 | (((QSAVE + 32 * pair) / 16) << 15) | (t2 << 10) | (31 << 5) | t1);
+        a.emit_word(
+            0xad00_0000
+                | (((QSAVE + 32 * pair) / 16) << 15)
+                | (t2 << 10)
+                | (31 << 5)
+                | t1,
+        );
     }
     let set_arena = |a: &mut RngdAssembler| -> Result<(), String> {
         a.add_imm64(1, 31, (LOCALS + 255) as u16)?;
@@ -885,8 +1105,24 @@ pub fn emit_worker(plan: &MoePlan, workspace: u64) -> Result<NativeDeviceTask, S
     a.store(Width::Dword, 2, 31, L_CALL)?;
     a.dc_civac(1)?;
     a.dsb_sy();
-    zero_columns(&mut a, &arena_map, ws.gathered, 2 * h, 2 * kph, plan.tokens, stalled)?;
-    zero_columns(&mut a, &arena_map, ws.activated, 2 * i, 2 * kpi, plan.tokens, stalled)?;
+    zero_columns(
+        &mut a,
+        &arena_map,
+        ws.gathered,
+        2 * h,
+        2 * kph,
+        plan.tokens,
+        stalled,
+    )?;
+    zero_columns(
+        &mut a,
+        &arena_map,
+        ws.activated,
+        2 * i,
+        2 * kpi,
+        plan.tokens,
+        stalled,
+    )?;
     // Wait for this call's post: (post >> 8) = count.
     let (poll, posted) = (a.label(), a.label());
     a.load(Width::Dword, 2, 31, L_CALL)?;
@@ -919,8 +1155,21 @@ pub fn emit_worker(plan: &MoePlan, workspace: u64) -> Result<NativeDeviceTask, S
     guest(&mut a, 2, mailbox + MAILBOX_STATE)?;
     a.mov_imm64(3, end - first)?;
     copy(&mut a, copy_entry, 1, 2, 3)?;
-    experts(&mut a, Entries { copy: copy_entry, matrix: matrix_entry, dequantize: dequantize_entry,
-        gemv: gemv_entry }, &arena_map, &ws, plan, returned, outside, Some(1))?;
+    experts(
+        &mut a,
+        Entries {
+            copy: copy_entry,
+            matrix: matrix_entry,
+            dequantize: dequantize_entry,
+            gemv: gemv_entry,
+        },
+        &arena_map,
+        &ws,
+        plan,
+        returned,
+        outside,
+        Some(1),
+    )?;
     a.dsb_sy();
     a.load(Width::Dword, 2, 31, L_CALL)?;
     a.lsl_imm64(2, 2, 8)?;
@@ -943,7 +1192,13 @@ pub fn emit_worker(plan: &MoePlan, workspace: u64) -> Result<NativeDeviceTask, S
     a.bind(returned)?;
     for pair in 0..4_u32 {
         let (t1, t2) = (8 + 2 * pair, 9 + 2 * pair);
-        a.emit_word(0xad40_0000 | (((QSAVE + 32 * pair) / 16) << 15) | (t2 << 10) | (31 << 5) | t1);
+        a.emit_word(
+            0xad40_0000
+                | (((QSAVE + 32 * pair) / 16) << 15)
+                | (t2 << 10)
+                | (31 << 5)
+                | t1,
+        );
     }
     for register in 19..=30_u8 {
         a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
@@ -954,27 +1209,47 @@ pub fn emit_worker(plan: &MoePlan, workspace: u64) -> Result<NativeDeviceTask, S
     native_mxfp4::append_callable(&mut a, dequantize_entry, &dequantize)?;
     native_mxfp4::append_callable(&mut a, gemv_entry, &gemv)?;
     native_mxfp4::append_callable(&mut a, matrix_entry, &matrix)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
-#[derive(Clone, Copy)]
-struct Entries { copy: Label, matrix: Label, dequantize: Label, gemv: Label }
+#[derive(Copy, Clone)]
+struct Entries {
+    copy: Label,
+    matrix: Label,
+    dequantize: Label,
+    gemv: Label,
+}
 
 /// One register-file entry of an embedded call.
-#[derive(Clone, Copy)]
-enum Arg { Reg(u8), Port(u32), Const(u64) }
+#[derive(Copy, Clone)]
+enum Arg {
+    Reg(u8),
+    Port(u32),
+    Const(u64),
+}
 
 /// Start the phase clock of a phased body.
 fn phase_start(a: &mut RngdAssembler, plan: &MoePlan) -> Result<(), String> {
-    if plan.phases.is_none() { return Ok(()); }
+    if plan.phases.is_none() {
+        return Ok(());
+    }
     a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
     a.store(Width::Dword, 9, 31, L_PHASE)
 }
 
 /// Add the ticks since the last mark to phase `index` and restart the
 /// clock. Uses X9..X12.
-fn phase_mark(a: &mut RngdAssembler, plan: &MoePlan, index: u64) -> Result<(), String> {
-    let Some(base) = plan.phases else { return Ok(()) };
+fn phase_mark(
+    a: &mut RngdAssembler,
+    plan: &MoePlan,
+    index: u64,
+) -> Result<(), String> {
+    let Some(base) = plan.phases else {
+        return Ok(());
+    };
     a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
     a.load(Width::Dword, 10, 31, L_PHASE)?;
     a.store(Width::Dword, 9, 31, L_PHASE)?;
@@ -987,11 +1262,17 @@ fn phase_mark(a: &mut RngdAssembler, plan: &MoePlan, index: u64) -> Result<(), S
     a.dc_civac(10)
 }
 
-fn fill_slots(a: &mut RngdAssembler, base: u32, args: &[Arg]) -> Result<(), String> {
+fn fill_slots(
+    a: &mut RngdAssembler,
+    base: u32,
+    args: &[Arg],
+) -> Result<(), String> {
     for (slot, arg) in args.iter().enumerate() {
         let offset = base + 8 * slot as u32;
         match *arg {
-            Arg::Reg(register) => a.store(Width::Dword, register, 31, offset)?,
+            Arg::Reg(register) => {
+                a.store(Width::Dword, register, 31, offset)?
+            }
             Arg::Port(index) => {
                 a.load(Width::Dword, 9, 31, PORTS + 8 * index)?;
                 a.store(Width::Dword, 9, 31, offset)?;
@@ -1006,9 +1287,12 @@ fn fill_slots(a: &mut RngdAssembler, base: u32, args: &[Arg]) -> Result<(), Stri
 }
 
 /// Call the matrix body; a nonzero status returns it.
-fn matrix_call(a: &mut RngdAssembler, entry: Label, returned: Label, args: [Arg; 6])
-    -> Result<(), String>
-{
+fn matrix_call(
+    a: &mut RngdAssembler,
+    entry: Label,
+    returned: Label,
+    args: [Arg; 6],
+) -> Result<(), String> {
     fill_slots(a, RF, &args)?;
     a.add_imm64(19, 31, RF as u16)?;
     a.bl(entry)?;
@@ -1017,9 +1301,13 @@ fn matrix_call(a: &mut RngdAssembler, entry: Label, returned: Label, args: [Arg;
 }
 
 /// Call the dequantization; status 1 goes to `outside`, others return.
-fn dequantize_call(a: &mut RngdAssembler, entry: Label, returned: Label, outside: Label,
-    args: [Arg; 7]) -> Result<(), String>
-{
+fn dequantize_call(
+    a: &mut RngdAssembler,
+    entry: Label,
+    returned: Label,
+    outside: Label,
+    args: [Arg; 7],
+) -> Result<(), String> {
     fill_slots(a, DQ, &args)?;
     a.add_imm64(19, 31, DQ as u16)?;
     a.bl(entry)?;
@@ -1036,9 +1324,13 @@ fn dequantize_call(a: &mut RngdAssembler, entry: Label, returned: Label, outside
 /// falls through to the caller's dequantization and matrix calls with X3,
 /// X5 and X6 reloaded from the code-plane, exponent-plane and pitch slots;
 /// other statuses return.
-fn gemv_call(a: &mut RngdAssembler, entry: Label, returned: Label, done: Label, args: [Arg; 9])
-    -> Result<(), String>
-{
+fn gemv_call(
+    a: &mut RngdAssembler,
+    entry: Label,
+    returned: Label,
+    done: Label,
+    args: [Arg; 9],
+) -> Result<(), String> {
     fill_slots(a, GV, &args)?;
     a.add_imm64(19, 31, GV as u16)?;
     a.bl(entry)?;
@@ -1052,57 +1344,47 @@ fn gemv_call(a: &mut RngdAssembler, entry: Label, returned: Label, done: Label, 
 }
 
 /// Stage `bytes` of operand `index` into the arena at `offset`.
-fn stage_row(a: &mut RngdAssembler, entry: Label, offset: u64, index: u32, bytes: u64)
-    -> Result<(), String>
-{
+fn stage_row(
+    a: &mut RngdAssembler,
+    entry: Label,
+    offset: u64,
+    index: u32,
+    bytes: u64,
+) -> Result<(), String> {
     arena(a, 1, offset)?;
     port(a, 2, index)?;
     a.mov_imm64(3, bytes)?;
     copy(a, entry, 1, 2, 3)
 }
 
-/// Clean [X{address}, +bytes) to the point of coherency. Uses X8..X11.
-pub(crate) fn clean(a: &mut RngdAssembler, address: u8, bytes: u64) -> Result<(), String> {
-    a.emit_word(0xd53b_002a); // mrs x10, ctr_el0
-    a.lsr_imm64(10, 10, 16)?;
-    a.mov_imm64(11, 15)?;
-    a.and_reg64(10, 10, 11)?;
-    a.mov_imm64(11, 4)?;
-    a.emit_word(0x9aca_216a); // lslv x10, x11, x10
-    a.sub_imm64(11, 10, 1)?;
-    a.mov_imm64(8, u64::MAX)?;
-    a.eor_reg64(11, 11, 8)?;
-    a.and_reg64(8, address, 11)?;
-    a.mov_imm64(9, bytes)?;
-    a.add_reg64(9, address, 9)?;
-    let (next, done) = (a.label(), a.label());
-    a.dsb_sy();
-    a.bind(next)?;
-    a.cmp_reg64(8, 9)?;
-    a.b_cond(Condition::Cs, done)?;
-    a.dc_cvac(8)?;
-    a.add_reg64(8, 8, 10)?;
-    a.b(next)?;
-    a.bind(done)?;
-    a.dsb_sy();
-    Ok(())
-}
-
 /// Zero bytes [from, pitch) of `rows` rows at guest `base` with one tensor
 /// DMA from the arena's zero row (32-byte fragments, stride-0 source rows).
-fn zero_columns(a: &mut RngdAssembler, arena_map: &Arena, base: u64, from: u64, pitch: u64,
-    rows: u64, stalled: Label) -> Result<(), String>
-{
-    if pitch == from { return Ok(()); }
+fn zero_columns(
+    a: &mut RngdAssembler,
+    arena_map: &Arena,
+    base: u64,
+    from: u64,
+    pitch: u64,
+    rows: u64,
+    stalled: Label,
+) -> Result<(), String> {
+    if pitch == from {
+        return Ok(());
+    }
     let fragments = (pitch - from) / 32;
     arena(a, 2, arena_map.zero)?;
-    for offset in (0..256).step_by(8) { a.store(Width::Dword, 31, 2, offset)?; }
+    for offset in (0..256).step_by(8) {
+        a.store(Width::Dword, 31, 2, offset)?;
+    }
     arena(a, 22, arena_map.descriptor)?;
-    for offset in (0..256).step_by(8) { a.store(Width::Dword, 31, 22, offset)?; }
+    for offset in (0..256).step_by(8) {
+        a.store(Width::Dword, 31, 22, offset)?;
+    }
     a.store(Width::Dword, 2, 22, 0x10)?;
     guest(a, 1, base + from)?;
     a.store(Width::Dword, 1, 22, 0x18)?;
-    let limits: [(u64, u64, u64); 3] = [(1, 32, 32), (fragments, 32, 32), (rows, 0, pitch)];
+    let limits: [(u64, u64, u64); 3] =
+        [(1, 32, 32), (fragments, 32, 32), (rows, 0, pitch)];
     for (axis, (limit, source, target)) in limits.into_iter().enumerate() {
         let axis = axis as u32;
         a.mov_imm64(1, limit)?;
@@ -1118,22 +1400,36 @@ fn zero_columns(a: &mut RngdAssembler, arena_map: &Arena, base: u64, from: u64, 
         a.store(Width::Half, 1, 22, 0x20 + 2 * axis)?;
         a.store(Width::Half, 1, 22, 0x50 + 2 * axis)?;
     }
-    clean(a, 22, 256)?;
-    clean(a, 2, 256)?;
+    a.clean_range(22, 256)?;
+    a.clean_range(2, 256)?;
     let blank = TucOperand::Immediate(EMPTY_SLOT);
-    let commands = [(TucCommand::dma_w([0, 1, 2, 3])?, [TucOperand::Register(22), blank, blank, blank]),
-        (TucCommand::wait(false, 1, 0), [TucOperand::Immediate(0); 4])];
+    let commands = [
+        (
+            TucCommand::dma_w([0, 1, 2, 3])?,
+            [TucOperand::Register(22), blank, blank, blank],
+        ),
+        (TucCommand::wait(false, 1, 0), [TucOperand::Immediate(0); 4]),
+    ];
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(stalled))
+    a.submit_tuc_batch_with_completion(
+        &commands,
+        11,
+        [12, 13, 14, 15],
+        Some(stalled),
+    )
 }
 
 /// Residual and RMSNorm over the block, GROUP rows at a time:
 /// `out = bf16(h + bf16(p + b_o))` to the output rows, then the normalized
 /// rows to the workspace. Row0 holds b_o, row1 γ.
-fn residual_norm(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, plan: &MoePlan)
-    -> Result<(), String>
-{
+fn residual_norm(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+    ws: &Workspace,
+    plan: &MoePlan,
+) -> Result<(), String> {
     let h = plan.hidden;
     let (next, done) = (a.label(), a.label());
     a.store(Width::Dword, 31, 31, L_J)?;
@@ -1226,9 +1522,13 @@ fn residual_norm(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspac
 /// ([`crate::compiler::native_gpt_rows::column_square_sums`]), then per row
 /// `inv = 1/sqrt(Σ/H + ε)` and `bf16((x·inv)·γ)` into buf3 and the
 /// normalized rows. Row1 holds γ.
-fn norm_rows(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, plan: &MoePlan)
-    -> Result<(), String>
-{
+fn norm_rows(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+    ws: &Workspace,
+    plan: &MoePlan,
+) -> Result<(), String> {
     let h = plan.hidden;
     let (next, done) = (a.label(), a.label());
     a.store(Width::Dword, 31, 31, L_J)?;
@@ -1262,7 +1562,12 @@ fn norm_rows(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, p
         a.bind(keep)?;
     }
     a.mov_imm64(1, h)?;
-    crate::compiler::native_gpt_rows::column_square_sums(a, &[6, 7, 8, 9], 1, 18)?;
+    crate::compiler::native_gpt_rows::column_square_sums(
+        a,
+        &[6, 7, 8, 9],
+        1,
+        18,
+    )?;
     a.emit_word(0x3d80_0000 | ((L_SUMS / 16) << 10) | (31 << 5) | 18); // str q18, [sp, #L_SUMS]
     vector_constants(a)?;
     a.mov_imm64(23, 0)?;
@@ -1329,9 +1634,14 @@ fn norm_rows(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, p
 /// then each further chip's added lane by lane. This chip's partial sits in
 /// the workspace; a peer's arrived in its region of the current exchange.
 /// Uses X1..X7, X10..X12, X24..X26.
-fn partial_sum(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, plan: &MoePlan,
-    shard: &Shard) -> Result<(), String>
-{
+fn partial_sum(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+    ws: &Workspace,
+    plan: &MoePlan,
+    shard: &Shard,
+) -> Result<(), String> {
     use crate::compiler::descriptor::{PLACEMENT_CHIP, PLACEMENT_SHARED};
     let h = plan.hidden;
     guest(a, 26, shard.words + PLACEMENT_CHIP)?;
@@ -1359,7 +1669,9 @@ fn partial_sum(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace,
         arena(a, 1, if chip == 0 { map.buf0 } else { map.buf4 })?;
         scale(a, 3, 22, 4 * h)?;
         copy(a, entry, 1, 2, 3)?;
-        if chip == 0 { continue; }
+        if chip == 0 {
+            continue;
+        }
         // buf0 += buf4 over the group's rows.
         arena(a, 1, map.buf0)?;
         arena(a, 2, map.buf4)?;
@@ -1378,7 +1690,10 @@ fn partial_sum(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace,
 }
 
 /// X{dst} = bf16_round(s{src}) as FP32 bits in s{src}. Uses X5..X7.
-pub(crate) fn round_scalar(a: &mut RngdAssembler, src: u8) -> Result<(), String> {
+pub(crate) fn round_scalar(
+    a: &mut RngdAssembler,
+    src: u8,
+) -> Result<(), String> {
     a.fmov_w_from_s(5, src)?;
     a.lsr_imm64(6, 5, 16)?;
     a.mov_imm64(7, 1)?;
@@ -1399,15 +1714,19 @@ pub(crate) fn round_scalar(a: &mut RngdAssembler, src: u8) -> Result<(), String>
 /// `>` (ties keep the lower expert ahead); weights through [`exp8`]. A token
 /// with a non-finite score takes zero routes. Fills routes, route counts and
 /// the per-expert counts.
-fn route(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, e: u64, act: u64)
-    -> Result<(), String>
-{
-    const EXPONENT: u8 = 13;
-    const SIGN: u8 = 14;
-    const NONFINITE: u8 = 15;
+fn route(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+    ws: &Workspace,
+    e: u64,
+    act: u64,
+) -> Result<(), String> {
     let rows = ROUTE_ROWS.min(map.buf0_bytes / (4 * e)).max(1);
     arena(a, 1, map.counts)?;
-    for index in 0..e { a.store(Width::Dword, 31, 1, (8 * index) as u32)?; }
+    for index in 0..e {
+        a.store(Width::Dword, 31, 1, (8 * index) as u32)?;
+    }
     let (next, done) = (a.label(), a.label());
     a.store(Width::Dword, 31, 31, L_TOKEN)?;
     a.bind(next)?;
@@ -1435,9 +1754,9 @@ fn route(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, e: u6
     a.bind(staged)?;
     // Scores, keys and the finite flag, four experts a step.
     vector_constants(a)?;
-    splat(a, EXPONENT, 9, 0x7f80_0000)?;
-    splat(a, SIGN, 9, 0x8000_0000)?;
-    a.emit_word(0x6f00_e400 | u32::from(NONFINITE)); // movi #0
+    splat(a, ROUTE_EXPONENT, 9, 0x7f80_0000)?;
+    splat(a, ROUTE_SIGN, 9, 0x8000_0000)?;
+    a.emit_word(0x6f00_e400 | u32::from(ROUTE_NONFINITE)); // movi #0
     a.mov_imm64(1, rows)?;
     a.udiv_reg64(2, 21, 1)?;
     a.mul_reg64(2, 2, 1)?;
@@ -1457,18 +1776,18 @@ fn route(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, e: u6
     a.emit_word(three(0x4e20_d400, 0, 0, 1)); // fadd
     round_bf16(a, 0, 2);
     str_q_post(a, 0, 3, 16);
-    a.emit_word(three(0x4e20_1c00, 2, 0, EXPONENT)); // and
-    a.emit_word(three(0x6ea0_8c00, 2, 2, EXPONENT)); // cmeq
-    a.emit_word(three(0x4ea0_1c00, NONFINITE, NONFINITE, 2)); // orr
+    a.emit_word(three(0x4e20_1c00, 2, 0, ROUTE_EXPONENT)); // and
+    a.emit_word(three(0x6ea0_8c00, 2, 2, ROUTE_EXPONENT)); // cmeq
+    a.emit_word(three(0x4ea0_1c00, ROUTE_NONFINITE, ROUTE_NONFINITE, 2)); // orr
     a.emit_word(three(0x4f21_0400, 3, 0, 0)); // sshr v3.4s, v0.4s, #31
     a.emit_word(three(0x6e20_1c00, 4, 0, 3)); // eor
-    a.emit_word(three(0x4e60_1c00, 5, SIGN, 3)); // bic v5 = sign & !m
+    a.emit_word(three(0x4e60_1c00, 5, ROUTE_SIGN, 3)); // bic v5 = sign & !m
     a.emit_word(three(0x4ea0_1c00, 4, 4, 5)); // orr
     str_q_post(a, 4, 4, 16);
     a.sub_imm64(5, 5, 1)?;
     a.cmp_imm64(5, 0)?;
     a.b_cond(Condition::Ne, step)?;
-    a.emit_word(0x6eb0_a800 | (u32::from(NONFINITE) << 5) | 2); // umaxv s2, v15.4s
+    a.emit_word(0x6eb0_a800 | (u32::from(ROUTE_NONFINITE) << 5) | 2); // umaxv s2, v15.4s
     a.emit_word(0x1e26_0045); // fmov w5, s2
     // Route count of the token.
     arena(a, 1, map.route_count)?;
@@ -1498,7 +1817,8 @@ fn route(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, e: u6
     // Insert at the first held position whose key the new key exceeds.
     arena(a, 3, map.topk)?;
     a.mov_reg64(4, 24)?; // position
-    let (full, placed, shift, shifted) = (a.label(), a.label(), a.label(), a.label());
+    let (full, placed, shift, shifted) =
+        (a.label(), a.label(), a.label(), a.label());
     a.cmp_imm64(24, act as u16)?;
     a.b_cond(Condition::Cs, full)?;
     a.add_imm64(24, 24, 1)?;
@@ -1565,20 +1885,26 @@ fn route(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, e: u6
         a.fsub_s(1, 1, 16)?;
         a.fmov_w_from_s(5, 1)?;
         let (register, lane) = (2 + (k / 4) as u32, (k % 4) as u32);
-        a.emit_word(0x4e00_1c00 | (((lane << 3) | 4) << 16) | (5 << 5) | register); // ins
+        a.emit_word(
+            0x4e00_1c00 | (((lane << 3) | 4) << 16) | (5 << 5) | register,
+        ); // ins
     }
     exp8(a, &ELEMENTWISE_EXP, [2, 3]);
     // total = Σ w in rank order from 0.0; w /= total; weight = bf16(w).
     a.emit_word(0x2f00_e400); // movi d0, #0
     for k in 0..act {
         let (register, lane) = (2 + (k / 4) as u32, (k % 4) as u32);
-        a.emit_word(0x0e04_3c05 | ((((lane << 3) | 4) & 0x1f) << 16) | (register << 5)); // umov w5
+        a.emit_word(
+            0x0e04_3c05 | ((((lane << 3) | 4) & 0x1f) << 16) | (register << 5),
+        ); // umov w5
         a.fmov_s_from_w(1, 5)?;
         a.fadd_s(0, 0, 1)?;
     }
     for k in 0..act {
         let (register, lane) = (2 + (k / 4) as u32, (k % 4) as u32);
-        a.emit_word(0x0e04_3c05 | ((((lane << 3) | 4) & 0x1f) << 16) | (register << 5));
+        a.emit_word(
+            0x0e04_3c05 | ((((lane << 3) | 4) & 0x1f) << 16) | (register << 5),
+        );
         a.fmov_s_from_w(1, 5)?;
         a.fdiv_s(1, 1, 0)?;
         round_scalar(a, 1)?;
@@ -1594,7 +1920,12 @@ fn route(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, e: u6
 
 /// s{dst} = score of route `k` of the token whose routes start at X23.
 /// Uses X5, X6.
-fn selected_score(a: &mut RngdAssembler, map: &Arena, dst: u8, k: u64) -> Result<(), String> {
+fn selected_score(
+    a: &mut RngdAssembler,
+    map: &Arena,
+    dst: u8,
+    k: u64,
+) -> Result<(), String> {
     a.load(Width::Word, 5, 23, (8 * k) as u32)?;
     a.lsl_imm64(5, 5, 2)?;
     arena(a, 6, map.scores)?;
@@ -1604,7 +1935,12 @@ fn selected_score(a: &mut RngdAssembler, map: &Arena, dst: u8, k: u64) -> Result
 
 /// Per-expert offsets and the entries `t·A + k` of every route, grouped by
 /// expert in token order.
-fn dispatch_lists(a: &mut RngdAssembler, map: &Arena, e: u64, act: u64) -> Result<(), String> {
+fn dispatch_lists(
+    a: &mut RngdAssembler,
+    map: &Arena,
+    e: u64,
+    act: u64,
+) -> Result<(), String> {
     arena(a, 1, map.counts)?;
     arena(a, 2, map.offsets)?;
     arena(a, 3, map.cursor)?;
@@ -1663,7 +1999,12 @@ fn dispatch_lists(a: &mut RngdAssembler, map: &Arena, e: u64, act: u64) -> Resul
 }
 
 /// X{dst} = entry `j` of the current expert (X{j}). Uses X1, X2.
-fn entry_at(a: &mut RngdAssembler, map: &Arena, dst: u8, j: u8) -> Result<(), String> {
+fn entry_at(
+    a: &mut RngdAssembler,
+    map: &Arena,
+    dst: u8,
+    j: u8,
+) -> Result<(), String> {
     a.load(Width::Dword, 1, 31, L_FIRST)?;
     a.add_reg64(1, 1, j)?;
     a.lsl_imm64(1, 1, 3)?;
@@ -1674,9 +2015,14 @@ fn entry_at(a: &mut RngdAssembler, map: &Arena, dst: u8, j: u8) -> Result<(), St
 
 /// Stage `count` bias elements of operand `index` from element X{first}
 /// into the arena at `offset`, then keep every `pitch`-th element.
-fn stage_bias(a: &mut RngdAssembler, entry: Label, offset: u64, index: u32, first: u8,
-    count: u64) -> Result<(), String>
-{
+fn stage_bias(
+    a: &mut RngdAssembler,
+    entry: Label,
+    offset: u64,
+    index: u32,
+    first: u8,
+    count: u64,
+) -> Result<(), String> {
     port(a, 2, index)?;
     a.load(Width::Dword, 4, 31, L_PITCH)?;
     a.mul_reg64(3, first, 4)?;
@@ -1727,10 +2073,21 @@ fn stage_bias(a: &mut RngdAssembler, entry: Label, offset: u64, index: u32, firs
 /// SwiGLU, the down projection and the weighted stash rows.
 /// With `share = Some(p)` the experts with rows alternate between the two
 /// clusters in expert order and this body takes those of parity `p`.
-#[allow(clippy::too_many_arguments)]
-fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace, plan: &MoePlan,
-    returned: Label, outside: Label, share: Option<u64>) -> Result<(), String>
-{
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent input of this step, and a \
+              bundle of them would only rename them"
+)]
+fn experts(
+    a: &mut RngdAssembler,
+    entries: Entries,
+    map: &Arena,
+    ws: &Workspace,
+    plan: &MoePlan,
+    returned: Label,
+    outside: Label,
+    share: Option<u64>,
+) -> Result<(), String> {
     let (h, i, act) = (plan.hidden, plan.intermediate, plan.active);
     let (kph, kpi) = (plan.padded_hidden(), plan.padded_intermediate());
     let (next, done, skip) = (a.label(), a.label(), a.label());
@@ -1801,16 +2158,53 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
         a.load(Width::Dword, 6, 31, L_PITCH)?;
         a.load(Width::Dword, 4, 31, L_COUNT)?;
         let fused = a.label();
-        gemv_call(a, entries.gemv, returned, fused, [Arg::Const(ws.gathered), Arg::Reg(3),
-            Arg::Reg(5), Arg::Const(target), Arg::Reg(4), Arg::Const(i), Arg::Const(h), Arg::Reg(6),
-            Arg::Const(kph)])?;
-        dequantize_call(a, entries.dequantize, returned, outside, [Arg::Reg(3), Arg::Reg(5),
-            Arg::Const(i), Arg::Const(h), Arg::Reg(6), Arg::Const(ws.dequantized), Arg::Const(kph)])?;
+        gemv_call(
+            a,
+            entries.gemv,
+            returned,
+            fused,
+            [
+                Arg::Const(ws.gathered),
+                Arg::Reg(3),
+                Arg::Reg(5),
+                Arg::Const(target),
+                Arg::Reg(4),
+                Arg::Const(i),
+                Arg::Const(h),
+                Arg::Reg(6),
+                Arg::Const(kph),
+            ],
+        )?;
+        dequantize_call(
+            a,
+            entries.dequantize,
+            returned,
+            outside,
+            [
+                Arg::Reg(3),
+                Arg::Reg(5),
+                Arg::Const(i),
+                Arg::Const(h),
+                Arg::Reg(6),
+                Arg::Const(ws.dequantized),
+                Arg::Const(kph),
+            ],
+        )?;
         phase_mark(a, plan, 6)?;
         a.load(Width::Dword, 3, 31, L_COUNT)?;
-        matrix_call(a, entries.matrix, returned, [Arg::Const(ws.gathered),
-            Arg::Const(ws.dequantized), Arg::Const(target), Arg::Reg(3), Arg::Const(i),
-            Arg::Const(kph)])?;
+        matrix_call(
+            a,
+            entries.matrix,
+            returned,
+            [
+                Arg::Const(ws.gathered),
+                Arg::Const(ws.dequantized),
+                Arg::Const(target),
+                Arg::Reg(3),
+                Arg::Const(i),
+                Arg::Const(kph),
+            ],
+        )?;
         a.bind(fused)?;
         phase_mark(a, plan, 7)?;
     }
@@ -1835,15 +2229,53 @@ fn experts(a: &mut RngdAssembler, entries: Entries, map: &Arena, ws: &Workspace,
     a.mov_imm64(6, 1)?;
     a.load(Width::Dword, 4, 31, L_COUNT)?;
     let fused = a.label();
-    gemv_call(a, entries.gemv, returned, fused, [Arg::Const(ws.activated), Arg::Reg(3), Arg::Reg(5),
-        Arg::Const(ws.down), Arg::Reg(4), Arg::Const(h), Arg::Const(i), Arg::Reg(6),
-        Arg::Const(kpi)])?;
-    dequantize_call(a, entries.dequantize, returned, outside, [Arg::Reg(3), Arg::Reg(5),
-        Arg::Const(h), Arg::Const(i), Arg::Const(1), Arg::Const(ws.dequantized), Arg::Const(kpi)])?;
+    gemv_call(
+        a,
+        entries.gemv,
+        returned,
+        fused,
+        [
+            Arg::Const(ws.activated),
+            Arg::Reg(3),
+            Arg::Reg(5),
+            Arg::Const(ws.down),
+            Arg::Reg(4),
+            Arg::Const(h),
+            Arg::Const(i),
+            Arg::Reg(6),
+            Arg::Const(kpi),
+        ],
+    )?;
+    dequantize_call(
+        a,
+        entries.dequantize,
+        returned,
+        outside,
+        [
+            Arg::Reg(3),
+            Arg::Reg(5),
+            Arg::Const(h),
+            Arg::Const(i),
+            Arg::Const(1),
+            Arg::Const(ws.dequantized),
+            Arg::Const(kpi),
+        ],
+    )?;
     phase_mark(a, plan, 6)?;
     a.load(Width::Dword, 3, 31, L_COUNT)?;
-    matrix_call(a, entries.matrix, returned, [Arg::Const(ws.activated), Arg::Const(ws.dequantized),
-        Arg::Const(ws.down), Arg::Reg(3), Arg::Const(h), Arg::Const(kpi)])?;
+    matrix_call(
+        a,
+        entries.matrix,
+        returned,
+        [
+            Arg::Const(ws.activated),
+            Arg::Const(ws.dequantized),
+            Arg::Const(ws.down),
+            Arg::Reg(3),
+            Arg::Const(h),
+            Arg::Const(kpi),
+        ],
+    )?;
     a.bind(fused)?;
     phase_mark(a, plan, 7)?;
     // Weighted stash rows.
@@ -1893,9 +2325,13 @@ fn peer_wait(a: &mut RngdAssembler) -> Result<(), String> {
 
 /// X{dst} = `(parity · chips + chip) · unit` of the current exchange for
 /// chip X{chip}. Uses X9.
-fn exchange_slot(a: &mut RngdAssembler, dst: u8, chip: u8, chips: u64, unit: u64)
-    -> Result<(), String>
-{
+fn exchange_slot(
+    a: &mut RngdAssembler,
+    dst: u8,
+    chip: u8,
+    chips: u64,
+    unit: u64,
+) -> Result<(), String> {
     a.load(Width::Dword, dst, 31, L_EXCHANGE)?;
     a.mov_imm64(9, 1)?;
     a.and_reg64(dst, dst, 9)?;
@@ -1909,10 +2345,17 @@ fn exchange_slot(a: &mut RngdAssembler, dst: u8, chip: u8, chips: u64, unit: u64
 /// Send this chip's rows of the block (`row_bytes` a token from guest
 /// `source`) and its token to every peer, then wait for every peer's token
 /// ([`Shard`]).
-fn exchange(a: &mut RngdAssembler, plan: &MoePlan, shard: &Shard, stalled: Label, source: u64,
-    row_bytes: u64) -> Result<(), String>
-{
-    use crate::compiler::descriptor::{PLACEMENT_CHIP, PLACEMENT_OUTBOX, PLACEMENT_SEQUENCE, PLACEMENT_SHARED};
+fn exchange(
+    a: &mut RngdAssembler,
+    plan: &MoePlan,
+    shard: &Shard,
+    stalled: Label,
+    source: u64,
+    row_bytes: u64,
+) -> Result<(), String> {
+    use crate::compiler::descriptor::{
+        PLACEMENT_CHIP, PLACEMENT_OUTBOX, PLACEMENT_SEQUENCE, PLACEMENT_SHARED,
+    };
     let region = shard.region_bytes(plan);
     let flags = shard.flags_offset(plan);
     // X21 placement words, X26 this chip.
@@ -2009,9 +2452,14 @@ fn exchange(a: &mut RngdAssembler, plan: &MoePlan, shard: &Shard, stalled: Label
 
 /// Rows j of the current expert, GROUP at a time: U and G rows in, the
 /// SwiGLU row out to row j of the activated matrix.
-fn swiglu_rows(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, i: u64, kpi: u64)
-    -> Result<(), String>
-{
+fn swiglu_rows(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+    ws: &Workspace,
+    i: u64,
+    kpi: u64,
+) -> Result<(), String> {
     let (next, done) = (a.label(), a.label());
     a.mov_imm64(21, 0)?;
     a.bind(next)?;
@@ -2112,9 +2560,13 @@ fn swiglu_rows(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace,
 
 /// Rows j of the current expert: `bf16(bf16(d + b_d) · w)` to stash row
 /// `t·A + k` of entry j. Row0 holds b_d.
-fn stash_rows(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, h: u64)
-    -> Result<(), String>
-{
+fn stash_rows(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+    ws: &Workspace,
+    h: u64,
+) -> Result<(), String> {
     let (next, done) = (a.label(), a.label());
     a.mov_imm64(21, 0)?;
     a.bind(next)?;
@@ -2185,9 +2637,13 @@ fn stash_rows(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, 
 /// Every token of the block: `out = bf16(out + bf16(Σ_k stash_k))`, ranks
 /// added in order from 0.0. Under a [`Shard`] each rank row comes from the
 /// chip that holds its expert: this chip's stash or that chip's region.
-fn combine(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, plan: &MoePlan)
-    -> Result<(), String>
-{
+fn combine(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+    ws: &Workspace,
+    plan: &MoePlan,
+) -> Result<(), String> {
     let (h, act) = (plan.hidden, plan.active);
     let (next, done) = (a.label(), a.label());
     a.mov_imm64(21, 0)?;
@@ -2213,7 +2669,9 @@ fn combine(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, pla
             copy(a, entry, 1, 2, 3)?;
         }
         Some(shard) => {
-            use crate::compiler::descriptor::{PLACEMENT_CHIP, PLACEMENT_SHARED};
+            use crate::compiler::descriptor::{
+                PLACEMENT_CHIP, PLACEMENT_SHARED,
+            };
             // X24 rank, X25 entry t·A + k, X26 owner chip of its expert.
             let (rank, own, staged_rank) = (a.label(), a.label(), a.label());
             a.mov_imm64(24, 0)?;
@@ -2347,7 +2805,7 @@ fn combine(a: &mut RngdAssembler, entry: Label, map: &Arena, ws: &Workspace, pla
 
 /// One generated mixture problem.
 #[derive(Clone, Debug)]
-pub struct MixtureCase {
+pub(crate) struct MixtureCase {
     pub tokens: usize,
     pub hidden: usize,
     pub intermediate: usize,
@@ -2364,22 +2822,36 @@ pub struct MixtureCase {
 }
 
 fn bf16_row(generator: &mut Generator, count: usize, scale: f32) -> Vec<u8> {
-    (0..count).flat_map(|_| bf16_bits(generator.unit() * scale).to_le_bytes()).collect()
+    (0..count)
+        .flat_map(|_| bf16_bits(generator.unit() * scale).to_le_bytes())
+        .collect()
 }
 
 impl MixtureCase {
-    pub fn generate(seed: u64, tokens: usize, hidden: usize, intermediate: usize, experts: usize,
-        active: usize, pitch: usize) -> Self
-    {
+    pub fn generate(
+        seed: u64,
+        tokens: usize,
+        hidden: usize,
+        intermediate: usize,
+        experts: usize,
+        active: usize,
+        pitch: usize,
+    ) -> Self {
         let mut g = Generator::new(seed);
         let (query_heads, head_width) = (2, hidden / 2);
         let qw = query_heads * head_width;
-        let codes = |g: &mut Generator, rows: usize, columns: usize| -> Vec<u8> {
-            (0..rows * columns / 2).map(|_| g.below(256) as u8).collect()
-        };
-        let exponents = |g: &mut Generator, rows: usize, columns: usize| -> Vec<u8> {
-            (0..rows * columns / 32).map(|_| 118 + g.below(10) as u8).collect()
-        };
+        let codes =
+            |g: &mut Generator, rows: usize, columns: usize| -> Vec<u8> {
+                (0..rows * columns / 2)
+                    .map(|_| g.below(256) as u8)
+                    .collect()
+            };
+        let exponents =
+            |g: &mut Generator, rows: usize, columns: usize| -> Vec<u8> {
+                (0..rows * columns / 32)
+                    .map(|_| 118 + g.below(10) as u8)
+                    .collect()
+            };
         let planes = experts * intermediate * pitch;
         let operands = vec![
             bf16_row(&mut g, tokens * qw, 1.0),
@@ -2399,21 +2871,44 @@ impl MixtureCase {
             exponents(&mut g, experts * hidden, intermediate),
             bf16_row(&mut g, experts * hidden, 0.5),
         ];
-        Self { tokens, hidden, intermediate, query_heads, head_width, experts, active,
-            epsilon: 1e-5, alpha: 1.702, limit: 7.0, pitch, operands }
+        Self {
+            tokens,
+            hidden,
+            intermediate,
+            query_heads,
+            head_width,
+            experts,
+            active,
+            epsilon: 1e-5,
+            alpha: 1.702,
+            limit: 7.0,
+            pitch,
+            operands,
+        }
     }
 
     /// The `Mixture` record bytes under `layout`.
     pub fn shape(&self, layout: &ShapeLayout) -> Vec<u8> {
-        let values: [u64; 12] = [self.tokens as u64, self.hidden as u64, self.intermediate as u64,
-            self.query_heads as u64, 1, self.head_width as u64, self.experts as u64,
-            self.active as u64, u64::from(self.epsilon.to_bits()), u64::from(self.alpha.to_bits()),
-            u64::from(self.limit.to_bits()), self.pitch as u64];
+        let values: [u64; 12] = [
+            self.tokens as u64,
+            self.hidden as u64,
+            self.intermediate as u64,
+            self.query_heads as u64,
+            1,
+            self.head_width as u64,
+            self.experts as u64,
+            self.active as u64,
+            u64::from(self.epsilon.to_bits()),
+            u64::from(self.alpha.to_bits()),
+            u64::from(self.limit.to_bits()),
+            self.pitch as u64,
+        ];
         let mut bytes = vec![0_u8; 128];
         for (index, value) in values.into_iter().enumerate() {
             let at = layout.0[index] as usize;
             if FLOAT_FIELDS.contains(&index) {
-                bytes[at..at + 4].copy_from_slice(&(value as u32).to_le_bytes());
+                bytes[at..at + 4]
+                    .copy_from_slice(&(value as u32).to_le_bytes());
             } else {
                 bytes[at..at + 8].copy_from_slice(&value.to_le_bytes());
             }
@@ -2432,87 +2927,156 @@ fn exp(value: f32) -> f32 {
 
 /// The source `mixture` over one case: BF16 output rows [T, H].
 pub fn reference(case: &MixtureCase) -> Vec<u16> {
-    let (t, hd, id, e, act, pitch) = (case.tokens, case.hidden, case.intermediate, case.experts,
-        case.active, case.pitch);
+    let (t, hd, id, e, act, pitch) = (
+        case.tokens,
+        case.hidden,
+        case.intermediate,
+        case.experts,
+        case.active,
+        case.pitch,
+    );
     let qw = case.query_heads * case.head_width;
     let op = &case.operands;
     let table = native_mxfp4::source_table().unwrap_or_default();
     let table = |exponent: u8, code: u8| -> f32 {
         let at = 4 * (usize::from(exponent) * 16 + usize::from(code));
-        f32::from_le_bytes([table[at], table[at + 1], table[at + 2], table[at + 3]])
+        f32::from_le_bytes([
+            table[at],
+            table[at + 1],
+            table[at + 2],
+            table[at + 3],
+        ])
     };
-    let project = |input: &[f32], codes: &[u8], scales: &[u8], first: usize, rows: usize,
-        columns: usize, pitch: usize| -> Vec<f32> {
-        (0..rows).map(|row| {
-            let physical = first + row * pitch;
-            let mut sum = 0.0_f32;
-            for column in 0..columns {
-                let byte = codes[physical * columns / 2 + column / 2];
-                let code = if column % 2 == 0 { byte & 15 } else { byte >> 4 };
-                sum += table(scales[physical * columns / 32 + column / 32], code) * input[column];
-            }
-            sum
-        }).collect()
+    let project = |input: &[f32],
+                   codes: &[u8],
+                   scales: &[u8],
+                   first: usize,
+                   rows: usize,
+                   columns: usize,
+                   pitch: usize|
+     -> Vec<f32> {
+        (0..rows)
+            .map(|row| {
+                let physical = first + row * pitch;
+                let mut sum = 0.0_f32;
+                for column in 0..columns {
+                    let byte = codes[physical * columns / 2 + column / 2];
+                    let code = if column % 2 == 0 {
+                        byte & 15
+                    } else {
+                        byte >> 4
+                    };
+                    sum += table(
+                        scales[physical * columns / 32 + column / 32],
+                        code,
+                    ) * input[column];
+                }
+                sum
+            })
+            .collect()
     };
     let mut output = vec![0.0_f32; t * hd];
     for token in 0..t {
         for c in 0..hd {
             let mut sum = 0.0_f32;
-            for k in 0..qw { sum += bf16_at(&op[2], c * qw + k) * bf16_at(&op[0], token * qw + k); }
+            for k in 0..qw {
+                sum += bf16_at(&op[2], c * qw + k)
+                    * bf16_at(&op[0], token * qw + k);
+            }
             let biased = bf16_round(sum + bf16_at(&op[3], c));
-            output[token * hd + c] = bf16_round(bf16_at(&op[1], token * hd + c) + biased);
+            output[token * hd + c] =
+                bf16_round(bf16_at(&op[1], token * hd + c) + biased);
         }
     }
     for token in 0..t {
         let row = &output[token * hd..(token + 1) * hd];
         let mut squares = 0.0_f32;
-        for &x in row { squares += x * x; }
+        for &x in row {
+            squares += x * x;
+        }
         let inverse = 1.0 / (squares / hd as f32 + case.epsilon).sqrt();
-        let normalized: Vec<f32> = (0..hd).map(|c| bf16_round(row[c] * inverse * bf16_at(&op[4], c)))
+        let normalized: Vec<f32> = (0..hd)
+            .map(|c| bf16_round(row[c] * inverse * bf16_at(&op[4], c)))
             .collect();
-        let scores: Vec<f32> = (0..e).map(|x| {
-            let mut sum = 0.0_f32;
-            for c in 0..hd { sum += bf16_at(&op[5], x * hd + c) * normalized[c]; }
-            bf16_round(sum + bf16_at(&op[6], x))
-        }).collect();
+        let scores: Vec<f32> = (0..e)
+            .map(|x| {
+                let mut sum = 0.0_f32;
+                for c in 0..hd {
+                    sum += bf16_at(&op[5], x * hd + c) * normalized[c];
+                }
+                bf16_round(sum + bf16_at(&op[6], x))
+            })
+            .collect();
         let mut total = vec![0.0_f32; hd];
         if scores.iter().all(|score| score.is_finite()) {
             let mut chosen: Vec<usize> = Vec::new();
             for _ in 0..act {
                 let mut best: Option<usize> = None;
                 for (index, score) in scores.iter().enumerate() {
-                    if chosen.contains(&index) { continue; }
-                    if best.is_none_or(|current| score.total_cmp(&scores[current])
-                        == core::cmp::Ordering::Greater) { best = Some(index); }
+                    if chosen.contains(&index) {
+                        continue;
+                    }
+                    if best.is_none_or(|current| {
+                        score.total_cmp(&scores[current])
+                            == core::cmp::Ordering::Greater
+                    }) {
+                        best = Some(index);
+                    }
                 }
                 chosen.extend(best);
             }
-            let peak = chosen.iter().fold(f32::NEG_INFINITY, |best, &x| best.max(scores[x]));
-            let mut weights: Vec<f32> = chosen.iter().map(|&x| exp(scores[x] - peak)).collect();
+            let peak = chosen
+                .iter()
+                .fold(f32::NEG_INFINITY, |best, &x| best.max(scores[x]));
+            let mut weights: Vec<f32> =
+                chosen.iter().map(|&x| exp(scores[x] - peak)).collect();
             let sum = weights.iter().fold(0.0_f32, |acc, w| acc + w);
-            for weight in &mut weights { *weight /= sum; }
+            for weight in &mut weights {
+                *weight /= sum;
+            }
             for (&expert, &weight) in chosen.iter().zip(&weights) {
                 let weight = bf16_round(weight);
                 let first = expert * id * pitch;
-                let up = project(&normalized, &op[7], &op[8], first, id, hd, pitch);
-                let gate = project(&normalized, &op[10], &op[11], first, id, hd, pitch);
-                let activated: Vec<f32> = (0..id).map(|u| {
-                    let at = first + u * pitch;
-                    let value = bf16_round(up[u] + bf16_at(&op[9], at));
-                    let gated = bf16_round(gate[u] + bf16_at(&op[12], at));
-                    let g = gated.min(case.limit);
-                    let v = value.clamp(-case.limit, case.limit);
-                    bf16_round(g / (1.0 + exp(-case.alpha * g)) * (v + 1.0))
-                }).collect();
-                let down = project(&activated, &op[13], &op[14], expert * hd, hd, id, 1);
+                let up =
+                    project(&normalized, &op[7], &op[8], first, id, hd, pitch);
+                let gate = project(
+                    &normalized,
+                    &op[10],
+                    &op[11],
+                    first,
+                    id,
+                    hd,
+                    pitch,
+                );
+                let activated: Vec<f32> = (0..id)
+                    .map(|u| {
+                        let at = first + u * pitch;
+                        let value = bf16_round(up[u] + bf16_at(&op[9], at));
+                        let gated = bf16_round(gate[u] + bf16_at(&op[12], at));
+                        let g = gated.min(case.limit);
+                        let v = value.clamp(-case.limit, case.limit);
+                        bf16_round(g / (1.0 + exp(-case.alpha * g)) * (v + 1.0))
+                    })
+                    .collect();
+                let down = project(
+                    &activated,
+                    &op[13],
+                    &op[14],
+                    expert * hd,
+                    hd,
+                    id,
+                    1,
+                );
                 for c in 0..hd {
-                    let value = bf16_round(down[c] + bf16_at(&op[15], expert * hd + c));
+                    let value =
+                        bf16_round(down[c] + bf16_at(&op[15], expert * hd + c));
                     total[c] += bf16_round(value * weight);
                 }
             }
         }
         for c in 0..hd {
-            output[token * hd + c] = bf16_round(output[token * hd + c] + bf16_round(total[c]));
+            output[token * hd + c] =
+                bf16_round(output[token * hd + c] + bf16_round(total[c]));
         }
     }
     output.into_iter().map(bf16_bits).collect()
@@ -2521,21 +3085,38 @@ pub fn reference(case: &MixtureCase) -> Vec<u16> {
 /// Field offsets from the closure's three-integer reader record: called as
 /// `(record, words, first)` it writes the twelve word values from `first`.
 fn reader_layout(probe: &mut Probe, record: u32) -> Option<ShapeLayout> {
-    const FIRST: u64 = 20;
-    let words: Vec<u8> = (0..64_u64).flat_map(|index| (0x5a00 + index).to_le_bytes()).collect();
+    let words: Vec<u8> = (0..64_u64)
+        .flat_map(|index| (0x5a00 + index).to_le_bytes())
+        .collect();
     let words = probe.place(&words).ok()?;
     let record_bytes = probe.place(&[0_u8; 256]).ok()?;
-    probe.call(record, &[record_bytes, words, FIRST])?;
+    probe.call(record, &[record_bytes, words, READER_FIRST])?;
     let bytes = probe.read(record_bytes, 256).ok()?;
     let mut offsets = [0_u32; 12];
     for (index, offset) in offsets.iter_mut().enumerate() {
-        let value = 0x5a00 + FIRST + index as u64;
+        let value = 0x5a00 + READER_FIRST + index as u64;
         let found = if FLOAT_FIELDS.contains(&index) {
-            (0..253).step_by(4).find(|&at| u32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2],
-                bytes[at + 3]]) == value as u32)
+            (0..253).step_by(4).find(|&at| {
+                u32::from_le_bytes([
+                    bytes[at],
+                    bytes[at + 1],
+                    bytes[at + 2],
+                    bytes[at + 3],
+                ]) == value as u32
+            })
         } else {
-            (0..249).step_by(8).find(|&at| u64::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2],
-                bytes[at + 3], bytes[at + 4], bytes[at + 5], bytes[at + 6], bytes[at + 7]]) == value)
+            (0..249).step_by(8).find(|&at| {
+                u64::from_le_bytes([
+                    bytes[at],
+                    bytes[at + 1],
+                    bytes[at + 2],
+                    bytes[at + 3],
+                    bytes[at + 4],
+                    bytes[at + 5],
+                    bytes[at + 6],
+                    bytes[at + 7],
+                ]) == value
+            })
         }?;
         *offset = found as u32;
     }
@@ -2546,28 +3127,58 @@ fn reader_layout(probe: &mut Probe, record: u32) -> Option<ShapeLayout> {
 }
 
 /// Run `record` as `mixture(words, output, workspace, shape)` on `case`.
-pub fn run_mixture(probe: &mut Probe, record: u32, case: &MixtureCase, layout: &ShapeLayout)
-    -> Option<Vec<u16>>
-{
+pub(crate) fn run_mixture(
+    probe: &mut Probe,
+    record: u32,
+    case: &MixtureCase,
+    layout: &ShapeLayout,
+) -> Option<Vec<u16>> {
     let mut words = vec![0_u8; 64 * 8];
     for (index, operand) in case.operands.iter().enumerate() {
         let address = probe.place(operand).ok()?;
         words[8 * index..8 * index + 8].copy_from_slice(&address.to_le_bytes());
     }
     let words = probe.place(&words).ok()?;
-    let output = probe.place(&vec![0_u8; 2 * case.tokens * case.hidden]).ok()?;
-    let workspace = probe.place(&vec![0_u8; 16384 + 64 * case.tokens * case.hidden
-        + 64 * (case.intermediate + case.hidden + case.experts)]).ok()?;
+    let output = probe
+        .place(&vec![0_u8; 2 * case.tokens * case.hidden])
+        .ok()?;
+    let workspace = probe
+        .place(&vec![
+            0_u8;
+            16384
+                + 64 * case.tokens * case.hidden
+                + 64 * (case.intermediate
+                    + case.hidden
+                    + case.experts)
+        ])
+        .ok()?;
     let shape = probe.place(&case.shape(layout)).ok()?;
     probe.call(record, &[words, output, workspace, shape])?;
     let bytes = probe.read(output, 2 * case.tokens * case.hidden).ok()?;
-    Some(bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect())
+    Some(
+        bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect(),
+    )
 }
 
 /// The selection case: three tokens, H = I = 64, eight experts, two active,
 /// up/gate pitch 2; the record's BF16 output rows equal [`reference`].
-fn mixture_case(probe: &mut Probe, record: u32, layout: &ShapeLayout) -> Option<bool> {
-    let case = MixtureCase::generate(0x6d6f_6500 + u64::from(record), 3, 64, 64, 8, 2, 2);
+fn mixture_case(
+    probe: &mut Probe,
+    record: u32,
+    layout: &ShapeLayout,
+) -> Option<bool> {
+    let case = MixtureCase::generate(
+        0x6d6f_6500 + u64::from(record),
+        3,
+        64,
+        64,
+        8,
+        2,
+        2,
+    );
     Some(run_mixture(probe, record, &case, layout)? == reference(&case))
 }
 
@@ -2586,9 +3197,15 @@ fn stage_mixtures(context: &LeafContext<'_>) -> Vec<(u32, ShapeLayout)> {
     let key = (context.closure.as_ptr() as usize, context.closure.len());
     if let Ok(last) = LAST.lock()
         && let Some((pointer, length, found)) = last.as_ref()
-        && (*pointer, *length) == key { return found.clone(); }
-    let found = find_mixtures(context.image, context.polyasm_bytes, context.closure);
-    if let Ok(mut last) = LAST.lock() { *last = Some((key.0, key.1, found.clone())); }
+        && (*pointer, *length) == key
+    {
+        return found.clone();
+    }
+    let found =
+        find_mixtures(context.image, context.polyasm_bytes, context.closure);
+    if let Ok(mut last) = LAST.lock() {
+        *last = Some((key.0, key.1, found.clone()));
+    }
     found
 }
 
@@ -2598,13 +3215,26 @@ fn stage_mixtures(context: &LeafContext<'_>) -> Vec<(u32, ShapeLayout)> {
 /// four) and the expert clusters (`clusters`, one) take the device's
 /// defaults where the stage leaves them out.
 fn stage_plan(stage: &serde_json::Value) -> Result<MoePlan, String> {
-    let object = stage.get("moe").ok_or("a mixture stage carries its moe geometry")?;
+    let object = stage
+        .get("moe")
+        .ok_or("a mixture stage carries its moe geometry")?;
     let read = |key: &str| object.get(key).and_then(|value| value.as_u64());
-    let geometry = |key: &str| read(key).ok_or_else(|| format!("a mixture stage names moe.{key}"));
-    Ok(MoePlan { hidden: geometry("hidden")?, intermediate: geometry("intermediate")?,
-        query_width: geometry("query_width")?, experts: geometry("experts")?, active: geometry("active")?,
-        tokens: read("tokens").unwrap_or(128), pes: read("pes").map_or(4, |value| value as usize),
-        shard: None, query_split: false, phases: None, clusters: read("clusters").unwrap_or(1) })
+    let geometry = |key: &str| {
+        read(key).ok_or_else(|| format!("a mixture stage names moe.{key}"))
+    };
+    Ok(MoePlan {
+        hidden: geometry("hidden")?,
+        intermediate: geometry("intermediate")?,
+        query_width: geometry("query_width")?,
+        experts: geometry("experts")?,
+        active: geometry("active")?,
+        tokens: read("tokens").unwrap_or(128),
+        pes: read("pes").map_or(4, |value| value as usize),
+        shard: None,
+        query_split: false,
+        phases: None,
+        clusters: read("clusters").unwrap_or(1),
+    })
 }
 
 /// The mixture records of a closure with the record layout their reader
@@ -2615,16 +3245,24 @@ fn stage_plan(stage: &serde_json::Value) -> Result<MoePlan, String> {
 /// linked address row through `polytime_core::portable::decode::decode_linked`,
 /// so the case runs the record whole, `Mxfp4::decode_block` included; a case
 /// the interpreter stops keeps the record selected by its call structure.
-pub fn find_mixtures(image: &polytime::RuntimeImage, polyasm: &[u8], closure: &[u32])
-    -> Vec<(u32, ShapeLayout)>
-{
+pub(crate) fn find_mixtures(
+    image: &polytime::RuntimeImage,
+    polyasm: &[u8],
+    closure: &[u32],
+) -> Vec<(u32, ShapeLayout)> {
     let projects = native_mxfp4::find_projects(image, polyasm, closure);
-    if projects.is_empty() { return Vec::new(); }
+    if projects.is_empty() {
+        return Vec::new();
+    }
     let shared = std::sync::Arc::new(polyasm.to_vec());
     let mut layout = None;
     for &record in closure {
-        let Some(found) = signature(image, record) else { continue };
-        if found.integers != 3 || found.floats != 0 || found.returns != 0 { continue; }
+        let Some(found) = signature(image, record) else {
+            continue;
+        };
+        if found.integers != 3 || found.floats != 0 || found.returns != 0 {
+            continue;
+        }
         let (sender, receiver) = std::sync::mpsc::channel();
         if run_case(&shared, CASE_LIMIT, move |probe| {
             let found = reader_layout(probe, record);
@@ -2632,45 +3270,86 @@ pub fn find_mixtures(image: &polytime::RuntimeImage, polyasm: &[u8], closure: &[
             Some(found.is_some())
         }) {
             layout = receiver.recv().ok().flatten();
-            if layout.is_some() { break; }
+            if layout.is_some() {
+                break;
+            }
         }
     }
-    let Some(layout) = layout else { return Vec::new() };
+    let Some(layout) = layout else {
+        return Vec::new();
+    };
     let program = image.program();
     let mut found = Vec::new();
     for &record in closure {
-        let Some(shape) = signature(image, record) else { continue };
-        if shape.integers != 4 || shape.floats != 0 || shape.returns != 0 { continue; }
+        let Some(shape) = signature(image, record) else {
+            continue;
+        };
+        if shape.integers != 4 || shape.floats != 0 || shape.returns != 0 {
+            continue;
+        }
         let opcodes = reached_opcodes(image, record);
-        if !(opcodes.contains(&Opcode::Fexp32) && opcodes.contains(&Opcode::Fsqrt32)
-            && opcodes.contains(&Opcode::Fmul32)) { continue; }
-        let Some(function) = program.function_by_record(record) else { continue };
-        let calls_project = (0..function.count).any(|index| program
-            .callee(polyasm_format::ir::Site { record, index })
-            .is_some_and(|callee| projects.contains(&callee)));
-        if !calls_project { continue; }
+        if !(opcodes.contains(&Opcode::Fexp32)
+            && opcodes.contains(&Opcode::Fsqrt32)
+            && opcodes.contains(&Opcode::Fmul32))
+        {
+            continue;
+        }
+        let Some(function) = program.function_by_record(record) else {
+            continue;
+        };
+        let calls_project = (0..function.count).any(|index| {
+            program
+                .callee(polyasm_format::ir::Site { record, index })
+                .is_some_and(|callee| projects.contains(&callee))
+        });
+        if !calls_project {
+            continue;
+        }
         let (sender, receiver) = std::sync::mpsc::channel();
         let ran = run_case(&shared, CASE_LIMIT, move |probe| {
             let verdict = mixture_case(probe, record, &layout);
             let _ = sender.send(verdict);
             Some(true)
         });
-        let verdict = if ran { receiver.recv().ok().flatten() } else { None };
-        if verdict != Some(false) { found.push((record, layout)); }
+        let verdict = if ran {
+            receiver.recv().ok().flatten()
+        } else {
+            None
+        };
+        if verdict != Some(false) {
+            found.push((record, layout));
+        }
     }
     found
 }
 
 impl LeafLowering for MixtureLeaves {
-    fn name(&self) -> &str { "MoE dispatch" }
+    fn name(&self) -> &str {
+        "MoE dispatch"
+    }
 
-    fn stage_key(&self) -> Option<&str> { Some("moe") }
+    fn stage_key(&self) -> Option<&str> {
+        Some("moe")
+    }
 
-    fn exchange_bytes(&self, stage: &serde_json::Value, chips: u32) -> Result<u64, String> {
+    fn exchange_bytes(
+        &self,
+        stage: &serde_json::Value,
+        chips: u32,
+    ) -> Result<u64, String> {
         let plan = stage_plan(stage)?;
-        let shard = Shard { chips: u64::from(chips), slice: plan.experts.div_ceil(u64::from(chips)),
-            words: 0, area: 0, tag: 1 };
-        Ok(if chips > 1 { shard.exchange_bytes(&plan) } else { 0 })
+        let shard = Shard {
+            chips: u64::from(chips),
+            slice: plan.experts.div_ceil(u64::from(chips)),
+            words: 0,
+            area: 0,
+            tag: 1,
+        };
+        Ok(if chips > 1 {
+            shard.exchange_bytes(&plan)
+        } else {
+            0
+        })
     }
 
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String> {
@@ -2678,35 +3357,72 @@ impl LeafLowering for MixtureLeaves {
         plan.phases = context.phases;
         plan.shard = context.placement.map(|placement| {
             let chips = u64::from(placement.chips);
-            Shard { chips, slice: plan.experts.div_ceil(chips), words: placement.words,
-                area: placement.area, tag: placement.tag }
+            Shard {
+                chips,
+                slice: plan.experts.div_ceil(chips),
+                words: placement.words,
+                area: placement.area,
+                tag: placement.tag,
+            }
         });
         // weighted_v (operand 0) split along its columns splits the output
         // projection's contraction over the chips.
-        plan.query_split = plan.shard.is_some() && context.stage.get("chip_split")
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|pairs| pairs.iter().any(|pair| pair.get(0).and_then(serde_json::Value::as_u64)
-                == Some(0) && pair.get(1).and_then(serde_json::Value::as_u64) == Some(1)));
+        plan.query_split = plan.shard.is_some()
+            && context
+                .stage
+                .get("chip_split")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|pairs| {
+                    pairs.iter().any(|pair| {
+                        pair.get(0).and_then(serde_json::Value::as_u64)
+                            == Some(0)
+                            && pair.get(1).and_then(serde_json::Value::as_u64)
+                                == Some(1)
+                    })
+                });
         let mut bodies = Vec::new();
         let mut workspace_bytes = 0;
         for (record, layout) in stage_mixtures(context) {
             let task = emit_mixture(&plan, &layout, context.workspace_offset)?;
             workspace_bytes = plan.workspace_bytes()?;
-            bodies.push(LeafBody { record, task, native_stack_bytes: plan.stack_bytes() });
+            bodies.push(LeafBody {
+                record,
+                task,
+                native_stack_bytes: plan.stack_bytes(),
+            });
         }
-        Ok(LeafLowered { bodies, workspace_bytes })
+        Ok(LeafLowered {
+            bodies,
+            workspace_bytes,
+        })
     }
 
-    fn worker(&self, context: &LeafContext<'_>) -> Result<Option<LeafBody>, String> {
+    fn worker(
+        &self,
+        context: &LeafContext<'_>,
+    ) -> Result<Option<LeafBody>, String> {
         let mut plan = stage_plan(context.stage)?;
-        if plan.clusters < 2 { return Ok(None); }
+        if plan.clusters < 2 {
+            return Ok(None);
+        }
         plan.shard = context.placement.map(|placement| {
             let chips = u64::from(placement.chips);
-            Shard { chips, slice: plan.experts.div_ceil(chips), words: placement.words,
-                area: placement.area, tag: placement.tag }
+            Shard {
+                chips,
+                slice: plan.experts.div_ceil(chips),
+                words: placement.words,
+                area: placement.area,
+                tag: placement.tag,
+            }
         });
-        let Some((record, _)) = stage_mixtures(context).into_iter().next() else { return Ok(None) };
-        Ok(Some(LeafBody { record, task: emit_worker(&plan, context.workspace_offset)?,
-            native_stack_bytes: plan.stack_bytes() }))
+        let Some((record, _)) = stage_mixtures(context).into_iter().next()
+        else {
+            return Ok(None);
+        };
+        Ok(Some(LeafBody {
+            record,
+            task: emit_worker(&plan, context.workspace_offset)?,
+            native_stack_bytes: plan.stack_bytes(),
+        }))
     }
 }

@@ -1,23 +1,4 @@
 ---
-# - name: Install build dependencies
-#   ansible.builtin.apt:
-#     pkg:
-#       - build-essential
-#       - coreutils
-#       - just
-#       - rustup
-#     state: present
-#   delegate_to: localhost
-#   run_once: true
-
-# - name: Install dependencies
-#   ansible.builtin.apt:
-#     pkg:
-#       - coreutils
-#       - grep
-#       - curl
-#     state: present
-
 - name: Set artifacts context
   ansible.builtin.set_fact:
     _bin_dir: "/tmp/benchmark-{{ now(fmt='%Y%m%dT%H%M%S%f') }}-bin"

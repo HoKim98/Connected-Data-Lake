@@ -1,27 +1,26 @@
 use crate::d_mode::GameMode;
 use crate::d_player::PlayerId;
 use crate::doomdef::MAXPLAYERS;
-use crate::enum_array::EnumArray;
 use crate::filesystem::DoomFileSystem;
 use crate::fixed_cstr::FixedCStr;
 use crate::g_game::death_match_spawn_player;
 use crate::game_state::GameState;
-use crate::i_system::get_memory_value;
 use crate::i_system::ISystemState;
+use crate::i_system::get_memory_value;
 use crate::index::ToIndex;
 use crate::le::le_i16;
-use crate::m_bbox::add_to_box;
-use crate::m_bbox::clear_box;
 use crate::m_bbox::BBox;
 use crate::m_bbox::BoxIndex;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::Fixed;
+use crate::m_bbox::add_to_box;
+use crate::m_bbox::clear_box;
 use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
+use crate::m_fixed::fixed_div;
 use crate::options::Options;
-use crate::p_mobj::spawn_map_thing;
 use crate::p_mobj::LineFlags;
+use crate::p_mobj::spawn_map_thing;
 use crate::p_mobj::{
-    DegenMobj, Line, MapThing, MobjId, Sector, SlopeType, Subsector, Thinker, ThinkerFn, Vertex,
+    Line, MapThing, MobjId, Sector, SlopeType, Subsector, Vertex,
 };
 use crate::p_spec::init_pic_anims;
 use crate::p_spec::spawn_specials;
@@ -29,6 +28,11 @@ use crate::platform::DoomPlatform;
 use crate::w_wad::LumpNum;
 use crate::w_wad::WWadState;
 
+use crate::consts::p_setup::{
+    MAPLINEDEF_SIZE, MAPNODE_SIZE, MAPSECTOR_SIZE, MAPSEG_SIZE,
+    MAPSIDEDEF_SIZE, MAPSUBSECTOR_SIZE, MAPTHING_SIZE, MAPVERTEX_SIZE,
+};
+pub use crate::consts::p_setup::{ZERO_LINE, ZERO_SECTOR};
 use crate::p_switch::init_switch_list;
 use crate::p_tick::init_thinkers;
 use crate::r_data::flat_num_for_name;
@@ -45,64 +49,23 @@ use crate::w_wad::read_lump;
 use crate::w_wad::release_lump_num;
 use alloc::vec::Vec;
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SectorId(pub u32);
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SideId(pub u32);
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SubsectorId(pub u32);
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct VertexId(pub u32);
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LineId(pub u32);
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SegId(pub u32);
 
-pub const ZERO_LINE: Line = Line {
-    v1: VertexId(0),
-    v2: VertexId(0),
-    dx: Fixed::ZERO,
-    dy: Fixed::ZERO,
-    flags: LineFlags::empty(),
-    special: 0,
-    tag: 0,
-    sidenum: [None; 2],
-    bbox: BBox::new([Fixed::ZERO; 4]),
-    slopetype: SlopeType::Horizontal,
-    frontsector: None,
-    backsector: None,
-    validcount: 0,
-};
-
-pub const ZERO_SECTOR: Sector = Sector {
-    floorheight: Fixed::ZERO,
-    ceilingheight: Fixed::ZERO,
-    floorpic: 0,
-    ceilingpic: 0,
-    lightlevel: 0,
-    special: 0,
-    tag: 0,
-    soundtraversed: 0,
-    soundtarget: None,
-    blockbox: EnumArray::new([0; 4]),
-    soundorg: DegenMobj {
-        thinker: Thinker {
-            function: ThinkerFn::Paused,
-        },
-        x: Fixed::ZERO,
-        y: Fixed::ZERO,
-        z: Fixed::ZERO,
-    },
-    validcount: 0,
-    thinglist: None,
-    specialdata: None,
-    linecount: 0,
-    lines: Vec::new(),
-};
-
 pub struct PSetupState {
-    /// The counter that marks a line or sector as already visited during one traversal (the C
-    /// `validcount`); shared by the map code and the renderer.
+    /// The counter that marks a line or sector as already visited during one
+    /// traversal (the C `validcount`); shared by the map code and the
+    /// renderer.
     pub validcount: i32,
     pub numvertexes: i32,
     pub vertexes: Vec<Vertex>,
@@ -184,27 +147,35 @@ impl PSetupState {
     pub fn sector(&self, id: SectorId) -> &Sector {
         &self.sectors[id.0 as usize]
     }
+
     pub fn sector_mut(&mut self, id: SectorId) -> &mut Sector {
         &mut self.sectors[id.0 as usize]
     }
+
     pub fn side(&self, id: SideId) -> &Side {
         &self.sides[id.0 as usize]
     }
+
     pub fn side_mut(&mut self, id: SideId) -> &mut Side {
         &mut self.sides[id.0 as usize]
     }
+
     pub fn subsector(&self, id: SubsectorId) -> Subsector {
         self.subsectors[id.0 as usize]
     }
+
     pub fn vertex(&self, id: VertexId) -> Vertex {
         self.vertexes[id.0 as usize]
     }
+
     pub fn line_mut(&mut self, id: LineId) -> &mut Line {
         &mut self.lines[id.0 as usize]
     }
+
     pub fn line(&self, id: LineId) -> Line {
         self.lines[id.0 as usize]
     }
+
     /// Returns a `LineId` for a scratch line that isn't part of the map,
     /// with only `.tag` set -- for vanilla Doom's "tag 666/667 boss death
     /// trigger" idiom, which calls `do_door/do_floor` with a fabricated
@@ -223,15 +194,17 @@ impl PSetupState {
         self.lines[id.0 as usize].tag = tag;
         id
     }
+
     pub fn seg_mut(&mut self, id: SegId) -> &mut Seg {
         &mut self.segs[id.0 as usize]
     }
+
     pub fn seg(&self, id: SegId) -> Seg {
         self.segs[id.0 as usize]
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -263,7 +236,8 @@ impl LumpReader {
     }
 
     fn i16(&mut self) -> i16 {
-        let value = i16::from_le_bytes([self.data[self.pos], self.data[self.pos + 1]]);
+        let value =
+            i16::from_le_bytes([self.data[self.pos], self.data[self.pos + 1]]);
         self.pos += 2;
         value
     }
@@ -273,21 +247,15 @@ impl LumpReader {
     }
 
     fn name8(&mut self) -> FixedCStr<8> {
-        let name = FixedCStr::<8>::from_bytes(&self.data[self.pos..self.pos + 8]);
+        let name =
+            FixedCStr::<8>::from_bytes(&self.data[self.pos..self.pos + 8]);
         self.pos += 8;
         name
     }
 }
-const MAPVERTEX_SIZE: usize = 4;
-const MAPSIDEDEF_SIZE: usize = 30;
-const MAPLINEDEF_SIZE: usize = 14;
-const MAPSECTOR_SIZE: usize = 26;
-const MAPSUBSECTOR_SIZE: usize = 4;
-const MAPSEG_SIZE: usize = 12;
-const MAPNODE_SIZE: usize = 28;
-const MAPTHING_SIZE: usize = 10;
 pub fn load_vertexes(state: &mut GameState, lump: LumpNum) {
-    let numvertexes = (lump_length(&state.assets.w_wad, lump).idx() / MAPVERTEX_SIZE) as i32;
+    let numvertexes =
+        (lump_length(&state.assets.w_wad, lump).idx() / MAPVERTEX_SIZE) as i32;
     state.world.p_setup.numvertexes = numvertexes;
     state.world.p_setup.vertexes = Vec::with_capacity(numvertexes.idx());
     let mut reader = LumpReader::new(state, lump);
@@ -322,7 +290,8 @@ pub fn get_sector_at_null_address(
     id
 }
 pub fn load_segs(state: &mut GameState, lump: LumpNum) {
-    let numsegs = (lump_length(&state.assets.w_wad, lump).idx() / MAPSEG_SIZE) as i32;
+    let numsegs =
+        (lump_length(&state.assets.w_wad, lump).idx() / MAPSEG_SIZE) as i32;
     state.world.p_setup.numsegs = numsegs;
     state.world.p_setup.segs = Vec::with_capacity(numsegs.idx());
     let mut reader = LumpReader::new(state, lump);
@@ -338,12 +307,16 @@ pub fn load_segs(state: &mut GameState, lump: LumpNum) {
         let seg_sidenum = ldef.sidenum[side.idx()]
             .expect("seg on a line without that side")
             .0;
-        let frontsector = Some(state.world.p_setup.sides[seg_sidenum as usize].sector);
+        let frontsector =
+            Some(state.world.p_setup.sides[seg_sidenum as usize].sector);
         let backsector = if ldef.flags.contains(LineFlags::TWOSIDED) {
-            let other = ldef.sidenum[(side ^ 1).idx()]
-                .filter(|other| other.0 < state.world.p_setup.numsides.cast_unsigned());
+            let other = ldef.sidenum[(side ^ 1).idx()].filter(|other| {
+                other.0 < state.world.p_setup.numsides.cast_unsigned()
+            });
             Some(match other {
-                Some(other) => state.world.p_setup.sides[other.0 as usize].sector,
+                Some(other) => {
+                    state.world.p_setup.sides[other.0 as usize].sector
+                }
                 None => get_sector_at_null_address(
                     &mut state.io.i_system,
                     &state.game.options,
@@ -367,7 +340,8 @@ pub fn load_segs(state: &mut GameState, lump: LumpNum) {
     release_lump_num(&state.assets.w_wad, lump);
 }
 pub fn load_subsectors(state: &mut GameState, lump: LumpNum) {
-    let numsubsectors = (lump_length(&state.assets.w_wad, lump).idx() / MAPSUBSECTOR_SIZE) as i32;
+    let numsubsectors = (lump_length(&state.assets.w_wad, lump).idx()
+        / MAPSUBSECTOR_SIZE) as i32;
     state.world.p_setup.numsubsectors = numsubsectors;
     state.world.p_setup.subsectors = Vec::with_capacity(numsubsectors.idx());
     let mut reader = LumpReader::new(state, lump);
@@ -383,7 +357,8 @@ pub fn load_subsectors(state: &mut GameState, lump: LumpNum) {
     release_lump_num(&state.assets.w_wad, lump);
 }
 pub fn load_sectors(state: &mut GameState, lump: LumpNum) {
-    let numsectors = (lump_length(&state.assets.w_wad, lump).idx() / MAPSECTOR_SIZE) as i32;
+    let numsectors =
+        (lump_length(&state.assets.w_wad, lump).idx() / MAPSECTOR_SIZE) as i32;
     state.world.p_setup.numsectors = numsectors;
     state.world.p_setup.sectors = vec![ZERO_SECTOR; numsectors.idx()];
     let mut reader = LumpReader::new(state, lump);
@@ -420,7 +395,8 @@ pub fn load_sectors(state: &mut GameState, lump: LumpNum) {
 pub fn load_nodes(state: &mut GameState, lump: LumpNum) {
     state.world.p_setup.numnodes =
         (lump_length(&state.assets.w_wad, lump).idx() / MAPNODE_SIZE) as i32;
-    state.world.p_setup.nodes = Vec::with_capacity(state.world.p_setup.numnodes.idx());
+    state.world.p_setup.nodes =
+        Vec::with_capacity(state.world.p_setup.numnodes.idx());
     let mut reader = LumpReader::new(state, lump);
     for _ in 0..state.world.p_setup.numnodes {
         let mut no = Node {
@@ -444,7 +420,8 @@ pub fn load_nodes(state: &mut GameState, lump: LumpNum) {
     release_lump_num(&state.assets.w_wad, lump);
 }
 pub fn load_things(state: &mut GameState, lump: LumpNum) {
-    let numthings = (lump_length(&state.assets.w_wad, lump).idx() / MAPTHING_SIZE) as i32;
+    let numthings =
+        (lump_length(&state.assets.w_wad, lump).idx() / MAPTHING_SIZE) as i32;
     let mut reader = LumpReader::new(state, lump);
     for _ in 0..numthings {
         let spawnthing = MapThing {
@@ -469,7 +446,8 @@ pub fn load_things(state: &mut GameState, lump: LumpNum) {
 pub fn load_line_defs(state: &mut GameState, lump: LumpNum) {
     state.world.p_setup.numlines =
         (lump_length(&state.assets.w_wad, lump).idx() / MAPLINEDEF_SIZE) as i32;
-    state.world.p_setup.lines = vec![ZERO_LINE; state.world.p_setup.numlines.idx()];
+    state.world.p_setup.lines =
+        vec![ZERO_LINE; state.world.p_setup.numlines.idx()];
     let mut reader = LumpReader::new(state, lump);
     for i in 0..state.world.p_setup.numlines.idx() {
         let mut ld = state.world.p_setup.lines[i];
@@ -507,17 +485,20 @@ pub fn load_line_defs(state: &mut GameState, lump: LumpNum) {
         }
         for n in 0..2 {
             let raw = reader.i16();
-            ld.sidenum[n] = (raw != -1).then_some(SideId(i32::from(raw).cast_unsigned()));
+            ld.sidenum[n] =
+                (raw != -1).then_some(SideId(i32::from(raw).cast_unsigned()));
         }
-        ld.frontsector =
-            ld.sidenum[0].map(|side| state.world.p_setup.sides[side.0 as usize].sector);
-        ld.backsector = ld.sidenum[1].map(|side| state.world.p_setup.sides[side.0 as usize].sector);
+        ld.frontsector = ld.sidenum[0]
+            .map(|side| state.world.p_setup.sides[side.0 as usize].sector);
+        ld.backsector = ld.sidenum[1]
+            .map(|side| state.world.p_setup.sides[side.0 as usize].sector);
         state.world.p_setup.lines[i] = ld;
     }
     release_lump_num(&state.assets.w_wad, lump);
 }
 pub fn load_side_defs(state: &mut GameState, lump: LumpNum) {
-    let numsides = (lump_length(&state.assets.w_wad, lump).idx() / MAPSIDEDEF_SIZE) as i32;
+    let numsides =
+        (lump_length(&state.assets.w_wad, lump).idx() / MAPSIDEDEF_SIZE) as i32;
     state.world.p_setup.numsides = numsides;
     state.world.p_setup.sides = Vec::with_capacity(numsides.idx());
     let mut reader = LumpReader::new(state, lump);
@@ -531,10 +512,18 @@ pub fn load_side_defs(state: &mut GameState, lump: LumpNum) {
         let sd = Side {
             textureoffset: Fixed::from_int(i32::from(textureoffset)),
             rowoffset: Fixed::from_int(i32::from(rowoffset)),
-            toptexture: texture_num_for_name(&state.render.r_data, &toptexture.as_str()) as i16,
-            bottomtexture: texture_num_for_name(&state.render.r_data, &bottomtexture.as_str())
-                as i16,
-            midtexture: texture_num_for_name(&state.render.r_data, &midtexture.as_str()) as i16,
+            toptexture: texture_num_for_name(
+                &state.render.r_data,
+                &toptexture.as_str(),
+            ) as i16,
+            bottomtexture: texture_num_for_name(
+                &state.render.r_data,
+                &bottomtexture.as_str(),
+            ) as i16,
+            midtexture: texture_num_for_name(
+                &state.render.r_data,
+                &midtexture.as_str(),
+            ) as i16,
             sector: SectorId(i32::from(sector).cast_unsigned()),
         };
         state.world.p_setup.sides.push(sd);
@@ -560,14 +549,16 @@ pub fn load_block_map(
     p_setup.bmaporgy = Fixed::from_int(i32::from(p_setup.blockmaplump[1]));
     p_setup.bmapwidth = i32::from(p_setup.blockmaplump[2]);
     p_setup.bmapheight = i32::from(p_setup.blockmaplump[3]);
-    p_setup.blocklinks = vec![None; p_setup.bmapwidth.idx() * p_setup.bmapheight.idx()];
+    p_setup.blocklinks =
+        vec![None; p_setup.bmapwidth.idx() * p_setup.bmapheight.idx()];
 }
 pub fn group_lines(p_setup: &mut PSetupState) {
     let mut bbox = BBox::new([Fixed::ZERO; 4]);
     for i in 0..p_setup.numsubsectors.idx() {
         let firstline = p_setup.subsectors[i].firstline;
         let seg_sidedef = p_setup.segs[firstline.idx()].sidedef;
-        p_setup.subsectors[i].sector = p_setup.sides[seg_sidedef.0 as usize].sector;
+        p_setup.subsectors[i].sector =
+            p_setup.sides[seg_sidedef.0 as usize].sector;
     }
     p_setup.totallines = 0;
     for i in 0..p_setup.numlines.idx() {
@@ -575,7 +566,9 @@ pub fn group_lines(p_setup: &mut PSetupState) {
         let li = p_setup.lines[i];
         let front_id = li.front_sector();
         p_setup.sector_mut(front_id).linecount += 1;
-        if let Some(back_id) = li.backsector.filter(|&b| Some(b) != li.frontsector) {
+        if let Some(back_id) =
+            li.backsector.filter(|&b| Some(b) != li.frontsector)
+        {
             p_setup.sector_mut(back_id).linecount += 1;
             p_setup.totallines += 1;
         }
@@ -593,12 +586,12 @@ pub fn group_lines(p_setup: &mut PSetupState) {
             sector.lines.push(li_id);
             sector.linecount += 1;
         }
-        if let Some(back_id) = li.backsector {
-            if li.frontsector != li.backsector {
-                let sector = p_setup.sector_mut(back_id);
-                sector.lines.push(li_id);
-                sector.linecount += 1;
-            }
+        if let Some(back_id) = li.backsector
+            && li.frontsector != li.backsector
+        {
+            let sector = p_setup.sector_mut(back_id);
+            sector.lines.push(li_id);
+            sector.linecount += 1;
         }
     }
     for i in 0..p_setup.numsectors.idx() {
@@ -612,26 +605,32 @@ pub fn group_lines(p_setup: &mut PSetupState) {
             add_to_box(&mut bbox, li_v2.x, li_v2.y);
         }
         let sector = &mut p_setup.sectors[i];
-        sector.soundorg.x = bbox[BoxIndex::Right].midpoint(bbox[BoxIndex::Left]);
-        sector.soundorg.y = bbox[BoxIndex::Top].midpoint(bbox[BoxIndex::Bottom]);
-        let mut block: i32 = (bbox[BoxIndex::Top] - p_setup.bmaporgy + 32 * FRACUNIT).to_block();
+        sector.soundorg.x =
+            bbox[BoxIndex::Right].midpoint(bbox[BoxIndex::Left]);
+        sector.soundorg.y =
+            bbox[BoxIndex::Top].midpoint(bbox[BoxIndex::Bottom]);
+        let mut block: i32 =
+            (bbox[BoxIndex::Top] - p_setup.bmaporgy + 32 * FRACUNIT).to_block();
         block = if block >= p_setup.bmapheight {
             p_setup.bmapheight - 1
         } else {
             block
         };
         sector.blockbox[BoxIndex::Top] = block;
-        block = (bbox[BoxIndex::Bottom] - p_setup.bmaporgy - 32 * FRACUNIT).to_block();
+        block = (bbox[BoxIndex::Bottom] - p_setup.bmaporgy - 32 * FRACUNIT)
+            .to_block();
         block = if block < 0 { 0 } else { block };
         sector.blockbox[BoxIndex::Bottom] = block;
-        block = (bbox[BoxIndex::Right] - p_setup.bmaporgx + 32 * FRACUNIT).to_block();
+        block = (bbox[BoxIndex::Right] - p_setup.bmaporgx + 32 * FRACUNIT)
+            .to_block();
         block = if block >= p_setup.bmapwidth {
             p_setup.bmapwidth - 1
         } else {
             block
         };
         sector.blockbox[BoxIndex::Right] = block;
-        block = (bbox[BoxIndex::Left] - p_setup.bmaporgx - 32 * FRACUNIT).to_block();
+        block = (bbox[BoxIndex::Left] - p_setup.bmaporgx - 32 * FRACUNIT)
+            .to_block();
         block = if block < 0 { 0 } else { block };
         sector.blockbox[BoxIndex::Left] = block;
     }
@@ -675,11 +674,14 @@ fn pad_reject_array(
     }
 }
 fn load_reject(state: &mut GameState, lumpnum: LumpNum) {
-    let minlength = (state.world.p_setup.numsectors * state.world.p_setup.numsectors + 7) / 8;
+    let minlength =
+        (state.world.p_setup.numsectors * state.world.p_setup.numsectors + 7)
+            / 8;
     let lumplen = lump_length(&state.assets.w_wad, lumpnum);
     if lumplen >= minlength {
         state.world.p_setup.rejectmatrix =
-            lump_bytes(&*state.assets.fs, &mut state.assets.w_wad, lumpnum)[..minlength.idx()]
+            lump_bytes(&*state.assets.fs, &mut state.assets.w_wad, lumpnum)
+                [..minlength.idx()]
                 .to_vec();
     } else {
         state.world.p_setup.rejectmatrix = vec![0u8; minlength.idx()];
@@ -706,8 +708,10 @@ pub fn setup_level(state: &mut GameState, episode: i32, map: i32) {
     state.game.g_game.wminfo.partime = 180;
     for i in 0..MAXPLAYERS {
         state.game.g_game.players[i].itemcount = 0;
-        state.game.g_game.players[i].secretcount = state.game.g_game.players[i].itemcount;
-        state.game.g_game.players[i].killcount = state.game.g_game.players[i].secretcount;
+        state.game.g_game.players[i].secretcount =
+            state.game.g_game.players[i].itemcount;
+        state.game.g_game.players[i].killcount =
+            state.game.g_game.players[i].secretcount;
     }
     state.game.g_game.players[state.game.g_game.consoleplayer].viewz = Fixed(1);
     s_start(state);

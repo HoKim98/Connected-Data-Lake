@@ -6,14 +6,26 @@
 //! matches the reference tokenizer's. Without them the categories come from
 //! the core character predicates, which agree on ASCII text.
 
-use alloc::{collections::BTreeMap, string::String, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    vec::Vec,
+};
+
+use crate::consts::unicode::{
+    L_BASE, L_COUNT, N_COUNT, S_BASE, S_COUNT, T_BASE, T_COUNT, V_BASE, V_COUNT,
+};
 
 /// One normalization form of a `normalizer` entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Form {
+    /// Canonical decomposition, then canonical composition.
     Nfc,
+    /// Canonical decomposition.
     Nfd,
+    /// Compatibility decomposition, then canonical composition.
     Nfkc,
+    /// Compatibility decomposition.
     Nfkd,
 }
 
@@ -22,23 +34,19 @@ pub enum Form {
 pub struct Unicode {
     /// Sorted disjoint ranges of assigned code points and their category.
     categories: Vec<(u32, u32, [u8; 2])>,
+    /// The canonical combining class of every non-starter.
     classes: BTreeMap<u32, u8>,
+    /// The canonical decomposition of every code point that has one.
     canonical: BTreeMap<u32, Vec<u32>>,
+    /// The compatibility decomposition of every code point that has one.
     compatible: BTreeMap<u32, Vec<u32>>,
+    /// The primary composite of every composable pair.
     composites: BTreeMap<(u32, u32), u32>,
+    /// Whether the database files were read.
     loaded: bool,
 }
 
-const S_BASE: u32 = 0xAC00;
-const L_BASE: u32 = 0x1100;
-const V_BASE: u32 = 0x1161;
-const T_BASE: u32 = 0x11A7;
-const L_COUNT: u32 = 19;
-const V_COUNT: u32 = 21;
-const T_COUNT: u32 = 28;
-const N_COUNT: u32 = V_COUNT * T_COUNT;
-const S_COUNT: u32 = L_COUNT * N_COUNT;
-
+/// The code point a hexadecimal field spells.
 fn code(text: &str) -> Option<u32> {
     u32::from_str_radix(text.trim(), 16).ok()
 }
@@ -46,29 +54,43 @@ fn code(text: &str) -> Option<u32> {
 impl Unicode {
     /// Reads `UnicodeData.txt` and, when present, `CompositionExclusions.txt`.
     pub fn parse(data: &str, exclusions: Option<&str>) -> Self {
-        let mut unicode = Self { loaded: true, ..Self::default() };
+        let mut unicode = Self {
+            loaded: true,
+            ..Self::default()
+        };
         let mut first: Option<u32> = None;
         for line in data.lines() {
             let fields: Vec<&str> = line.split(';').collect();
             if fields.len() < 6 {
                 continue;
             }
-            let Some(point) = code(fields[0]) else { continue };
+            let Some(point) = code(fields[0]) else {
+                continue;
+            };
             let category = fields[2].as_bytes();
-            let category = [category.first().copied().unwrap_or(b'C'), category.get(1).copied().unwrap_or(b'n')];
+            let category = [
+                category.first().copied().unwrap_or(b'C'),
+                category.get(1).copied().unwrap_or(b'n'),
+            ];
             if fields[1].ends_with(", First>") {
                 first = Some(point);
                 continue;
             }
-            let start = if fields[1].ends_with(", Last>") { first.take().unwrap_or(point) } else { point };
+            let start = if fields[1].ends_with(", Last>") {
+                first.take().unwrap_or(point)
+            } else {
+                point
+            };
             match unicode.categories.last_mut() {
-                Some(last) if last.1 + 1 == start && last.2 == category => last.1 = point,
+                Some(last) if last.1 + 1 == start && last.2 == category => {
+                    last.1 = point
+                }
                 _ => unicode.categories.push((start, point, category)),
             }
-            if let Ok(class) = fields[3].trim().parse::<u8>() {
-                if class != 0 {
-                    unicode.classes.insert(point, class);
-                }
+            if let Ok(class) = fields[3].trim().parse::<u8>()
+                && class != 0
+            {
+                unicode.classes.insert(point, class);
             }
             let decomposition = fields[5].trim();
             if decomposition.is_empty() {
@@ -76,18 +98,32 @@ impl Unicode {
             }
             if let Some(rest) = decomposition.strip_prefix('<') {
                 let parts = rest.split_once('>').map_or("", |(_, parts)| parts);
-                unicode.compatible.insert(point, parts.split_whitespace().filter_map(code).collect());
+                unicode.compatible.insert(
+                    point,
+                    parts.split_whitespace().filter_map(code).collect(),
+                );
             } else {
-                unicode.canonical.insert(point, decomposition.split_whitespace().filter_map(code).collect());
+                unicode.canonical.insert(
+                    point,
+                    decomposition.split_whitespace().filter_map(code).collect(),
+                );
             }
         }
-        let excluded: Vec<u32> = exclusions
-            .map(|text| text.lines().filter_map(|line| code(line.split('#').next().unwrap_or(""))).collect())
+        let excluded: BTreeSet<u32> = exclusions
+            .map(|text| {
+                text.lines()
+                    .filter_map(|line| {
+                        code(line.split('#').next().unwrap_or(""))
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         let pairs: Vec<(u32, u32, u32)> = unicode
             .canonical
             .iter()
-            .filter(|(point, parts)| parts.len() == 2 && !excluded.contains(point))
+            .filter(|(point, parts)| {
+                parts.len() == 2 && !excluded.contains(point)
+            })
             .map(|(point, parts)| (*point, parts[0], parts[1]))
             .collect();
         for (point, left, right) in pairs {
@@ -116,21 +152,29 @@ impl Unicode {
         }
     }
 
+    /// The canonical combining class of `point`.
     fn class(&self, point: u32) -> u8 {
         self.classes.get(&point).copied().unwrap_or(0)
     }
 
+    /// Appends the full decomposition of `point` to `out`.
     fn decompose_into(&self, point: u32, compat: bool, out: &mut Vec<u32>) {
         if (S_BASE..S_BASE + S_COUNT).contains(&point) {
             let index = point - S_BASE;
             out.push(L_BASE + index / N_COUNT);
             out.push(V_BASE + (index % N_COUNT) / T_COUNT);
-            if index % T_COUNT != 0 {
+            if !index.is_multiple_of(T_COUNT) {
                 out.push(T_BASE + index % T_COUNT);
             }
             return;
         }
-        let parts = if compat { self.compatible.get(&point).or_else(|| self.canonical.get(&point)) } else { self.canonical.get(&point) };
+        let parts = if compat {
+            self.compatible
+                .get(&point)
+                .or_else(|| self.canonical.get(&point))
+        } else {
+            self.canonical.get(&point)
+        };
         match parts {
             Some(parts) => {
                 for part in parts {
@@ -141,12 +185,18 @@ impl Unicode {
         }
     }
 
+    /// The primary composite of `left` and `right`.
     fn compose(&self, left: u32, right: u32) -> Option<u32> {
-        if (L_BASE..L_BASE + L_COUNT).contains(&left) && (V_BASE..V_BASE + V_COUNT).contains(&right) {
-            return Some(S_BASE + ((left - L_BASE) * V_COUNT + (right - V_BASE)) * T_COUNT);
+        if (L_BASE..L_BASE + L_COUNT).contains(&left)
+            && (V_BASE..V_BASE + V_COUNT).contains(&right)
+        {
+            return Some(
+                S_BASE
+                    + ((left - L_BASE) * V_COUNT + (right - V_BASE)) * T_COUNT,
+            );
         }
         if (S_BASE..S_BASE + S_COUNT).contains(&left)
-            && (left - S_BASE) % T_COUNT == 0
+            && (left - S_BASE).is_multiple_of(T_COUNT)
             && right > T_BASE
             && right < T_BASE + T_COUNT
         {
@@ -157,7 +207,9 @@ impl Unicode {
 
     /// `text` in normalization form `form`.
     pub fn normalize(&self, text: &str, form: Form) -> String {
-        if text.is_ascii() || (form == Form::Nfc && text.chars().all(|c| u32::from(c) < 0x300)) {
+        if text.is_ascii()
+            || (form == Form::Nfc && text.chars().all(|c| u32::from(c) < 0x300))
+        {
             return String::from(text);
         }
         let compat = matches!(form, Form::Nfkc | Form::Nfkd);
@@ -176,14 +228,20 @@ impl Unicode {
         }
         if matches!(form, Form::Nfc | Form::Nfkc) && !points.is_empty() {
             let mut starter = 0usize;
-            let mut last = if self.class(points[0]) == 0 { 0i32 } else { 256 };
+            let mut last = if self.class(points[0]) == 0 {
+                0i32
+            } else {
+                256
+            };
             let mut kept = 1usize;
             for index in 1..points.len() {
                 let point = points[index];
                 let class = i32::from(self.class(point));
                 let composite = self.compose(points[starter], point);
                 match composite {
-                    Some(composite) if last < class || last == 0 => points[starter] = composite,
+                    Some(composite) if last < class || last == 0 => {
+                        points[starter] = composite
+                    }
                     _ => {
                         if class == 0 {
                             starter = kept;

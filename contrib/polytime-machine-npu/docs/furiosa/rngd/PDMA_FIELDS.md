@@ -2,14 +2,14 @@
 
 공식 `src/plda_address_map.h:52–99`, `src/plda_regs.h:112–418` 및 자체 `guest/src/kmod/transfer.rs::Bridge`는 PCI BAR0의 `0x40000000`에서 PLDA 레지스터를 접근한다. 채널 `c=0..7`의 기준 offset은 `0x40000400+0x40*c`다.
 
-| 채널 상대 offset | u32 레지스터 | 입력·출력 |
-|---:|---|---|
-| `0x00/0x04` | SOURCE_PARAM/DEST_PARAM | source·destination interface와 PCI TLP 속성 |
-| `0x08/0x0c` | SOURCE_ADDR_LO/HI | source 또는 SG list의 u64 DMA 주소 |
-| `0x10/0x14` | DEST_ADDR_LO/HI | destination 또는 SG list의 u64 DMA 주소 |
-| `0x18` | LENGTH | 요청 전체 byte 수 |
-| `0x1c` | CONTROL | START, SG, stop·IRQ 조건 |
-| `0x20/0x24` | STATUS/PRC_LENGTH | 전송 상태·처리 byte 수 |
+| 채널 상대 offset | u32 레지스터            | 입력·출력                                   |
+| ---------------: | ----------------------- | ------------------------------------------- |
+| `0x00/0x04`      | SOURCE_PARAM/DEST_PARAM | source·destination interface와 PCI TLP 속성 |
+| `0x08/0x0c`      | SOURCE_ADDR_LO/HI       | source 또는 SG list의 u64 DMA 주소          |
+| `0x10/0x14`      | DEST_ADDR_LO/HI         | destination 또는 SG list의 u64 DMA 주소     |
+| `0x18`           | LENGTH                  | 요청 전체 byte 수                           |
+| `0x1c`           | CONTROL                 | START, SG, stop·IRQ 조건                    |
+| `0x20/0x24`      | STATUS/PRC_LENGTH       | 전송 상태·처리 byte 수                      |
 
 PLDA 공통 offset `0x180/0x184`는 LOCAL IRQ mask/status, `0x188/0x18c`는 HOST IRQ mask/status다. `ISTATUS_HOST` bit `c`는 end, bit `c+8`은 error, bit16..31은 local CPU→host event를 담는다. 소비자는 관측 bit만 `0x4000018c`에 기록하여 W1C 처리한다.
 

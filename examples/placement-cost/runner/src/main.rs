@@ -24,7 +24,7 @@ mod spill;
 #[path = "../../guest/src/transport.rs"]
 mod transport;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut args = example_runner::arguments();
+    let mut args = wasm_direct_example_base::arguments();
     if args.len() == 1 {
         args.push("check".into());
     }

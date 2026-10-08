@@ -28,12 +28,12 @@ pub struct Encoder;
 
 impl Encoder {
     /// Encodes a verified module.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "encode_module",
-        level = tracing::Level::INFO,
+        level = Level::INFO,
         skip(self, module),
         err(Display),
-    ))]
+    )]
     pub fn encode(&self, module: &Module) -> Result<Vec<u8>> {
         verify(module)?;
 
@@ -220,7 +220,7 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
 /// Writes one debug projection into its fixed-size record.
 ///
 /// Unused fields are written as explicit zeros rather than skipped, because the
-/// record is fixed-width and the decoder refuses a nonzero there. The written
+/// record is fixed-width and the decoder stops on a nonzero there. The written
 /// length is checked against `DEBUG_PROJECTION_SIZE` before the record is
 /// accepted, the two are used by different code paths and nothing else would
 /// catch them diverging.

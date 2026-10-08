@@ -1,17 +1,17 @@
 [package]
-name = "cxl-runner"
+name = "wasm-direct-example-cxl"
 
 authors = { workspace = true }
-description = "Host runner that loads the cxl-guest wasm-direct guest and lets two guests share CXL memory zero-copy"
+description = "Host runner that loads the wasm-direct-example-cxl-guest wasm-direct guest and lets two guests share CXL memory zero-copy"
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -53,11 +53,8 @@ runner = [
     "wasm-direct-core/runtime",
 ]
 
-[dev-dependencies]
-serial-test = { workspace = true, features = ["file_locks"] }
-
 [dependencies]
-example-runner = { workspace = true }
+wasm-direct-example-base = { workspace = true }
 # Host side: maps the CXL device (mmap), runs the wasm-direct runtime, and loads
 # the guest via the native backend. (No `hw`/`nvme`, no heavy wasm engines.)
 wasm-direct-core = { workspace = true }
@@ -76,3 +73,6 @@ clap = { workspace = true, optional = true, features = [
 
 # ePipe element templates are deserialized from pipeline args.
 serde = { workspace = true, features = ["alloc", "derive", "std"] }
+
+[dev-dependencies]
+serial-test = { workspace = true, features = ["file_locks"] }

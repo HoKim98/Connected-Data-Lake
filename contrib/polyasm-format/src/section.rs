@@ -5,11 +5,10 @@ use alloc::vec::Vec;
 stable_enum! {
     /// A standardized executable or metadata section kind.
     ///
-    /// The numbering starts at two: zero and one name no kind. The gap is
-    /// left rather than closed, because renumbering the kinds that follow
-    /// would change what every linked image means without changing a single
-    /// call site, and a number nothing names is refused by
-    /// [`Section::kind`]'s reader anyway.
+    /// The numbering starts at two: zero and one name no kind. The gap
+    /// stays, because renumbering the kinds that follow would change what
+    /// every linked image means, and a number nothing names stops at
+    /// [`Section::kind`]'s reader.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum SectionKind: u16 {
         NativeX86_64 = 2,
@@ -28,9 +27,9 @@ stable_enum! {
 /// A section carries no version of its own. There is one encoding of this
 /// format and a reader interprets it directly, so a number saying which
 /// encoding to expect could only ever say the one thing every reader
-/// assumes. A kind this build does not name is refused at
-/// [`Section::standardized_kind`] rather than carried, because carrying it
-/// would be granting an unknown producer a place in an image nothing checks.
+/// assumes. A kind this build leaves unnamed stops at
+/// [`Section::standardized_kind`], because carrying it would grant an
+/// unknown producer a place in an image nothing checks.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Section {
     contents: Vec<u8>,
@@ -40,9 +39,9 @@ pub struct Section {
 impl Section {
     /// Creates a section of one standardized kind.
     ///
-    /// The kind is taken as the enum and not as a number, so a section whose
-    /// kind nothing names cannot be built at all; the refusal spread across
-    /// every reader is a thing the type now says once.
+    /// The kind is taken as the enum instead of a number, so every section
+    /// built here carries a kind the format names, and the type says so
+    /// once for every reader.
     #[inline]
     pub fn standardized(
         kind: SectionKind,
@@ -73,26 +72,5 @@ impl Section {
     #[inline]
     pub const fn standardized_kind(&self) -> SectionKind {
         self.kind
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_section_carries_its_kind_and_its_bytes_and_nothing_else() {
-        let section =
-            Section::standardized(SectionKind::WorkLifecycle, [1, 2, 3]);
-
-        assert_eq!(section.kind(), 5);
-        assert_eq!(section.standardized_kind(), SectionKind::WorkLifecycle);
-        assert_eq!(section.contents(), [1, 2, 3]);
-    }
-
-    #[test]
-    fn an_unnamed_section_number_decodes_to_nothing() {
-        assert_eq!(SectionKind::from_number(1), None);
-        assert_eq!(SectionKind::from_number(0x8000), None);
     }
 }

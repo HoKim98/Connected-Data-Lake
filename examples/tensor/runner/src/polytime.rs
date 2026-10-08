@@ -94,7 +94,7 @@ impl Environment for State {
 
 /// One validated kernel measurement. Time is supplied by the wall-clock
 /// builtin.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Measurement {
     pub name: &'static str,
     pub work: u32,

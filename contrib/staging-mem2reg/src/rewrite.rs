@@ -81,9 +81,9 @@ fn targets(func: &Function, inst: Inst) -> Vec<Block> {
 ///
 /// Walks every block with definedness in place of values: a cell is defined on
 /// entry when it is live in there or when the block is the entry block, and a
-/// store defines it from that point on. The walk refuses if a load finds its
-/// cell undefined, or if an edge leaves a block whose successor wants a cell
-/// the block cannot hand over.
+/// store defines it from that point on. The walk answers `false` when a load
+/// finds its cell undefined, or when an edge leaves a block whose successor
+/// wants a cell the block holds undefined.
 fn answerable(func: &Function, plan: &Plan, live_in: &Grid) -> bool {
     let Some(entry) = func.layout.entry_block() else {
         return false;
@@ -190,10 +190,10 @@ fn seed(
     }
     let mut cursor = FuncCursor::new(func).at_first_insertion_point(entry);
     for (column, ty) in wanted {
-        if let Some(value) = unwritten(&mut cursor, ty) {
-            if let Some(place) = seeds.get_mut(column) {
-                *place = Some(value);
-            }
+        if let Some(value) = unwritten(&mut cursor, ty)
+            && let Some(place) = seeds.get_mut(column)
+        {
+            *place = Some(value);
         }
     }
     seeds

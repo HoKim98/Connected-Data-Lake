@@ -20,6 +20,7 @@ extern crate alloc;
 extern crate std;
 
 mod clock;
+mod consts;
 mod group;
 mod host;
 mod key;
@@ -56,15 +57,16 @@ use wasm_direct_core::{
     result::Result,
 };
 
-pub use crate::{
-    parquet::{ColumnExtent, Physical},
-    rows::Values,
-    side::Ordered,
-};
+use crate::consts::TAIL;
 use crate::{
     lock::Lock,
     parquet::Extents,
     stats::{Event, Outcome},
+};
+pub use crate::{
+    parquet::{ColumnExtent, Physical},
+    rows::Values,
+    side::Ordered,
 };
 
 /// The table row of one file.
@@ -106,10 +108,6 @@ pub struct Columns {
     pub contents: Option<Vec<u8>>,
 }
 
-/// The last bytes of a Parquet object that one read takes to find its
-/// footer; a larger footer takes a second read.
-const TAIL: u64 = 65_536;
-
 /// The content-addressed filesystem rooted at one directory.
 #[derive(Clone, Copy, Debug)]
 pub struct Filesystem {
@@ -148,8 +146,12 @@ fn size(bytes: &[u8]) -> u64 {
 
 /// Up to `length` bytes of `bytes` from `offset`, clamped to its end.
 fn window(bytes: &[u8], offset: u64, length: Option<u64>) -> &[u8] {
-    let start = usize::try_from(offset).unwrap_or(usize::MAX).min(bytes.len());
-    let count = length.map_or(usize::MAX, |length| usize::try_from(length).unwrap_or(usize::MAX));
+    let start = usize::try_from(offset)
+        .unwrap_or(usize::MAX)
+        .min(bytes.len());
+    let count = length.map_or(usize::MAX, |length| {
+        usize::try_from(length).unwrap_or(usize::MAX)
+    });
     &bytes[start..start + count.min(bytes.len() - start)]
 }
 
@@ -181,7 +183,9 @@ impl Filesystem {
 
     /// Whether a host path names a table row of this root.
     pub fn is_row(&self, path: &str) -> bool {
-        path.strip_prefix(self.root).is_some_and(|rest| rest.starts_with("/table/") && rest.ends_with(layout::SUFFIX))
+        path.strip_prefix(self.root).is_some_and(|rest| {
+            rest.starts_with("/table/") && rest.ends_with(layout::SUFFIX)
+        })
     }
 
     /// The host path of the published object `key`: an immutable file whose
@@ -211,19 +215,45 @@ impl Filesystem {
             if let Some(contents) = &row.contents {
                 let token = clock::token().await?;
                 let stem = stage::stem(&token, 'o', 0);
-                let pending = object::prepare(self.root, row.object.clone(), contents,
-                    started, &stem, stage::Hold::Open).await?;
-                object::commit(self.root, pending.into_iter().collect(), Vec::new()).await?;
+                let pending = object::prepare(
+                    self.root,
+                    row.object.clone(),
+                    contents,
+                    started,
+                    &stem,
+                    stage::Hold::Open,
+                )
+                .await?;
+                object::commit(
+                    self.root,
+                    pending.into_iter().collect(),
+                    Vec::new(),
+                )
+                .await?;
             }
             let path = layout::object(self.root, &row.object);
-            Ok((Stat { object: row.object, size: row.size,
-                created: row.created, modified: row.modified }, path))
-        }.await;
+            Ok((
+                Stat {
+                    object: row.object,
+                    size: row.size,
+                    created: row.created,
+                    modified: row.modified,
+                },
+                path,
+            ))
+        }
+        .await;
         self.finish(started, note, &result, false).await;
         result
     }
 
-    async fn finish<T>(&self, started: i64, note: Note<'_>, result: &Result<T>, mutation: bool) {
+    async fn finish<T>(
+        &self,
+        started: i64,
+        note: Note<'_>,
+        result: &Result<T>,
+        mutation: bool,
+    ) {
         let finished = clock::micros().await.unwrap_or(started);
         let outcome = match result {
             Ok(_) => Outcome::Ok,
@@ -267,13 +297,15 @@ impl Filesystem {
         let started = clock::micros().await?;
         let result = self.list_entries(directory).await;
         let mut note = Note::new("list", directory);
-        note.length = result.as_ref().map_or(0, |entries| size_of_list(entries));
+        note.length =
+            result.as_ref().map_or(0, |entries| size_of_list(entries));
         self.finish(started, note, &result, false).await;
         result
     }
 
     async fn list_entries(&self, directory: &str) -> Result<Vec<Value>> {
-        let entries = table::children(self.root, layout::directory(directory)?).await?;
+        let entries =
+            table::children(self.root, layout::directory(directory)?).await?;
         Ok(entries
             .into_iter()
             .map(|(name, directory)| {
@@ -291,9 +323,16 @@ impl Filesystem {
     /// [`Filesystem::list`] for callers that read file names only.
     pub async fn names(&self, directory: &str) -> Result<Vec<String>> {
         let started = clock::micros().await?;
-        let result = async { table::stems(self.root, layout::directory(directory)?).await?.sorted() }.await;
+        let result = async {
+            table::stems(self.root, layout::directory(directory)?)
+                .await?
+                .sorted()
+        }
+        .await;
         let mut note = Note::new("list", directory);
-        note.length = result.as_ref().map_or(0, |names| u64::try_from(names.len()).unwrap_or(u64::MAX));
+        note.length = result
+            .as_ref()
+            .map_or(0, |names| u64::try_from(names.len()).unwrap_or(u64::MAX));
         self.finish(started, note, &result, false).await;
         result
     }
@@ -302,15 +341,23 @@ impl Filesystem {
     /// `start..start + count` beside the count of all its file names: the
     /// window of [`Filesystem::names`] that one page of a large directory
     /// reads, with a `String` for each name inside the window alone.
-    pub async fn names_window(&self, directory: &str, start: usize, count: usize) -> Result<(usize, Vec<String>)> {
+    pub async fn names_window(
+        &self,
+        directory: &str,
+        start: usize,
+        count: usize,
+    ) -> Result<(usize, Vec<String>)> {
         let started = clock::micros().await?;
         let result = async {
-            let stems = table::stems(self.root, layout::directory(directory)?).await?;
+            let stems =
+                table::stems(self.root, layout::directory(directory)?).await?;
             Ok((stems.len(), stems.window(start, count)?))
         }
         .await;
         let mut note = Note::new("list", directory);
-        note.length = result.as_ref().map_or(0, |(total, _)| u64::try_from(*total).unwrap_or(u64::MAX));
+        note.length = result
+            .as_ref()
+            .map_or(0, |(total, _)| u64::try_from(*total).unwrap_or(u64::MAX));
         self.finish(started, note, &result, false).await;
         result
     }
@@ -336,11 +383,18 @@ impl Filesystem {
     }
 
     /// Reads up to `length` bytes starting at `offset`.
-    pub async fn read_range(&self, name: &str, offset: u64, length: u64) -> Result<Vec<u8>> {
+    pub async fn read_range(
+        &self,
+        name: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>> {
         let started = clock::micros().await?;
         let mut note = Note::new("read_range", name);
         note.offset = offset;
-        let result = self.read_object(name, offset, Some(length), &mut note).await;
+        let result = self
+            .read_object(name, offset, Some(length), &mut note)
+            .await;
         self.finish(started, note, &result, false).await;
         result
     }
@@ -348,7 +402,11 @@ impl Filesystem {
     /// Reads a whole file part by part: `visit` takes each part of at most
     /// 1 MiB in order, so memory holds one part. Answers the object key of
     /// the bytes read (the key of exactly the bytes visited).
-    pub async fn read_parts(&self, name: &str, visit: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<String> {
+    pub async fn read_parts(
+        &self,
+        name: &str,
+        visit: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<String> {
         let started = clock::micros().await?;
         let mut note = Note::new("read", name);
         let result = async {
@@ -359,7 +417,9 @@ impl Filesystem {
                     visit(contents)?;
                     size(contents)
                 }
-                None => object::read_parts(self.root, &row.object, visit).await?,
+                None => {
+                    object::read_parts(self.root, &row.object, visit).await?
+                }
             };
             Ok(row.object)
         }
@@ -372,7 +432,11 @@ impl Filesystem {
     /// [`Filesystem::read_parts`] reads a file: the same bytes a read that
     /// answered `key` met. Contents above 4 KiB live there; a row carries
     /// smaller contents itself, and a read by name serves them.
-    pub async fn read_object_parts(&self, key: &str, visit: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<()> {
+    pub async fn read_object_parts(
+        &self,
+        key: &str,
+        visit: &mut dyn FnMut(&[u8]) -> Result<()>,
+    ) -> Result<()> {
         let started = clock::micros().await?;
         let mut note = Note::new("read_object", "");
         note.object = key.to_string();
@@ -392,13 +456,20 @@ impl Filesystem {
     /// each `fill` call appends the next part to the buffer it gets and
     /// answers `true` with the last one. The object store takes the parts
     /// one by one, so memory holds one part.
-    pub async fn write_parts_if(&self, name: &str, expected: Option<&str>, fill: &mut dyn FnMut(&mut Vec<u8>) -> bool) -> Result<Value> {
+    pub async fn write_parts_if(
+        &self,
+        name: &str,
+        expected: Option<&str>,
+        fill: &mut dyn FnMut(&mut Vec<u8>) -> bool,
+    ) -> Result<Value> {
         let started = clock::micros().await?;
         let mut note = Note::new("write_if", name);
         let result = async {
             let name = layout::file(name)?;
             let token = clock::token().await?;
-            let mut buffer = Vec::with_capacity(usize::try_from(object::PART).unwrap_or_default() + 65_536);
+            let mut buffer = Vec::with_capacity(
+                usize::try_from(object::PART).unwrap_or_default() + 65_536,
+            );
             let last = fill(&mut buffer);
             if last && size(&buffer) <= table::INLINE {
                 let key = object::key(&buffer);
@@ -413,10 +484,21 @@ impl Filesystem {
                     keep: false,
                     contents: Some(buffer.as_slice()),
                 };
-                let rows = group::commit(self.root, &token, async { Ok(Vec::new()) }, &[entry]).await?;
-                return Ok(rows.first().and_then(Option::as_ref).map_or(Value::Null, |row| row.json(name)));
+                let rows = group::commit(
+                    self.root,
+                    &token,
+                    async { Ok(Vec::new()) },
+                    &[entry],
+                )
+                .await?;
+                return Ok(rows
+                    .first()
+                    .and_then(Option::as_ref)
+                    .map_or(Value::Null, |row| row.json(name)));
             }
-            let mut stream = object::Stream::open(self.root, &stage::stem(&token, 'o', 0)).await?;
+            let mut stream =
+                object::Stream::open(self.root, &stage::stem(&token, 'o', 0))
+                    .await?;
             let streamed = async {
                 stream.append(&buffer).await?;
                 let mut last = last;
@@ -436,7 +518,9 @@ impl Filesystem {
             let (staged, key, size) = stream.finish();
             note.object.clone_from(&key);
             note.length = size;
-            let pending = object::adopt(self.root, key.clone(), size, staged, started).await?;
+            let pending =
+                object::adopt(self.root, key.clone(), size, staged, started)
+                    .await?;
             let entry = group::Entry {
                 name,
                 key,
@@ -446,8 +530,17 @@ impl Filesystem {
                 keep: false,
                 contents: None,
             };
-            let rows = group::commit(self.root, &token, async { Ok(pending.into_iter().collect()) }, &[entry]).await?;
-            Ok(rows.first().and_then(Option::as_ref).map_or(Value::Null, |row| row.json(name)))
+            let rows = group::commit(
+                self.root,
+                &token,
+                async { Ok(pending.into_iter().collect()) },
+                &[entry],
+            )
+            .await?;
+            Ok(rows
+                .first()
+                .and_then(Option::as_ref)
+                .map_or(Value::Null, |row| row.json(name)))
         }
         .await;
         self.finish(started, note, &result, true).await;
@@ -461,25 +554,50 @@ impl Filesystem {
         length: Option<u64>,
         note: &mut Note<'_>,
     ) -> Result<Vec<u8>> {
-        let (key, bytes) = table::load_then(self.root, layout::file(name)?, |row| async move {
-            let bytes = match row.contents {
-                Some(contents) if offset == 0 && length.is_none_or(|length| length >= row.size) => contents,
-                Some(contents) => window(&contents, offset, length).to_vec(),
-                None => object::read_known(self.root, &row.object, row.size, offset, length).await?,
-            };
-            Ok((row.object, bytes))
-        })
+        let (key, bytes) = table::load_then(
+            self.root,
+            layout::file(name)?,
+            |row| async move {
+                let bytes = match row.contents {
+                    Some(contents)
+                        if offset == 0
+                            && length
+                                .is_none_or(|length| length >= row.size) =>
+                    {
+                        contents
+                    }
+                    Some(contents) => {
+                        window(&contents, offset, length).to_vec()
+                    }
+                    None => {
+                        object::read_known(
+                            self.root,
+                            &row.object,
+                            row.size,
+                            offset,
+                            length,
+                        )
+                        .await?
+                    }
+                };
+                Ok((row.object, bytes))
+            },
+        )
         .await?;
         note.length = size(&bytes);
         note.object = key;
         Ok(bytes)
     }
 
-    /// Reads the table row: `{name, algorithm, object, size, created, modified}`.
+    /// Reads the table row: `{name, algorithm, object, size, created,
+    /// modified}`.
     pub async fn metadata(&self, name: &str) -> Result<Value> {
         let started = clock::micros().await?;
         let mut note = Note::new("metadata", name);
-        let result = self.stat_row(name, &mut note).await.map(|stat| stat.json(name));
+        let result = self
+            .stat_row(name, &mut note)
+            .await
+            .map(|stat| stat.json(name));
         self.finish(started, note, &result, false).await;
         result
     }
@@ -518,7 +636,9 @@ impl Filesystem {
             let extents = match &row.contents {
                 Some(contents) => match parquet::extents(contents, row.size)? {
                     Extents::Ready(extents) => extents,
-                    Extents::Footer { .. } => bail!(InvalidData, "parquet footer"),
+                    Extents::Footer { .. } => {
+                        bail!(InvalidData, "parquet footer")
+                    }
                 },
                 None => self.extents(&row.object, row.size).await?,
             };
@@ -553,7 +673,9 @@ impl Filesystem {
                     object::read_fd(fd, offset, length, &mut tail).await?;
                     match parquet::extents(&tail, size)? {
                         Extents::Ready(extents) => Ok(extents),
-                        Extents::Footer { .. } => bail!(InvalidData, "parquet footer"),
+                        Extents::Footer { .. } => {
+                            bail!(InvalidData, "parquet footer")
+                        }
                     }
                 }
             }
@@ -569,7 +691,12 @@ impl Filesystem {
     /// read of its column chunk, and answers the range of `buffer` that
     /// holds its PLAIN values back to back: little-endian numbers of
     /// [`Physical::width`] bytes each, or length-prefixed byte arrays.
-    pub async fn read_column(&self, columns: &Columns, extent: &ColumnExtent, buffer: &mut Vec<u8>) -> Result<Range<usize>> {
+    pub async fn read_column(
+        &self,
+        columns: &Columns,
+        extent: &ColumnExtent,
+        buffer: &mut Vec<u8>,
+    ) -> Result<Range<usize>> {
         let started = clock::micros().await?;
         let mut note = Note::new("read_column", &extent.name);
         note.object.clone_from(&columns.object);
@@ -578,11 +705,21 @@ impl Filesystem {
             buffer.clear();
             let read = match &columns.contents {
                 Some(contents) => {
-                    let chunk = window(contents, extent.offset, Some(extent.length));
+                    let chunk =
+                        window(contents, extent.offset, Some(extent.length));
                     buffer.extend_from_slice(chunk);
                     size(chunk)
                 }
-                None => object::read_into(self.root, &columns.object, extent.offset, extent.length, buffer).await?,
+                None => {
+                    object::read_into(
+                        self.root,
+                        &columns.object,
+                        extent.offset,
+                        extent.length,
+                        buffer,
+                    )
+                    .await?
+                }
             };
             note.length = read;
             if read != extent.length {
@@ -599,7 +736,13 @@ impl Filesystem {
     /// `objects/` from `offset` to `buffer` and answers how many it
     /// appended: fewer at the end of the object. Contents above 4 KiB live
     /// there; a row carries smaller contents itself.
-    pub async fn read_object_into(&self, key: &str, offset: u64, length: u64, buffer: &mut Vec<u8>) -> Result<u64> {
+    pub async fn read_object_into(
+        &self,
+        key: &str,
+        offset: u64,
+        length: u64,
+        buffer: &mut Vec<u8>,
+    ) -> Result<u64> {
         let started = clock::micros().await?;
         let mut note = Note::new("read_object", "");
         note.object = key.to_string();
@@ -623,8 +766,14 @@ impl Filesystem {
 
     /// Replaces the file contents only while the row's object equals
     /// `expected`; `None` requires an absent name.
-    pub async fn write_if(&self, name: &str, bytes: &[u8], expected: Option<&str>) -> Result<Value> {
-        self.write_command("write_if", name, bytes, Some(expected)).await
+    pub async fn write_if(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        expected: Option<&str>,
+    ) -> Result<Value> {
+        self.write_command("write_if", name, bytes, Some(expected))
+            .await
     }
 
     async fn write_command(
@@ -657,10 +806,24 @@ impl Filesystem {
                     return Ok(Vec::new());
                 }
                 let stem = stage::stem(&token, 'o', 0);
-                Ok(object::prepare(self.root, key, bytes, started, &stem, stage::Hold::Open).await?.into_iter().collect())
+                Ok(object::prepare(
+                    self.root,
+                    key,
+                    bytes,
+                    started,
+                    &stem,
+                    stage::Hold::Open,
+                )
+                .await?
+                .into_iter()
+                .collect())
             };
-            let rows = group::commit(self.root, &token, objects, &[entry]).await?;
-            Ok(rows.first().and_then(Option::as_ref).map_or(Value::Null, |row| row.json(name)))
+            let rows =
+                group::commit(self.root, &token, objects, &[entry]).await?;
+            Ok(rows
+                .first()
+                .and_then(Option::as_ref)
+                .map_or(Value::Null, |row| row.json(name)))
         }
         .await;
         self.finish(started, note, &result, true).await;
@@ -673,9 +836,13 @@ impl Filesystem {
     /// rows under the lock of their table directories. Contents up to 4 KiB
     /// ride inside their rows. Answers the rows in order; a batch names
     /// each file once.
-    pub async fn write_batch(&self, files: &[(&str, &[u8])]) -> Result<Vec<Value>> {
+    pub async fn write_batch(
+        &self,
+        files: &[(&str, &[u8])],
+    ) -> Result<Vec<Value>> {
         let started = clock::micros().await?;
-        let keys: Vec<String> = files.iter().map(|(_, bytes)| object::key(bytes)).collect();
+        let keys: Vec<String> =
+            files.iter().map(|(_, bytes)| object::key(bytes)).collect();
         let result = self.write_group(files, &keys, started).await;
         for ((name, bytes), key) in files.iter().zip(&keys) {
             let mut note = Note::new("write", name);
@@ -686,7 +853,12 @@ impl Filesystem {
         result
     }
 
-    async fn write_group(&self, files: &[(&str, &[u8])], keys: &[String], started: i64) -> Result<Vec<Value>> {
+    async fn write_group(
+        &self,
+        files: &[(&str, &[u8])],
+        keys: &[String],
+        started: i64,
+    ) -> Result<Vec<Value>> {
         let mut names = BTreeSet::new();
         for (name, _) in files {
             if !names.insert(layout::file(name)?) {
@@ -703,9 +875,23 @@ impl Filesystem {
         let objects = async {
             let prepared = stage::side(
                 first.values().enumerate().map(|(rank, &index)| {
-                    let hold = if rank < group::OPEN { stage::Hold::Open } else { stage::Hold::Synced };
+                    let hold = if rank < group::OPEN {
+                        stage::Hold::Open
+                    } else {
+                        stage::Hold::Synced
+                    };
                     let stem = stage::stem(&token, 'o', rank);
-                    async move { object::prepare(self.root, keys[index].clone(), files[index].1, started, &stem, hold).await }
+                    async move {
+                        object::prepare(
+                            self.root,
+                            keys[index].clone(),
+                            files[index].1,
+                            started,
+                            &stem,
+                            hold,
+                        )
+                        .await
+                    }
                 }),
                 object::WIDTH,
             )
@@ -745,7 +931,9 @@ impl Filesystem {
         Ok(rows
             .iter()
             .zip(files)
-            .map(|(row, (name, _))| row.as_ref().map_or(Value::Null, |row| row.json(name)))
+            .map(|(row, (name, _))| {
+                row.as_ref().map_or(Value::Null, |row| row.json(name))
+            })
             .collect())
     }
 
@@ -760,7 +948,12 @@ impl Filesystem {
         result
     }
 
-    async fn rename_entry(&self, from: &str, to: &str, note: &mut Note<'_>) -> Result<()> {
+    async fn rename_entry(
+        &self,
+        from: &str,
+        to: &str,
+        note: &mut Note<'_>,
+    ) -> Result<()> {
         let from = layout::file(from)?;
         let to = layout::file(to)?;
         let mut parents = [
@@ -785,18 +978,24 @@ impl Filesystem {
                 Some(mut row) => {
                     note.object.clone_from(&row.object);
                     layout::mkdir(&layout::holder(self.root, to)).await?;
-                    layout::relocate(&layout::row(self.root, from), &layout::row(self.root, to)).await?;
+                    layout::relocate(
+                        &layout::row(self.root, from),
+                        &layout::row(self.root, to),
+                    )
+                    .await?;
                     row.name = to.to_string();
                     table::store(self.root, &row).await
                 }
                 None => {
                     let source = layout::table(self.root, from);
-                    let metadata = builtins::fs::statx(&layout::path(&source)?).await?;
+                    let metadata =
+                        builtins::fs::statx(&layout::path(&source)?).await?;
                     if !metadata.is_dir() {
                         return Err(table::not_found());
                     }
                     layout::mkdir(&layout::holder(self.root, to)).await?;
-                    layout::relocate(&source, &layout::table(self.root, to)).await
+                    layout::relocate(&source, &layout::table(self.root, to))
+                        .await
                 }
             }
         }
@@ -829,16 +1028,26 @@ impl Filesystem {
         result
     }
 
-    async fn delete_entry(&self, name: &str, expected: Option<&str>, note: &mut Note<'_>) -> Result<()> {
+    async fn delete_entry(
+        &self,
+        name: &str,
+        expected: Option<&str>,
+        note: &mut Note<'_>,
+    ) -> Result<()> {
         let name = layout::file(name)?;
-        let lock = Lock::directory(&layout::table(self.root, layout::parent(name))).await?;
+        let lock =
+            Lock::directory(&layout::table(self.root, layout::parent(name)))
+                .await?;
         let result = async {
             if let Some(row) = table::find(self.root, name, false).await? {
                 if expected.is_some_and(|expected| expected != row.object) {
                     bail!(ResourceBusy, "file changed since it was read");
                 }
                 note.object = row.object;
-                builtins::fs::unlink(&layout::path(&layout::row(self.root, name))?).await?;
+                builtins::fs::unlink(&layout::path(&layout::row(
+                    self.root, name,
+                ))?)
+                .await?;
                 return Ok(None);
             }
             if expected.is_some() {
@@ -868,11 +1077,18 @@ impl Filesystem {
     /// Entries whose file name matches a `skip` pattern (`exact`, `*suffix`,
     /// `prefix*`) stay behind; `remove` deletes each host file after its row
     /// is published. Returns `{files, bytes, skipped}`.
-    pub async fn import(&self, source: &str, name: &str, skip: &[&str], remove: bool) -> Result<Value> {
+    pub async fn import(
+        &self,
+        source: &str,
+        name: &str,
+        skip: &[&str],
+        remove: bool,
+    ) -> Result<Value> {
         let started = clock::micros().await?;
         let mut note = Note::new("import", source);
         note.destination = name;
-        let result = host::import(self.root, source, name, skip, remove, started).await;
+        let result =
+            host::import(self.root, source, name, skip, remove, started).await;
         note.length = result.as_ref().map_or(0, |tally| tally.bytes);
         let result = result.map(|tally| {
             json!({"files": tally.files, "bytes": tally.bytes, "skipped": tally.skipped})
@@ -889,7 +1105,8 @@ impl Filesystem {
         note.destination = destination;
         let result = host::export(self.root, name, destination).await;
         note.length = result.as_ref().map_or(0, |tally| tally.bytes);
-        let result = result.map(|tally| json!({"files": tally.files, "bytes": tally.bytes}));
+        let result = result
+            .map(|tally| json!({"files": tally.files, "bytes": tally.bytes}));
         self.finish(started, note, &result, false).await;
         result
     }
@@ -904,7 +1121,11 @@ impl Filesystem {
         result
     }
 
-    async fn collect_objects(&self, started: i64, note: &mut Note<'_>) -> Result<Value> {
+    async fn collect_objects(
+        &self,
+        started: i64,
+        note: &mut Note<'_>,
+    ) -> Result<Value> {
         let mut referenced = BTreeSet::new();
         let mut pending = alloc::vec![layout::join(self.root, "table", "")];
         while let Some(directory) = pending.pop() {
@@ -930,7 +1151,9 @@ impl Filesystem {
             if !is_directory || shard.starts_with('.') {
                 continue;
             }
-            for (key, is_directory) in raw_entries(&format!("{objects}/{shard}")).await? {
+            for (key, is_directory) in
+                raw_entries(&format!("{objects}/{shard}")).await?
+            {
                 if is_directory
                     || key.len() != 64
                     || !key.bytes().all(|byte| byte.is_ascii_hexdigit())
@@ -938,7 +1161,9 @@ impl Filesystem {
                 {
                     continue;
                 }
-                match object::remove(self.root, &key, started - object::RETAIN).await {
+                match object::remove(self.root, &key, started - object::RETAIN)
+                    .await
+                {
                     Ok(0) => {}
                     Ok(bytes) => {
                         removed += 1;
@@ -985,11 +1210,12 @@ async fn remove_tree(root: &str) -> Result<()> {
 
 /// Lists raw directory entries, or an empty list for a missing directory.
 async fn raw_entries(directory: &str) -> Result<Vec<(String, bool)>> {
-    let mut stream = match builtins::fs_stream::listdir(&layout::path(directory)?).await {
-        Ok(stream) => stream,
-        Err(error) if layout::missing(&error) => return Ok(Vec::new()),
-        Err(error) => return Err(error),
-    };
+    let mut stream =
+        match builtins::fs_stream::listdir(&layout::path(directory)?).await {
+            Ok(stream) => stream,
+            Err(error) if layout::missing(&error) => return Ok(Vec::new()),
+            Err(error) => return Err(error),
+        };
     let mut entries = Vec::new();
     while let Some(entry) = stream.try_next().await? {
         let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;

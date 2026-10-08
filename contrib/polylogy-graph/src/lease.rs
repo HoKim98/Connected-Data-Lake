@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Candidate, Workload};
 
 /// What the availability observation reports for one vertex.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Availability {
     /// Nobody holds it and it answers healthy.
@@ -35,7 +35,7 @@ impl Availability {
 }
 
 /// One holder of a vertex.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Holder {
     /// A polylogy lease.
@@ -72,7 +72,9 @@ pub enum Holder {
 }
 
 /// How a lease hands the devices over.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LeaseMode {
     /// The class's own module serves the devices on the host.
@@ -84,7 +86,16 @@ pub enum LeaseMode {
 
 /// The form a group of devices runs in.
 #[derive(
-    Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Deserialize,
+    Eq,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Form {
@@ -126,7 +137,7 @@ impl Form {
 /// One BAR window of a leased device as its holder's kernel sees it: the
 /// host physical address in P form, the guest physical address (the IOVA
 /// under VFIO) in V form.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Window {
     pub bar: u32,
     pub bus_address: u64,
@@ -134,7 +145,7 @@ pub struct Window {
 }
 
 /// What a work asks for.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Demand {
     /// The accelerator class name.
     pub class: String,
@@ -293,7 +304,11 @@ impl Demand {
     /// One label every device or its machine carries.
     #[inline]
     #[must_use]
-    pub fn label(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+    pub fn label(
+        mut self,
+        key: impl Into<String>,
+        value: impl Into<String>,
+    ) -> Self {
         self.labels.insert(key.into(), value.into());
         self
     }
@@ -372,7 +387,7 @@ impl Demand {
 }
 
 /// Where a Kubernetes-backed device sits.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct KubeRef {
     /// The cluster vertex id.
     pub cluster: String,
@@ -389,7 +404,7 @@ pub struct KubeRef {
 }
 
 /// One card of a placement, in ring order.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct PlacedDevice {
     pub id: String,
     /// The machine vertex id the card sits in.
@@ -411,7 +426,7 @@ pub struct PlacedDevice {
 }
 
 /// The answer to a demand.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Placement {
     pub class: String,
     pub machine: String,
@@ -432,7 +447,7 @@ pub struct Placement {
 }
 
 /// The binding a device had before a lease took it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct PreviousBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver: Option<String>,
@@ -441,7 +456,7 @@ pub struct PreviousBinding {
 }
 
 /// One device a lease holds.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct LeasedDevice {
     pub id: String,
     #[serde(default)]
@@ -482,7 +497,7 @@ impl From<&PlacedDevice> for LeasedDevice {
 }
 
 /// The VM a lease runs.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct VmHandle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -494,7 +509,7 @@ pub struct VmHandle {
 
 /// Devices one holder owns until release or until the TTL runs out with the
 /// holder gone.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Lease {
     /// Also the SMBIOS uuid of the lease's VM.
     pub id: String,
@@ -540,6 +555,9 @@ impl Lease {
     pub fn bdfs(&self) -> Vec<&str> {
         let mut devices: Vec<&LeasedDevice> = self.devices.iter().collect();
         devices.sort_by_key(|device| device.ordinal);
-        devices.into_iter().map(|device| device.bdf.as_str()).collect()
+        devices
+            .into_iter()
+            .map(|device| device.bdf.as_str())
+            .collect()
     }
 }

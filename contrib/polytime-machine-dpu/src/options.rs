@@ -17,8 +17,8 @@ pub struct DpuMachineOptions {
     /// How many bytes of frame one record reserves.
     ///
     /// A data-path unit runs many threads over a small memory, so a frame is
-    /// spent once for each of them. A body reserving more than this is
-    /// refused here, where the refusal can say the number.
+    /// spent once for each of them. A body reserving more than this ends
+    /// with an error here, where the error can say the number.
     #[arg(
         long = "machine-dpu-frame-bytes",
         env = "POLYTIME_MACHINE_DPU_FRAME_BYTES",
@@ -61,11 +61,10 @@ pub struct DpuMachineOptions {
     /// and nothing derives where the division falls. It is a caller's
     /// decision, which is why it is here.
     ///
-    /// Absent, the whole file is the floating bank and every packed step is
-    /// refused, which is what this machine did before it could be asked.
-    /// A width of zero is refused rather than read as the absence: the two
-    /// are different answers and only one of them is spelled by leaving this
-    /// unset.
+    /// Absent, the whole file is the floating bank and every packed step ends
+    /// with an error. A width of zero ends with an error of its own, apart
+    /// from the absence: the two are different answers and leaving this unset
+    /// spells the absence alone.
     #[arg(
         long = "machine-dpu-vector-registers",
         env = "POLYTIME_MACHINE_DPU_VECTOR_REGISTERS"
@@ -85,11 +84,10 @@ impl Default for DpuMachineOptions {
 impl DpuMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "dpu_machine_from_env",
-        level = tracing::Level::INFO,
-        skip(),
-    ))]
+        level = Level::INFO,
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }

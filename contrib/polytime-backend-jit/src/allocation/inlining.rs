@@ -1,7 +1,7 @@
 //! Bounded expansion of integer callees whose results exceed the Linux ABI.
 
 use super::*;
-use polyasm_format::access::{AddressFamily, Value, access};
+use ::polyasm_format::access::{AddressFamily, Value, access};
 
 pub(super) struct Appending<'a> {
     pub output: &'a mut Rewritten,

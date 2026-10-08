@@ -1,4 +1,4 @@
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct CheatSeq {
     sequence: &'static [u8],
     parameter_chars: usize,
@@ -17,7 +17,8 @@ impl CheatSeq {
         }
     }
 
-    /// The parameter characters typed after the sequence (valid right after a match).
+    /// The parameter characters typed after the sequence (valid right after a
+    /// match).
     pub fn param(&self) -> &[u8] {
         &self.parameter_buf[..self.parameter_chars]
     }
@@ -34,7 +35,9 @@ pub fn cht_check_cheat(cht: &mut CheatSeq, key: u8) -> bool {
         cht.parameter_buf[cht.param_chars_read] = key;
         cht.param_chars_read += 1;
     }
-    if cht.chars_read >= cht.sequence.len() && cht.param_chars_read >= cht.parameter_chars {
+    if cht.chars_read >= cht.sequence.len()
+        && cht.param_chars_read >= cht.parameter_chars
+    {
         cht.param_chars_read = 0;
         cht.chars_read = 0;
         return true;

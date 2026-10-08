@@ -1,8 +1,10 @@
+//! The `HeadBucket` guest of the S3 service.
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
 use cdl::prelude::*;
 
+/// Answers whether the target bucket exists (`HeadBucket`).
 #[cfg_attr(
     feature = "export",
     offload(

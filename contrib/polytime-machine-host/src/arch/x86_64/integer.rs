@@ -143,7 +143,7 @@ impl Assembler<'_> {
         }
         if narrow || short {
             self.immediate_doubleword(ImmediateDoubleword {
-                value: value as i32,
+                value: value.cast_unsigned().low_half().cast_signed(),
             })?;
         } else {
             self.immediate_quadword(ImmediateQuadword { value })?;
@@ -326,7 +326,7 @@ impl Assembler<'_> {
         match short {
             Some(value) => self.immediate_byte(ImmediateByte { value })?,
             None => self.immediate_doubleword(ImmediateDoubleword {
-                value: immediate as i32,
+                value: immediate.cast_unsigned().low_half().cast_signed(),
             })?,
         }
         self.integer_written(into, size);
@@ -377,7 +377,9 @@ impl Assembler<'_> {
                 register: operation.field(),
                 memory: destination.field(),
             })?;
-            self.immediate_byte(ImmediateByte { value: count as i8 })?;
+            self.immediate_byte(ImmediateByte {
+                value: count.cast_signed(),
+            })?;
         }
         self.integer_written(into, size);
         Ok(true)

@@ -12,7 +12,7 @@
 //! The machine answers a [`crate::machine::Frame`] per instruction rather
 //! than a framed byte string, because framing owns a `Vec` and a machine may
 //! be hardware. So the frames arrive here and each one is rebuilt through
-//! [`InstructionRecord::new`], which refuses an operand string the opcode's
+//! [`InstructionRecord::new`], which stops at an operand string the opcode's
 //! own schema has no room for. That check is not decoration: it is the check
 //! that has caught operand-layout mistakes in this tree twice, and running it
 //! at the boundary where the bytes are produced means every `.poly` this
@@ -22,7 +22,7 @@
 //! # Every ordinal gets a function, opened or not
 //!
 //! A call names a record by ordinal, a relocation resolves by index, and the
-//! linker refuses a relocation naming an index with no defined body. So every
+//! linker stops at a relocation naming an index with no defined body. So every
 //! ordinal up to the highest anything named gets a function, and one that is
 //! never opened is a body of [`Opcode::Trap`]. That is the honest answer (the
 //! record exists and this image cannot run it), and it is what makes a
@@ -31,13 +31,13 @@
 //! # Every host call the image reaches is imported
 //!
 //! A `CallIndirectHost` carries a syscall id and nothing else, and the loader
-//! refuses a program naming a host call the image did not import. The
+//! stops at a program naming a host call the image did not import. The
 //! imports are therefore derived from the instructions rather than declared
 //! beside them: the frames are scanned, each id is resolved through
 //! `polyasm-format`'s own descriptor table, and the descriptor's name and ABI
 //! are what the import carries. Nothing here spells a signature.
 //!
-//! Names ascend. The format refuses an image whose function names do not, so
+//! Names ascend. The format stops at an image whose function names do not, so
 //! the records take the low indices under a fixed-width upper-case name and
 //! the imports follow in name order, which is why [`record_name`] pads.
 //!
@@ -77,7 +77,7 @@ use crate::{
 
 /// Writes one record's linker name and answers it.
 ///
-/// Fixed width and zero padded, because the format refuses an image whose
+/// Fixed width and zero padded, because the format stops at an image whose
 /// function names do not ascend strictly and only a fixed width makes decimal
 /// order and lexicographic order the same order. The caller lends the buffer so
 /// that naming a record allocates nothing, which is what lets the name be read
@@ -109,12 +109,11 @@ pub fn record_name(
 /// tree answers bytes in. The container is built once and copied, which costs
 /// one pass and keeps `polyasm-format`'s own encoders (the only correct writers
 /// of this format) as the things that produce it.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "polyasm_container",
-    level = tracing::Level::INFO,
-    skip(machine, into),
+    level = Level::INFO,
     err(Display),
-))]
+)]
 pub fn container<
     const REGISTERS: usize,
     const CODE: usize,
@@ -156,7 +155,7 @@ pub fn encode<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 /// envelope, so this is the half it borrows.
 ///
 /// The entry and the function count are read off the image and never taken as
-/// arguments. The linker refuses a header that disagrees with the section it
+/// arguments. The linker stops at a header that disagrees with the section it
 /// wraps, and the way to be unable to write a disagreement is to have nowhere
 /// to write one.
 pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
@@ -287,7 +286,7 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
             params: Vec::new(),
             relocations: Vec::new(),
             returns: Vec::new(),
-            stream: refusal()?,
+            stream: trap_stream()?,
         }));
     };
     let mut records = Vec::with_capacity(frames.len());
@@ -328,10 +327,10 @@ fn record<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 
 /// Answers the body of a record nothing opened.
 ///
-/// One refusal and nothing else. A body that fell through to the next
-/// record's first instruction would be worse than one that stops, and an
-/// empty body is not a body the format accepts.
-fn refusal() -> Result<InstructionStream> {
+/// One `Trap` and nothing else. A body that stops beats one that falls
+/// through to the next record's first instruction, and the format takes
+/// nonempty bodies alone.
+fn trap_stream() -> Result<InstructionStream> {
     let record = InstructionRecord {
         advance: OPERAND_OFFSET,
         opcode: Opcode::Trap,
@@ -339,7 +338,7 @@ fn refusal() -> Result<InstructionStream> {
         operands: Vec::new(),
     };
     match InstructionStream::try_encoded(&[record]) {
-        Err(error) => bail!(InvalidData, "a refusal does not frame: {error}"),
+        Err(error) => bail!(InvalidData, "a lone trap does not frame: {error}"),
         Ok(stream) => Ok(stream),
     }
 }
@@ -479,7 +478,7 @@ fn called_registers(opcode: Opcode) -> Option<usize> {
 
 /// Answers every host call the written instructions reach, in name order.
 ///
-/// In name order because the format refuses an image whose function names do
+/// In name order because the format stops at an image whose function names do
 /// not ascend, and the imports follow the records, whose names are written to
 /// sort below every registered host call's.
 fn hosts<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(

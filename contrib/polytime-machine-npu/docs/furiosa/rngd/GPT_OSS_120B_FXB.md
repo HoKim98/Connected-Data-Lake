@@ -6,15 +6,15 @@ PE 이미지·메모리 블록·공개 포트를 지정한다. 프레임과 공�
 
 ## 1. 파일과 라이선스
 
-| 항목 | RC0 묶음 | RC5 묶음 |
-|---|---|---|
-| 디렉터리 | `/mnt/build/models/furiosa-ai/gpt-oss-120b` | 같은 디렉터리 |
-| FXB | `gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb` | `gpt-oss-120b-6317c7f93b-6f1dded303-2606290751.fxb` |
-| FXB 크기 | 2843952669 B, 373 항목 | 946838734 B, 298 항목 |
-| `versions.furiosa_llm` | `2026.4.0-rc.0` / `c03e58497` | `2026.3.0-rc.5` / `7bfa76959` |
-| `versions.furiosa_compiler` | `0.11.0-dev` / `fc43f6a779` | `2026.3.0` / `6317c7f93b` |
-| uuid | a1d68976-f18d-46ce-9a98-732a793bfe38 | 211e5820-4675-4af9-bd5d-3c0565f3d1cd |
-| 가중치 | `model-00000…00014-of-00014.safetensors` 15개, `original/` 7개 | 동일 디렉터리의 가중치 |
+| 항목                        | RC0 묶음                                                       | RC5 묶음                                            |
+| --------------------------- | -------------------------------------------------------------- | --------------------------------------------------- |
+| 디렉터리                    | `/mnt/build/models/furiosa-ai/gpt-oss-120b`                    | 같은 디렉터리                                       |
+| FXB                         | `gpt-oss-120b-fc43f6a779-c03e584974-2609100217.fxb`            | `gpt-oss-120b-6317c7f93b-6f1dded303-2606290751.fxb` |
+| FXB 크기                    | 2843952669 B, 373 항목                                         | 946838734 B, 298 항목                               |
+| `versions.furiosa_llm`      | `2026.4.0-rc.0` / `c03e58497`                                  | `2026.3.0-rc.5` / `7bfa76959`                       |
+| `versions.furiosa_compiler` | `0.11.0-dev` / `fc43f6a779`                                    | `2026.3.0` / `6317c7f93b`                           |
+| uuid                        | a1d68976-f18d-46ce-9a98-732a793bfe38                           | 211e5820-4675-4af9-bd5d-3c0565f3d1cd                |
+| 가중치                      | `model-00000…00014-of-00014.safetensors` 15개, `original/` 7개 | 동일 디렉터리의 가중치                              |
 
 같은 디렉터리의 `LICENSE`(11357 B)는 Apache-2.0 전문이고 README의
 `license` 필드는 `apache-2.0`이다. PE 객체를 담은 배포물에는 LICENSE 사본과
@@ -32,15 +32,15 @@ config.json `layer_types` 는 sliding_attention, full_attention 을 번갈아 36
 
 ## 2. 역할과 EDF 수
 
-| 역할 | RC0 | RC5 | ZIP 항목 이름 |
-|---|---|---|---|
-| first_tokenwise | 13 | 7 | `edfs/first_tokenwise_tw<T>.edf` |
-| mid_tokenwise_moe | 13 | 7 | `edfs/mid_tokenwise_moe_tw<T>.edf` |
-| last_tokenwise_moe_with_lm_head | 13 | 7 | `edfs/last_tokenwise_moe_with_lm_head_tw<T>.edf` |
-| full_attention | 161 | 138 | `edfs/full_attention_b<B>_a<A>_kv<K>.edf` |
-| sliding_window_attention | 161 | 138 | `edfs/sliding_window_attention_b<B>_a<A>_kv<K>.edf` |
-| random_sample | 11 | – | `edfs/random_sample_sampler<N>.edf` |
-| 합계 | 372 | 297 | `manifest.json`은 별도 항목 |
+| 역할                            | RC0 | RC5 | ZIP 항목 이름                                       |
+| ------------------------------- | --- | --- | --------------------------------------------------- |
+| first_tokenwise                 | 13  | 7   | `edfs/first_tokenwise_tw<T>.edf`                    |
+| mid_tokenwise_moe               | 13  | 7   | `edfs/mid_tokenwise_moe_tw<T>.edf`                  |
+| last_tokenwise_moe_with_lm_head | 13  | 7   | `edfs/last_tokenwise_moe_with_lm_head_tw<T>.edf`    |
+| full_attention                  | 161 | 138 | `edfs/full_attention_b<B>_a<A>_kv<K>.edf`           |
+| sliding_window_attention        | 161 | 138 | `edfs/sliding_window_attention_b<B>_a<A>_kv<K>.edf` |
+| random_sample                   | 11  | –   | `edfs/random_sample_sampler<N>.edf`                 |
+| 합계                            | 372 | 297 | `manifest.json`은 별도 항목                         |
 
 `manifest.kernels[role][i]={bucket,file}`이며 각 `file`은 ZIP의 실제 EDF 항목이다.
 파일 이름과 공개 포트 형상을 함께 읽어 bucket을 구별한다.
@@ -132,13 +132,13 @@ RC0의 random_sample은 logits와 sampling 인자를 받아 `result`와 `log_pro
 
 ## 6. EDF 바이트·메모리·포트 읽기
 
-| ZIP 항목 | 길이(B) | LE u64 L @ EDF+0 | CBOR 첫 바이트 @+8 | 공개 입출력 |
-|---|---:|---:|---|---|
-| RC0 `first_tokenwise_tw1.edf` | 1111673 | 1111649 | `a1` | 14 / 2 |
-| RC0 `mid_tokenwise_moe_tw1.edf` | 2786522 | 2786498 | `a1` | 28 / 2 |
-| RC0 `last_tokenwise_moe_with_lm_head_tw1.edf` | 2692332 | 2692308 | `a1` | 18 / 1 |
-| RC0 `random_sample_sampler4.edf` | 39968087 | 39968063 | `a1` | 10 / 2 |
-| RC5 `first_tokenwise_tw4.edf` | 1467561 | 1467537 | `a1` | 14 / 2 |
+| ZIP 항목                                      | 길이(B)  | LE u64 L @ EDF+0 | CBOR 첫 바이트 @+8 | 공개 입출력 |
+| --------------------------------------------- | -------: | ---------------: | ------------------ | ----------- |
+| RC0 `first_tokenwise_tw1.edf`                 | 1111673  | 1111649          | `a1`               | 14 / 2      |
+| RC0 `mid_tokenwise_moe_tw1.edf`               | 2786522  | 2786498          | `a1`               | 28 / 2      |
+| RC0 `last_tokenwise_moe_with_lm_head_tw1.edf` | 2692332  | 2692308          | `a1`               | 18 / 1      |
+| RC0 `random_sample_sampler4.edf`              | 39968087 | 39968063         | `a1`               | 10 / 2      |
+| RC5 `first_tokenwise_tw4.edf`                 | 1467561  | 1467537          | `a1`               | 14 / 2      |
 
 EDF 8B의 `a1`은 `{"Edf":…}` 한 항목이다. RC0 first T1의 `nodes`는
 Npu 1개 + Copy 16개이며 `task_binaries_map.binaries` 첫 PE 명령은 EDF byte60의

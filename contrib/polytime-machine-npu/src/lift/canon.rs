@@ -53,34 +53,84 @@ impl Names {
 
     fn affine(&mut self, affine: &Affine) -> String {
         let mut text = format!("{}", affine.constant);
-        let mut terms: Vec<(String, i64)> = affine.terms.iter().map(|(term, &coefficient)| match term {
-            Term::Counter(id) => (format!("d{}", self.depths.get(id).copied().unwrap_or(usize::MAX)), coefficient),
-            Term::Value(value) => (format!("s{}", self.value(*value)), coefficient),
-        }).collect();
+        let mut terms: Vec<(String, i64)> = affine
+            .terms
+            .iter()
+            .map(|(term, &coefficient)| match term {
+                Term::Counter(id) => (
+                    format!(
+                        "d{}",
+                        self.depths.get(id).copied().unwrap_or(usize::MAX)
+                    ),
+                    coefficient,
+                ),
+                Term::Value(value) => {
+                    (format!("s{}", self.value(*value)), coefficient)
+                }
+            })
+            .collect();
         terms.sort();
-        for (name, coefficient) in terms { let _ = write!(text, "{coefficient:+}{name}"); }
+        for (name, coefficient) in terms {
+            let _ = write!(text, "{coefficient:+}{name}");
+        }
         text
     }
 }
 
-fn nest(names: &mut Names, nest: &Nest, all: &[Nest], depth: usize, text: &mut String) {
+fn nest(
+    names: &mut Names,
+    nest: &Nest,
+    all: &[Nest],
+    depth: usize,
+    text: &mut String,
+) {
     names.depths.insert(nest.id, depth);
     let pad = "  ".repeat(depth);
     let trip = match &nest.trip {
-        Trip::Counted { first, step, compare, bound } =>
-            format!("({}){step:+}*d{depth} {compare:?} ({})", names.affine(first), names.affine(bound)),
+        Trip::Counted {
+            first,
+            step,
+            compare,
+            bound,
+        } => format!(
+            "({}){step:+}*d{depth} {compare:?} ({})",
+            names.affine(first),
+            names.affine(bound)
+        ),
         Trip::Searched => "searched".to_owned(),
     };
     let _ = writeln!(text, "{pad}nest d{depth} {:?} trip {trip}", nest.class);
-    let mut reductions: Vec<String> = nest.reductions.iter().map(|reduction| match reduction.combiner {
-        Combiner::Op(op) => format!("{op:?}{}", if reduction.mask.is_some() { " masked" } else { "" }),
-        Combiner::Wide => "add128".to_owned(),
-        Combiner::Choose(compare) => format!("choose {compare:?}"),
-    }).collect();
+    let mut reductions: Vec<String> = nest
+        .reductions
+        .iter()
+        .map(|reduction| match reduction.combiner {
+            Combiner::Op(op) => format!(
+                "{op:?}{}",
+                if reduction.mask.is_some() {
+                    " masked"
+                } else {
+                    ""
+                }
+            ),
+            Combiner::Wide => "add128".to_owned(),
+            Combiner::Choose(compare) => format!("choose {compare:?}"),
+        })
+        .collect();
     reductions.sort();
-    for reduction in reductions { let _ = writeln!(text, "{pad}  reduce {reduction}"); }
-    for best in &nest.bests { let _ = writeln!(text, "{pad}  best {:?} carrying {}", best.compare, best.carried.len()); }
-    if !nest.delayed.is_empty() { let _ = writeln!(text, "{pad}  delayed {}", nest.delayed.len()); }
+    for reduction in reductions {
+        let _ = writeln!(text, "{pad}  reduce {reduction}");
+    }
+    for best in &nest.bests {
+        let _ = writeln!(
+            text,
+            "{pad}  best {:?} carrying {}",
+            best.compare,
+            best.carried.len()
+        );
+    }
+    if !nest.delayed.is_empty() {
+        let _ = writeln!(text, "{pad}  delayed {}", nest.delayed.len());
+    }
     for cell in &nest.frame {
         let base = names.base(&cell.base);
         let index = names.affine(&cell.index);
@@ -89,29 +139,53 @@ fn nest(names: &mut Names, nest: &Nest, all: &[Nest], depth: usize, text: &mut S
             CellForm::Delayed => "delayed".to_owned(),
             CellForm::Reduction(Combiner::Op(op)) => format!("reduce {op:?}"),
             CellForm::Reduction(Combiner::Wide) => "reduce add128".to_owned(),
-            CellForm::Reduction(Combiner::Choose(compare)) => format!("reduce choose {compare:?}"),
+            CellForm::Reduction(Combiner::Choose(compare)) => {
+                format!("reduce choose {compare:?}")
+            }
             CellForm::Recurrence => "recurrence".to_owned(),
         };
         let _ = writeln!(text, "{pad}  cell {base} [{index}] {form}");
     }
-    let mut converts: Vec<String> = nest.converts.iter().map(|(_, convert)| format!("{}>{}", convert.from, convert.to)).collect();
+    let mut converts: Vec<String> = nest
+        .converts
+        .iter()
+        .map(|(_, convert)| format!("{}>{}", convert.from, convert.to))
+        .collect();
     converts.sort();
     converts.dedup();
-    for convert in converts { let _ = writeln!(text, "{pad}  convert {convert}"); }
+    for convert in converts {
+        let _ = writeln!(text, "{pad}  convert {convert}");
+    }
     for access in &nest.accesses {
         // An access of an inner nest is written there.
-        let inner = all.iter().any(|other| other.parent == Some(nest.id)
-            && other.accesses.iter().any(|held| held.at == access.at));
-        if inner { continue; }
+        let inner = all.iter().any(|other| {
+            other.parent == Some(nest.id)
+                && other.accesses.iter().any(|held| held.at == access.at)
+        });
+        if inner {
+            continue;
+        }
         let base = names.base(&access.base);
         let index = names.affine(&access.index);
-        let _ = writeln!(text, "{pad}  {} {}x{:?} {base} [{index}]{}{}", if access.write { "store" } else { "load" },
-            access.bytes, access.element, if access.indirect { " indirect" } else { "" },
-            if access.predicated { " predicated" } else { "" });
+        let _ = writeln!(
+            text,
+            "{pad}  {} {}x{:?} {base} [{index}]{}{}",
+            if access.write { "store" } else { "load" },
+            access.bytes,
+            access.element,
+            if access.indirect { " indirect" } else { "" },
+            if access.predicated { " predicated" } else { "" }
+        );
     }
-    let mut calls: Vec<String> = nest.calls.iter().map(|(effect, count)| format!("{effect:?}x{count}")).collect();
+    let mut calls: Vec<String> = nest
+        .calls
+        .iter()
+        .map(|(effect, count)| format!("{effect:?}x{count}"))
+        .collect();
     calls.sort();
-    if !calls.is_empty() { let _ = writeln!(text, "{pad}  calls {}", calls.join(" ")); }
+    if !calls.is_empty() {
+        let _ = writeln!(text, "{pad}  calls {}", calls.join(" "));
+    }
     for child in all.iter().filter(|other| other.parent == Some(nest.id)) {
         self::nest(names, child, all, depth + 1, text);
     }
@@ -119,10 +193,15 @@ fn nest(names: &mut Names, nest: &Nest, all: &[Nest], depth: usize, text: &mut S
 
 /// The canonical text of every outermost nest of one raised record.
 pub fn canonical(raised: &Raised) -> Vec<String> {
-    raised.nests.iter().filter(|nest| nest.parent.is_none()).map(|outer| {
-        let mut names = Names::default();
-        let mut text = String::new();
-        nest(&mut names, outer, &raised.nests, 0, &mut text);
-        text
-    }).collect()
+    raised
+        .nests
+        .iter()
+        .filter(|nest| nest.parent.is_none())
+        .map(|outer| {
+            let mut names = Names::default();
+            let mut text = String::new();
+            nest(&mut names, outer, &raised.nests, 0, &mut text);
+            text
+        })
+        .collect()
 }

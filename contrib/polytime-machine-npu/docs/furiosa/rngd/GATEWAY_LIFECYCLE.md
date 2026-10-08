@@ -2,19 +2,19 @@
 
 `crates/wasm-direct-dylib-polytime/src/offload.rs` moves each image's deployment through one phase at a time. A bound call runs on the device in `serving` and runs its CPU body in every other phase.
 
-| Phase | Entered by | Work |
-|---|---|---|
-| `profiling` | open, with zero stored profile and zero hint | the first answered work ranks candidates by CPU time |
-| `observing` | ranking, a stored profile or a hint | the first call of each new bucket is traced and captured |
-| `planning` | an answered work that traced no new bucket of a callee computing operator rows, once a bucket exists, or the fourth such work (`OBSERVE_WORKS`) | runtime-word classes, stage plans, EDF compile |
-| `deploying` | compiled stages | polylogy plan and deploy, backend open, EDF load |
-| `admitting` | opened groups | captured calls replay on the device against CPU bytes |
-| `serving` | one or more admitted stages | admitted buckets run on the device |
-| `cpu` | zero admitted stages or a refusal | the executor drops, groups return to polylogy, touched pages open |
+| Phase       | Entered by                                                                                                                                      | Work                                                              |
+| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `profiling` | open, with zero stored profile and zero hint                                                                                                    | the first answered work ranks candidates by CPU time              |
+| `observing` | ranking, a stored profile or a hint                                                                                                             | the first call of each new bucket is traced and captured          |
+| `planning`  | an answered work that traced no new bucket of a callee computing operator rows, once a bucket exists, or the fourth such work (`OBSERVE_WORKS`) | runtime-word classes, stage plans, EDF compile                    |
+| `deploying` | compiled stages                                                                                                                                 | polylogy plan and deploy, backend open, EDF load                  |
+| `admitting` | opened groups                                                                                                                                   | captured calls replay on the device against CPU bytes             |
+| `serving`   | one or more admitted stages                                                                                                                     | admitted buckets run on the device                                |
+| `cpu`       | zero admitted stages or a load fault                                                                                                            | the executor drops, groups return to polylogy, touched pages open |
 
 ## Candidates
 
-`offload/discover.rs` roots every record a direct call enters and every record only an indirect call enters whose closure carries an operator row (`source::addressed_records`, `source::computes_rows`): a model's `forward`, which the guest's program table calls through a function pointer, roots its own candidate. Such a root takes every indirect call site of the image (`SourcePlan::of_entered_roots`); the LLVM lane enters the bound site's resident entry where the call's target equals the root's entry and the ordinary dispatch for every other target (`polytime-llvm-aot` `Lowering::call`). The trace of `forward` steps through the model call and the LM head, so one stage answers a whole decode or prefill step. A buffer the call returns inside a returned buffer (each tensor of the `Vec<Storage>` that `forward` answers) is a fresh port of its own: its place names the containing port's word past the call's words (`trace::FreshTrace::inside`, `fresh_layout`); the runtime allocates every fresh port before it writes their addresses, the capture reads a nested address once its container's is known, and admission clears each side's nested address slots.
+`offload/discover.rs` roots every record a direct call enters and every record only an indirect call enters whose closure carries an operator row (`source::addressed_records`, `source::computes_rows`): a model's `forward`, which the guest's program table calls through a function pointer, roots its own candidate. Such a root takes every indirect call site of the image (`SourcePlan::of_entered_roots`). The trace of `forward` steps through the model call and the LM head, so one stage answers a whole decode or prefill step. A buffer the call returns inside a returned buffer (each tensor of the `Vec<Storage>` that `forward` answers) is a fresh port of its own: its place names the containing port's word past the call's words (`trace::FreshTrace::inside`, `fresh_layout`); the runtime allocates every fresh port before it writes their addresses, the capture reads a nested address once its container's is known, and admission clears each side's nested address slots.
 
 ## Records
 
@@ -24,7 +24,7 @@
 
 ## Planning and device state
 
-- A plan that writes zero ports keeps its CPU body; a refusal naming `polytime-<ordinal>.edf` takes every stage of its callee variant and the rest compile again.
+- A plan that writes zero ports keeps its CPU body; a load fault naming `polytime-<ordinal>.edf` takes every stage of its callee variant and the rest compile again.
 - Admission replays each capture twice; inputs of 64 KiB or more whose live bytes equal the capture read the first replay's device copy. A stage serves when both agree and the faster call beats the CPU body's call.
 - A host-updated input of 64 KiB or more that two calls meet unchanged seals; later calls read its device copy until a host write.
 - A fresh port's device tensor stands for its guest allocation (identity = guest address): a fresh port holding no other fresh buffer's address stays on the device like a guest output, and the next call's input of the same allocation (a KV cache the guest keeps in its state map) reads the device tensor. A guest free of a device-held allocation retires its tensor; retired buffers join a spare pool the next tensor of a fitting size takes before the arena grows (`ResidentProgram::retire`).

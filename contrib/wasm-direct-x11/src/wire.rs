@@ -7,6 +7,7 @@ extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
 use core::net::SocketAddr;
 
+pub use crate::consts::wire::{ERROR, GENERIC_EVENT, REPLY};
 use wasm_direct_core::{
     builtins,
     error::{bail, error},
@@ -15,13 +16,6 @@ use wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
-
-/// The packet code of an error.
-pub const ERROR: u8 = 0;
-/// The packet code of a reply.
-pub const REPLY: u8 = 1;
-/// The event code of a generic event, which carries a length.
-pub const GENERIC_EVENT: u8 = 35;
 
 /// One X11 visual of the chosen screen.
 #[derive(Clone, Copy, Debug)]
@@ -419,7 +413,7 @@ impl Conn {
             }
             0 => Err(error!(
                 ConnectionRefused,
-                "the X server refused the connection: {}",
+                "the X server closes the connection: {}",
                 String::from_utf8_lossy(&body[..reason.min(body.len())]).trim(),
             )),
             _ => Err(error!(

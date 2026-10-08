@@ -8,13 +8,11 @@ use serde_json::{Value, json};
 use crate::{
     api::Ctx,
     clock::{self, Instant},
+    consts::control::events::EVENT_SECS,
     json,
     status::ApiResult,
     store::{self, Store},
 };
-
-/// Seconds an event stays after its last occurrence.
-const EVENT_SECS: i64 = 3600;
 
 /// Records one event about `object`.
 pub async fn record(
@@ -85,7 +83,9 @@ pub fn expire(store: &mut Store, ctx: Ctx<'_>) {
         .range("events", None)
         .filter(|(_, event)| {
             let last = json::str_at(event, &["lastTimestamp"])
-                .or_else(|| json::str_at(event, &["metadata", "creationTimestamp"]))
+                .or_else(|| {
+                    json::str_at(event, &["metadata", "creationTimestamp"])
+                })
                 .and_then(Instant::parse);
             last.is_some_and(|last| last.secs_until(ctx.now) > EVENT_SECS)
         })

@@ -10,9 +10,8 @@
 //! query sees are one range, the causal limit and the window cutting it, so
 //! a slot outside it is never added.
 
-#[allow(unused_imports)]
-use std::{prelude::rust_2024::*, eprintln, format, println, thread_local, vec};
 use ::wasm_direct_core::math::kernel::status;
+use std::{prelude::rust_2024::*, vec};
 
 use crate::kernels::element::{get_integer, get32, put32, size};
 use crate::kernels::gemm::decode_run;
@@ -25,20 +24,32 @@ use crate::kernels::view::{Operands, View};
 pub(crate) unsafe fn attend(o: &Operands) -> Option<u64> {
     let (q, k, v, y) = (o.get(0)?, o.get(1)?, o.get(2)?, o.get(3)?);
     let (sinks, positions, lengths) = (o.get(5), o.get(6), o.get(7));
-    if o.get(4).is_some() || o.scaled() || !q.direct() || !k.direct() || !v.direct() || !y.direct() || o.real(1) != 0.0 {
+    if o.get(4).is_some()
+        || o.scaled()
+        || !q.direct()
+        || !k.direct()
+        || !v.direct()
+        || !y.direct()
+        || o.real(1) != 0.0
+    {
         return None;
     }
     if sinks.is_some_and(|sinks| !sinks.direct() || sinks.rank != 1)
-        || positions.is_some_and(|positions| !positions.bytewise() || positions.rank != 2)
-        || lengths.is_some_and(|lengths| !lengths.bytewise() || lengths.rank != 1)
+        || positions.is_some_and(|positions| {
+            !positions.bytewise() || positions.rank != 2
+        })
+        || lengths
+            .is_some_and(|lengths| !lengths.bytewise() || lengths.rank != 1)
     {
         return None;
     }
     if q.rank != 4 || k.rank != 4 || v.rank != 4 || y.rank != 4 {
         return None;
     }
-    let [batch, queries, heads, depth] = [q.extents[0], q.extents[1], q.extents[2], q.extents[3]];
-    let [keys, kv_heads, value_depth] = [k.extents[1], k.extents[2], v.extents[3]];
+    let [batch, queries, heads, depth] =
+        [q.extents[0], q.extents[1], q.extents[2], q.extents[3]];
+    let [keys, kv_heads, value_depth] =
+        [k.extents[1], k.extents[2], v.extents[3]];
     if kv_heads == 0
         || heads % kv_heads != 0
         || k.extents[3] != depth
@@ -72,7 +83,11 @@ pub(crate) unsafe fn attend(o: &Operands) -> Option<u64> {
         value_depth,
     };
     let tasks = batch * queries * kv_heads;
-    let spread = tasks.saturating_mul(task.group).saturating_mul(keys).saturating_mul(depth + value_depth) >= 1 << 16;
+    let spread = tasks
+        .saturating_mul(task.group)
+        .saturating_mul(keys)
+        .saturating_mul(depth + value_depth)
+        >= 1 << 16;
     pool::run(tasks, spread, &|index| {
         let kv = index % kv_heads;
         let query = (index / kv_heads) % queries;
@@ -107,24 +122,56 @@ unsafe impl Sync for Task {}
 impl Task {
     unsafe fn answer(&self, image: usize, query: usize, kv: usize) {
         let valid = self.lengths.map_or(self.keys, |lengths| {
-            usize::try_from(unsafe { get_integer(lengths.code, lengths.base, lengths.offset(&[image])) }).unwrap_or(0).min(self.keys)
+            usize::try_from(unsafe {
+                get_integer(
+                    lengths.code,
+                    lengths.base,
+                    lengths.offset(&[image]),
+                )
+            })
+            .unwrap_or(0)
+            .min(self.keys)
         });
-        let at = self.positions.map_or((valid + query).saturating_sub(self.queries), |positions| {
-            usize::try_from(unsafe { get_integer(positions.code, positions.base, positions.offset(&[image, query])) }).unwrap_or(0)
-        });
-        let first = if self.window != 0 { (at + 1).saturating_sub(self.window) } else { 0 };
-        let last = if self.causal { valid.min(at.saturating_add(1)) } else { valid };
+        let at = self.positions.map_or(
+            (valid + query).saturating_sub(self.queries),
+            |positions| {
+                usize::try_from(unsafe {
+                    get_integer(
+                        positions.code,
+                        positions.base,
+                        positions.offset(&[image, query]),
+                    )
+                })
+                .unwrap_or(0)
+            },
+        );
+        let first = if self.window != 0 {
+            (at + 1).saturating_sub(self.window)
+        } else {
+            0
+        };
+        let last = if self.causal {
+            valid.min(at.saturating_add(1))
+        } else {
+            valid
+        };
         let seen = last.saturating_sub(first);
         let stride = seen.div_ceil(16).max(1) * 16;
         let out_stride = self.value_depth.div_ceil(16).max(1) * 16;
         let keys = Side {
-            base: self.k.base.wrapping_offset(self.k.offset(&[image, first, kv, 0]) * size(self.k.code) as isize),
+            base: self.k.base.wrapping_offset(
+                self.k.offset(&[image, first, kv, 0])
+                    * size(self.k.code) as isize,
+            ),
             code: self.k.code,
             depth_stride: self.k.strides[3],
             column_stride: self.k.strides[1],
         };
         let values = Side {
-            base: self.v.base.wrapping_offset(self.v.offset(&[image, first, kv, 0]) * size(self.v.code) as isize),
+            base: self.v.base.wrapping_offset(
+                self.v.offset(&[image, first, kv, 0])
+                    * size(self.v.code) as isize,
+            ),
             code: self.v.code,
             depth_stride: self.v.strides[1],
             column_stride: self.v.strides[3],
@@ -136,14 +183,37 @@ impl Task {
             let mut rows = vec![0.0_f32; count * self.depth.max(1)];
             for local in 0..count {
                 let at = self.q.offset(&[image, query, head + local, 0]);
-                unsafe { decode_run(self.q.code, self.q.base, at, self.q.strides[3], self.depth, rows.as_mut_ptr().add(local * self.depth)) };
+                unsafe {
+                    decode_run(
+                        self.q.code,
+                        self.q.base,
+                        at,
+                        self.q.strides[3],
+                        self.depth,
+                        rows.as_mut_ptr().add(local * self.depth),
+                    )
+                };
             }
             let mut scores = vec![0.0_f32; count * stride];
             let mut out = vec![0.0_f32; count * out_stride];
             let mut totals = [0.0_f32; 8];
             if seen > 0 {
-                let starts: Vec<*const f32> = (0..count).map(|local| unsafe { rows.as_ptr().add(local * self.depth) }).collect();
-                unsafe { product(&starts, &keys, self.depth, 0, seen, scores.as_mut_ptr(), stride) };
+                let starts: Vec<*const f32> = (0..count)
+                    .map(|local| unsafe {
+                        rows.as_ptr().add(local * self.depth)
+                    })
+                    .collect();
+                unsafe {
+                    product(
+                        &starts,
+                        &keys,
+                        self.depth,
+                        0,
+                        seen,
+                        scores.as_mut_ptr(),
+                        stride,
+                    )
+                };
             }
             for local in 0..count {
                 let row = &mut scores[local * stride..local * stride + seen];
@@ -152,7 +222,9 @@ impl Task {
                         *score *= scale;
                     }
                 }
-                let sunk = self.sinks.map(|sinks| unsafe { get32(sinks.code, sinks.base, sinks.offset(&[head + local])) });
+                let sunk = self.sinks.map(|sinks| unsafe {
+                    get32(sinks.code, sinks.base, sinks.offset(&[head + local]))
+                });
                 let mut maximum = sunk.unwrap_or(f32::NEG_INFINITY);
                 for score in row.iter() {
                     if *score > maximum || score.is_nan() {
@@ -170,15 +242,34 @@ impl Task {
                 totals[local] = total;
             }
             if seen > 0 {
-                let weights: Vec<*const f32> = (0..count).map(|local| unsafe { scores.as_ptr().add(local * stride) }).collect();
-                unsafe { product(&weights, &values, seen, 0, self.value_depth, out.as_mut_ptr(), out_stride) };
+                let weights: Vec<*const f32> = (0..count)
+                    .map(|local| unsafe { scores.as_ptr().add(local * stride) })
+                    .collect();
+                unsafe {
+                    product(
+                        &weights,
+                        &values,
+                        seen,
+                        0,
+                        self.value_depth,
+                        out.as_mut_ptr(),
+                        out_stride,
+                    )
+                };
             }
             for (local, total) in totals.iter().enumerate().take(count) {
                 let base = self.y.offset(&[image, query, head + local, 0]);
                 for lane in 0..self.value_depth {
                     let sum = out[local * out_stride + lane];
                     let answer = if *total == 0.0 { 0.0 } else { sum / *total };
-                    unsafe { put32(self.y.code, self.y.base, base + lane as isize * self.y.strides[3], answer) };
+                    unsafe {
+                        put32(
+                            self.y.code,
+                            self.y.base,
+                            base + lane as isize * self.y.strides[3],
+                            answer,
+                        )
+                    };
                 }
             }
             head += count;

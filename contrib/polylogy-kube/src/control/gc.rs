@@ -5,9 +5,8 @@
 //!   its dependents, then the finalizer.
 //! - An owner deleting with the `foregroundDeletion` finalizer deletes its
 //!   dependents first and leaves once none blocks it.
-//! - A deleting object with an empty finalizer list leaves the store (a pod
-//!   on a node waits for its node agent; the node controller ends that
-//!   wait).
+//! - A deleting object with an empty finalizer list leaves the store (a pod on
+//!   a node waits for its node agent; the node controller ends that wait).
 //! - A DeviceLease whose pod ended leaves, so its cards count as free.
 
 use alloc::{collections::BTreeMap, string::String, vec::Vec};
@@ -15,14 +14,14 @@ use alloc::{collections::BTreeMap, string::String, vec::Vec};
 use serde_json::Value;
 
 use crate::{
-    api::Ctx,
-    json,
-    registry::Registry,
-    status::ApiResult,
-    store::Store,
+    api::Ctx, json, registry::Registry, status::ApiResult, store::Store,
 };
 
-pub fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()> {
+pub fn run(
+    store: &mut Store,
+    ctx: Ctx<'_>,
+    registry: &Registry,
+) -> ApiResult<()> {
     let mut uids: BTreeMap<String, String> = BTreeMap::new();
     let mut dependents: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
     for key in store.keys().cloned().collect::<Vec<_>>() {
@@ -31,7 +30,8 @@ pub fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()
         };
         uids.insert(json::uid(object).into(), key.clone());
         for owner in json::owners(object) {
-            let blocks = json::bool_at(owner, &["blockOwnerDeletion"]) == Some(true);
+            let blocks =
+                json::bool_at(owner, &["blockOwnerDeletion"]) == Some(true);
             dependents
                 .entry(json::text(owner, &["uid"]).into())
                 .or_default()
@@ -55,7 +55,8 @@ pub fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()
             .collect();
         if alive.is_empty() {
             if !json::deleting(&object)
-                && let Some(resource) = super::resource_of(registry, &object).cloned()
+                && let Some(resource) =
+                    super::resource_of(registry, &object).cloned()
             {
                 super::remove(store, ctx, &resource, key)?;
             }
@@ -65,7 +66,9 @@ pub fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()
         let mut foreground = false;
         for owner in &alive {
             let uid = json::text(owner, &["uid"]);
-            let Some(owner_object) = uids.get(uid).and_then(|owner| store.get(owner)) else {
+            let Some(owner_object) =
+                uids.get(uid).and_then(|owner| store.get(owner))
+            else {
                 continue;
             };
             if !json::deleting(owner_object) {
@@ -82,19 +85,27 @@ pub fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()
             let mut next = object.clone();
             let kept: Vec<Value> = json::owners(&object)
                 .iter()
-                .filter(|owner| !orphaned.iter().any(|uid| uid == json::text(owner, &["uid"])))
+                .filter(|owner| {
+                    !orphaned
+                        .iter()
+                        .any(|uid| uid == json::text(owner, &["uid"]))
+                })
                 .cloned()
                 .collect();
             let meta = json::object_mut(&mut next, &["metadata"]);
             if kept.is_empty() {
                 meta.remove("ownerReferences");
             } else {
-                meta.insert(String::from("ownerReferences"), Value::Array(kept));
+                meta.insert(
+                    String::from("ownerReferences"),
+                    Value::Array(kept),
+                );
             }
             store.put(key, next);
         } else if foreground
             && !json::deleting(&object)
-            && let Some(resource) = super::resource_of(registry, &object).cloned()
+            && let Some(resource) =
+                super::resource_of(registry, &object).cloned()
         {
             super::remove(store, ctx, &resource, key)?;
         }
@@ -113,9 +124,17 @@ pub fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()
         let before = finalizers.len();
         let remaining: Vec<&(String, bool)> = dependents
             .get(uid)
-            .map(|list| list.iter().filter(|(dependent, _)| store.get(dependent).is_some_and(|d| {
-                json::owners(d).iter().any(|owner| json::text(owner, &["uid"]) == uid)
-            })).collect())
+            .map(|list| {
+                list.iter()
+                    .filter(|(dependent, _)| {
+                        store.get(dependent).is_some_and(|d| {
+                            json::owners(d)
+                                .iter()
+                                .any(|owner| json::text(owner, &["uid"]) == uid)
+                        })
+                    })
+                    .collect()
+            })
             .unwrap_or_default();
         if finalizers.iter().any(|f| f == "orphan") && remaining.is_empty() {
             finalizers.retain(|f| f != "orphan");
@@ -165,6 +184,8 @@ pub fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()
 fn waits_for_agent(object: &Value) -> bool {
     let pod = json::text(object, &["kind"]) == "Pod"
         && !json::text(object, &["spec", "nodeName"]).is_empty()
-        && json::int_at(object, &["metadata", "deletionGracePeriodSeconds"]).unwrap_or(0) > 0;
+        && json::int_at(object, &["metadata", "deletionGracePeriodSeconds"])
+            .unwrap_or(0)
+            > 0;
     pod || !json::list(object, &["spec", "finalizers"]).is_empty()
 }

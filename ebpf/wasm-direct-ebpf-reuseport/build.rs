@@ -1,19 +1,21 @@
+//! Keys the rebuild of the program on the `bpf-linker` binary.
+
+use std::io::Write;
+
 use which::which;
 
-/// Building this crate has an undeclared dependency on the `bpf-linker` binary.
-/// This would be better expressed by [artifact-dependencies][bindeps] but
-/// issues such as https://github.com/rust-lang/cargo/issues/12385 make their use impractical for the time being.
+/// Rebuilds the crate whenever the `bpf-linker` that `PATH` names changes.
 ///
-/// This file implements an imperfect solution: it causes cargo to rebuild the
-/// crate whenever the mtime of `which bpf-linker` changes. Note that
-/// possibility that a new bpf-linker is added to $PATH ahead of the one used as
-/// the cache key still exists. Solving this in the general case would require
-/// rebuild-if-changed-env=PATH *and*
-/// rebuild-if-changed={every-directory-in-PATH} which would likely mean far too
-/// much cache invalidation.
-///
-/// [bindeps]: https://doc.rust-lang.org/nightly/cargo/reference/unstable.html?highlight=feature#artifact-dependencies
+/// The program links through `bpf-linker`, a binary outside the dependency
+/// graph, so cargo keys the rebuild on the mtime of the one `which
+/// bpf-linker` finds.
 fn main() {
     let bpf_linker = which("bpf-linker").unwrap();
-    println!("cargo:rerun-if-changed={}", bpf_linker.to_str().unwrap());
+    let mut stdout = ::std::io::stdout().lock();
+    writeln!(
+        stdout,
+        "cargo:rerun-if-changed={}",
+        bpf_linker.to_str().unwrap()
+    )
+    .unwrap();
 }

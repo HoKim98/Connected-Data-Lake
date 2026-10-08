@@ -11,14 +11,14 @@ furiosa_rngd-y := main.o bar_dmabuf.o pdma_user.o wdcshim.o
 
 `runner`의 `--work-dir`, `--target-dir`, `--kernel-release`는 각각 kbuild 객체, freestanding target, 모듈 ABI 입력을 지정한다. 출력은 `<work-dir>/module/furiosa_rngd.ko`다. 모듈 이름은 `furiosa_rngd`, 라이선스 표기는 GPL, DMA-BUF namespace는 `DMA_BUF`다.
 
-| 구현 | 소유 객체 |
-|---|---|
-| `main.rs::FuriosaRngd` | 모듈 등록과 PDMA 실행기 |
-| `identity.rs::Holder` | PCI function, BAR, IRQ, DMA mask, hwmon |
-| `admin.rs::Slot` | 관리 SQ/CQ, BAR 참조, channel lease |
-| `node.rs::Device` | 관리·채널·PE 문자 장치 |
-| `pe.rs::Running` | PE group, host CQ, SQ, IPC worker |
-| `transfer.rs::Bridge` | PLDA channel·descriptor·user DMA mapping |
+| 구현                   | 소유 객체                                |
+| ---------------------- | ---------------------------------------- |
+| `main.rs::FuriosaRngd` | 모듈 등록과 PDMA 실행기                  |
+| `identity.rs::Holder`  | PCI function, BAR, IRQ, DMA mask, hwmon  |
+| `admin.rs::Slot`       | 관리 SQ/CQ, BAR 참조, channel lease      |
+| `node.rs::Device`      | 관리·채널·PE 문자 장치                   |
+| `pe.rs::Running`       | PE group, host CQ, SQ, IPC worker        |
+| `transfer.rs::Bridge`  | PLDA channel·descriptor·user DMA mapping |
 
 `identity.rs::bring_up`은 PCI memory decoding, bus master, 47bit coherent DMA mask, BAR 예약·매핑, PLDA IRQ, 관리·peer·node 게시를 연결한다. `tear_down`은 node·peer·IRQ·BAR·PCI 자원을 회수한다. `admin::deactivate`는 관리 BAR pointer와 channel lease를 결합한다. HBM arena와 PF offset은 [RUNTIME_HBM_ADDRESS.md](RUNTIME_HBM_ADDRESS.md), SG 소유권은 [DMA_MEMORY_OWNER.md](DMA_MEMORY_OWNER.md)에 있다.
 

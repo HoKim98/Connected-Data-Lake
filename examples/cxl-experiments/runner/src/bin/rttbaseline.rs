@@ -8,8 +8,8 @@
 //! thread echoes. Prints the mean per-round-trip latency in microseconds.
 //!
 //! Usage: exp-rttbaseline <payload_bytes> <count>
-//! Build: cargo build -p cxl-experiments --profile production --bin
-//! exp-rttbaseline
+//! Build: cargo build -p wasm-direct-example-cxl-experiments --profile
+//! production --bin exp-rttbaseline
 use std::{
     io::{Read, Write},
     os::unix::net::UnixStream,
@@ -28,7 +28,7 @@ fn fnv1a32(bytes: &[u8]) -> u32 {
 }
 
 fn main() {
-    use example_runner::clap::Parser;
+    use wasm_direct_example_base::clap::Parser;
     #[derive(Parser)]
     struct Args {
         #[arg(default_value_t = 256)]

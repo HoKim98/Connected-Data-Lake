@@ -4,7 +4,8 @@ use polyasm_format::saved;
 use polytime_core::Result;
 use wasm_direct_core::error::error;
 
-use super::{consts::STACK_POINTER, sink::Sink};
+use super::sink::Sink;
+use crate::consts::STACK_POINTER;
 
 pub(super) fn pointer<const REGISTERS: usize>(
     sink: &mut Sink<'_>,
@@ -36,8 +37,8 @@ pub(super) fn bank<const REGISTERS: usize, const RESTORE: bool>(
     sink: &mut Sink<'_>,
     preserved: u32,
 ) -> Result<()> {
-    let mut ordinal = 0;
-    for bit in (0..u32::BITS).filter(|bit| preserved & (1_u32 << bit) != 0) {
+    let saved = (0..u32::BITS).filter(|bit| preserved & (1_u32 << bit) != 0);
+    for (ordinal, bit) in (0_u32..).zip(saved) {
         let register = saved::named(bit)
             .ok_or_else(|| error!(InvalidInput, "invalid saved register"))?;
         let offset = saved::slot(ordinal)
@@ -59,7 +60,6 @@ pub(super) fn bank<const REGISTERS: usize, const RESTORE: bool>(
             sink.register(register)?;
             sink.text(";\n")?;
         }
-        ordinal += 1;
     }
     Ok(())
 }

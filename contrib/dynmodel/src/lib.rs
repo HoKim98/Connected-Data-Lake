@@ -1,5 +1,6 @@
 //! Checkpoint containers and checked tensor payloads. Numeric conversion and
-//! inference remain in `wasm_direct_core::math`; no external parser is used.
+//! inference live in `wasm_direct_core::math`; every parser is this crate's
+//! own.
 #![no_std]
 
 pub mod bpe;

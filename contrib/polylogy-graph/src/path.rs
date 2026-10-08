@@ -17,6 +17,7 @@ use core::cmp::Reverse;
 use serde::{Deserialize, Serialize};
 
 use crate::{
+    consts::path::DOTTED_COST,
     edge::{EdgeBody, EdgeKind, Line},
     graph::{View, cross},
     vertex::{Kind, Realm},
@@ -26,11 +27,8 @@ use crate::{
 /// the port the walk entered its switch by (`graph::cross`).
 type State<'g> = (&'g str, bool, Option<&'g str>);
 
-/// The cost of one dotted hop against one solid hop.
-const DOTTED_COST: u64 = 1 << 20;
-
 /// One hop of a path.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PathHop {
     pub from: String,
     pub to: String,
@@ -46,7 +44,7 @@ pub struct PathHop {
 }
 
 /// The way between two vertices.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Path {
     pub from: String,
     pub to: String,
@@ -80,7 +78,11 @@ impl Path {
                 .rtt_us
                 .map(|rtt| format!(" {rtt} us"))
                 .unwrap_or_default();
-            let realm = if hop.realm.is_owned() { "" } else { " (foreign)" };
+            let realm = if hop.realm.is_owned() {
+                ""
+            } else {
+                " (foreign)"
+            };
             out.push_str(&format!(
                 "{} {open}{}{rtt}{close} {}{realm}\n",
                 hop.from,
@@ -116,7 +118,8 @@ impl<'g> View<'g> {
         let to = self.end(b)?;
         let start: State<'g> = (from, false, None);
         let mut best: BTreeMap<State<'g>, u64> = BTreeMap::from([(start, 0)]);
-        let mut via: BTreeMap<State<'g>, (usize, bool, State<'g>)> = BTreeMap::new();
+        let mut via: BTreeMap<State<'g>, (usize, bool, State<'g>)> =
+            BTreeMap::new();
         let mut queue = BinaryHeap::from([Reverse((0_u64, start))]);
         let mut goal = (from == to).then_some(start);
         while let Some(Reverse((cost, state))) = queue.pop() {
@@ -128,20 +131,32 @@ impl<'g> View<'g> {
             if best.get(&state).is_some_and(|known| *known < cost) {
                 continue;
             }
-            if at != from && self.vertex(at).is_some_and(|vertex| end_only(vertex.kind())) {
+            if at != from
+                && self
+                    .vertex(at)
+                    .is_some_and(|vertex| end_only(vertex.kind()))
+            {
                 continue;
             }
             let steps = self
                 .outgoing_positions(at)
                 .map(|position| (position, true))
-                .chain(self.incoming_positions(at).map(|position| (position, false)));
+                .chain(
+                    self.incoming_positions(at)
+                        .map(|position| (position, false)),
+                );
             for (position, forward) in steps {
                 let edge = &self.graph.edges[position];
                 if !edge.body.kind().carries() {
                     continue;
                 }
-                let next = if forward { edge.to.as_str() } else { edge.from.as_str() };
-                let Some((learned, forbid)) = cross(learned_in, forbidden, next, edge.body.kind())
+                let next = if forward {
+                    edge.to.as_str()
+                } else {
+                    edge.from.as_str()
+                };
+                let Some((learned, forbid)) =
+                    cross(learned_in, forbidden, next, edge.body.kind())
                 else {
                     continue;
                 };
@@ -169,7 +184,9 @@ impl<'g> View<'g> {
                 to: String::from(at),
                 kind: edge.body.kind(),
                 line: edge.line,
-                realm: self.vertex(at).map_or(Realm::Foreign, |vertex| vertex.realm),
+                realm: self
+                    .vertex(at)
+                    .map_or(Realm::Foreign, |vertex| vertex.realm),
                 forward,
                 rtt_us: match edge.body {
                     EdgeBody::Route { rtt_us, .. } => rtt_us,

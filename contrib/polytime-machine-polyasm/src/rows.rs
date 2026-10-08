@@ -12,7 +12,7 @@
 /// `(arms)` writes nothing. A jump table's landings are a slice and a
 /// selection is a `Copy` value with no room for one, which is why
 /// [`crate::select::length`] answers no length for that schema and
-/// [`crate::select::encode`] refuses it before a byte is written. The
+/// [`crate::select::encode`] stops at it before a byte is written. The
 /// landings reach the wire through [`crate::emit::PolyasmMachine`]'s own
 /// arena instead, which is where a table has always been written.
 macro_rules! carried {

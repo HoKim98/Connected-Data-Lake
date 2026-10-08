@@ -27,20 +27,43 @@ fn method(method: &HttpMethod) -> Method {
 }
 
 /// Answers one Kubernetes API request.
-pub async fn serve(mut handle: HttpHandle, settings: &Settings) -> Result<HttpResponse> {
+pub async fn serve(
+    mut handle: HttpHandle,
+    settings: &Settings,
+) -> Result<HttpResponse> {
     let method = method(handle.method());
     let path = handle.path().to_owned();
     let query = Query::parse(handle.query_str().unwrap_or_default());
-    let accept = handle.get_header_first("accept").unwrap_or_default().to_owned();
-    let content_type = handle.get_header_first("content-type").unwrap_or_default().to_owned();
+    let accept = handle
+        .get_header_first("accept")
+        .unwrap_or_default()
+        .to_owned();
+    let content_type = handle
+        .get_header_first("content-type")
+        .unwrap_or_default()
+        .to_owned();
     let host = handle.host().to_owned();
     let body: Vec<u8> = match method {
-        Method::Post | Method::Put | Method::Patch | Method::Delete => handle.body().await?,
+        Method::Post | Method::Put | Method::Patch | Method::Delete => {
+            handle.body().await?
+        }
         _ => Vec::new(),
     };
-    let request = Request { method, path, query, accept, content_type, host, body };
+    let request = Request {
+        method,
+        path,
+        query,
+        accept,
+        content_type,
+        host,
+        body,
+    };
     match api::handle(settings, &request).await {
-        Reply::Body { code, content_type, body } => {
+        Reply::Body {
+            code,
+            content_type,
+            body,
+        } => {
             let mut response = handle.response(code).await?;
             response.append_header("Content-Type", &content_type);
             response.append_header("Cache-Control", "no-cache, private");

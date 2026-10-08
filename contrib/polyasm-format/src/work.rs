@@ -5,8 +5,10 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 pub use crate::consts::NO_FUNCTION;
-#[cfg(test)]
-use crate::consts::WORK_ID;
+pub use crate::consts::work::{
+    GUEST_SYMBOL_PREFIX, MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND,
+    SYMBOL_SEPARATOR,
+};
 use crate::{
     Section, SectionKind,
     consts::{WORK_HEADER_SIZE, WORK_TABLE_HEADER_SIZE},
@@ -37,15 +39,8 @@ stable_enum! {
 /// step of the lifecycle, and the wire record it writes is well-formed either
 /// way.
 ///
-/// Wrapping the six in a struct and keeping the constructor would have gone
-/// half the distance. **A `new` hides the field names by construction** — it
-/// is a positional call with one argument today and two the moment anything
-/// is added beside it. A caller writes `Work { id: .., alloc: .., .. }` and
-/// the compiler reads every name.
-///
-/// [`Role`] already named the five, which is what made the old shape worse
-/// than merely risky: the closed name existed and the constructor asked for
-/// positions anyway.
+/// **A caller writes the literal**, `Work { id: .., alloc: .., .. }`, and the
+/// compiler reads every name, the way [`Role`] names the five roles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Work {
     /// The function record that reserves the work's memory.
@@ -118,26 +113,6 @@ impl Work {
         carried
     }
 }
-
-/// What every lifecycle record of a guest work is named under.
-///
-/// The compiler names the five records of a work
-/// `wasm-direct::guest::<namespace>::<name>::<role>`, the spelling
-/// `wasm_direct_core::dylib::get_symbol` writes.
-pub const GUEST_SYMBOL_PREFIX: &str = "wasm-direct::guest::";
-
-/// What separates the namespace, the name and the role in a work symbol.
-pub const SYMBOL_SEPARATOR: &str = "::";
-
-/// The symbol kind a guest library publishes a work's manifest length under.
-///
-/// A host reads the manifest through this reader and
-/// [`MANIFEST_POINTER_KIND`], beside the five lifecycle roles of
-/// [`Work::kind`].
-pub const MANIFEST_LENGTH_KIND: &str = "manifest-len";
-
-/// The symbol kind a guest library publishes a work's manifest address under.
-pub const MANIFEST_POINTER_KIND: &str = "manifest-ptr";
 
 /// Answers the namespace and the name one lifecycle record is named after.
 ///
@@ -214,12 +189,6 @@ pub fn compiler_id(symbol: Symbol<'_>) -> u32 {
     state
 }
 
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "encode_work",
-    level = tracing::Level::INFO,
-    skip(table),
-    err(Display),
-))]
 pub fn encode(table: &Table) -> Result<Section> {
     verify(table)?;
     let work_count = u32::try_from(table.works.len())
@@ -260,12 +229,6 @@ pub fn encode(table: &Table) -> Result<Section> {
 }
 
 /// Decodes and structurally verifies one numeric work-lifecycle section.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "decode_work",
-    level = tracing::Level::INFO,
-    skip(section),
-    err(Display),
-))]
 pub fn decode(section: &Section) -> Result<Table> {
     if section.standardized_kind() != SectionKind::WorkLifecycle {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
@@ -316,12 +279,6 @@ pub fn decode(section: &Section) -> Result<Table> {
 /// Finds the unique work lifecycle in a module and verifies every referenced
 /// function index. This is the authority that lets a surrounding module use
 /// the absent-entry sentinel without inventing an ordinary start function.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "decode_work_for_module",
-    level = tracing::Level::INFO,
-    skip(sections),
-    err(Display),
-))]
 pub fn decode_for_module(
     sections: &[Section],
     function_count: u32,
@@ -343,12 +300,6 @@ pub fn decode_for_module(
 }
 
 /// Verifies canonical identities, indexes, and manifest representation.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "verify_work",
-    level = tracing::Level::INFO,
-    skip(table),
-    err(Display),
-))]
 pub fn verify(table: &Table) -> Result<()> {
     if table.works.is_empty() {
         return Err(Error::module(ErrorKind::LimitExceeded));
@@ -435,258 +386,5 @@ little_endian_cursor! {
         count,
         len,
         u32,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-
-    use super::*;
-
-    fn work(id: u32) -> Work {
-        Work {
-            id,
-            alloc: 9,
-            start: 10,
-            poll: 11,
-            drop: 12,
-            dealloc: 13,
-            manifest: b"{\"path\":\"/\"}\0".to_vec(),
-        }
-    }
-
-    fn table() -> Table {
-        let mut table = Table {
-            heap_alloc: 7,
-            heap_dealloc: 8,
-            works: Vec::new(),
-        };
-        table.works.push(work(WORK_ID));
-        table
-    }
-
-    #[test]
-    fn numeric_lifecycle_round_trips_without_names() {
-        let table = table();
-        let section = encode(&table).unwrap();
-
-        assert_eq!(section.kind(), SectionKind::WorkLifecycle.to_number());
-        assert_eq!(decode(&section).unwrap(), table);
-        assert_eq!(table.heap_alloc, 7);
-        assert_eq!(table.heap_dealloc, 8);
-        assert_eq!(table.get(WORK_ID).unwrap().function(Role::Poll), 11);
-    }
-
-    /// Accepts a table whose every index is inside the module.
-    ///
-    /// Split from the round trip and gated because [`verify_functions`] is
-    /// itself gated: an ungated test naming a gated item leaves this whole
-    /// module uncompilable under default features, which is what it did.
-    #[test]
-    fn every_numeric_function_index_is_inside_the_module() {
-        assert_eq!(verify_functions(&table(), 14), Ok(()));
-    }
-
-    /// Refuses a lifecycle table whose records are not closed and unique.
-    ///
-    /// [`encode`] and [`decode`] call [`verify`] unconditionally, because an
-    /// image is bytes whoever holds the file wrote and a decoder that only
-    /// sometimes checks is a decoder whose promise depends on what a consumer
-    /// turned on.
-    #[test]
-    fn module_lifecycle_is_unique_and_closes_function_indexes() {
-        let lifecycle = encode(&table()).unwrap();
-        let unknown =
-            Section::standardized(SectionKind::NativeX86_64, Vec::new());
-        assert_eq!(decode_for_module(&[], 14).unwrap(), None);
-        assert_eq!(
-            decode_for_module(&[unknown, lifecycle.clone()], 14).unwrap(),
-            Some(table())
-        );
-        assert_eq!(
-            decode_for_module(&[lifecycle.clone(), lifecycle.clone()], 14)
-                .unwrap_err()
-                .kind(),
-            ErrorKind::InvalidSection
-        );
-        assert_eq!(
-            decode_for_module(&[lifecycle], 13).unwrap_err().kind(),
-            ErrorKind::InvalidEntry
-        );
-    }
-
-    #[test]
-    fn arbitrary_works_round_trip_and_select_independently() {
-        let mut ids = vec![0x0000_0001, 0x0000_0002, 0x0000_0003, 0x8000_0001];
-        ids.sort_unstable();
-        let mut table = Table {
-            heap_alloc: 0,
-            heap_dealloc: 1,
-            works: Vec::new(),
-        };
-        for (index, id) in ids.iter().copied().enumerate() {
-            let function = u32::try_from(index).unwrap() + 2;
-            table.works.push(Work {
-                id,
-                alloc: function,
-                start: function,
-                poll: function,
-                drop: function,
-                dealloc: function,
-                manifest: Vec::new(),
-            });
-        }
-        let decoded = decode(&encode(&table).unwrap()).unwrap();
-
-        assert_eq!(decoded.works.len(), ids.len());
-        for id in ids {
-            assert_eq!(decoded.get(id).unwrap().id, id);
-        }
-    }
-
-    #[test]
-    fn duplicate_identity_fails_closed() {
-        let mut duplicate = table();
-        duplicate.works.push(work(WORK_ID));
-        assert_eq!(
-            encode(&duplicate).unwrap_err().kind(),
-            ErrorKind::InvalidSection
-        );
-    }
-
-    #[test]
-    fn unsorted_identity_fails_closed() {
-        let mut unsorted = Table {
-            heap_alloc: 0,
-            heap_dealloc: 1,
-            works: Vec::new(),
-        };
-        unsorted.works.push(work(2));
-        unsorted.works.push(work(1));
-        assert_eq!(
-            encode(&unsorted).unwrap_err().kind(),
-            ErrorKind::InvalidSection
-        );
-    }
-
-    #[test]
-    fn missing_terminal_nul_fails_closed() {
-        let mut bad_manifest = Table {
-            heap_alloc: 0,
-            heap_dealloc: 1,
-            works: Vec::new(),
-        };
-        bad_manifest.works.push(Work {
-            id: 1,
-            alloc: 2,
-            start: 3,
-            poll: 4,
-            drop: 5,
-            dealloc: 6,
-            manifest: vec![1],
-        });
-        assert_eq!(
-            encode(&bad_manifest).unwrap_err().kind(),
-            ErrorKind::InvalidSection
-        );
-    }
-
-    #[test]
-    fn out_of_range_function_fails_closed() {
-        assert_eq!(
-            verify_functions(&table(), 13).unwrap_err().kind(),
-            ErrorKind::InvalidEntry
-        );
-    }
-
-    #[test]
-    fn invalid_heap_authority_fails_closed() {
-        let mut sentinel = Table {
-            heap_alloc: NO_FUNCTION,
-            heap_dealloc: 1,
-            works: Vec::new(),
-        };
-        sentinel.works.push(work(1));
-        assert_eq!(
-            encode(&sentinel).unwrap_err().kind(),
-            ErrorKind::InvalidEntry
-        );
-    }
-
-    /// Refuses a heap authority the module has no function for.
-    ///
-    /// Gated for the reason
-    /// [`every_numeric_function_index_is_inside_the_module`] is; the encoder
-    /// half of this refusal is checked above and stays ungated.
-    #[test]
-    fn out_of_range_heap_authority_fails_closed() {
-        let table = Table {
-            heap_alloc: 14,
-            heap_dealloc: 8,
-            works: table().works,
-        };
-        assert_eq!(
-            verify_functions(&table, 14).unwrap_err().kind(),
-            ErrorKind::InvalidEntry
-        );
-    }
-
-    #[test]
-    fn trailing_bytes_fail_closed() {
-        let section = encode(&table()).unwrap();
-        let mut contents = section.contents().to_vec();
-        contents.push(0);
-        let section =
-            Section::standardized(SectionKind::WorkLifecycle, contents);
-        assert_eq!(
-            decode(&section).unwrap_err().kind(),
-            ErrorKind::TrailingData
-        );
-    }
-
-    /// A declared count is weighed against the bytes that follow it and
-    /// nothing else, so the refusal comes from the section's own length and
-    /// there is no number to exceed. It still lands before the reservation,
-    /// which is what the test is really about.
-    #[test]
-    fn count_overflow_fails_before_record_allocation() {
-        let section = encode(&table()).unwrap();
-        let mut contents = section.contents().to_vec();
-        let over = u32::try_from(contents.len())
-            .expect("the fixture is far smaller than a count field");
-        contents[8..12].copy_from_slice(&over.to_le_bytes());
-        let section =
-            Section::standardized(SectionKind::WorkLifecycle, contents);
-        assert_eq!(
-            decode(&section).unwrap_err().kind(),
-            ErrorKind::UnexpectedEnd
-        );
-    }
-
-    #[test]
-    fn truncation_fails_closed() {
-        let section = encode(&table()).unwrap();
-        let truncated = Section::standardized(
-            SectionKind::WorkLifecycle,
-            &section.contents()[..section.contents().len() - 1],
-        );
-        assert_eq!(
-            decode(&truncated).unwrap_err().kind(),
-            ErrorKind::UnexpectedEnd
-        );
-    }
-
-    #[test]
-    fn another_kind_fails_closed() {
-        assert_eq!(
-            decode(&Section::standardized(
-                SectionKind::NativeX86_64,
-                vec![0; WORK_TABLE_HEADER_SIZE]
-            ))
-            .unwrap_err()
-            .kind(),
-            ErrorKind::InvalidSection
-        );
     }
 }

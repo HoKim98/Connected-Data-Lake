@@ -13,6 +13,7 @@ use crate::{
     attr,
     cgroup::{self, Group},
     config::Config,
+    consts::works::CHUNK,
     fault::{Fault, Result, bail},
     kmod,
     launch::{self, Launch},
@@ -20,8 +21,6 @@ use crate::{
     lock, pci, process, vfio,
     vm::{self, Passthrough, VmFiles, VmSpec},
 };
-
-const CHUNK: u64 = 1 << 16;
 
 /// One control call.
 #[derive(Clone, Debug, Deserialize)]
@@ -33,7 +32,7 @@ enum Call {
     Tools { names: Vec<String> },
     /// Identity, binding, place, capabilities, ACS and DPC of functions.
     Inspect { functions: Vec<String> },
-    /// Applies actions in order and stops at the first refusal.
+    /// Applies actions in order and stops at the first failure.
     Act { actions: Vec<Action> },
     /// Every function of a class and how it stands.
     Survey { class: ClassRef },
@@ -314,7 +313,7 @@ async fn call(config: &Config, call: Call) -> Result<Value> {
     })
 }
 
-/// `polylogy/control`: one call in, its answer or its refusal out.
+/// `polylogy/control`: one call in, its answer or its failure out.
 #[export(namespace = "polylogy", name = "control")]
 pub async fn control() -> wasm_direct_core::result::Result<()> {
     let answer = async {

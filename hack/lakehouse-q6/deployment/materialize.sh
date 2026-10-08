@@ -2,9 +2,9 @@
 set -eu
 
 expected_node="${Q6_STORAGE_NODE:?set Q6_STORAGE_NODE in .env}"
-test "${NODE_NAME:?NODE_NAME is required}" = "$expected_node"
-test -f /data/control/LINEITEM_GENERATED
-test ! -e /data/control/MATERIALIZATION_COMPLETE
+[ "${NODE_NAME:?NODE_NAME is required}" = "$expected_node" ]
+[ -f /data/control/LINEITEM_GENERATED ]
+[ ! -e /data/control/MATERIALIZATION_COMPLETE ]
 
 /opt/lakehouse/materializer \
     --endpoint http://127.0.0.1:7070 \
@@ -17,7 +17,7 @@ test ! -e /data/control/MATERIALIZATION_COMPLETE
     --input-s3-prefix s3a://lakehouse/data \
     --output /data/control/materialization.json
 
-test "$(jq -r '.file_count' /data/control/materialization.json)" -eq 50
+[ "$(jq -r '.file_count' /data/control/materialization.json)" -eq 50 ]
 case "$(jq -r '.final_metadata_uri' /data/control/materialization.json)" in
     s3://lakehouse/warehouse/*|s3a://lakehouse/warehouse/*|s3n://lakehouse/warehouse/*)
         ;;

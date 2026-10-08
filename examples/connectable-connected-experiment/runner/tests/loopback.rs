@@ -10,7 +10,7 @@ fn complete_loopback_matrix_is_diagnostic_and_separates_boundaries() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = example_runner::temporary_root().join(format!(
+    let root = wasm_direct_example_base::temporary_root().join(format!(
         "connectable-connected-integration-{}-{unique}",
         ::std::process::id()
     ));

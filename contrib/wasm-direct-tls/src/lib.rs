@@ -14,15 +14,16 @@ extern crate alloc;
 extern crate std;
 
 mod client;
+mod consts;
 mod dns;
 mod handshake;
 mod host;
 mod identity;
 mod record;
 mod schedule;
-mod x25519;
 #[cfg(feature = "works")]
 mod works;
+mod x25519;
 mod x509;
 
 pub use self::{

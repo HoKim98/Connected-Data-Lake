@@ -125,7 +125,8 @@ impl P4Tools {
         })
     }
 
-    /// Runs a BMv2 switch, refusing a pipeline for a different architecture.
+    /// Runs a BMv2 switch, stopping at a pipeline for a different
+    /// architecture.
     pub fn run_bmv2(&self, request: RunBmv2<'_>) -> Result<P4RunOutput> {
         if !matches!(
             request.pipeline.architecture,

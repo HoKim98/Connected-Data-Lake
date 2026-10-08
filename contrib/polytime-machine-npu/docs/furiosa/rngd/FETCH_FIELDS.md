@@ -2,16 +2,16 @@
 
 Main image `+0x08`의 u64는 마지막 축 padding·유효 원소 수·입력 자료형 변환을 담는다. 모든 다중 byte 값은 little-endian이다. 필드 값은 `(word>>start)&((1<<width)-1)`로 읽는다.
 
-| bit start | 폭 | 필드 |
-|---:|---:|---|
-| 0 | 32 | `last_dim_pad_value` |
-| 32 | 3 | `last_dim` |
-| 35 | 1 | `pad_order` |
-| 36 | 4 | `last_dim_rightmost_valid_count_dim` |
-| 40 | 7 | `last_dim_left_pad_size` |
-| 48 | 4 | `type_conversion` |
-| 54 | 1 | `last_dim_left_pad_mode` |
-| 56 | 8 | `zero_point_dims` |
+| bit start | 폭  | 필드                                 |
+| --------: | --: | ------------------------------------ |
+| 0         | 32  | `last_dim_pad_value`                 |
+| 32        | 3   | `last_dim`                           |
+| 35        | 1   | `pad_order`                          |
+| 36        | 4   | `last_dim_rightmost_valid_count_dim` |
+| 40        | 7   | `last_dim_left_pad_size`             |
+| 48        | 4   | `type_conversion`                    |
+| 54        | 1   | `last_dim_left_pad_mode`             |
+| 56        | 8   | `zero_point_dims`                    |
 
 `type_conversion` ordinal은 아래 배열의 인덱스다.
 

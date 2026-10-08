@@ -82,7 +82,7 @@ pub const FORWARD_CELLS: usize = 16;
 /// The answer grows only from false to true, so the walk settles on its own;
 /// the bound is what makes a body whose transfers form a long chain cost a
 /// fixed amount rather than the body's length squared. A walk that has not
-/// settled within it answers that the register escapes, which refuses the
+/// settled within it answers that the register escapes, which stops the
 /// rewrite rather than resting on a half-computed answer — an unsettled walk
 /// under-states liveness, and under-stated liveness is the one direction that
 /// deletes a value something still reads.
@@ -190,3 +190,41 @@ pub const ARGUMENT_WINDOW: usize = 4;
 /// is named here so the restriction reads as a decision, with no bare
 /// number in a filter.
 pub const UNGUARDED_ADDRESS_BYTES: u8 = 4;
+
+pub(crate) mod schema {
+    use crate::schema::{Constant, Schema};
+
+    /// Nothing this backend asks about is true of this schema.
+    pub(crate) const NOTHING: Schema = Schema {
+        unary: false,
+        three_registers: false,
+        combines: false,
+        combines_constant: false,
+        shuffle: false,
+        wide_constant: false,
+        halved_word: false,
+        selects: false,
+        accumulates: false,
+        wide_multiply: false,
+        compares_immediate: false,
+        names_a_landing: false,
+        enters_a_record: false,
+        constant: Constant::Immediate,
+    };
+}
+
+pub(crate) mod walk {
+    /// Every guest register at once, which is what this walk answers where it
+    /// surrenders.
+    pub(crate) const EVERY_REGISTER: u32 = u32::MAX;
+
+    /// How many rounds the liveness fixpoint is given before it surrenders.
+    ///
+    /// The equations are monotone over a lattice of one bit per guest register,
+    /// so a walk backwards over the plan settles in a handful of rounds for
+    /// every body a compiler emits. A body that has not settled by here is
+    /// answered with every register live rather than with whatever the last
+    /// round held: a set that is still growing is a set that is too small,
+    /// and too small is the one direction this analysis may never err in.
+    pub(crate) const LIVENESS_ROUNDS: usize = 64;
+}

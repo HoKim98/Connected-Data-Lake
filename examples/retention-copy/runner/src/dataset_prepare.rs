@@ -3,7 +3,7 @@ use std::{
     io::{BufReader, BufWriter, Read, Write},
 };
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a = example_runner::arguments();
+    let a = wasm_direct_example_base::arguments();
     if a.len() != 3 {
         return Err(
             "usage: retention-dataset-prepare SNAPSHOT.pcd NEW_LEFT_ROWS"

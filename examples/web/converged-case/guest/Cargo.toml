@@ -1,7 +1,8 @@
 [package]
-name = "converged-case-guest"
-version.workspace = true
+name = "wasm-direct-example-web-converged-case-guest"
 edition.workspace = true
+version.workspace = true
+
 [lib]
 crate-type = ["rlib"]
 

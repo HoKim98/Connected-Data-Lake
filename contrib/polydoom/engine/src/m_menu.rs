@@ -1,7 +1,7 @@
 use crate::d_event::{Event, GameScreenState};
 use crate::d_loop::DLoopState;
-use crate::d_main::start_title;
 use crate::d_main::DMainState;
+use crate::d_main::start_title;
 use crate::doomstat::DoomstatState;
 use crate::dstrings::{DOOM1_ENDMSG, DOOM2_ENDMSG};
 use crate::filesystem::DoomFileSystem;
@@ -19,7 +19,7 @@ use crate::w_wad::lump_bytes_name;
 use crate::d_event::EvType;
 use crate::d_mode::GameMission;
 use crate::d_mode::GameMode;
-use crate::d_mode::{skill_from_raw, GameVersion};
+use crate::d_mode::{GameVersion, skill_from_raw};
 use crate::doomdef::SCREENHEIGHT;
 use crate::doomdef::SCREENWIDTH;
 use crate::fixed_cstr::FixedCStr;
@@ -41,18 +41,23 @@ use crate::m_controls::KEY_PAUSE;
 use crate::m_controls::KEY_SCRLCK;
 use crate::p_saveg::save_game_file;
 use crate::r_main::set_view_size;
+use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_set_music_volume;
 use crate::s_sound::s_start_sound;
 use crate::s_sound::set_sfx_volume;
-use crate::s_sound::SoundOrigin;
 use crate::sounds::SfxName;
-use crate::v_video::cache_patch_name;
 use crate::v_video::Screen;
+use crate::v_video::cache_patch_name;
 
+pub use crate::consts::m_menu::{
+    EMPTYSTRING, GAMMALVL0, GAMMALVL1, GAMMALVL2, GAMMALVL3, GAMMALVL4,
+    KEY_NUMLOCK, LINEHEIGHT, NUM_QUITMESSAGES, SAVE_SLOTS, SAVESTRINGSIZE,
+    SKULLXOFF,
+};
 use crate::v_video::cache_loaded_patch;
 use crate::v_video::draw_patch_direct;
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum MenuId {
     Main,
     Epi,
@@ -213,7 +218,9 @@ impl Default for MMenuDefsHolder {
                     MenuItem {
                         status: 1,
                         name: FixedCStr(*b"M_MESSG\0\0\0"),
-                        routine: Some(change_messages as fn(&mut GameState, i32)),
+                        routine: Some(
+                            change_messages as fn(&mut GameState, i32),
+                        ),
                         alpha_key: b'm',
                     },
                     MenuItem {
@@ -237,7 +244,9 @@ impl Default for MMenuDefsHolder {
                     MenuItem {
                         status: 2,
                         name: FixedCStr(*b"M_MSENS\0\0\0"),
-                        routine: Some(change_sensitivity as fn(&mut GameState, i32)),
+                        routine: Some(
+                            change_sensitivity as fn(&mut GameState, i32),
+                        ),
                         alpha_key: b'm',
                     },
                     MenuItem {
@@ -412,7 +421,7 @@ impl Default for MMenuDefsHolder {
 }
 
 /// The slot F6 saves to.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum QuickSaveSlot {
     /// No quicksave slot has been picked yet.
     Unset,
@@ -436,7 +445,8 @@ pub struct MMenuState {
     pub message_last_menu_active: i32,
     pub message_needs_input: bool,
     pub message_routine: Option<fn(&mut GameState, i32)>,
-    /// True while the pending message is the quit confirmation from `quit_doom`.
+    /// True while the pending message is the quit confirmation from
+    /// `quit_doom`.
     pub message_is_quit_prompt: bool,
     pub save_string_enter: bool,
     pub save_slot: i32,
@@ -551,7 +561,7 @@ impl MMenuState {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct MenuItem {
     pub status: i16,
     pub name: FixedCStr<10>,
@@ -567,9 +577,7 @@ pub struct Menu {
     pub y: i16,
     pub last_on: i16,
 }
-/// Rows in the load and save menus; also the number of save slots on screen.
-pub const SAVE_SLOTS: usize = 6;
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -584,7 +592,7 @@ pub enum OptionsMenu {
     OptionEmpty2,
     Soundvol,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -595,7 +603,7 @@ pub enum SoundMenu {
     MusicVol,
     SfxEmpty2,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -606,7 +614,7 @@ pub enum EpisodeMenu {
     Ep3,
     Ep4,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -618,7 +626,7 @@ pub enum NewGameMenu {
     Violence,
     Nightmare,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 #[expect(
     dead_code,
     reason = "the enum mirrors a C index table, and every variant keeps its place in that order"
@@ -631,18 +639,8 @@ pub enum MainMenu {
     Readthis,
     Quitdoom,
 }
-pub const KEY_NUMLOCK: i32 = 0x80 + 0x45;
-pub const GAMMALVL0: &str = "Gamma correction OFF\0";
-pub const GAMMALVL1: &str = "Gamma correction level 1\0";
-pub const GAMMALVL2: &str = "Gamma correction level 2\0";
-pub const GAMMALVL3: &str = "Gamma correction level 3\0";
-pub const GAMMALVL4: &str = "Gamma correction level 4\0";
-pub const EMPTYSTRING: &str = "empty slot\0";
-pub const NUM_QUITMESSAGES: i32 = 8;
-pub const SAVESTRINGSIZE: usize = 24;
-pub static GAMMAMSG: [&str; 5] = [GAMMALVL0, GAMMALVL1, GAMMALVL2, GAMMALVL3, GAMMALVL4];
-pub const SKULLXOFF: i32 = -32;
-pub const LINEHEIGHT: i32 = 16;
+pub static GAMMAMSG: [&str; 5] =
+    [GAMMALVL0, GAMMALVL1, GAMMALVL2, GAMMALVL3, GAMMALVL4];
 pub static SKULL_NAME: [&str; 2] = ["M_SKULL1", "M_SKULL2"];
 pub fn read_save_strings(
     d_main: &DMainState,
@@ -653,7 +651,8 @@ pub fn read_save_strings(
         let savegame_file = save_game_file(d_main, i as i32);
         match fs.open(&savegame_file) {
             None => {
-                m_menu.savegamestrings[i] = EMPTYSTRING.trim_end_matches('\0').to_string();
+                m_menu.savegamestrings[i] =
+                    EMPTYSTRING.trim_end_matches('\0').to_string();
                 m_menu.defs.load_def.items[i].status = 0;
             }
             Some(handle) => {
@@ -661,36 +660,50 @@ pub fn read_save_strings(
                 fs.read_at(handle, 0, &mut buf);
                 fs.close(handle);
                 let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-                m_menu.savegamestrings[i] = String::from_utf8_lossy(&buf[..len]).into_owned();
+                m_menu.savegamestrings[i] =
+                    String::from_utf8_lossy(&buf[..len]).into_owned();
                 m_menu.defs.load_def.items[i].status = 1;
             }
         }
     }
 }
 pub fn draw_load(state: &mut GameState) {
-    let __wcache890_24 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_LOADG");
+    let __wcache890_24 =
+        cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_LOADG");
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 72, 28, &__wcache890_24);
     for i in 0..SAVE_SLOTS {
         let loaddef_x = i32::from(state.ui.m_menu.defs.load_def.x);
-        let loaddef_y = i32::from(state.ui.m_menu.defs.load_def.y) + LINEHEIGHT * i as i32;
+        let loaddef_y =
+            i32::from(state.ui.m_menu.defs.load_def.y) + LINEHEIGHT * i as i32;
         draw_save_load_border(state, loaddef_x, loaddef_y);
         let savestr = state.ui.m_menu.savegamestrings[i].clone();
         write_text(state, loaddef_x, loaddef_y, &savestr);
     }
 }
 pub fn draw_save_load_border(state: &mut GameState, mut x: i32, y: i32) {
-    let __wcache908_23 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_LSLEFT");
+    let __wcache908_23 = cache_patch_name(
+        &*state.assets.fs,
+        &mut state.assets.w_wad,
+        "M_LSLEFT",
+    );
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, x - 8, y + 7, &__wcache908_23);
     for _ in 0..24 {
-        let __wcache916_22 =
-            cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_LSCNTR");
+        let __wcache916_22 = cache_patch_name(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            "M_LSCNTR",
+        );
         let dest_screen = Screen::Video;
         draw_patch_direct(state, dest_screen, x, y + 7, &__wcache916_22);
         x += 8;
     }
-    let __wcache925_21 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_LSRGHT");
+    let __wcache925_21 = cache_patch_name(
+        &*state.assets.fs,
+        &mut state.assets.w_wad,
+        "M_LSRGHT",
+    );
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, x, y + 7, &__wcache925_21);
 }
@@ -718,18 +731,22 @@ pub fn m_load_game(state: &mut GameState, _choice: i32) {
     );
 }
 pub fn draw_save(state: &mut GameState) {
-    let __wcache961_20 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_SAVEG");
+    let __wcache961_20 =
+        cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_SAVEG");
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 72, 28, &__wcache961_20);
     for i in 0..SAVE_SLOTS {
         let loaddef_x = i32::from(state.ui.m_menu.defs.load_def.x);
-        let loaddef_y = i32::from(state.ui.m_menu.defs.load_def.y) + LINEHEIGHT * i as i32;
+        let loaddef_y =
+            i32::from(state.ui.m_menu.defs.load_def.y) + LINEHEIGHT * i as i32;
         draw_save_load_border(state, loaddef_x, loaddef_y);
         let savestr = state.ui.m_menu.savegamestrings[i].clone();
         write_text(state, loaddef_x, loaddef_y, &savestr);
     }
     if state.ui.m_menu.save_string_enter {
-        let savestr = state.ui.m_menu.savegamestrings[state.ui.m_menu.save_slot.idx()].clone();
+        let savestr = state.ui.m_menu.savegamestrings
+            [state.ui.m_menu.save_slot.idx()]
+        .clone();
         let width: i32 = string_width(
             &*state.assets.fs,
             &state.ui.hu_stuff,
@@ -737,8 +754,8 @@ pub fn draw_save(state: &mut GameState) {
             &savestr,
         );
         let text_x = i32::from(state.ui.m_menu.defs.load_def.x) + width;
-        let text_y =
-            i32::from(state.ui.m_menu.defs.load_def.y) + LINEHEIGHT * state.ui.m_menu.save_slot;
+        let text_y = i32::from(state.ui.m_menu.defs.load_def.y)
+            + LINEHEIGHT * state.ui.m_menu.save_slot;
         write_text(state, text_x, text_y, "_");
     }
 }
@@ -753,11 +770,15 @@ pub fn do_save(g_game: &mut GGameState, m_menu: &mut MMenuState, slot: i32) {
 pub fn save_select(state: &mut GameState, choice: i32) {
     state.ui.m_menu.save_string_enter = true;
     state.ui.m_menu.save_slot = choice;
-    state.ui.m_menu.save_old_string = state.ui.m_menu.savegamestrings[choice.idx()].clone();
-    if state.ui.m_menu.savegamestrings[choice.idx()] == EMPTYSTRING.trim_end_matches('\0') {
+    state.ui.m_menu.save_old_string =
+        state.ui.m_menu.savegamestrings[choice.idx()].clone();
+    if state.ui.m_menu.savegamestrings[choice.idx()]
+        == EMPTYSTRING.trim_end_matches('\0')
+    {
         state.ui.m_menu.savegamestrings[choice.idx()].clear();
     }
-    state.ui.m_menu.save_char_index = state.ui.m_menu.savegamestrings[choice.idx()].len();
+    state.ui.m_menu.save_char_index =
+        state.ui.m_menu.savegamestrings[choice.idx()].len();
 }
 pub fn m_save_game(state: &mut GameState, _choice: i32) {
     if !state.game.g_game.usergame {
@@ -782,7 +803,9 @@ pub fn m_save_game(state: &mut GameState, _choice: i32) {
 }
 pub fn quick_save_response(state: &mut GameState, key: i32) {
     if key == state.game.m_controls.key_menu_confirm {
-        let QuickSaveSlot::Slot(quick_save_slot) = state.ui.m_menu.quick_save_slot else {
+        let QuickSaveSlot::Slot(quick_save_slot) =
+            state.ui.m_menu.quick_save_slot
+        else {
             return;
         };
         do_save(
@@ -801,7 +824,8 @@ pub fn quick_save(state: &mut GameState) {
     if state.game.g_game.gamestate != GameScreenState::Level {
         return;
     }
-    let QuickSaveSlot::Slot(quick_save_slot) = state.ui.m_menu.quick_save_slot else {
+    let QuickSaveSlot::Slot(quick_save_slot) = state.ui.m_menu.quick_save_slot
+    else {
         start_control_panel(&mut state.ui.m_menu);
         read_save_strings(
             &state.game.d_main,
@@ -822,7 +846,9 @@ pub fn quick_save(state: &mut GameState) {
 }
 pub fn quick_load_response(state: &mut GameState, key: i32) {
     if key == state.game.m_controls.key_menu_confirm {
-        let QuickSaveSlot::Slot(quick_save_slot) = state.ui.m_menu.quick_save_slot else {
+        let QuickSaveSlot::Slot(quick_save_slot) =
+            state.ui.m_menu.quick_save_slot
+        else {
             return;
         };
         load_select(state, quick_save_slot);
@@ -857,20 +883,21 @@ pub fn quick_load(g_game: &GGameState, m_menu: &mut MMenuState) {
 }
 pub fn draw_read_this1(state: &mut GameState) {
     state.ui.m_menu.inhelpscreens = true;
-    let (lumpname, skullx, skully): (&str, i32, i32) = match state.game.doomstat.gameversion as u32
-    {
-        1..=5 => {
-            if state.game.doomstat.gamemode == GameMode::Commercial {
-                ("HELP", 330, 165)
-            } else {
-                ("HELP2", 280, 185)
+    let (lumpname, skullx, skully): (&str, i32, i32) =
+        match state.game.doomstat.gameversion as u32 {
+            1..=5 => {
+                if state.game.doomstat.gamemode == GameMode::Commercial {
+                    ("HELP", 330, 165)
+                } else {
+                    ("HELP2", 280, 185)
+                }
             }
-        }
-        6 | 9 => ("HELP1", 330, 175),
-        7 | 8 => ("HELP", 330, 175),
-        _ => error("Unhandled game version"),
-    };
-    let __wcache1158_19 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, lumpname);
+            6 | 9 => ("HELP1", 330, 175),
+            7 | 8 => ("HELP", 330, 175),
+            _ => error("Unhandled game version"),
+        };
+    let __wcache1158_19 =
+        cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, lumpname);
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 0, 0, &__wcache1158_19);
     state.ui.m_menu.defs.read_def1.x = skullx as i16;
@@ -878,23 +905,27 @@ pub fn draw_read_this1(state: &mut GameState) {
 }
 pub fn draw_read_this2(state: &mut GameState) {
     state.ui.m_menu.inhelpscreens = true;
-    let __wcache1170_18 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "HELP1");
+    let __wcache1170_18 =
+        cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "HELP1");
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 0, 0, &__wcache1170_18);
 }
 pub fn draw_sound(state: &mut GameState) {
-    let __wcache1179_17 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_SVOL");
+    let __wcache1179_17 =
+        cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_SVOL");
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 60, 38, &__wcache1179_17);
     let (x, y, vol) = (
         i32::from(state.ui.m_menu.defs.sound_def.x),
-        i32::from(state.ui.m_menu.defs.sound_def.y) + LINEHEIGHT * (SoundMenu::SfxVol as i32 + 1),
+        i32::from(state.ui.m_menu.defs.sound_def.y)
+            + LINEHEIGHT * (SoundMenu::SfxVol as i32 + 1),
         state.audio.s_sound.sfx_volume,
     );
     draw_thermo(state, x, y, 16, vol);
     let (x, y, vol) = (
         i32::from(state.ui.m_menu.defs.sound_def.x),
-        i32::from(state.ui.m_menu.defs.sound_def.y) + LINEHEIGHT * (SoundMenu::MusicVol as i32 + 1),
+        i32::from(state.ui.m_menu.defs.sound_def.y)
+            + LINEHEIGHT * (SoundMenu::MusicVol as i32 + 1),
         state.audio.s_sound.music_volume,
     );
     draw_thermo(state, x, y, 16, vol);
@@ -938,15 +969,18 @@ pub fn music_vol(state: &mut GameState, choice: i32) {
     );
 }
 pub fn draw_main_menu(state: &mut GameState) {
-    let __wcache1241_16 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_DOOM");
+    let __wcache1241_16 =
+        cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_DOOM");
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 94, 2, &__wcache1241_16);
 }
 pub fn draw_new_game(state: &mut GameState) {
-    let __wcache1250_15 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_NEWG");
+    let __wcache1250_15 =
+        cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_NEWG");
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 96, 14, &__wcache1250_15);
-    let __wcache1256_14 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_SKILL");
+    let __wcache1256_14 =
+        cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_SKILL");
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 54, 38, &__wcache1256_14);
 }
@@ -971,7 +1005,11 @@ pub fn new_game(state: &mut GameState, _choice: i32) {
     }
 }
 pub fn draw_episode(state: &mut GameState) {
-    let __wcache1286_13 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_EPISOD");
+    let __wcache1286_13 = cache_patch_name(
+        &*state.assets.fs,
+        &mut state.assets.w_wad,
+        "M_EPISOD",
+    );
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 54, 38, &__wcache1286_13);
 }
@@ -1033,7 +1071,11 @@ pub fn m_episode(state: &mut GameState, mut choice: i32) {
 static DETAIL_NAMES: [&str; 2] = ["M_GDHIGH", "M_GDLOW"];
 static MSG_NAMES: [&str; 2] = ["M_MSGOFF", "M_MSGON"];
 pub fn draw_options(state: &mut GameState) {
-    let __wcache1358_12 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_OPTTTL");
+    let __wcache1358_12 = cache_patch_name(
+        &*state.assets.fs,
+        &mut state.assets.w_wad,
+        "M_OPTTTL",
+    );
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, 108, 15, &__wcache1358_12);
     let __wcache1364_11 = cache_patch_name(
@@ -1046,7 +1088,8 @@ pub fn draw_options(state: &mut GameState) {
         state,
         dest_screen,
         i32::from(state.ui.m_menu.defs.options_def.x) + 175,
-        i32::from(state.ui.m_menu.defs.options_def.y) + LINEHEIGHT * OptionsMenu::Detail as i32,
+        i32::from(state.ui.m_menu.defs.options_def.y)
+            + LINEHEIGHT * OptionsMenu::Detail as i32,
         &__wcache1364_11,
     );
     let __wcache1373_10 = cache_patch_name(
@@ -1059,7 +1102,8 @@ pub fn draw_options(state: &mut GameState) {
         state,
         dest_screen,
         i32::from(state.ui.m_menu.defs.options_def.x) + 120,
-        i32::from(state.ui.m_menu.defs.options_def.y) + LINEHEIGHT * OptionsMenu::Messages as i32,
+        i32::from(state.ui.m_menu.defs.options_def.y)
+            + LINEHEIGHT * OptionsMenu::Messages as i32,
         &__wcache1373_10,
     );
     let (x, y, sens) = (
@@ -1181,12 +1225,16 @@ pub fn quit_response(state: &mut GameState, key: i32) {
     }
     i_quit(state);
 }
-fn select_end_message(d_loop: &DLoopState, doomstat: &DoomstatState) -> &'static str {
-    let endmsg: &'static [&'static str; 8] = if doomstat.gamemission.base() == GameMission::Doom {
-        &DOOM1_ENDMSG
-    } else {
-        &DOOM2_ENDMSG
-    };
+fn select_end_message(
+    d_loop: &DLoopState,
+    doomstat: &DoomstatState,
+) -> &'static str {
+    let endmsg: &'static [&'static str; 8] =
+        if doomstat.gamemission.base() == GameMission::Doom {
+            &DOOM1_ENDMSG
+        } else {
+            &DOOM2_ENDMSG
+        };
     endmsg[(d_loop.gametic % NUM_QUITMESSAGES).idx()]
 }
 pub fn quit_doom(state: &mut GameState, _choice: i32) {
@@ -1213,7 +1261,8 @@ pub fn change_sensitivity(state: &mut GameState, choice: i32) {
 }
 pub fn change_detail(state: &mut GameState, _choice: i32) {
     state.ui.m_menu.detail_level = 1 - state.ui.m_menu.detail_level;
-    let (screenblocks, detail_level) = (state.ui.m_menu.screenblocks, state.ui.m_menu.detail_level);
+    let (screenblocks, detail_level) =
+        (state.ui.m_menu.screenblocks, state.ui.m_menu.detail_level);
     set_view_size(&mut state.render.r_main, screenblocks, detail_level);
     if state.ui.m_menu.detail_level == 0 {
         state.game.g_game.players[state.game.g_game.consoleplayer].message =
@@ -1237,26 +1286,48 @@ pub fn size_display(state: &mut GameState, choice: i32) {
         }
         _ => {}
     }
-    let (screenblocks, detail_level) = (state.ui.m_menu.screenblocks, state.ui.m_menu.detail_level);
+    let (screenblocks, detail_level) =
+        (state.ui.m_menu.screenblocks, state.ui.m_menu.detail_level);
     set_view_size(&mut state.render.r_main, screenblocks, detail_level);
 }
-pub fn draw_thermo(state: &mut GameState, x: i32, y: i32, therm_width: i32, therm_dot: i32) {
+pub fn draw_thermo(
+    state: &mut GameState,
+    x: i32,
+    y: i32,
+    therm_width: i32,
+    therm_dot: i32,
+) {
     let mut xx: i32 = x;
-    let __wcache1619_9 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_THERML");
+    let __wcache1619_9 = cache_patch_name(
+        &*state.assets.fs,
+        &mut state.assets.w_wad,
+        "M_THERML",
+    );
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, xx, y, &__wcache1619_9);
     xx += 8;
     for _ in 0..therm_width {
-        let __wcache1628_8 =
-            cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_THERMM");
+        let __wcache1628_8 = cache_patch_name(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            "M_THERMM",
+        );
         let dest_screen = Screen::Video;
         draw_patch_direct(state, dest_screen, xx, y, &__wcache1628_8);
         xx += 8;
     }
-    let __wcache1637_7 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_THERMR");
+    let __wcache1637_7 = cache_patch_name(
+        &*state.assets.fs,
+        &mut state.assets.w_wad,
+        "M_THERMR",
+    );
     let dest_screen = Screen::Video;
     draw_patch_direct(state, dest_screen, xx, y, &__wcache1637_7);
-    let __wcache1643_6 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_THERMO");
+    let __wcache1643_6 = cache_patch_name(
+        &*state.assets.fs,
+        &mut state.assets.w_wad,
+        "M_THERMO",
+    );
     let dest_screen = Screen::Video;
     draw_patch_direct(
         state,
@@ -1290,7 +1361,8 @@ pub fn string_width(
     for b in string.bytes() {
         let c: i32 = i32::from(b.to_ascii_uppercase()) - HU_FONTSTART;
         if (0..HU_FONTSIZE).contains(&c) {
-            let font_patch = cache_loaded_patch(fs, w_wad, hu_stuff.hu_font[c.idx()]);
+            let font_patch =
+                cache_loaded_patch(fs, w_wad, hu_stuff.hu_font[c.idx()]);
             w += font_patch.width();
         } else {
             w += 4;
@@ -1304,7 +1376,8 @@ pub fn string_height(
     w_wad: &mut WWadState,
     string: &str,
 ) -> i32 {
-    let height: i32 = cache_loaded_patch(fs, w_wad, hu_stuff.hu_font[0]).height();
+    let height: i32 =
+        cache_loaded_patch(fs, w_wad, hu_stuff.hu_font[0]).height();
     let mut h: i32 = height;
     for b in string.bytes() {
         if b == b'\n' {
@@ -1322,7 +1395,9 @@ pub fn write_text(state: &mut GameState, x: i32, y: i32, string: &str) {
             cx = x;
             cy += 12;
         } else {
-            let c: i32 = i32::from((c.cast_unsigned() as u8).to_ascii_uppercase()) - HU_FONTSTART;
+            let c: i32 =
+                i32::from((c.cast_unsigned() as u8).to_ascii_uppercase())
+                    - HU_FONTSTART;
             if (0..HU_FONTSIZE).contains(&c) {
                 let font_patch = cache_loaded_patch(
                     &*state.assets.fs,
@@ -1343,11 +1418,14 @@ pub fn write_text(state: &mut GameState, x: i32, y: i32, string: &str) {
     }
 }
 fn is_null_key(key: i32) -> bool {
-    key == KEY_PAUSE || key == KEY_CAPSLOCK || key == KEY_SCRLCK || key == KEY_NUMLOCK
+    key == KEY_PAUSE
+        || key == KEY_CAPSLOCK
+        || key == KEY_SCRLCK
+        || key == KEY_NUMLOCK
 }
-/// The key an input event stands for in the menu, and the character typed if it is a key press.
-/// Joystick and mouse movement become arrow keys, and make the menu ignore that device for a few
-/// tics afterwards.
+/// The key an input event stands for in the menu, and the character typed if it
+/// is a key press. Joystick and mouse movement become arrow keys, and make the
+/// menu ignore that device for a few tics afterwards.
 fn event_key(state: &mut GameState, ev: &Event) -> Option<(i32, i32)> {
     match ev.kind {
         EvType::Keydown => Some((ev.data1, ev.data2)),
@@ -1363,7 +1441,8 @@ fn joystick_key(state: &mut GameState, ev: &Event) -> Option<i32> {
         return None;
     }
     let c = &state.game.m_controls;
-    // The last rule that applies wins, together with how long the joystick is then ignored.
+    // The last rule that applies wins, together with how long the joystick is
+    // then ignored.
     let mut pressed = None;
     if ev.data3 < 0 {
         pressed = Some((c.key_menu_up, 5));
@@ -1397,7 +1476,8 @@ fn mouse_key(state: &mut GameState, ev: &Event) -> Option<i32> {
     }
     let c = &state.game.m_controls;
     let mut pressed = None;
-    // Moving the mouse 30 units in a direction counts as one press of that arrow.
+    // Moving the mouse 30 units in a direction counts as one press of that
+    // arrow.
     m.responder_mousey += ev.data3;
     if m.responder_mousey < m.responder_lasty - 30 {
         pressed = Some((c.key_menu_down, 5));
@@ -1435,8 +1515,9 @@ fn edit_save_name(state: &mut GameState, key: i32, mut ch: i32) -> bool {
         KEY_BACKSPACE => {
             if state.ui.m_menu.save_char_index > 0 {
                 state.ui.m_menu.save_char_index -= 1;
-                state.ui.m_menu.savegamestrings[state.ui.m_menu.save_slot.idx()]
-                    .truncate(state.ui.m_menu.save_char_index);
+                state.ui.m_menu.savegamestrings
+                    [state.ui.m_menu.save_slot.idx()]
+                .truncate(state.ui.m_menu.save_char_index);
             }
         }
         KEY_ESCAPE => {
@@ -1447,9 +1528,15 @@ fn edit_save_name(state: &mut GameState, key: i32, mut ch: i32) -> bool {
         }
         KEY_ENTER => {
             state.ui.m_menu.save_string_enter = false;
-            if !state.ui.m_menu.savegamestrings[state.ui.m_menu.save_slot.idx()].is_empty() {
+            if !state.ui.m_menu.savegamestrings[state.ui.m_menu.save_slot.idx()]
+                .is_empty()
+            {
                 let save_slot = state.ui.m_menu.save_slot;
-                do_save(&mut state.game.g_game, &mut state.ui.m_menu, save_slot);
+                do_save(
+                    &mut state.game.g_game,
+                    &mut state.ui.m_menu,
+                    save_slot,
+                );
             }
         }
         _ => {
@@ -1457,9 +1544,12 @@ fn edit_save_name(state: &mut GameState, key: i32, mut ch: i32) -> bool {
                 ch = key;
             }
             ch = i32::from((ch.cast_unsigned() as u8).to_ascii_uppercase());
-            if !(ch != ' ' as i32 && (ch - HU_FONTSTART < 0 || ch - HU_FONTSTART >= HU_FONTSIZE)) {
-                let savestr =
-                    state.ui.m_menu.savegamestrings[state.ui.m_menu.save_slot.idx()].clone();
+            if !(ch != ' ' as i32
+                && (ch - HU_FONTSTART < 0 || ch - HU_FONTSTART >= HU_FONTSIZE))
+            {
+                let savestr = state.ui.m_menu.savegamestrings
+                    [state.ui.m_menu.save_slot.idx()]
+                .clone();
                 if (32..=127).contains(&ch)
                     && state.ui.m_menu.save_char_index < SAVESTRINGSIZE - 1
                     && string_width(
@@ -1470,8 +1560,9 @@ fn edit_save_name(state: &mut GameState, key: i32, mut ch: i32) -> bool {
                     ) < (SAVESTRINGSIZE as i32 - 2) * 8
                 {
                     state.ui.m_menu.save_char_index += 1;
-                    state.ui.m_menu.savegamestrings[state.ui.m_menu.save_slot.idx()]
-                        .push(ch.cast_unsigned() as u8 as char);
+                    state.ui.m_menu.savegamestrings
+                        [state.ui.m_menu.save_slot.idx()]
+                    .push(ch.cast_unsigned() as u8 as char);
                 }
             }
         }
@@ -1479,7 +1570,8 @@ fn edit_save_name(state: &mut GameState, key: i32, mut ch: i32) -> bool {
     true
 }
 
-/// A key press while a message is on the screen: answers it, if it is one of the answer keys.
+/// A key press while a message is on the screen: answers it, if it is one of
+/// the answer keys.
 fn answer_message(state: &mut GameState, key: i32) -> bool {
     if state.ui.m_menu.message_needs_input
         && key != ' ' as i32
@@ -1503,8 +1595,8 @@ fn answer_message(state: &mut GameState, key: i32) -> bool {
     true
 }
 
-/// A key press with no menu open: the function keys and the screen size keys, or the key that
-/// opens the menu.
+/// A key press with no menu open: the function keys and the screen size keys,
+/// or the key that opens the menu.
 fn inactive_menu_key(state: &mut GameState, key: i32) -> bool {
     if key == state.game.m_controls.key_menu_decscreen {
         if state.ui.am_map.automapactive || state.ui.hu_stuff.chat_on {
@@ -1577,7 +1669,11 @@ fn inactive_menu_key(state: &mut GameState, key: i32) -> bool {
         }
         state.game.g_game.players[state.game.g_game.consoleplayer].message =
             Some(GAMMAMSG[state.io.i_video.usegamma.idx()].to_string());
-        let pal = lump_bytes_name(&*state.assets.fs, &mut state.assets.w_wad, "PLAYPAL");
+        let pal = lump_bytes_name(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            "PLAYPAL",
+        );
         set_palette(&mut state.io.i_video, &pal[..768]);
         return true;
     }
@@ -1589,19 +1685,23 @@ fn inactive_menu_key(state: &mut GameState, key: i32) -> bool {
     false
 }
 
-/// A key press in an open menu: move the selection, change a setting, go back or close the menu,
-/// or jump to the item that starts with the typed letter.
+/// A key press in an open menu: move the selection, change a setting, go back
+/// or close the menu, or jump to the item that starts with the typed letter.
 fn menu_navigate(state: &mut GameState, key: i32, ch: i32) -> bool {
     if key == state.game.m_controls.key_menu_down {
         loop {
-            if state.ui.m_menu.item_on.idx() + 1 >= state.ui.m_menu.current().items.len() {
+            if state.ui.m_menu.item_on.idx() + 1
+                >= state.ui.m_menu.current().items.len()
+            {
                 state.ui.m_menu.item_on = 0;
             } else {
                 state.ui.m_menu.item_on += 1;
             }
             s_start_sound(state, SoundOrigin::None, SfxName::Pstop);
-            if i32::from(state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()].status)
-                != -1
+            if i32::from(
+                state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()]
+                    .status,
+            ) != -1
             {
                 break;
             }
@@ -1610,35 +1710,47 @@ fn menu_navigate(state: &mut GameState, key: i32, ch: i32) -> bool {
     } else if key == state.game.m_controls.key_menu_up {
         loop {
             if state.ui.m_menu.item_on == 0 {
-                state.ui.m_menu.item_on = (state.ui.m_menu.current().items.len() - 1) as i16;
+                state.ui.m_menu.item_on =
+                    (state.ui.m_menu.current().items.len() - 1) as i16;
             } else {
                 state.ui.m_menu.item_on -= 1;
             }
             s_start_sound(state, SoundOrigin::None, SfxName::Pstop);
-            if i32::from(state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()].status)
-                != -1
+            if i32::from(
+                state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()]
+                    .status,
+            ) != -1
             {
                 break;
             }
         }
         return true;
     } else if key == state.game.m_controls.key_menu_left {
-        let item = state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()];
-        if let Some(routine) = item.routine.filter(|_| i32::from(item.status) == 2) {
+        let item =
+            state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()];
+        if let Some(routine) =
+            item.routine.filter(|_| i32::from(item.status) == 2)
+        {
             s_start_sound(state, SoundOrigin::None, SfxName::Stnmov);
             routine(state, 0);
         }
         return true;
     } else if key == state.game.m_controls.key_menu_right {
-        let item = state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()];
-        if let Some(routine) = item.routine.filter(|_| i32::from(item.status) == 2) {
+        let item =
+            state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()];
+        if let Some(routine) =
+            item.routine.filter(|_| i32::from(item.status) == 2)
+        {
             s_start_sound(state, SoundOrigin::None, SfxName::Stnmov);
             routine(state, 1);
         }
         return true;
     } else if key == state.game.m_controls.key_menu_forward {
-        let item = state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()];
-        if let Some(routine) = item.routine.filter(|_| i32::from(item.status) != 0) {
+        let item =
+            state.ui.m_menu.current().items[state.ui.m_menu.item_on.idx()];
+        if let Some(routine) =
+            item.routine.filter(|_| i32::from(item.status) != 0)
+        {
             let item_on = state.ui.m_menu.item_on;
             state.ui.m_menu.current_mut().last_on = item_on;
             if i32::from(item.status) == 2 {
@@ -1667,17 +1779,21 @@ fn menu_navigate(state: &mut GameState, key: i32, ch: i32) -> bool {
         }
         return true;
     } else if ch != 0 || is_null_key(key) {
-        for i in
-            i32::from(state.ui.m_menu.item_on) + 1..state.ui.m_menu.current().items.len() as i32
+        for i in i32::from(state.ui.m_menu.item_on) + 1
+            ..state.ui.m_menu.current().items.len() as i32
         {
-            if i32::from(state.ui.m_menu.current().items[i.idx()].alpha_key) == ch {
+            if i32::from(state.ui.m_menu.current().items[i.idx()].alpha_key)
+                == ch
+            {
                 state.ui.m_menu.item_on = i as i16;
                 s_start_sound(state, SoundOrigin::None, SfxName::Pstop);
                 return true;
             }
         }
         for i in 0..=i32::from(state.ui.m_menu.item_on) {
-            if i32::from(state.ui.m_menu.current().items[i.idx()].alpha_key) == ch {
+            if i32::from(state.ui.m_menu.current().items[i.idx()].alpha_key)
+                == ch
+            {
                 state.ui.m_menu.item_on = i as i16;
                 s_start_sound(state, SoundOrigin::None, SfxName::Pstop);
                 return true;
@@ -1827,7 +1943,8 @@ pub fn m_drawer(state: &mut GameState) {
                 &__wcache2221_2,
             );
         }
-        state.ui.m_menu.drawer_y = (i32::from(state.ui.m_menu.drawer_y) + LINEHEIGHT) as i16;
+        state.ui.m_menu.drawer_y =
+            (i32::from(state.ui.m_menu.drawer_y) + LINEHEIGHT) as i16;
     }
     let __wcache2231_1 = cache_patch_name(
         &*state.assets.fs,
@@ -1854,7 +1971,8 @@ pub fn setup_next_menu(m_menu: &mut MMenuState, menudef: MenuId) {
 pub fn m_ticker(state: &mut GameState) {
     state.ui.m_menu.skull_anim_counter -= 1;
     if i32::from(state.ui.m_menu.skull_anim_counter) <= 0 {
-        state.ui.m_menu.which_skull = (i32::from(state.ui.m_menu.which_skull) ^ 1) as i16;
+        state.ui.m_menu.which_skull =
+            (i32::from(state.ui.m_menu.which_skull) ^ 1) as i16;
         state.ui.m_menu.skull_anim_counter = 8;
     }
 }

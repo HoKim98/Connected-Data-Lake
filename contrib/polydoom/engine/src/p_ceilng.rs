@@ -1,8 +1,7 @@
 use crate::game_state::GameState;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACUNIT;
-use crate::p_floor::move_plane;
 use crate::p_floor::ResultE;
+use crate::p_floor::move_plane;
 use crate::p_setup::PSetupState;
 use crate::p_spec::{Direction, Plane};
 use crate::p_tick::PTickState;
@@ -12,20 +11,21 @@ use alloc::vec::Vec;
 use crate::p_mobj::SectorSpecial;
 use crate::p_mobj::ThinkerFn;
 use crate::p_setup::LineId;
+use crate::p_spec::Ceiling;
 use crate::p_spec::find_highest_ceiling_surrounding;
 use crate::p_spec::sectors_with_line_tag;
-use crate::p_spec::Ceiling;
 use crate::p_tick::add_thinker;
 use crate::p_tick::remove_thinker;
 
+pub use crate::consts::p_ceilng::{CEILSPEED, MAXCEILINGS};
 use crate::p_tick::ThinkerId;
 use crate::p_tick::ThinkerKind;
 use crate::p_tick::ThinkerPayload;
-use crate::s_sound::s_start_sound;
 use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum CeilingE {
     LowerToFloor,
     RaiseToHighest,
@@ -34,11 +34,9 @@ pub enum CeilingE {
     FastCrushAndRaise,
     SilentCrushAndRaise,
 }
-pub const CEILSPEED: Fixed = FRACUNIT;
-pub const MAXCEILINGS: usize = 30;
 
 // Generation-checked handle into PCeilngState's arena -- mirrors DoorId.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CeilingId {
     index: u32,
     generation: u32,
@@ -98,11 +96,11 @@ impl PCeilngState {
     // Called once, from run_thinkers' reaper, when a Ceiling-kind thinker
     // is reaped.
     pub fn dealloc(&mut self, id: CeilingId) {
-        if let Some(slot) = self.ceilings.get_mut(id.index as usize) {
-            if slot.generation == id.generation {
-                slot.ceiling = None;
-                self.free_list.push(id.index);
-            }
+        if let Some(slot) = self.ceilings.get_mut(id.index as usize)
+            && slot.generation == id.generation
+        {
+            slot.ceiling = None;
+            self.free_list.push(id.index);
         }
     }
 }
@@ -118,8 +116,14 @@ fn ceiling_going_up(state: &mut GameState, id: CeilingId, ceiling: Ceiling) {
         Plane::Ceiling,
         ceiling.direction,
     );
-    if state.world.p_tick.leveltime & 7 == 0 && ceiling.kind != CeilingE::SilentCrushAndRaise {
-        s_start_sound(state, SoundOrigin::Sector(ceiling.sector), SfxName::Stnmov);
+    if state.world.p_tick.leveltime & 7 == 0
+        && ceiling.kind != CeilingE::SilentCrushAndRaise
+    {
+        s_start_sound(
+            state,
+            SoundOrigin::Sector(ceiling.sector),
+            SfxName::Stnmov,
+        );
     }
     if res == ResultE::Pastdest {
         match ceiling.kind {
@@ -132,7 +136,11 @@ fn ceiling_going_up(state: &mut GameState, id: CeilingId, ceiling: Ceiling) {
                 );
             }
             CeilingE::SilentCrushAndRaise => {
-                s_start_sound(state, SoundOrigin::Sector(ceiling.sector), SfxName::Pstop);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(ceiling.sector),
+                    SfxName::Pstop,
+                );
                 state
                     .world
                     .p_ceilng
@@ -164,13 +172,23 @@ fn ceiling_going_down(state: &mut GameState, id: CeilingId, ceiling: Ceiling) {
         Plane::Ceiling,
         ceiling.direction,
     );
-    if state.world.p_tick.leveltime & 7 == 0 && ceiling.kind != CeilingE::SilentCrushAndRaise {
-        s_start_sound(state, SoundOrigin::Sector(ceiling.sector), SfxName::Stnmov);
+    if state.world.p_tick.leveltime & 7 == 0
+        && ceiling.kind != CeilingE::SilentCrushAndRaise
+    {
+        s_start_sound(
+            state,
+            SoundOrigin::Sector(ceiling.sector),
+            SfxName::Stnmov,
+        );
     }
     if res == ResultE::Pastdest {
         match ceiling.kind {
             CeilingE::SilentCrushAndRaise => {
-                s_start_sound(state, SoundOrigin::Sector(ceiling.sector), SfxName::Pstop);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(ceiling.sector),
+                    SfxName::Pstop,
+                );
                 let c = state.world.p_ceilng.get_mut(id).expect("live ceiling");
                 c.speed = CEILSPEED;
                 c.direction = Direction::Up;
@@ -200,7 +218,9 @@ fn ceiling_going_down(state: &mut GameState, id: CeilingId, ceiling: Ceiling) {
         }
     } else if res == ResultE::Crushed {
         match ceiling.kind {
-            CeilingE::SilentCrushAndRaise | CeilingE::CrushAndRaise | CeilingE::LowerAndCrush => {
+            CeilingE::SilentCrushAndRaise
+            | CeilingE::CrushAndRaise
+            | CeilingE::LowerAndCrush => {
                 state
                     .world
                     .p_ceilng
@@ -238,7 +258,9 @@ pub fn do_ceiling(
 ) -> bool {
     let mut rtn = false;
     match kind {
-        CeilingE::FastCrushAndRaise | CeilingE::SilentCrushAndRaise | CeilingE::CrushAndRaise => {
+        CeilingE::FastCrushAndRaise
+        | CeilingE::SilentCrushAndRaise
+        | CeilingE::CrushAndRaise => {
             let tag = i32::from(p_setup.line(line).tag);
             activate_in_stasis_ceiling(p_ceilng, p_tick, tag);
         }
@@ -276,7 +298,8 @@ pub fn do_ceiling(
                 lower_block = true;
             }
             CeilingE::RaiseToHighest => {
-                ceiling.topheight = find_highest_ceiling_surrounding(p_setup, sec);
+                ceiling.topheight =
+                    find_highest_ceiling_surrounding(p_setup, sec);
                 ceiling.direction = Direction::Up;
                 ceiling.speed = CEILSPEED;
             }
@@ -297,7 +320,8 @@ pub fn do_ceiling(
             ThinkerPayload::Ceiling(ceiling_arena_id),
             ThinkerKind::Ceiling,
         );
-        p_setup.sector_mut(sec).specialdata = Some(SectorSpecial::Ceiling(ceiling_id));
+        p_setup.sector_mut(sec).specialdata =
+            Some(SectorSpecial::Ceiling(ceiling_id));
         add_active_ceiling(p_ceilng, ceiling_id);
     }
     rtn
@@ -317,19 +341,23 @@ pub fn remove_active_ceiling(
     ceiling_id: CeilingId,
 ) {
     for i in 0..MAXCEILINGS {
-        if let Some(id) = p_ceilng.activeceilings[i] {
-            if p_tick.ceiling_payload(id) == ceiling_id {
-                let c = p_ceilng.get_mut(ceiling_id).expect("live ceiling");
-                let sector = c.sector;
-                remove_thinker(&mut c.thinker);
-                p_setup.sector_mut(sector).specialdata = None;
-                p_ceilng.activeceilings[i] = None;
-                break;
-            }
+        if let Some(id) = p_ceilng.activeceilings[i]
+            && p_tick.ceiling_payload(id) == ceiling_id
+        {
+            let c = p_ceilng.get_mut(ceiling_id).expect("live ceiling");
+            let sector = c.sector;
+            remove_thinker(&mut c.thinker);
+            p_setup.sector_mut(sector).specialdata = None;
+            p_ceilng.activeceilings[i] = None;
+            break;
         }
     }
 }
-pub fn activate_in_stasis_ceiling(p_ceilng: &mut PCeilngState, p_tick: &PTickState, tag: i32) {
+pub fn activate_in_stasis_ceiling(
+    p_ceilng: &mut PCeilngState,
+    p_tick: &PTickState,
+    tag: i32,
+) {
     for i in 0..MAXCEILINGS {
         if let Some(id) = p_ceilng.activeceilings[i] {
             let ceiling_id = p_tick.ceiling_payload(id);
@@ -341,7 +369,11 @@ pub fn activate_in_stasis_ceiling(p_ceilng: &mut PCeilngState, p_tick: &PTickSta
         }
     }
 }
-pub fn ceiling_crush_stop(p_ceilng: &mut PCeilngState, p_tick: &PTickState, tag: i32) -> bool {
+pub fn ceiling_crush_stop(
+    p_ceilng: &mut PCeilngState,
+    p_tick: &PTickState,
+    tag: i32,
+) -> bool {
     let mut rtn = false;
     for i in 0..MAXCEILINGS {
         if let Some(id) = p_ceilng.activeceilings[i] {

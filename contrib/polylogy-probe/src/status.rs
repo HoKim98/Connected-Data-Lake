@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// The state of one lock a class names free of per-card placeholders.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct MachineLock {
     pub class: String,
     pub path: String,
@@ -45,7 +45,7 @@ pub struct MachineLock {
 }
 
 /// The availability of one function.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct FunctionStatus {
     pub id: String,
     pub bdf: String,
@@ -63,7 +63,7 @@ pub struct FunctionStatus {
 }
 
 /// Counts of one class on this machine.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ClassCount {
     pub free: u32,
     pub held: u32,
@@ -72,7 +72,7 @@ pub struct ClassCount {
 }
 
 /// The status report of one machine.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Status {
     pub machine: String,
     pub classes: BTreeMap<String, ClassCount>,
@@ -114,8 +114,12 @@ struct Process {
 async fn processes() -> Vec<Process> {
     let mut out = Vec::new();
     for entry in sysfs::names("/proc").await {
-        let Ok(pid) = entry.parse::<i64>() else { continue };
-        let Ok(cmdline) = sysfs::read_bytes(&format!("/proc/{pid}/cmdline")).await else {
+        let Ok(pid) = entry.parse::<i64>() else {
+            continue;
+        };
+        let Ok(cmdline) =
+            sysfs::read_bytes(&format!("/proc/{pid}/cmdline")).await
+        else {
             continue;
         };
         if cmdline.is_empty() {
@@ -143,7 +147,11 @@ fn naming(processes: &[Process], bdf: &str) -> Vec<(i64, String)> {
 
 /// The use of one VFIO group read from `/proc` alone: open when a process
 /// command line names one of the group's functions.
-async fn named_group(observation: &Observation, processes: &[Process], group: u32) -> VfioGroup {
+async fn named_group(
+    observation: &Observation,
+    processes: &[Process],
+    group: u32,
+) -> VfioGroup {
     if !sysfs::exists(&format!("/dev/vfio/{group}")).await {
         return VfioGroup::Absent;
     }
@@ -151,8 +159,17 @@ async fn named_group(observation: &Observation, processes: &[Process], group: u3
         .pci
         .iommu_groups
         .get(&group)
-        .is_some_and(|group| group.members.iter().any(|member| !naming(processes, member).is_empty()));
-    if named { VfioGroup::Open } else { VfioGroup::Closed }
+        .is_some_and(|group| {
+            group
+                .members
+                .iter()
+                .any(|member| !naming(processes, member).is_empty())
+        });
+    if named {
+        VfioGroup::Open
+    } else {
+        VfioGroup::Closed
+    }
 }
 
 /// Reads the leases under `<state>/leases`.
@@ -181,7 +198,8 @@ pub async fn classes(state: &str) -> Vec<AcceleratorClass> {
             continue;
         }
         if let Ok(bytes) = sysfs::read_bytes(&sysfs::join(&dir, &name)).await
-            && let Ok(class) = ::serde_json::from_slice::<AcceleratorClass>(&bytes)
+            && let Ok(class) =
+                ::serde_json::from_slice::<AcceleratorClass>(&bytes)
         {
             out.push(class);
         }
@@ -190,16 +208,24 @@ pub async fn classes(state: &str) -> Vec<AcceleratorClass> {
 }
 
 /// One line per processing element, `1` for a busy one.
-async fn occupancy(class: &AcceleratorClass, function: &Function) -> Option<(u32, u32)> {
+async fn occupancy(
+    class: &AcceleratorClass,
+    function: &Function,
+) -> Option<(u32, u32)> {
     let attribute = class.occupancy.as_deref()?;
-    let path = match (class.management_class.as_deref(), class.management_function.as_deref()) {
+    let path = match (
+        class.management_class.as_deref(),
+        class.management_function.as_deref(),
+    ) {
         // A virtual management device names its function in an attribute.
         (Some(management), Some(named)) => {
             let dir = format!("/sys/class/{management}");
             let mut found = None;
             for name in sysfs::names(&dir).await {
                 let device = sysfs::join(&dir, &name);
-                if sysfs::text(&sysfs::join(&device, named)).await.as_deref() == Some(function.bdf.as_str()) {
+                if sysfs::text(&sysfs::join(&device, named)).await.as_deref()
+                    == Some(function.bdf.as_str())
+                {
                     found = Some(sysfs::join(&device, attribute));
                     break;
                 }
@@ -213,12 +239,15 @@ async fn occupancy(class: &AcceleratorClass, function: &Function) -> Option<(u32
                 .find(|device| device.class == management)?;
             format!("/sys/class/{management}/{}/{attribute}", device.name)
         }
-        (None, _) => format!("/sys/bus/pci/devices/{}/{attribute}", function.bdf),
+        (None, _) => {
+            format!("/sys/bus/pci/devices/{}/{attribute}", function.bdf)
+        }
     };
     let text = sysfs::text(&path).await?;
     let lines: Vec<&str> = text.split_whitespace().collect();
     let total = u32::try_from(lines.len()).ok()?;
-    let busy = u32::try_from(lines.iter().filter(|line| **line != "0").count()).ok()?;
+    let busy = u32::try_from(lines.iter().filter(|line| **line != "0").count())
+        .ok()?;
     Some((total, busy))
 }
 
@@ -233,10 +262,15 @@ struct Context<'a> {
 
 impl Context<'_> {
     fn faults(&self, function: &Function) -> Option<String> {
-        let parent = function.parent.as_deref().and_then(|bdf| self.by_bdf.get(bdf));
+        let parent = function
+            .parent
+            .as_deref()
+            .and_then(|bdf| self.by_bdf.get(bdf));
         // A function that answers its configuration reads sits on a live
         // link; one that stops answering names the parent's link state.
-        if function.vendor == 0xffff || (function.vendor == 0 && function.capabilities.size == 0) {
+        if function.vendor == 0xffff
+            || (function.vendor == 0 && function.capabilities.size == 0)
+        {
             if let Some(parent) = parent
                 && let Some(pcie) = &parent.capabilities.pcie
                 && pcie.port_type.is_port()
@@ -260,14 +294,20 @@ impl Context<'_> {
         None
     }
 
-    fn degraded(&self, function: &Function, class: Option<&AcceleratorClass>) -> Option<String> {
+    fn degraded(
+        &self,
+        function: &Function,
+        class: Option<&AcceleratorClass>,
+    ) -> Option<String> {
         let pci = fragment::pci_info(function);
         if let Some(link) = &pci.link {
             if link.degraded() {
                 return Some(format!("link {}", link.text()));
             }
-            if let Some(expected) = class.and_then(|class| class.host_link.as_ref())
-                && (link.speed_gts < expected.speed_gts || link.width < expected.width)
+            if let Some(expected) =
+                class.and_then(|class| class.host_link.as_ref())
+                && (link.speed_gts < expected.speed_gts
+                    || link.width < expected.width)
             {
                 return Some(format!(
                     "link {} below {}",
@@ -293,19 +333,31 @@ impl Context<'_> {
     ) -> Vec<Holder> {
         let mut holders = Vec::new();
         for lease in self.leases {
-            let ours = lease.machine == self.machine || lease.machine == id::machine(self.machine);
-            if ours && lease.devices.iter().any(|device| device.bdf == function.bdf) {
-                holders.push(Holder::Lease { id: lease.id.clone() });
+            let ours = lease.machine == self.machine
+                || lease.machine == id::machine(self.machine);
+            if ours
+                && lease
+                    .devices
+                    .iter()
+                    .any(|device| device.bdf == function.bdf)
+            {
+                holders.push(Holder::Lease {
+                    id: lease.id.clone(),
+                });
             }
         }
-        let own = class.and_then(|class| class.module.as_ref()).map(|module| module.name.as_str());
+        let own = class
+            .and_then(|class| class.module.as_ref())
+            .map(|module| module.name.as_str());
         let accepted = |name: &str| {
             class.is_some() && (Some(name) == own || name == "vfio-pci")
         };
         if let Some(driver) = &function.driver
             && !accepted(driver)
         {
-            holders.push(Holder::Driver { name: driver.clone() });
+            holders.push(Holder::Driver {
+                name: driver.clone(),
+            });
         }
         if let Some(name) = &function.driver_override
             && class.is_some()
@@ -322,17 +374,26 @@ impl Context<'_> {
                 });
             }
             for (pid, comm) in named {
-                holders.push(Holder::VfioGroupOpen { pid: pid32(pid), comm });
+                holders.push(Holder::VfioGroupOpen {
+                    pid: pid32(pid),
+                    comm,
+                });
             }
         }
         if let Some(class) = class {
-            for lock in class.external_locks.iter().filter(|lock| per_card(&lock.path)) {
+            for lock in class
+                .external_locks
+                .iter()
+                .filter(|lock| per_card(&lock.path))
+            {
                 let path = expand(&lock.path, &function.bdf);
                 match &lock.protocol {
                     LockProtocol::Mkdir { owner_file } => {
                         if sysfs::exists(&path).await {
                             let owner = match owner_file {
-                                Some(file) => sysfs::text(&sysfs::join(&path, file)).await,
+                                Some(file) => {
+                                    sysfs::text(&sysfs::join(&path, file)).await
+                                }
                                 None => None,
                             };
                             holders.push(Holder::ExternalLock { path, owner });
@@ -375,7 +436,11 @@ pub async fn status(
         .functions
         .iter()
         .any(|function| function.driver.as_deref() == Some("vfio-pci"));
-    let processes = if vfio_bound { processes().await } else { Vec::new() };
+    let processes = if vfio_bound {
+        processes().await
+    } else {
+        Vec::new()
+    };
     let context = Context {
         machine,
         classes,
@@ -450,7 +515,11 @@ pub async fn status(
         let vertex = id::pci(machine, &function.bdf);
         annotations.insert(
             vertex.clone(),
-            (availability.clone(), class.map(|class| class.name.clone()), pes),
+            (
+                availability.clone(),
+                class.map(|class| class.name.clone()),
+                pes,
+            ),
         );
         report.functions.push(FunctionStatus {
             id: vertex,
@@ -464,7 +533,11 @@ pub async fn status(
         });
     }
     for class in classes {
-        for lock in class.external_locks.iter().filter(|lock| !per_card(&lock.path)) {
+        for lock in class
+            .external_locks
+            .iter()
+            .filter(|lock| !per_card(&lock.path))
+        {
             let mut state = MachineLock {
                 class: class.name.clone(),
                 path: lock.path.clone(),
@@ -478,7 +551,8 @@ pub async fn status(
                     if state.held
                         && let Some(file) = owner_file
                     {
-                        state.owner = sysfs::text(&sysfs::join(&lock.path, file)).await;
+                        state.owner =
+                            sysfs::text(&sysfs::join(&lock.path, file)).await;
                     }
                 }
                 LockProtocol::Flock => {
@@ -490,7 +564,10 @@ pub async fn status(
         }
     }
     for vertex in &mut graph.vertices {
-        let Some((availability, class, pes)) = annotations.remove(&vertex.id) else { continue };
+        let Some((availability, class, pes)) = annotations.remove(&vertex.id)
+        else {
+            continue;
+        };
         if let Body::PciFunction(function) = &mut vertex.body {
             function.accelerator = class;
             function.pes = pes.map(|(total, _)| total);

@@ -54,6 +54,7 @@ either `std` or `sys` leaves both alone"
 #![feature(decl_macro)]
 #![feature(derive_const)]
 #![feature(generic_const_exprs)]
+#![feature(macro_attr)]
 #![feature(never_type)]
 #![feature(pin_coerce_unsized_trait)]
 #![feature(specialization)]
@@ -115,6 +116,7 @@ pub mod compiler;
 
 // Debugging
 pub mod debug;
+pub mod tracing;
 
 // eDMA
 pub mod edma;

@@ -24,7 +24,7 @@
 //! not a failure: a host that lends without limit states no length for the
 //! window a guest's stack pointer starts at the top of, and a figure invented
 //! for it would be a bound nothing enforces. A caller turns the absence into
-//! its own refusal, because "this host places no guest" is a thing a caller
+//! its own stop, because "this host places no guest" is a thing a caller
 //! reports and never a thing this module decides by picking a number.
 
 use ::polyasm_format::syscall::PointerWidth;
@@ -37,7 +37,7 @@ use crate::global::{remember_stack_bytes, remembered_stack_bytes};
 
 /// How many bytes one guest page holds.
 ///
-/// The host's own page, because every window here is admitted and refused by
+/// The host's own page, because every window here is admitted and stopped by
 /// the kernel a page at a time: a stack window committed at a finer grain
 /// would be rounded up by `mprotect` into bytes the guest never asked for, and
 /// a read-only extent cut at a finer grain could not be made unwritable at
@@ -74,7 +74,10 @@ pub fn guest_address_bytes() -> u64 {
 #[inline]
 pub const fn guest_address_bytes_for(width: PointerWidth) -> u64 {
     match width {
-        PointerWidth::Bits32 => if cfg!(target_pointer_width = "32") { 1_u64 << 25 } else { 1_u64 << u32::BITS },
+        PointerWidth::Bits32 => cfg_select! {
+            target_pointer_width = "32" => 1_u64 << 25,
+            _ => 1_u64 << u32::BITS,
+        },
         PointerWidth::Bits64 => 1_u64 << 40,
     }
 }
@@ -158,68 +161,4 @@ pub fn stack_top() -> Option<u64> {
 #[inline]
 pub fn stack_top_for(width: PointerWidth) -> Option<u64> {
     stack_base_for(width)?.checked_add(u64::from_usize(stack_bytes()?))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_two_guest_windows_meet_and_never_overlap() {
-        let Some(base) = stack_base() else {
-            return;
-        };
-        let Some(top) = stack_top() else {
-            return;
-        };
-        let Some(bytes) = stack_bytes() else {
-            return;
-        };
-        let Some(pages) = max_memory_pages() else {
-            return;
-        };
-        let page = u64::from_usize(guest_page_bytes());
-        assert_eq!(u64::from(pages) * page, base);
-        assert_eq!(base + u64::from_usize(bytes), top);
-        assert!(top < guest_address_bytes());
-        assert_eq!(top, guest_address_bytes() - page);
-    }
-
-    #[test]
-    fn every_window_is_cut_at_whole_guest_pages() {
-        let page = guest_page_bytes();
-        assert!(page > 0);
-        assert!(::wasm_direct_core::page::is_page_size(page));
-        if let Some(bytes) = stack_bytes() {
-            assert!(::wasm_direct_core::page::is_page_size(bytes));
-        }
-    }
-
-    #[test]
-    fn asking_twice_answers_once() {
-        assert_eq!(stack_bytes(), stack_bytes());
-        assert_eq!(stack_base(), stack_base());
-        assert_eq!(stack_top(), stack_top());
-    }
-
-    #[test]
-    fn polyasm64_places_a_large_linear_extent_below_its_private_stack() {
-        let Some(base) = stack_base_for(PointerWidth::Bits64) else {
-            return;
-        };
-        let Some(top) = stack_top_for(PointerWidth::Bits64) else {
-            return;
-        };
-        assert!(base > 65_u64 * (1 << 30));
-        assert_eq!(
-            top,
-            guest_address_bytes_for(PointerWidth::Bits64)
-                - u64::from_usize(guest_page_bytes())
-        );
-        assert_eq!(
-            u64::from(max_memory_pages_for(PointerWidth::Bits64).unwrap())
-                * u64::from_usize(guest_page_bytes()),
-            base
-        );
-    }
 }

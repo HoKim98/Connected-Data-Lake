@@ -10,7 +10,7 @@ the CUDA driver.
 Build on Linux with the CUDA driver linker library `libcuda.so` available:
 
 ```sh
-cargo build -p tensor-runner --bin tensor-runner --profile nostd \
+cargo build -p wasm-direct-example-tensor --bin wasm-direct-example-tensor --profile nostd \
   --features example-gpu --target x86_64-unknown-linux-gnu \
   -Zbuild-std=core,alloc --offline
 ```
@@ -31,7 +31,7 @@ cargo build -p tensor-runner --bin tensor-runner --profile nostd \
 ```sh
 target/debug/wasm-direct build --machine ptx --machine-record "$RECORD" \
   --machine-memory "$MEMORY" --machine-output "$PTX" "$GUEST"
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner gpu \
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor gpu \
   "$PTX" "$MEMORY" "$REPORT" "$DEVICE" 0 42
 ```
 

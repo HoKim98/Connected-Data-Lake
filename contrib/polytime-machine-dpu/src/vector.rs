@@ -1,8 +1,8 @@
 //! What a packed step becomes on a data-path unit.
 //!
 //! The unit is an AArch64 core with NEON, and NEON spells most of the packed
-//! rows the registry carries as one instruction. What holds every one of them
-//! refused is not the instruction set. It is that `v0` through `v31` are the
+//! rows the registry carries as one instruction. What decides which of them
+//! this machine writes is the register file: `v0` through `v31` are the
 //! whole of the part's vector file, that [`crate::float`] spells the floating
 //! bank as the `s` and `d` views of exactly those registers, and that PolyASM
 //! declares [`::polyasm_format::bank::Bank::Float`] and
@@ -19,8 +19,8 @@
 //! packed registers holds none of that bank, which is a different answer from
 //! holding a bank of width zero, and only one of the two can be spelled here.
 //!
-//! Absent, the whole file is the floating bank and every packed step is
-//! refused, which keeps the option from being a tax on a guest that names no
+//! Absent, the whole file is the floating bank and every packed step ends
+//! with an error, which keeps the option free for a guest that names no
 //! packed step.
 //!
 //! # Which register a packed step reaches
@@ -29,19 +29,19 @@
 //! and `d` spellings name them directly. The packed bank stands above it, so
 //! bank-local `v3` under a division at sixteen is the part's `v19`.
 //! [`admits`] is the one place that addition happens, so a step naming a
-//! register past the bank meets a refusal carrying the bank's own width, and
+//! register past the bank meets an error carrying the bank's own width, and
 //! never an assembly onto a register the floating bank owns.
 //!
-//! # What is refused, and why each one is
+//! # What ends with an error, and why each one is
 //!
 //! * A packed constant. NEON's `movi` carries one byte replicated or one
 //!   shifted halfword, and a general hundred-and-twenty-eight-bit value needs a
 //!   literal in the text and a `ldr q` reaching it. A selection is handed one
-//!   step and no place to put a literal, so the constant is refused rather than
-//!   written as the nearest `movi` it fits.
+//!   step and no place to put a literal, so the constant ends with an error
+//!   rather than becoming the nearest `movi` it fits.
 //! * A sixty-four-bit lane multiply. NEON's `mul` stops at `.4s`; there is no
-//!   `mul v.2d`. It is refused by name rather than written as the narrower
-//!   arrangement.
+//!   `mul v.2d`. It ends with an error that names it rather than becoming the
+//!   narrower arrangement.
 //! * The narrowing rows. Each of them reads two whole vectors and writes one,
 //!   which AArch64 spells as `sqxtn` into the low half and `sqxtn2` into the
 //!   high half of the same destination, and the second of those reads what the
@@ -57,7 +57,8 @@ use polytime_core::Result;
 use wasm_direct_core::error::bail;
 
 use crate::{
-    consts::BODY, float::FLOAT_REGISTERS, options::DpuMachineOptions,
+    consts::{BODY, FLOAT_REGISTERS},
+    options::DpuMachineOptions,
     sink::Sink,
 };
 
@@ -87,7 +88,7 @@ pub struct Shape {
     ///
     /// `sshll` and `ushll` are the only widening spellings AArch64 has and
     /// both are shifts; a widening by no shift is the shift of zero, and
-    /// leaving the operand off is an instruction the assembler refuses.
+    /// leaving the operand off is an instruction the assembler stops at.
     pub lengthened: bool,
 
     /// The mnemonic written before the operands.
@@ -184,7 +185,7 @@ pub const fn spells(opcode: Opcode) -> bool {
 /// below the division and the packed bank above it. Answered as one value so
 /// no caller can read one of the two and derive the other differently.
 ///
-/// A division of zero or one past the file meets a refusal and never a clamp:
+/// A division of zero or one past the file meets an error and never a clamp:
 /// it is a policy a caller states, and answering the nearest legal division
 /// leaves a guest holding registers nothing gave it.
 pub fn division(options: &DpuMachineOptions) -> Result<Option<u8>> {
@@ -224,8 +225,8 @@ pub fn floating_registers(options: &DpuMachineOptions) -> Result<u8> {
 
 /// Answers the part's register one bank-local packed register is.
 ///
-/// The one place the division is added, so a register past the bank is
-/// refused here and never assembled onto a register the floating bank owns.
+/// The one place the division is added, so a register past the bank ends
+/// with an error here and never lands on a register the floating bank owns.
 pub fn admits(register: u8, options: &DpuMachineOptions) -> Result<u8> {
     let Some(base) = division(options)? else {
         bail!(
@@ -253,8 +254,9 @@ pub fn admits(register: u8, options: &DpuMachineOptions) -> Result<u8> {
     Ok(named)
 }
 
-/// Refuses a packed opcode this machine writes none of, by name.
-pub fn refuse(opcode: Opcode) -> Result<()> {
+/// Stops with an error that names a packed opcode this machine leaves
+/// unwritten.
+pub fn unsupported(opcode: Opcode) -> Result<()> {
     match opcode {
         Opcode::Vconst128 => bail!(
             Unsupported,

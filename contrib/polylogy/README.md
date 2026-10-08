@@ -87,24 +87,24 @@ polylogy = { workspace = true }
 
 ### Who grants and who returns
 
-| Placed device | Grant | Return on drop or `release` |
-|---|---|---|
-| this machine | its lease ledger (`Ledger::acquire`, holder pid recorded) | the ledger releases |
-| a machine a peer gateway serves | `POST /polylogy/v1/leases` on that peer, held for its TTL between `renew` calls; a class the peer keeps on file travels as the peer's own | `POST /polylogy/v1/leases/<id>/release` |
-| a device of a read-only cluster (every context this machine's `kubernetes.contexts` leaves at `writable: false`) | a recorded lease in this machine's ledger (`Ledger::hold`): zero hardware changes, zero cluster writes | the ledger removes the record |
-| a device of a context this machine's `kubernetes.contexts` marks `writable: true` | a holder Pod bound to the node and requesting the units (`kubectl --context <ctx> create`), plus the recorded lease | the holder Pod leaves (`kubectl delete pod`), the record leaves |
+| Placed device                                                                                                    | Grant                                                                                                                                     | Return on drop or `release`                                     |
+| ---------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| this machine                                                                                                     | its lease ledger (`Ledger::acquire`, holder pid recorded)                                                                                 | the ledger releases                                             |
+| a machine a peer gateway serves                                                                                  | `POST /polylogy/v1/leases` on that peer, held for its TTL between `renew` calls; a class the peer keeps on file travels as the peer's own | `POST /polylogy/v1/leases/<id>/release`                         |
+| a device of a read-only cluster (every context this machine's `kubernetes.contexts` leaves at `writable: false`) | a recorded lease in this machine's ledger (`Ledger::hold`): zero hardware changes, zero cluster writes                                    | the ledger removes the record                                   |
+| a device of a context this machine's `kubernetes.contexts` marks `writable: true`                                | a holder Pod bound to the node and requesting the units (`kubectl --context <ctx> create`), plus the recorded lease                       | the holder Pod leaves (`kubectl delete pod`), the record leaves |
 
-| Build | Drop |
-|---|---|
-| host binary with feature `runtime` (NPU runtime, `polylogy-claim`) | releases before `drop` returns, on a thread of its own over a runtime with the default eDMA (io-uring) |
-| module the runtime loads (polyasm32 guest, `std` host cdylib) | releases before `drop` returns: runs `polylogy-claim --return '<Return>'` (resolved over `toolDirs` when the claim is granted), checks its `process::status` for the first 10 ms, the span a local release takes, and then waits for its exit in the host's `process::wait` for the rest of the tool deadline, so a local release returns as the tool exits and a long release (VFIO mode) costs the waiting thread close to zero CPU; process spawn, status and wait complete inline on every eDMA |
-| holder process ends first | the ledger reclaims the lease once the pid is gone and the TTL passes |
+| Build                                                              | Drop                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| host binary with feature `runtime` (NPU runtime, `polylogy-claim`) | releases before `drop` returns, on a thread of its own over a runtime with the default eDMA (io-uring)                                                                                                                                                                                                                                                                                                                                                                                              |
+| module the runtime loads (polyasm32 guest, `std` host cdylib)      | releases before `drop` returns: runs `polylogy-claim --return '<Return>'` (resolved over `toolDirs` when the claim is granted), checks its `process::status` for the first 10 ms, the span a local release takes, and then waits for its exit in the host's `process::wait` for the rest of the tool deadline, so a local release returns as the tool exits and a long release (VFIO mode) costs the waiting thread close to zero CPU; process spawn, status and wait complete inline on every eDMA |
+| holder process ends first                                          | the ledger reclaims the lease once the pid is gone and the TTL passes                                                                                                                                                                                                                                                                                                                                                                                                                               |
 
 `<Return>` is the JSON `polylogy::namespace::Return` of the claim: the lease
 and its owner (`{"ledger": <control config>}`, `{"peer": "address:port"}` or
 `{"holder": {"config", "pod"}}`) and the log file
 `<state>/proc/release-<lease>.err`. The tool releases through that owner,
-removes the log file once the release succeeds and keeps the refusal there
+removes the log file once the release succeeds and keeps the failure there
 otherwise. A deployment of the module places `polylogy-claim` in one of the
 `toolDirs`; where they lack it, the claim prints so when it is granted,
 `Claim::release` returns the devices, and a dropped claim stays with the
@@ -112,25 +112,25 @@ ledger's reclaim.
 
 ### Dynamic resource allocation mapping
 
-| Kubernetes DRA | polylogy |
-|---|---|
-| DeviceClass | `AcceleratorClass`: a file under `<state>/classes`, a class added by the caller, a class a peer gateway keeps, or a Kubernetes extended resource, DRA driver or DeviceClass name |
-| ResourceSlice | the device vertices of the graph (`PciFunction`, `KubeDevice`) with their availability |
-| ResourceClaim | `Demand` |
-| AllocationResult | `Lease` (and `Placement`, the ring-ordered devices) |
-| claim deletion | `Claim` drop, or `Claim::release` |
-| the claim's owner Pod | the `Claim` holder: holder name and pid |
+| Kubernetes DRA        | polylogy                                                                                                                                                                         |
+| --------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| DeviceClass           | `AcceleratorClass`: a file under `<state>/classes`, a class added by the caller, a class a peer gateway keeps, or a Kubernetes extended resource, DRA driver or DeviceClass name |
+| ResourceSlice         | the device vertices of the graph (`PciFunction`, `KubeDevice`) with their availability                                                                                           |
+| ResourceClaim         | `Demand`                                                                                                                                                                         |
+| AllocationResult      | `Lease` (and `Placement`, the ring-ordered devices)                                                                                                                              |
+| claim deletion        | `Claim` drop, or `Claim::release`                                                                                                                                                |
+| the claim's owner Pod | the `Claim` holder: holder name and pid                                                                                                                                          |
 
 ### Lines and realms
 
 Every edge carries a `Line` and every vertex a `Realm`.
 
-| Value | Meaning | Graphviz | `Path::text` |
-|---|---|---|---|
-| `Line::Solid` | a link this machine observes: PCIe, an LLDP cable, a switch forwarding entry on an edge port holding that single station, containment, VFIO passthrough, a router's MAC from the neighbour table; a route whose both ends join through solid traffic edges | solid edge | `a -[kind]-> b` |
-| `Line::Dotted` | a link the walk infers: cluster membership, a traced route, an API endpoint, a Kubernetes device inside its node, a node's MAC (its address comes from the cluster API), a forwarding entry on an uplink or a shared port | `style=dotted` | `a .[kind].> b` |
-| `Realm::Owned` | a vertex polylogy walks and controls | solid outline | `b` |
-| `Realm::Foreign` | a cluster, router, internet region, Kubernetes device, or a machine known only through a cluster API | dotted outline; a foreign machine's box is dotted | `b (foreign)` |
+| Value            | Meaning                                                                                                                                                                                                                                                    | Graphviz                                          | `Path::text`    |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- | --------------- |
+| `Line::Solid`    | a link this machine observes: PCIe, an LLDP cable, a switch forwarding entry on an edge port holding that single station, containment, VFIO passthrough, a router's MAC from the neighbour table; a route whose both ends join through solid traffic edges | solid edge                                        | `a -[kind]-> b` |
+| `Line::Dotted`   | a link the walk infers: cluster membership, a traced route, an API endpoint, a Kubernetes device inside its node, a node's MAC (its address comes from the cluster API), a forwarding entry on an uplink or a shared port                                  | `style=dotted`                                    | `a .[kind].> b` |
+| `Realm::Owned`   | a vertex polylogy walks and controls                                                                                                                                                                                                                       | solid outline                                     | `b`             |
+| `Realm::Foreign` | a cluster, router, internet region, Kubernetes device, or a machine known only through a cluster API                                                                                                                                                       | dotted outline; a foreign machine's box is dotted | `b (foreign)`   |
 
 Two observations of one vertex merge with `Owned` over `Foreign` and `Solid`
 over `Dotted`. A path takes the fewest dotted hops, then the fewest hops,
@@ -228,24 +228,24 @@ JSON request from standard input and prints `{"ok": …}` or
 configuration file, `/etc/polylogy/config.json` by default) and `classes`
 (accelerator classes besides `<state>/classes/*.json`).
 
-| Work | Request | Answer |
-|---|---|---|
-| `discover` | | the topology fragment of this machine and its summary |
-| `status` | `openProbe` | availability per function, counts per class |
-| `network` | | the SNMP crawl (config `snmp`) and its fragment |
-| `graph` | `scope` (`local`, `cluster`), `network`, `openProbe` | the graph merged with every peer's, the peer serving each machine |
-| `place` | `demand`, `scope`, `calibration`, `openProbe`, `graph` | the k range, free and held cards, the ring-ordered placement |
-| `lease` | control `Request` fields, `scope` | a lease on the placed cards, on the machine the placement names |
-| `leases`, `renew`, `release` | `lease`, `ttlMs` | the ledger |
-| `act` | `actions` | the control actions in order with their readings |
-| `vm` | `lease`, `spec`, `stop` | the VM of a VFIO lease |
-| `calibrate` | `samples`, `edges`, `measure`, global terms | `<state>/calibration.json` |
-| `launch`, `works`, `stop` | `Launch` fields, `machine`; `name` | launches in cgroups, here or on the peer serving `machine` |
-| `agent` | agent settings | the node agent, one JSON line per heartbeat |
-| `control-plane` | `passes` | polylogy-kube reconcile passes |
-| `claim` | `demand`, `holdMs`, `drop` | the namespace claim, held, then returned by `release` or by drop, with timings |
-| `path` | `from`, `to` | the namespace path hop by hop with its line |
-| `render` | `format` (`dot`, `json`, `text`), `raw` | the namespace drawing; `raw` prints it alone |
+| Work                         | Request                                                | Answer                                                                         |
+| ---------------------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------ |
+| `discover`                   |                                                        | the topology fragment of this machine and its summary                          |
+| `status`                     | `openProbe`                                            | availability per function, counts per class                                    |
+| `network`                    |                                                        | the SNMP crawl (config `snmp`) and its fragment                                |
+| `graph`                      | `scope` (`local`, `cluster`), `network`, `openProbe`   | the graph merged with every peer's, the peer serving each machine              |
+| `place`                      | `demand`, `scope`, `calibration`, `openProbe`, `graph` | the k range, free and held cards, the ring-ordered placement                   |
+| `lease`                      | control `Request` fields, `scope`                      | a lease on the placed cards, on the machine the placement names                |
+| `leases`, `renew`, `release` | `lease`, `ttlMs`                                       | the ledger                                                                     |
+| `act`                        | `actions`                                              | the control actions in order with their readings                               |
+| `vm`                         | `lease`, `spec`, `stop`                                | the VM of a VFIO lease                                                         |
+| `calibrate`                  | `samples`, `edges`, `measure`, global terms            | `<state>/calibration.json`                                                     |
+| `launch`, `works`, `stop`    | `Launch` fields, `machine`; `name`                     | launches in cgroups, here or on the peer serving `machine`                     |
+| `agent`                      | agent settings                                         | the node agent, one JSON line per heartbeat                                    |
+| `control-plane`              | `passes`                                               | polylogy-kube reconcile passes                                                 |
+| `claim`                      | `demand`, `holdMs`, `drop`                             | the namespace claim, held, then returned by `release` or by drop, with timings |
+| `path`                       | `from`, `to`                                           | the namespace path hop by hop with its line                                    |
+| `render`                     | `format` (`dot`, `json`, `text`), `raw`                | the namespace drawing; `raw` prints it alone                                   |
 
 ## Routes
 

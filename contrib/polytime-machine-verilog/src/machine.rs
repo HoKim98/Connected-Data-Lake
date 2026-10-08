@@ -1236,19 +1236,16 @@ impl<const REGISTERS: usize> Environment for VerilogMachine<'_, REGISTERS> {
     fn registers(&mut self) -> &mut [u64] {
         if let Some(register) =
             ::polyasm_format::frame::frames_cell(Opcode::PushFrame)
-        {
-            if let Some(value) =
+            && let Some(value) =
                 self.registers.get_mut(usize::from(register.number()))
-            {
-                *value = self.stack;
-            }
+        {
+            *value = self.stack;
         }
         &mut self.registers
     }
 
     fn enter(&mut self, record: u32) -> Result<u32> {
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(record, "starting a record");
+        ::wasm_direct_core::tracing::debug!(record, "starting a record");
 
         let mut current_record = record;
         let (mut body, mut code_size) = self.body(current_record)?;
@@ -1995,7 +1992,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
         |operands, sink, options| {
             crate::rtl::constant(
                 sink,
-                i64::from(operands.immediate),
+                operands.immediate,
                 options.register_bits,
                 false,
             )?;
@@ -4724,7 +4721,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
 
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        let Trapped { refusal, .. } = trapped;
+        let Trapped { reason, .. } = trapped;
         self.arm(|sink, options, position| {
             crate::rtl::arm(sink, options, position)?;
             sink.indent(crate::consts::ARM + 1)?;
@@ -4732,7 +4729,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             sink.newline()?;
             sink.indent(crate::consts::ARM + 1)?;
             sink.text("trap_kind <= ")?;
-            sink.sized_decimal(8, u64::from(refusal.code()))?;
+            sink.sized_decimal(8, u64::from(reason.code()))?;
             sink.text(";")?;
             sink.newline()?;
             sink.indent(crate::consts::ARM + 1)?;
@@ -5572,7 +5569,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             sink.text("trap_kind <= ")?;
             sink.sized_decimal(
                 8,
-                u64::from(::polyasm_format::fault::Refusal::Trap.code()),
+                u64::from(::polyasm_format::fault::Reason::Trap.code()),
             )?;
             sink.text(";")?;
             sink.newline()?;
@@ -5999,7 +5996,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             sink.sized_decimal(
                 8,
                 u64::from(
-                    ::polyasm_format::fault::Fault::Overflow.refusal().code(),
+                    ::polyasm_format::fault::Fault::Overflow.reason().code(),
                 ),
             )?;
             sink.text(";")?;
@@ -6075,7 +6072,7 @@ impl<const REGISTERS: usize> Emitter for VerilogMachine<'_, REGISTERS> {
             sink.sized_decimal(
                 8,
                 u64::from(
-                    ::polyasm_format::fault::Fault::Overflow.refusal().code(),
+                    ::polyasm_format::fault::Fault::Overflow.reason().code(),
                 ),
             )?;
             sink.text(";")?;
@@ -9045,9 +9042,9 @@ fn clock_period_ps(clock_hz: u64) -> u32 {
 
 /// Answers the guest's memory size as an address.
 ///
-/// Refuses rather than truncating: a stack top read from a truncated length
-/// would sit inside the memory, short of its end, and every push would
-/// then overwrite what is there.
+/// Ends with an error where a cast would truncate: a stack top read from a
+/// truncated length would sit inside the memory, short of its end, and every
+/// push would then overwrite what is there.
 #[inline]
 fn linear_length(linear: &[u8]) -> Result<u64> {
     u64::try_from(linear.len()).map_err(|_| {
@@ -9058,8 +9055,8 @@ fn linear_length(linear: &[u8]) -> Result<u64> {
 /// Answers the register number one argument position names.
 ///
 /// The host calling convention places arguments in the lowest registers in
-/// order, so the position is the number. It refuses rather than truncating
-/// because a position past the file is a host call this design cannot make.
+/// order, so the position is the number. A position past the file ends with
+/// an error, since it names a host call outside this design.
 #[inline]
 fn register_number(position: usize) -> Result<Register> {
     Register::EVERY.get(position).copied().ok_or_else(|| {

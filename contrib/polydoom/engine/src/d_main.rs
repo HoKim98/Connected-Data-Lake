@@ -1,7 +1,7 @@
 use crate::am_map::am_drawer;
-use crate::d_event::pop_event;
 use crate::d_event::GameAction;
 use crate::d_event::GameScreenState;
+use crate::d_event::pop_event;
 use crate::d_iwad::find_iwad;
 use crate::d_iwad::save_game_iwadname;
 use crate::d_loop::start_game_loop;
@@ -24,6 +24,7 @@ use crate::f_wipe::wipe_screen_wipe;
 use crate::f_wipe::wipe_start_screen;
 use crate::filesystem::DoomFileSystem;
 use crate::fixed_cstr::FixedCStr;
+use crate::g_game::GGameState;
 use crate::g_game::begin_recording;
 use crate::g_game::check_demo_status;
 use crate::g_game::defered_play_demo;
@@ -32,13 +33,10 @@ use crate::g_game::g_responder;
 use crate::g_game::init_new;
 use crate::g_game::record_demo;
 use crate::g_game::time_demo;
-use crate::g_game::GGameState;
 use crate::game_state::GameState;
 use crate::hu_stuff::erase;
 use crate::hu_stuff::hu_drawer;
 use crate::hu_stuff::hu_init;
-use crate::i_joystick::bind_joystick_variables;
-use crate::i_sound::bind_sound_variables;
 use crate::i_sound::init_music;
 use crate::i_sound::init_sound;
 use crate::i_system::at_exit;
@@ -51,21 +49,11 @@ use crate::i_timer::sleep;
 use crate::i_video::finish_update;
 use crate::i_video::i_set_window_title;
 use crate::i_video::init_graphics;
-use crate::i_video::set_grab_mouse_callback;
 use crate::i_video::set_palette;
-use crate::m_config::bind_variable_int;
-use crate::m_config::bind_variable_string;
 use crate::m_config::get_save_game_dir;
 use crate::m_config::load_defaults;
-use crate::m_config::save_defaults;
 use crate::m_config::set_config_dir;
-use crate::m_config::set_config_filenames;
-use crate::m_config::MConfigState;
-use crate::m_controls::bind_base_controls;
-use crate::m_controls::bind_chat_controls;
-use crate::m_controls::bind_map_controls;
-use crate::m_controls::bind_menu_controls;
-use crate::m_controls::bind_weapon_controls;
+use crate::m_config::set_config_filename;
 use crate::m_controls::MControlsState;
 use crate::m_menu::m_drawer;
 use crate::m_menu::m_init;
@@ -85,12 +73,15 @@ use crate::s_sound::update_sounds;
 use crate::sounds::MusicName;
 use crate::st_stuff::st_drawer;
 use crate::st_stuff::st_init;
-use crate::statdump::stat_dump;
-use crate::v_video::cache_patch_name;
 use crate::v_video::Screen;
+use crate::v_video::cache_patch_name;
 use crate::w_wad::WWadState;
 use alloc::string::String;
 
+use crate::consts::d_main::PACKS;
+pub use crate::consts::d_main::{
+    D_DEVSTR, PACKAGE_STRING,
+};
 use crate::v_video::draw_mouse_speed_box;
 use crate::v_video::draw_patch;
 use crate::v_video::draw_patch_direct;
@@ -221,23 +212,17 @@ impl Default for DMainState {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct MissionPack {
     pub name: &'static str,
     pub mission: GameMission,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct GameVersionInfo {
     pub description: &'static str,
     pub options: &'static str,
     pub version: GameVersion,
 }
-pub const PACKAGE_STRING: FixedCStr<17> = FixedCStr(*b"Doom Generic 0.1\0");
-pub const D_DEVSTR: FixedCStr<22> = FixedCStr(*b"Development mode ON.\n\0");
-pub const HUSTR_KEYGREEN: i32 = 'g' as i32;
-pub const HUSTR_KEYINDIGO: i32 = 'i' as i32;
-pub const HUSTR_KEYBROWN: i32 = 'b' as i32;
-pub const HUSTR_KEYRED: i32 = 'r' as i32;
 pub fn d_process_events(state: &mut GameState) {
     if state.game.d_main.storedemo {
         return;
@@ -249,8 +234,8 @@ pub fn d_process_events(state: &mut GameState) {
         g_responder(state, ev);
     }
 }
-/// Draws what the current game state shows: the level with the automap or status bar, the intermission,
-/// the finale or the demo page.
+/// Draws what the current game state shows: the level with the automap or
+/// status bar, the intermission, the finale or the demo page.
 fn draw_game_screen(state: &mut GameState, wipe: bool) {
     let mut redrawsbar: bool = false;
     match state.game.g_game.gamestate {
@@ -265,13 +250,15 @@ fn draw_game_screen(state: &mut GameState, wipe: bool) {
                 {
                     redrawsbar = true;
                 }
-                if state.game.d_main.d_display_inhelpscreensstate && !state.ui.m_menu.inhelpscreens
+                if state.game.d_main.d_display_inhelpscreensstate
+                    && !state.ui.m_menu.inhelpscreens
                 {
                     redrawsbar = true;
                 }
                 let fullscreen = state.render.r_draw.viewheight == 200;
                 st_drawer(state, fullscreen, redrawsbar);
-                state.game.d_main.d_display_fullscreen = state.render.r_draw.viewheight == 200;
+                state.game.d_main.d_display_fullscreen =
+                    state.render.r_draw.viewheight == 200;
             }
         }
         GameScreenState::Intermission => {
@@ -287,7 +274,8 @@ fn draw_game_screen(state: &mut GameState, wipe: bool) {
     }
 }
 
-/// Redraws the border of a reduced view window for a few frames after anything disturbed it.
+/// Redraws the border of a reduced view window for a few frames after anything
+/// disturbed it.
 fn redraw_view_border_if_needed(state: &mut GameState) {
     if state.game.g_game.gamestate == GameScreenState::Level
         && !state.ui.am_map.automapactive
@@ -318,12 +306,17 @@ fn draw_pause_patch(state: &mut GameState) {
         } else {
             state.render.r_draw.viewwindowy + 4
         };
-        let __wcache429_2 = cache_patch_name(&*state.assets.fs, &mut state.assets.w_wad, "M_PAUSE");
+        let __wcache429_2 = cache_patch_name(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            "M_PAUSE",
+        );
         let dest_screen = Screen::Video;
         draw_patch_direct(
             state,
             dest_screen,
-            state.render.r_draw.viewwindowx + (state.render.r_draw.scaledviewwidth - 68) / 2,
+            state.render.r_draw.viewwindowx
+                + (state.render.r_draw.scaledviewwidth - 68) / 2,
             y,
             &__wcache429_2,
         );
@@ -357,11 +350,14 @@ pub fn display(state: &mut GameState) {
         state.game.d_main.d_display_oldgamestate = GameScreenState::Wipped;
         state.game.d_main.d_display_borderdrawcount = 3;
     }
-    let wipe: bool = state.game.g_game.gamestate != state.game.d_main.wipegamestate;
+    let wipe: bool =
+        state.game.g_game.gamestate != state.game.d_main.wipegamestate;
     if wipe {
         wipe_start_screen(&mut state.ui.f_wipe, &state.io.i_video);
     }
-    if state.game.g_game.gamestate == GameScreenState::Level && state.game.d_loop.gametic != 0 {
+    if state.game.g_game.gamestate == GameScreenState::Level
+        && state.game.d_loop.gametic != 0
+    {
         erase(state);
     }
     draw_game_screen(state, wipe);
@@ -371,13 +367,19 @@ pub fn display(state: &mut GameState) {
     {
         render_player_view(state, state.game.g_game.displayplayer);
     }
-    if state.game.g_game.gamestate == GameScreenState::Level && state.game.d_loop.gametic != 0 {
+    if state.game.g_game.gamestate == GameScreenState::Level
+        && state.game.d_loop.gametic != 0
+    {
         hu_drawer(state);
     }
     if state.game.g_game.gamestate != state.game.d_main.d_display_oldgamestate
         && state.game.g_game.gamestate != GameScreenState::Level
     {
-        let pal = lump_bytes_name(&*state.assets.fs, &mut state.assets.w_wad, "PLAYPAL");
+        let pal = lump_bytes_name(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            "PLAYPAL",
+        );
         set_palette(&mut state.io.i_video, &pal[..768]);
     }
     if state.game.g_game.gamestate == GameScreenState::Level
@@ -396,7 +398,8 @@ pub fn display(state: &mut GameState) {
     }
     state.game.d_main.d_display_menuactivestate = state.ui.m_menu.menuactive;
     state.game.d_main.d_display_viewactivestate = state.game.g_game.viewactive;
-    state.game.d_main.d_display_inhelpscreensstate = state.ui.m_menu.inhelpscreens;
+    state.game.d_main.d_display_inhelpscreensstate =
+        state.ui.m_menu.inhelpscreens;
     state.game.d_main.wipegamestate = state.game.g_game.gamestate;
     state.game.d_main.d_display_oldgamestate = state.game.d_main.wipegamestate;
     draw_pause_patch(state);
@@ -409,61 +412,25 @@ pub fn display(state: &mut GameState) {
     }
     // The melt starts here and runs one step per frame (`run_wipe_step`).
     wipe_end_screen(state, 0, 0, SCREENWIDTH, SCREENHEIGHT);
-    state.game.d_main.wipestart = get_time(&mut state.io.i_timer, &mut *state.io.platform) - 1;
+    state.game.d_main.wipestart =
+        get_time(&mut state.io.i_timer, &mut *state.io.platform) - 1;
     state.game.d_main.wipe_active = true;
-}
-pub fn bind_variables(m_config: &mut MConfigState, m_controls: &mut MControlsState) {
-    bind_joystick_variables(m_config);
-    bind_sound_variables(m_config);
-    bind_base_controls(m_config);
-    bind_weapon_controls(m_config);
-    bind_map_controls(m_config);
-    bind_menu_controls(m_config);
-    bind_chat_controls(m_config, MAXPLAYERS);
-    m_controls.key_multi_msgplayer[0] = HUSTR_KEYGREEN;
-    m_controls.key_multi_msgplayer[1] = HUSTR_KEYINDIGO;
-    m_controls.key_multi_msgplayer[2] = HUSTR_KEYBROWN;
-    m_controls.key_multi_msgplayer[3] = HUSTR_KEYRED;
-    bind_variable_int(m_config, "mouse_sensitivity", |s| {
-        &mut s.ui.m_menu.mouse_sensitivity
-    });
-    bind_variable_int(m_config, "sfx_volume", |s| &mut s.audio.s_sound.sfx_volume);
-    bind_variable_int(m_config, "music_volume", |s| {
-        &mut s.audio.s_sound.music_volume
-    });
-    bind_variable_int(m_config, "show_messages", |s| {
-        &mut s.ui.m_menu.show_messages
-    });
-    bind_variable_int(m_config, "screenblocks", |s| &mut s.ui.m_menu.screenblocks);
-    bind_variable_int(m_config, "detaillevel", |s| &mut s.ui.m_menu.detail_level);
-    bind_variable_int(m_config, "snd_channels", |s| {
-        &mut s.audio.s_sound.snd_channels
-    });
-    bind_variable_int(m_config, "vanilla_savegame_limit", |s| {
-        &mut s.game.g_game.vanilla_savegame_limit
-    });
-    bind_variable_int(m_config, "vanilla_demo_limit", |s| {
-        &mut s.game.g_game.vanilla_demo_limit
-    });
-    bind_variable_int(m_config, "show_endoom", |s| &mut s.game.d_main.show_endoom);
-    for i in 0..10 {
-        let name = format!("chatmacro{i}");
-        bind_variable_string(m_config, &name, move |s| &mut s.ui.hu_stuff.chat_macros[i]);
-    }
 }
 /// One engine frame: the tic half, then the render half.
 pub fn doomgeneric_tick(state: &mut GameState) {
     doomgeneric_tic(state);
     doomgeneric_render(state);
 }
-/// The tic half of a frame: runs the due game tics (`TryRunTics`) and updates the sound.
-/// A frame of a running melt runs no tics, as in Chocolate Doom's `D_RunFrame`.
+/// The tic half of a frame: runs the due game tics (`TryRunTics`) and updates
+/// the sound. A frame of a running melt runs no tics, as in Chocolate Doom's
+/// `D_RunFrame`.
 pub fn doomgeneric_tic(state: &mut GameState) {
     if state.game.d_main.wipe_active {
         return;
     }
     try_run_tics(state);
-    let listener_id = state.game.g_game.players[state.game.g_game.consoleplayer].mo;
+    let listener_id =
+        state.game.g_game.players[state.game.g_game.consoleplayer].mo;
     update_sounds(state, listener_id);
 }
 /// The render half of a frame: one melt step while a melt runs, otherwise
@@ -483,7 +450,8 @@ pub fn doom_loop(state: &mut GameState) {
             || state.game.g_game.gameaction == GameAction::PlayDemo
             || state.game.g_game.netgame)
     {
-        doom_println!(state.io.platform,
+        doom_println!(
+            state.io.platform,
             " WARNING: You are playing using one of the Doom Classic\n IWAD files shipped with the Doom 3: BFG Edition. These are\n known to be incompatible with the regular IWAD files and\n may cause demos and network games to get out of sync."
         );
     }
@@ -492,8 +460,10 @@ pub fn doom_loop(state: &mut GameState) {
     }
     state.game.d_main.main_loop_started = true;
     try_run_tics(state);
-    i_set_window_title(&mut *state.io.platform, state.game.doomstat.gamedescription);
-    set_grab_mouse_callback();
+    i_set_window_title(
+        &mut *state.io.platform,
+        state.game.doomstat.gamedescription,
+    );
     init_graphics(
         &mut state.io.i_video,
         &state.game.options,
@@ -529,15 +499,20 @@ pub fn advance_demo(d_main: &mut DMainState) {
     d_main.advancedemo = true;
 }
 pub fn do_advance_demo(state: &mut GameState) {
-    state.game.g_game.players[state.game.g_game.consoleplayer].playerstate = PlayerState::Live;
+    state.game.g_game.players[state.game.g_game.consoleplayer].playerstate =
+        PlayerState::Live;
     state.game.d_main.advancedemo = false;
     state.game.g_game.usergame = false;
     state.game.g_game.paused = false;
     state.game.g_game.gameaction = GameAction::Nothing;
-    if [GameVersion::Ultimate, GameVersion::Final].contains(&state.game.doomstat.gameversion) {
-        state.game.d_main.demosequence = (state.game.d_main.demosequence + 1) % 7;
+    if [GameVersion::Ultimate, GameVersion::Final]
+        .contains(&state.game.doomstat.gameversion)
+    {
+        state.game.d_main.demosequence =
+            (state.game.d_main.demosequence + 1) % 7;
     } else {
-        state.game.d_main.demosequence = (state.game.d_main.demosequence + 1) % 6;
+        state.game.d_main.demosequence =
+            (state.game.d_main.demosequence + 1) % 6;
     }
     match state.game.d_main.demosequence {
         0 => {
@@ -605,20 +580,6 @@ fn set_mission_for_pack_name(
     platform: &mut dyn DoomPlatform,
     pack_name: &str,
 ) {
-    const PACKS: [MissionPack; 3] = [
-        MissionPack {
-            name: "doom2",
-            mission: GameMission::Doom2,
-        },
-        MissionPack {
-            name: "tnt",
-            mission: GameMission::PackTnt,
-        },
-        MissionPack {
-            name: "plutonia",
-            mission: GameMission::PackPlut,
-        },
-    ];
     for pack in &PACKS {
         if pack_name.eq_ignore_ascii_case(pack.name) {
             doomstat.gamemission = pack.mission;
@@ -722,7 +683,12 @@ fn init_game_version(state: &mut GameState) {
         } else {
             doom_println!(state.io.platform, "Supported game versions:");
             for gv in &state.game.d_main.gameversions {
-                doom_println!(state.io.platform, "\t{} ({})", gv.options, gv.description);
+                doom_println!(
+                    state.io.platform,
+                    "\t{} ({})",
+                    gv.options,
+                    gv.description
+                );
             }
             error(&format!("Unknown game version '{name}'"));
         }
@@ -785,15 +751,19 @@ fn apply_turbo(state: &mut GameState) {
     if let Some(percent) = state.game.options.turbo {
         let scale: i32 = percent.unwrap_or(200).clamp(10, 400);
         doom_println!(state.io.platform, "turbo scale: {}%", scale);
-        state.game.g_game.forwardmove[0] = state.game.g_game.forwardmove[0] * scale / 100;
-        state.game.g_game.forwardmove[1] = state.game.g_game.forwardmove[1] * scale / 100;
-        state.game.g_game.sidemove[0] = state.game.g_game.sidemove[0] * scale / 100;
-        state.game.g_game.sidemove[1] = state.game.g_game.sidemove[1] * scale / 100;
+        state.game.g_game.forwardmove[0] =
+            state.game.g_game.forwardmove[0] * scale / 100;
+        state.game.g_game.forwardmove[1] =
+            state.game.g_game.forwardmove[1] * scale / 100;
+        state.game.g_game.sidemove[0] =
+            state.game.g_game.sidemove[0] * scale / 100;
+        state.game.g_game.sidemove[1] =
+            state.game.g_game.sidemove[1] * scale / 100;
     }
 }
 
-/// The demo named by -playdemo or -timedemo: added from a .lmp file when there is one. Returns the
-/// lump name to play.
+/// The demo named by -playdemo or -timedemo: added from a .lmp file when there
+/// is one. Returns the lump name to play.
 fn add_demo_file(state: &mut GameState) -> FixedCStr<8> {
     let mut demolumpname: FixedCStr<8> = FixedCStr::from_array([0; 8]);
     let demo_arg = state
@@ -825,8 +795,8 @@ fn add_demo_file(state: &mut GameState) -> FixedCStr<8> {
     demolumpname
 }
 
-/// A modified game (`-file`) cannot be the shareware version, and must have all of the registered
-/// version's levels and sprites when it says it is that.
+/// A modified game (`-file`) cannot be the shareware version, and must have all
+/// of the registered version's levels and sprites when it says it is that.
 fn check_registered_files(state: &GameState) {
     if state.game.doomstat.modifiedgame {
         let name: [FixedCStr<8>; 23] = [
@@ -859,7 +829,9 @@ fn check_registered_files(state: &GameState) {
         }
         if state.game.doomstat.gamemode == GameMode::Registered {
             for lump_name in &name {
-                if check_num_for_name(&state.assets.w_wad, &lump_name.as_str()).is_none() {
+                if check_num_for_name(&state.assets.w_wad, &lump_name.as_str())
+                    .is_none()
+                {
                     error("\nThis is not the registered version.");
                 }
             }
@@ -873,22 +845,28 @@ fn print_wad_warnings(state: &mut GameState) {
         || check_num_for_name(&state.assets.w_wad, "FF_END").is_some()
     {
         print_divider(&mut *state.io.platform);
-        doom_println!(state.io.platform,
+        doom_println!(
+            state.io.platform,
             " WARNING: The loaded WAD file contains modified sprites or\n floor textures.  You may want to use the '-merge' command\n line option instead of '-file'."
         );
     }
-    print_startup_banner(&mut *state.io.platform, state.game.doomstat.gamedescription);
+    print_startup_banner(
+        &mut *state.io.platform,
+        state.game.doomstat.gamedescription,
+    );
     if check_num_for_name(&state.assets.w_wad, "FREEDOOM").is_some()
         && check_num_for_name(&state.assets.w_wad, "FREEDM").is_none()
     {
-        doom_println!(state.io.platform,
+        doom_println!(
+            state.io.platform,
             " WARNING: You are playing using one of the Freedoom IWAD\n files, which might not work in this port. See this page\n for more information on how to play using Freedoom:\n   http://www.chocolate-doom.org/wiki/index.php/Freedoom"
         );
         print_divider(&mut *state.io.platform);
     }
 }
 
-/// The skill, episode, map, time limit and controls-mode options that decide how the game starts.
+/// The skill, episode, map, time limit and controls-mode options that decide
+/// how the game starts.
 fn read_start_options(state: &mut GameState) {
     state.game.d_main.startskill = SkillType::Medium;
     state.game.d_main.startepisode = 1;
@@ -933,7 +911,8 @@ fn read_start_options(state: &mut GameState) {
     state.game.d_main.startloadgame = state.game.options.loadgame.unwrap_or(-1);
 }
 
-/// Starts the menu, renderer, play loop, sound, network, heads-up display and status bar.
+/// Starts the menu, renderer, play loop, sound, network, heads-up display and
+/// status bar.
 fn init_game_subsystems(state: &mut GameState) {
     doom_println!(state.io.platform, "M_Init: Init miscellaneous info.");
     m_init(&state.game.doomstat, &mut state.ui.m_menu);
@@ -985,25 +964,15 @@ fn read_game_options(state: &mut GameState) {
     }
 }
 
-/// Loads the configuration file and registers saving it on exit.
+/// Names the configuration files; every variable keeps its built-in default.
 fn load_config(state: &mut GameState) {
     doom_println!(state.io.platform, "V_Init: allocate screens.");
     doom_println!(state.io.platform, "M_LoadDefaults: Load system defaults.");
-    set_config_filenames(
-        &mut state.game.m_config,
-        "default.cfg",
-        "doomgenericdoom.cfg",
-    );
-    bind_variables(&mut state.game.m_config, &mut state.game.m_controls);
+    set_config_filename(&mut state.game.m_config, "default.cfg");
     load_defaults(
         &state.game.options,
-        &mut state.game.m_config,
+        &state.game.m_config,
         &mut *state.io.platform,
-    );
-    at_exit(
-        &mut state.io.i_system,
-        Some(save_defaults as fn(&mut GameState) -> ()),
-        false,
     );
 }
 
@@ -1099,14 +1068,6 @@ pub fn doom_main(state: &mut GameState) {
     {
         state.game.d_main.storedemo = true;
     }
-    if state.game.options.statdump_file.is_some() {
-        at_exit(
-            &mut state.io.i_system,
-            Some(stat_dump as fn(&mut GameState) -> ()),
-            true,
-        );
-        doom_println!(state.io.platform, "External statistics registered.");
-    }
     if let Some(record_name) = state.game.options.record_file.clone() {
         record_demo(&mut state.game.g_game, &state.game.options, &record_name);
         state.game.d_main.autostart = true;
@@ -1128,7 +1089,8 @@ pub fn doom_main(state: &mut GameState) {
         return;
     }
     if state.game.d_main.startloadgame >= 0 {
-        let savegame_file = save_game_file(&state.game.d_main, state.game.d_main.startloadgame);
+        let savegame_file =
+            save_game_file(&state.game.d_main, state.game.d_main.startloadgame);
         g_load_game(&mut state.game.g_game, &savegame_file);
     }
     if state.game.g_game.gameaction != GameAction::LoadGame {

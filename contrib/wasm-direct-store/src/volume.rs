@@ -51,7 +51,10 @@ impl Volume {
         if path == data {
             return Place::Data(String::new());
         }
-        if let Some(rest) = path.strip_prefix(data).and_then(|rest| rest.strip_prefix('/')) {
+        if let Some(rest) = path
+            .strip_prefix(data)
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
             return Place::Data(rest.into());
         }
         match path.strip_prefix('/') {
@@ -84,8 +87,15 @@ impl Volume {
     }
 
     /// Reads up to `length` bytes from `offset`.
-    pub async fn read_range(&self, path: &str, offset: u64, length: u64) -> Result<Vec<u8>> {
-        self.fs.read_range(&self.current(path).await?, offset, length).await
+    pub async fn read_range(
+        &self,
+        path: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>> {
+        self.fs
+            .read_range(&self.current(path).await?, offset, length)
+            .await
     }
 
     /// Reads a whole file as JSON.

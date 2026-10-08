@@ -1,30 +1,34 @@
+//! The CNV1 block request format and the WebSocket frame header it rides in.
+
 extern crate alloc;
+
 use alloc::{vec, vec::Vec};
 
-pub const HEADER: usize = 32;
-pub const MAX_DATA: usize = 1024 * 1024;
-pub const MAX_MESSAGE: usize = HEADER + MAX_DATA;
-pub const READ: u8 = 2;
-pub const WRITE: u8 = 1;
-pub const FLUSH: u8 = 0;
-pub const OK: u8 = 0;
-pub const INVALID: u8 = 1;
-pub const RANGE: u8 = 2;
-pub const READ_ONLY: u8 = 3;
-pub const IO_ERROR: u8 = 4;
-pub const BAD_ID: u8 = 5;
+pub use crate::consts::protocol::{
+    BAD_ID, FLUSH, HEADER, INVALID, IO_ERROR, MAX_DATA, MAX_MESSAGE, OK, RANGE,
+    READ, READ_ONLY, WRITE,
+};
 
-#[derive(Clone, Copy, Debug)]
+/// One CNV1 request header.
+#[derive(Copy, Clone, Debug)]
 pub struct Request {
+    /// Operation: [`READ`], [`WRITE`] or [`FLUSH`].
     pub op: u8,
+    /// Request identifier, increasing per connection.
     pub id: u32,
+    /// Namespace identifier.
     pub nsid: u32,
+    /// First logical block.
     pub lba: u64,
+    /// Number of logical blocks.
     pub blocks: u32,
+    /// Payload length in bytes.
     pub len: u32,
 }
 
 impl Request {
+    /// Decodes the header at the start of `b`, answering [`INVALID`] for a
+    /// malformed one.
     pub fn decode(b: &[u8]) -> Result<Self, u8> {
         if b.len() < HEADER || &b[..4] != b"CNV1" || b[5..8] != [0, 0, 0] {
             return Err(INVALID);
@@ -39,7 +43,9 @@ impl Request {
         })
     }
 
-    pub fn validate(
+    /// Answers the payload size the request moves within a namespace of
+    /// `capacity` bytes, or the status that ends it.
+    pub fn admit(
         &self,
         actual: usize,
         capacity: u64,
@@ -83,6 +89,7 @@ impl Request {
         Ok(bytes as usize)
     }
 
+    /// Encodes the completion of this request with `status` and `data`.
     pub fn response(&self, status: u8, data: &[u8]) -> Vec<u8> {
         let mut b = vec![0; HEADER];
         b[..4].copy_from_slice(b"CNV1");
@@ -140,50 +147,4 @@ pub fn frame_header(b: &[u8]) -> Result<Option<(bool, u8, usize, usize)>, u16> {
         return Ok(None);
     }
     Ok(Some((fin, op, len as usize, h)))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn extended_length_before_mask_and_limits() {
-        assert_eq!(
-            frame_header(&[0x82, 254, 1, 0, 7, 8, 9, 10]),
-            Ok(Some((true, 2, 256, 8)))
-        );
-        let mut h = vec![0x82, 255];
-        h.extend_from_slice(&65536u64.to_be_bytes());
-        h.extend_from_slice(&[1, 2, 3, 4]);
-        assert_eq!(frame_header(&h), Ok(Some((true, 2, 65536, 14))));
-        assert_eq!(frame_header(&[0x82, 254, 0, 125]), Err(1002));
-        assert_eq!(frame_header(&[0x89, 254]), Err(1002));
-        assert_eq!(frame_header(&[0x82, 0]), Err(1002));
-        assert_eq!(frame_header(&[0xc2, 128]), Err(1002));
-        h[2] = 128;
-        assert_eq!(frame_header(&h), Err(1002));
-    }
-    #[test]
-    fn request_ranges_and_readonly() {
-        let mut r = Request {
-            op: READ,
-            id: 1,
-            nsid: 1,
-            lba: 3,
-            blocks: 1,
-            len: 0,
-        };
-        assert_eq!(r.validate(32, 16384, 4096, 1, true), Ok(4096));
-        r.lba = u64::MAX;
-        assert_eq!(r.validate(32, 16384, 4096, 1, true), Err(RANGE));
-        r.lba = 0;
-        r.op = WRITE;
-        r.len = 4096;
-        assert_eq!(r.validate(4128, 16384, 4096, 1, true), Err(READ_ONLY));
-        assert_eq!(r.validate(32, 16384, 4096, 1, false), Err(INVALID));
-        r.op = FLUSH;
-        r.blocks = 0;
-        r.len = 0;
-        assert_eq!(r.validate(32, 16384, 4096, 1, true), Err(READ_ONLY));
-        assert_eq!(r.validate(32, 16384, 4096, 1, false), Ok(0));
-    }
 }

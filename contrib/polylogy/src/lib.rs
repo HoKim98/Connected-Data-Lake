@@ -8,17 +8,17 @@
 //! - [`api`]: the gateway routes, the node API under `/polylogy/v1` and the
 //!   Kubernetes API that polylogy-kube answers.
 //! - [`agent`]: the node agent, the kubelet role over the polylogy-kube store.
-//! - [`namespace`]: the global topology namespace: [`Namespace::claim`]
-//!   answers a [`Demand`] with a [`Claim`] whose drop returns the devices,
+//! - [`namespace`]: the global topology namespace: [`Namespace::claim`] answers
+//!   a [`Demand`] with a [`Claim`] whose drop returns the devices,
 //!   [`Namespace::plan`] places the tasks of a work over every class with a
 //!   runtime target and [`Namespace::deploy`] holds the plan's groups as a
-//!   [`Deployment`],
-//!   [`Namespace::path`] the way between two vertices with the [`Line`] of
-//!   every hop, and [`Namespace::render`] the graph as Graphviz text.
+//!   [`Deployment`], [`Namespace::path`] the way between two vertices with the
+//!   [`Line`] of every hop, and [`Namespace::render`] the graph as Graphviz
+//!   text.
 //! - the works (namespace `polylogy`): `discover`, `status`, `network`,
 //!   `graph`, `place`, `lease`, `leases`, `renew`, `release`, `act`, `vm`,
-//!   `calibrate`, `launch`, `works`, `stop`, `agent`, `control-plane`,
-//!   `claim`, `path` and `render`.
+//!   `calibrate`, `launch`, `works`, `stop`, `agent`, `control-plane`, `claim`,
+//!   `path` and `render`.
 //!
 //! The crate is a wasm-direct guest: it reaches the system through the
 //! wasm-direct-core host operations the libraries use, and builds for
@@ -32,6 +32,7 @@ extern crate std;
 
 pub mod agent;
 pub mod api;
+mod consts;
 pub mod deploy;
 pub mod io;
 pub mod namespace;

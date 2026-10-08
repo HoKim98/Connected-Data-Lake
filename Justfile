@@ -26,8 +26,6 @@ export AWS_REGION := env('AWS_REGION', 'us-east-1')
 ## Benchmark
 export BENCHMARK_BUCKET := env('BENCHMARK_BUCKET', 'warp-benchmark-bucket')
 export BENCHMARK_PREFIX := env('BENCHMARK_PREFIX', '')
-export INFLUXDB3_AUTH_TOKEN := env('INFLUXDB3_AUTH_TOKEN', '')
-export INFLUXDB3_BUCKET := env('INFLUXDB3_BUCKET', 'benchmark-test')
 
 ## Containers
 export CONTAINER_RUNTIME := env('CONTAINER_RUNTIME', 'podman')
@@ -56,9 +54,6 @@ export MINIO_VERSION := env('MINIO_VERSION', 'RELEASE.2025-07-23T15-54-02Z')
 ## Runtime
 export FS_LOCAL_ROOT := env('FS_LOCAL_ROOT', './data')
 export IO_URING_CAPACITY := env('IO_URING_CAPACITY', '128')
-export PARALLEL_COMPILATION := env('PARALLEL_COMPILATION', 'true')
-export POOL_CPU_AFFINITY := env('POOL_CPU_AFFINITY', 'true')
-export POOL_MAX_PIPE_SIZE := env('POOL_MAX_PIPE_SIZE', '1048576')
 
 ## Rust
 export CARGO_HOME := env('CARGO_HOME', x"${HOME}/.cargo")
@@ -84,46 +79,10 @@ _ai-inference-model:
     fi
 
 _cargo COMMAND *ARGS:
-    @# just _service_etcd
-    @# just _service_valkey
     @cargo {{ COMMAND }} {{ ARGS }}
-
-_cargo_build_wasip2 *ARGS:
-    @just _cargo "+nightly build --target 'wasm32-wasip2'" {{ ARGS }}
 
 _cargo_run COMMAND *ARGS:
     @just _cargo {{ COMMAND }} {{ ARGS }}
-
-_cargo_test_component *ARGS:
-    @just _cargo_test_native {{ ARGS }} --features runtime-wasmtime
-    @just _cargo_test_native {{ ARGS }} --all-features
-
-_cargo_test_model *ARGS:
-    @just _cargo_test_native {{ ARGS }}
-    @just _cargo_test_native {{ ARGS }} --all-features
-
-_cargo_test_native *ARGS:
-    just _cargo clippy {{ ARGS }} -- \
-        -D 'clippy::all' \
-        -D 'warnings'
-    just _cargo valgrind test {{ ARGS }}
-
-_cargo_test_runtime *ARGS:
-    @just _cargo_test_native {{ ARGS }}
-    @just _cargo_test_native {{ ARGS }} --all-features
-
-_cargo_test_wasip2 *ARGS:
-    just _cargo "+nightly clippy --target 'wasm32-wasip2'" {{ ARGS }} -- \
-        -D 'clippy::all' \
-        -D 'warnings'
-    just _cargo "+nightly test --target 'wasm32-wasip2'" {{ ARGS }}
-
-_service_etcd *ARGS:
-    @"{{ CONTAINER_RUNTIME }}" ps | \
-        grep -Posq ' etcd$' || \
-        "{{ CONTAINER_RUNTIME }}" run -d --rm --net host --name 'etcd' \
-            --env ALLOW_NONE_AUTHENTICATION='yes' \
-            "docker.io/bitnami/etcd:3.6.2" {{ ARGS }}
 
 _service_jaeger *ARGS:
     @"{{ CONTAINER_RUNTIME }}" ps | \
@@ -148,46 +107,6 @@ _service_minio_local *ARGS:
      MINIO_ROOT_PASSWORD="${AWS_SECRET_ACCESS_KEY}" \
         numactl -N 0 minio \
             server "$(realpath "${FS_LOCAL_ROOT}")" {{ ARGS }}
-
-_service_influxdb *ARGS:
-    @mkdir -p "$(realpath "${FS_LOCAL_ROOT}")/influxdb"
-    @"{{ CONTAINER_RUNTIME }}" ps | \
-        grep -Posq ' influxdb$' || \
-        "{{ CONTAINER_RUNTIME }}" run --rm --net host --name 'influxdb' \
-            --env INFLUXDB3_DB_DIR='/var/lib/influxdb3/data' \
-            --env INFLUXDB3_NODE_IDENTIFIER_PREFIX='node-0' \
-            --env INFLUXDB3_OBJECT_STORE='file' \
-            --user "0" \
-            --volume "$(realpath "${FS_LOCAL_ROOT}")/influxdb:/var/lib/influxdb3/data:rw" \
-            "docker.io/library/influxdb:3-core" {{ ARGS }}
-
-_influxdb_cleanup:
-    @"{{ CONTAINER_RUNTIME }}" ps | grep -Posq ' influxdb$' && "{{ CONTAINER_RUNTIME }}" rm 'influxdb'
-
-_influxdb_cli *ARGS:
-    @"{{ CONTAINER_RUNTIME }}" exec -it \
-        --env INFLUXDB3_AUTH_TOKEN="${INFLUXDB3_AUTH_TOKEN}" \
-        'influxdb' influxdb3 {{ ARGS }}
-
-_kafka *CMD:
-    @"${CONTAINER_RUNTIME}" run --rm -i "${APACHE_KAFKA_IMAGE}:${APACHE_KAFKA_TAG}" {{ CMD }}
-
-_service_valkey *ARGS:
-    @"{{ CONTAINER_RUNTIME }}" ps | \
-        grep -Posq ' valkey$' || \
-        "{{ CONTAINER_RUNTIME }}" run -d --rm --net host --name 'valkey' \
-            "docker.io/valkey/valkey:8.1.1" {{ ARGS }}
-
-_valkey_cleanup:
-    @"{{ CONTAINER_RUNTIME }}" ps | grep -Posq ' valkey$' && "{{ CONTAINER_RUNTIME }}" rm 'valkey'
-
-_valkey_cli *ARGS:
-    @"{{ CONTAINER_RUNTIME }}" ps | grep -Posq ' valkey$' || "{{ CONTAINER_RUNTIME }}" run -d --rm --net host --name 'valkey' "docker.io/valkey/valkey:8.1.1"
-    @"{{ CONTAINER_RUNTIME }}" exec 'valkey' valkey-cli {{ ARGS }}
-
-_valkey_init:
-    @just _valkey_cli set "kms/${AWS_ACCESS_KEY_ID}" "${AWS_SECRET_ACCESS_KEY}" >/dev/null
-    @just _valkey_cli set "buckets/${AWS_ACCESS_KEY_ID}" '{\"Bucket\":[{\"Name\":\"foo\",\"CreationDate\":\"2025-07-14T02:36:57+0000\"}]}' >/dev/null
 
 # Core Functions
 
@@ -226,30 +145,12 @@ dev-ai-inference: _ai-inference-model
 
 dev-bench *ARGS: install-dev
     @clear
-    @just _cargo_run "build --package 'hello-world'"
-    @just _cargo_run "build --package 'hello-world' --target '$(uname -m)-unknown-$(uname -s | tr '[:upper:]' '[:lower:]')-musl'"
-    @just _cargo_run "build --package 'hello-world' --target 'wasm32-unknown-unknown'"
+    @just _cargo_run "build --package 'wasm-direct-example-hello-world-guest'"
+    @just _cargo_run "build --package 'wasm-direct-example-hello-world-guest' --target '$(uname -m)-unknown-$(uname -s | tr '[:upper:]' '[:lower:]')-musl'"
+    @just _cargo_run "build --package 'wasm-direct-example-hello-world-guest' --target 'wasm32-unknown-unknown'"
 
 dev-clippy: install-dev
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features alloc"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-full"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-fs"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-pipe"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-socket"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-time"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features coroutine"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features dylib-full"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features edma-full"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features fs"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features macros"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features opentelemetry-all"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features panic"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features std"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features std,runtime"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features tracing"
-    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features unwind"
-    just _cargo_run "clippy --package 'wasm-direct-core'"
+    @./hack/hygiene/lints.sh
     just _cargo_run "clippy --package 'wasm-direct'"
 
 dev-opt *ARGS: install-dev
@@ -270,31 +171,6 @@ dev-pipe-opt-full *ARGS: install-dev
     @just _cargo_run "build --package 'wasm-direct' --profile 'production'"
     @numactl -N 0 ./target/production/wasm-direct -- pipeline {{ ARGS }}
 
-dev-test *ARGS: install-dev
-    @just _cargo_run "nextest run --package 'wasm-direct-core' --features 'builtins-extra,standalone'" {{ ARGS }}
-    @just _cargo_run "miri nextest run --package 'wasm-direct-core' --features 'builtins-extra,standalone'" {{ ARGS }}
-
-polyasm-target-build:
-    @cargo +polyasm-stage1 build --locked \
-        --package polyasm-cargo-example \
-        --no-default-features \
-        --target polyasm-unknown-unknown
-
-polyasm-target-run: polyasm-target-build
-    @cargo run --locked \
-        --package polytime-cli \
-        --bin polytime \
-        --features hosted,jit,pinned-memory \
-        -- run "${CARGO_TARGET_DIR:-./target}/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly"
-
-polyasm-target-test:
-    @cargo test --locked \
-        --package polytime-cli \
-        --features hosted,jit,pinned-memory
-
-validate-polyasm:
-    @just --justfile ./hack/polyasm/Justfile all
-
 # Development Environment Functions
 
 install-dependencies:
@@ -303,7 +179,6 @@ install-dependencies:
 install-dev: install-dependencies
     @command -v "${CARGO_HOME}/bin/bpf-linker" >/dev/null 2>&1 || cargo install 'bpf-linker'
     @command -v "${CARGO_HOME}/bin/cargo-flamegraph" >/dev/null 2>&1 || cargo install 'flamegraph'
-    @command -v "${CARGO_HOME}/bin/cargo-valgrind" >/dev/null 2>&1 || cargo install 'cargo-valgrind'
     @command -v perf >/dev/null 2>&1 || ( \
         sudo apt-get update && sudo apt-get install -y \
             "linux-tools-$(uname -r)" \
@@ -319,7 +194,7 @@ render-env FILE:
 with-env +ARGS:
     @"$@"
 
-# Exampels
+# Examples
 
 # Run an example runner in release mode, forwarding all remaining arguments.
 [positional-arguments]
@@ -343,3 +218,7 @@ gst-inspect *ARGS: install-dev
 gst-launch *ARGS: install-dev
     @cargo build --release --package 'wasm-direct-gstreamer-plugins'
     @GST_PLUGIN_PATH="$(pwd)/target/release/" gst-launch-1.0 {{ ARGS }} <&0
+
+kafka-sink *ARGS:
+    @"${CONTAINER_RUNTIME}" run --rm -i "${APACHE_KAFKA_IMAGE}:${APACHE_KAFKA_TAG}" \
+        /opt/kafka/bin/kafka-console-producer.sh {{ ARGS }}

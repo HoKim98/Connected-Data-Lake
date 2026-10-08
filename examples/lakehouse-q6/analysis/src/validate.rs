@@ -3020,7 +3020,7 @@ mod tests {
 
     #[test]
     fn repository_run_sheet_matches_the_registered_schedule() {
-        let Some(path) = example_runner::setting_os("Q6_RUN_SHEET") else { return; };
+        let Some(path) = wasm_direct_example_base::setting_os("Q6_RUN_SHEET") else { return; };
         let path = PathBuf::from(path);
         match repository_run_sheet(&path) {
             Some(rows) => registered_schedule(&rows).unwrap(),

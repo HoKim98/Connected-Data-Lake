@@ -13,33 +13,49 @@
 
 use polytime_machine_host::raw::PAGE_LOG_REGISTER;
 
-use crate::compiler::{device::NativeDeviceTask, isa::{Condition, Label, RngdAssembler, Width}, native_core::three};
+use crate::compiler::{
+    device::NativeDeviceTask,
+    isa::{Condition, Label, RngdAssembler, Width},
+    native_core::three,
+};
+pub use crate::consts::compiler::native_scan::STACK_BYTES;
+use crate::consts::compiler::native_scan::{
+    AHEAD, DATES, DAY_LANES, DAYS, DISCOUNT_LOW, DISCOUNTS, FRAME, LIMIT, MASK,
+    OVERFLOW, PREFETCH_ROWS, PRICES, QUANTITIES, REVENUE_HIGH, REVENUE_LOW,
+    ROW, ROW_BITS, ROWS, SPAN, START, START_LANES, TOTAL,
+};
 
 /// The scan's semantics, its interpreter probes and its argument layout.
 pub mod q6 {
     use crate::compiler::source::differential::CpuReference;
-
-    /// Argument words of one call.
-    pub const WORDS: usize = 10;
-    /// Bytes of the bounds a scan reads: start day and end day (`i32`), the
-    /// lowest and highest discount and the quantity limit (`i64`), C layout.
-    pub const BOUNDS_BYTES: usize = 32;
-    /// Bytes of the total a scan writes: the revenue (`i128`, offset 0) and
-    /// whether its sum left the `i128` range (one byte, offset 16).
-    pub const TOTAL_BYTES: usize = 17;
+    use crate::consts::compiler::native_scan::q6::PROBES;
+    pub use crate::consts::compiler::native_scan::q6::{
+        BOUNDS_BYTES, TOTAL_BYTES, WORDS,
+    };
 
     /// The guest ranges `(offset, bytes)` one call reads (the four columns
     /// over the shortest column's rows, the bounds) and the range it writes
     /// (the total), from its argument words in their low `mask` bits.
-    pub fn ranges(words: &[u64], mask: u64) -> Option<([(u64, u64); 5], (u64, u64))> {
+    pub fn ranges(
+        words: &[u64],
+        mask: u64,
+    ) -> Option<([(u64, u64); 5], (u64, u64))> {
         let word = |index: usize| words.get(index).map(|word| word & mask);
         let rows = word(1)?.min(word(3)?).min(word(5)?).min(word(7)?);
-        Some(([(word(0)?, rows.checked_mul(4)?), (word(2)?, rows.checked_mul(8)?), (word(4)?, rows.checked_mul(8)?),
-            (word(6)?, rows.checked_mul(8)?), (word(8)?, BOUNDS_BYTES as u64)], (word(9)?, TOTAL_BYTES as u64)))
+        Some((
+            [
+                (word(0)?, rows.checked_mul(4)?),
+                (word(2)?, rows.checked_mul(8)?),
+                (word(4)?, rows.checked_mul(8)?),
+                (word(6)?, rows.checked_mul(8)?),
+                (word(8)?, BOUNDS_BYTES as u64),
+            ],
+            (word(9)?, TOTAL_BYTES as u64),
+        ))
     }
 
     /// The constants one scan reads.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
     pub struct Bounds {
         pub start_day: i32,
         pub end_day: i32,
@@ -50,8 +66,19 @@ pub mod q6 {
 
     impl Bounds {
         pub fn decode(bytes: &[u8; BOUNDS_BYTES]) -> Self {
-            let i32_at = |at: usize| i32::from_le_bytes([bytes[at], bytes[at + 1], bytes[at + 2], bytes[at + 3]]);
-            let i64_at = |at: usize| i64::from_le_bytes(core::array::from_fn(|index| bytes[at + index]));
+            let i32_at = |at: usize| {
+                i32::from_le_bytes([
+                    bytes[at],
+                    bytes[at + 1],
+                    bytes[at + 2],
+                    bytes[at + 3],
+                ])
+            };
+            let i64_at = |at: usize| {
+                i64::from_le_bytes(core::array::from_fn(|index| {
+                    bytes[at + index]
+                }))
+            };
             Self {
                 start_day: i32_at(0),
                 end_day: i32_at(4),
@@ -79,42 +106,62 @@ pub mod q6 {
     /// limit, each range one unsigned compare of wrapped differences; the
     /// shortest column decides the rows. Answers the sum and whether it left
     /// the `i128` range.
-    pub fn scan(dates: &[u8], discounts: &[u8], quantities: &[u8], prices: &[u8], bounds: Bounds) -> (i128, bool) {
-        let rows = (dates.len() / 4).min(discounts.len() / 8).min(quantities.len() / 8).min(prices.len() / 8);
-        let days = bounds.end_day.wrapping_sub(bounds.start_day).cast_unsigned();
-        let span = bounds.discount_high.wrapping_sub(bounds.discount_low).cast_unsigned();
-        let word = |column: &[u8], row: usize| i64::from_le_bytes(core::array::from_fn(|index| column[row * 8 + index]));
+    pub fn scan(
+        dates: &[u8],
+        discounts: &[u8],
+        quantities: &[u8],
+        prices: &[u8],
+        bounds: Bounds,
+    ) -> (i128, bool) {
+        let rows = (dates.len() / 4)
+            .min(discounts.len() / 8)
+            .min(quantities.len() / 8)
+            .min(prices.len() / 8);
+        let days = bounds
+            .end_day
+            .wrapping_sub(bounds.start_day)
+            .cast_unsigned();
+        let span = bounds
+            .discount_high
+            .wrapping_sub(bounds.discount_low)
+            .cast_unsigned();
+        let word = |column: &[u8], row: usize| {
+            i64::from_le_bytes(core::array::from_fn(|index| {
+                column[row * 8 + index]
+            }))
+        };
         let mut revenue = 0_i128;
         let mut overflow = false;
         for row in 0..rows {
-            let date = i32::from_le_bytes([dates[row * 4], dates[row * 4 + 1], dates[row * 4 + 2], dates[row * 4 + 3]]);
-            if date.wrapping_sub(bounds.start_day).cast_unsigned() >= days { continue; }
+            let date = i32::from_le_bytes([
+                dates[row * 4],
+                dates[row * 4 + 1],
+                dates[row * 4 + 2],
+                dates[row * 4 + 3],
+            ]);
+            if date.wrapping_sub(bounds.start_day).cast_unsigned() >= days {
+                continue;
+            }
             let discount = word(discounts, row);
-            if discount.wrapping_sub(bounds.discount_low).cast_unsigned() > span { continue; }
-            if word(quantities, row) >= bounds.quantity_limit { continue; }
-            let (sum, carried) = revenue.overflowing_add(i128::from(word(prices, row)) * i128::from(discount));
+            if discount.wrapping_sub(bounds.discount_low).cast_unsigned() > span
+            {
+                continue;
+            }
+            if word(quantities, row) >= bounds.quantity_limit {
+                continue;
+            }
+            let (sum, carried) = revenue.overflowing_add(
+                i128::from(word(prices, row)) * i128::from(discount),
+            );
             revenue = sum;
             overflow |= carried;
         }
         (revenue, overflow)
     }
 
-    /// Column lengths (ship dates, discounts, quantities, prices) of the
-    /// probe calls one admission runs, and the values each probe draws.
-    const PROBES: [([usize; 4], Draw); 8] = [
-        ([0, 0, 0, 0], Draw::Near),
-        ([1, 1, 1, 1], Draw::Near),
-        ([3, 3, 3, 3], Draw::Edge),
-        ([7, 7, 7, 7], Draw::Wide),
-        ([9, 9, 9, 9], Draw::Wide),
-        ([64, 64, 64, 64], Draw::Near),
-        ([257, 300, 260, 258], Draw::Near),
-        ([1024, 1024, 1024, 1024], Draw::Near),
-    ];
-
     /// How a probe draws its bounds and values.
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    enum Draw {
+    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+    pub(crate) enum Draw {
         /// Bounds of ordinary width and values around their edges.
         Near,
         /// Bounds over the whole value range that let every row through, and
@@ -128,9 +175,11 @@ pub mod q6 {
     /// Run the probe calls on `record` and on `kernel`; the record is the
     /// scan when every total byte matches and its inputs stay. Answers the
     /// probe count.
-    pub fn admit(reference: &mut CpuReference, record: u32,
-        kernel: impl Fn(&[u8], &[u8], &[u8], &[u8], Bounds) -> (i128, bool)) -> Result<usize, String>
-    {
+    pub fn admit(
+        reference: &mut CpuReference,
+        record: u32,
+        kernel: impl Fn(&[u8], &[u8], &[u8], &[u8], Bounds) -> (i128, bool),
+    ) -> Result<usize, String> {
         let mut seed = 0x2545_f491_4f6c_dd1d_u64;
         let mut next = move || {
             seed ^= seed << 13;
@@ -138,12 +187,19 @@ pub mod q6 {
             seed ^= seed << 17;
             seed
         };
-        let widest: [usize; 4] = core::array::from_fn(|column|
-            PROBES.iter().map(|(lengths, _)| lengths[column]).max().unwrap_or(0).max(1));
+        let widest: [usize; 4] = core::array::from_fn(|column| {
+            PROBES
+                .iter()
+                .map(|(lengths, _)| lengths[column])
+                .max()
+                .unwrap_or(0)
+                .max(1)
+        });
         let widths = [4, 8, 8, 8];
         let mut at = [0u64; 4];
         for column in 0..4 {
-            at[column] = reference.allocate(widest[column] * widths[column], 8)?;
+            at[column] =
+                reference.allocate(widest[column] * widths[column], 8)?;
         }
         let bounds_at = reference.allocate(BOUNDS_BYTES, 8)?;
         let total_at = reference.allocate(32, 16)?;
@@ -154,9 +210,11 @@ pub mod q6 {
                     let discount_low = (next() as i64) >> 4;
                     Bounds {
                         start_day,
-                        end_day: start_day.wrapping_add((next() % 512) as i32 - 64),
+                        end_day: start_day
+                            .wrapping_add((next() % 512) as i32 - 64),
                         discount_low,
-                        discount_high: discount_low.wrapping_add((next() % 16) as i64 - 2),
+                        discount_high: discount_low
+                            .wrapping_add((next() % 16) as i64 - 2),
                         quantity_limit: (next() as i64) >> 4,
                     }
                 }
@@ -171,28 +229,54 @@ pub mod q6 {
             // One value from one draw: around `base` within `reach`, or an
             // end of the `i64` range.
             let value = |roll: u64, base: i64, reach: u64| match draw {
-                Draw::Near => base.wrapping_add((roll % reach) as i64 - (reach / 4) as i64),
-                Draw::Wide => if roll & 1 == 0 { i64::MAX } else { i64::MIN + 1 },
+                Draw::Near => base
+                    .wrapping_add((roll % reach) as i64 - (reach / 4) as i64),
+                Draw::Wide => {
+                    if roll & 1 == 0 {
+                        i64::MAX
+                    } else {
+                        i64::MIN + 1
+                    }
+                }
                 Draw::Edge => i64::MAX,
             };
-            let reach = u64::from(bounds.end_day.wrapping_sub(bounds.start_day).unsigned_abs()) + 64;
-            let dates: Vec<u8> = (0..lengths[0]).flat_map(|_| match draw {
-                Draw::Near => (value(next(), i64::from(bounds.start_day), reach) as i32).to_le_bytes(),
-                Draw::Wide | Draw::Edge => 0_i32.to_le_bytes(),
-            }).collect();
+            let reach = u64::from(
+                bounds.end_day.wrapping_sub(bounds.start_day).unsigned_abs(),
+            ) + 64;
+            let dates: Vec<u8> = (0..lengths[0])
+                .flat_map(|_| match draw {
+                    Draw::Near => {
+                        (value(next(), i64::from(bounds.start_day), reach)
+                            as i32)
+                            .to_le_bytes()
+                    }
+                    Draw::Wide | Draw::Edge => 0_i32.to_le_bytes(),
+                })
+                .collect();
             let discounts: Vec<u8> = (0..lengths[1])
-                .flat_map(|_| value(next(), bounds.discount_low, 24).to_le_bytes()).collect();
-            let quantities: Vec<u8> = (0..lengths[2]).flat_map(|_| match draw {
-                Draw::Near => value(next(), bounds.quantity_limit, 32).to_le_bytes(),
-                Draw::Wide | Draw::Edge => 0_i64.to_le_bytes(),
-            }).collect();
-            let prices: Vec<u8> = (0..lengths[3]).flat_map(|_| match draw {
-                Draw::Near => {
-                    let roll = next();
-                    ((roll as i64) >> (next() % 64)).to_le_bytes()
-                }
-                Draw::Wide | Draw::Edge => value(next(), 0, 1).to_le_bytes(),
-            }).collect();
+                .flat_map(|_| {
+                    value(next(), bounds.discount_low, 24).to_le_bytes()
+                })
+                .collect();
+            let quantities: Vec<u8> = (0..lengths[2])
+                .flat_map(|_| match draw {
+                    Draw::Near => {
+                        value(next(), bounds.quantity_limit, 32).to_le_bytes()
+                    }
+                    Draw::Wide | Draw::Edge => 0_i64.to_le_bytes(),
+                })
+                .collect();
+            let prices: Vec<u8> = (0..lengths[3])
+                .flat_map(|_| match draw {
+                    Draw::Near => {
+                        let roll = next();
+                        ((roll as i64) >> (next() % 64)).to_le_bytes()
+                    }
+                    Draw::Wide | Draw::Edge => {
+                        value(next(), 0, 1).to_le_bytes()
+                    }
+                })
+                .collect();
             let inputs = [&dates, &discounts, &quantities, &prices];
             for (column, bytes) in inputs.iter().enumerate() {
                 reference.write(at[column], bytes)?;
@@ -201,56 +285,46 @@ pub mod q6 {
             reference.write(bounds_at, &encoded)?;
             let stale: [u8; 32] = core::array::from_fn(|_| next() as u8);
             reference.write(total_at, &stale)?;
-            reference.call_with(record, &[at[0], lengths[0] as u64, at[1], lengths[1] as u64,
-                at[2], lengths[2] as u64, at[3], lengths[3] as u64, bounds_at, total_at])?;
+            reference.call_with(
+                record,
+                &[
+                    at[0],
+                    lengths[0] as u64,
+                    at[1],
+                    lengths[1] as u64,
+                    at[2],
+                    lengths[2] as u64,
+                    at[3],
+                    lengths[3] as u64,
+                    bounds_at,
+                    total_at,
+                ],
+            )?;
             for (column, bytes) in inputs.iter().enumerate() {
                 if reference.read(at[column], bytes.len())? != **bytes {
-                    return Err(format!("the probe of {lengths:?} rows writes column {column}"));
+                    return Err(format!(
+                        "the probe of {lengths:?} rows writes column {column}"
+                    ));
                 }
             }
             if reference.read(bounds_at, BOUNDS_BYTES)? != encoded {
-                return Err(format!("the probe of {lengths:?} rows writes its bounds"));
+                return Err(format!(
+                    "the probe of {lengths:?} rows writes its bounds"
+                ));
             }
-            let (revenue, overflow) = kernel(&dates, &discounts, &quantities, &prices, bounds);
+            let (revenue, overflow) =
+                kernel(&dates, &discounts, &quantities, &prices, bounds);
             let mut expected = revenue.to_le_bytes().to_vec();
             expected.push(u8::from(overflow));
             if reference.read(total_at, TOTAL_BYTES)? != expected {
-                return Err(format!("the probe of {lengths:?} rows ({draw:?}) answers another total"));
+                return Err(format!(
+                    "the probe of {lengths:?} rows ({draw:?}) answers another total"
+                ));
             }
         }
         Ok(PROBES.len())
     }
 }
-
-/// Native stack of the body: twelve saved registers.
-pub const STACK_BYTES: usize = 112;
-const FRAME: u32 = 112;
-/// One bit per row: the low bit of each row's nibble in the shifted mask.
-const ROW_BITS: u64 = 0x1111_1111_1111_1111;
-
-/// Registers of the body.
-const DATES: u8 = 21;
-const DISCOUNTS: u8 = 22;
-const QUANTITIES: u8 = 25;
-const PRICES: u8 = 26;
-const ROWS: u8 = 27;
-const ROW: u8 = 28;
-const START: u8 = 5;
-const DAYS: u8 = 6;
-const DISCOUNT_LOW: u8 = 7;
-const SPAN: u8 = 8;
-const LIMIT: u8 = 9;
-const REVENUE_LOW: u8 = 10;
-const REVENUE_HIGH: u8 = 11;
-const OVERFLOW: u8 = 12;
-const MASK: u8 = 13;
-const TOTAL: u8 = 14;
-const AHEAD: u8 = 15;
-/// Rows the prefetches run ahead of the step.
-const PREFETCH_ROWS: u32 = 64;
-/// v28 = splat(start day), v29 = splat(days).
-const START_LANES: u8 = 28;
-const DAY_LANES: u8 = 29;
 
 /// The rows the body takes after the ship date passes: X1 holds the row.
 /// Discount in `[low, low + span]`, quantity below the limit, then the
@@ -282,7 +356,9 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
     // Column bases and the shortest column's rows.
-    for (slot, register) in [(0_u32, DATES), (2, DISCOUNTS), (4, QUANTITIES), (6, PRICES)] {
+    for (slot, register) in
+        [(0_u32, DATES), (2, DISCOUNTS), (4, QUANTITIES), (6, PRICES)]
+    {
         a.load(Width::Word, register, 19, slot * 8)?;
         a.add_reg64(register, 20, register)?;
     }
@@ -324,7 +400,9 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
     a.sub_reg64(0, ROWS, ROW)?;
     a.cmp_imm64(0, 16)?;
     a.b_cond(Condition::Cc, tail)?;
-    a.emit_word(0x8b00_0800 | (u32::from(ROW) << 16) | (u32::from(DATES) << 5) | 1); // add x1, dates, row, lsl #2
+    a.emit_word(
+        0x8b00_0800 | (u32::from(ROW) << 16) | (u32::from(DATES) << 5) | 1,
+    ); // add x1, dates, row, lsl #2
     // Lines PREFETCH_ROWS rows ahead: the ship dates, and both lines of
     // the step's rows in each of the other columns.
     a.emit_word(0xf980_0000 | ((PREFETCH_ROWS * 4 / 8) << 10) | (1 << 5)); // prfm pldl1keep, [x1, #ahead]
@@ -396,28 +474,53 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
     }
     a.release_stack(FRAME)?;
     a.ret(30)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 64 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 64,
+    })
 }
 
 /// The linear records of one image that agree with the scan on the
 /// interpreter's probes, each with its body.
-pub fn linear_leaves(poly_bytes: &[u8], records: &[u32]) -> Result<Vec<(u32, NativeDeviceTask)>, String> {
+pub fn linear_leaves(
+    poly_bytes: &[u8],
+    records: &[u32],
+) -> Result<Vec<(u32, NativeDeviceTask)>, String> {
     let image = crate::compiler::decode_image(poly_bytes)?;
     let program = image.program();
-    let candidates = records.iter().copied().filter(|&record| program.function_by_record(record)
-        .is_some_and(|function| function.params.len() == q6::WORDS && function.returns.is_empty()))
+    let candidates = records
+        .iter()
+        .copied()
+        .filter(|&record| {
+            program.function_by_record(record).is_some_and(|function| {
+                function.params.len() == q6::WORDS
+                    && function.returns.is_empty()
+            })
+        })
         .collect::<Vec<_>>();
-    if candidates.is_empty() { return Ok(Vec::new()); }
-    let mut reference = crate::compiler::source::differential::CpuReference::open(poly_bytes)?;
+    if candidates.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut reference =
+        crate::compiler::source::differential::CpuReference::open(poly_bytes)?;
     let mut leaves = Vec::new();
     for record in candidates {
         match q6::admit(&mut reference, record, q6::scan) {
             Ok(probes) => {
-                eprintln!("linear record {record} agrees with the filtered product sum on {probes} interpreter \
-                    probes; the PE vector body serves it");
-                leaves.push((record, crate::compiler::native_scan_vector::emit()?));
+                ::wasm_direct_core::tracing::info!(
+                    "linear record {record} agrees with the filtered product sum on {probes} interpreter \
+                    probes; the PE vector body serves it"
+                );
+                leaves.push((
+                    record,
+                    crate::compiler::native_scan_vector::emit()?,
+                ));
             }
-            Err(reason) => eprintln!("linear record {record} keeps its lowering: {reason}"),
+            Err(reason) => {
+                ::wasm_direct_core::tracing::info!(
+                    "linear record {record} keeps its lowering: {reason}"
+                );
+            }
         }
     }
     Ok(leaves)

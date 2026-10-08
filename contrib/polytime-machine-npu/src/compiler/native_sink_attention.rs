@@ -38,48 +38,41 @@ use crate::compiler::{
     isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width},
     native_core::{self, ELEMENTWISE_EXP, exp8, three, widen},
     native_matmul::{self, MatmulArguments, MatmulPlan, MatrixOutput},
-    native_moe::{clean, copy, ldp_q_post, ldr_q, ldr_q_post, narrow, round_bf16, splat_register,
-        str_q_post, vector_constants},
-    native_probe::{CASE_LIMIT, Generator, Probe, bf16_bits, bf16_round, bf16_value, reached_opcodes,
-        run_case, signature},
+    native_moe::{
+        copy, guest, ldp_q_post, ldr_q, ldr_q_post, narrow, round_bf16,
+        splat_register, str_q_post, vector_constants,
+    },
+    native_probe::{
+        CASE_LIMIT, Generator, Probe, bf16_bits, bf16_round, bf16_value,
+        reached_opcodes, run_case, signature,
+    },
 };
-
-/// Mask columns of one chunk.
-pub const CHUNK: u64 = 256;
-/// Widest mask (and most query rows) of the tensor-unit path.
-const TENSOR_COLUMNS: u64 = 256;
-/// Calls with fewer query rows take the line path (the plan's default).
-const TENSOR_MIN_ROWS: u64 = 16;
-/// Query tokens of one softmax batch of the tensor-unit path.
-const TOKEN_BATCH: u64 = 4;
-/// Phase buffers of the tensor-unit path in the arena's union region:
-/// staging (V rows, the built K or Vᵀ block), softmax (score columns,
-/// probability rows, mask rows) and output (FP32 sums, BF16 rows).
-const U_VSTAGE: u64 = 0;
-const U_BUILD: u64 = 32 * 1024;
-const U_SCORES: u64 = 0;
-const U_PROBABILITIES: u64 = 32 * 1024;
-const U_MASK: u64 = 48 * 1024;
-const U_SUMS: u64 = 0;
-const U_ROWS: u64 = 8 * 1024;
-const UNION_BYTES: u64 = 64 * 1024;
-const _: () = assert!(TENSOR_COLUMNS * TOKEN_BATCH * 32 <= U_PROBABILITIES - U_SCORES);
-const _: () = assert!(TOKEN_BATCH * LANES * TENSOR_COLUMNS * 2 <= U_MASK - U_PROBABILITIES);
-const _: () = assert!(U_MASK + TOKEN_BATCH * TENSOR_COLUMNS + 64 <= UNION_BYTES);
+use crate::consts::compiler::native_sink_attention::{
+    ACC, DEN, EMPTY_SLOT, L_ARENA, L_B, L_CHUNKS, L_CW, L_D, L_FAST, L_G,
+    L_GATHER, L_GCOUNT, L_GPTR, L_GROUP, L_HIGH, L_K, L_KEYS, L_KV, L_KVH,
+    L_LINE, L_LOW, L_M, L_MASK, L_MPTR, L_NSEL, L_ORIGIN, L_OUTPUT, L_QH, L_QN,
+    L_QPTR, L_QUARTER, L_QUERY, L_QUERY_BYTES, L_ROW_BYTES, L_SCALE, L_SEQ,
+    L_SINGLE, L_SINKS, L_SLICE, L_SPTR, L_T_MASK, L_T_PHASE, L_T_RF, L_T_ROWS,
+    L_T_SINKS, L_T_T0, L_T_TOKEN, L_VALUES, L_W, L_WORKSPACE, LANES,
+    LINE_BYTES, LOCALS, MAX_HEADS, MAX_WIDTH, PEAK, QSAVE, QUAD_ACC, QUAD_KEYS,
+    QUAD_LOADS, QUAD_POINTERS, SCALE, SINK, TENSOR_COLUMNS, TENSOR_MIN_ROWS,
+    TOKEN_BATCH, U_BUILD, U_MASK, U_PROBABILITIES, U_ROWS, U_SCORES, U_SUMS,
+    U_VSTAGE, UNION_BYTES,
+};
+pub use crate::consts::compiler::native_sink_attention::{CHUNK, PHASE_NAMES};
+const _: () =
+    assert!(TENSOR_COLUMNS * TOKEN_BATCH * 32 <= U_PROBABILITIES - U_SCORES);
+const _: () = assert!(
+    TOKEN_BATCH * LANES * TENSOR_COLUMNS * 2 <= U_MASK - U_PROBABILITIES
+);
+const _: () =
+    assert!(U_MASK + TOKEN_BATCH * TENSOR_COLUMNS + 64 <= UNION_BYTES);
 const _: () = assert!(TOKEN_BATCH * LANES * MAX_WIDTH * 4 <= U_ROWS);
 const _: () = assert!(U_ROWS + TOKEN_BATCH * LINE_BYTES <= UNION_BYTES);
-/// Query heads of one KV head, at most eight: they share the FP32 lanes.
-const LANES: u64 = 8;
-/// Largest head width.
-const MAX_WIDTH: u64 = 64;
-/// Query heads and query-row bytes (Qh·D·2) of the one-chunk line path.
-const MAX_HEADS: u64 = 64;
-const LINE_BYTES: u64 = 2 * MAX_HEADS * MAX_WIDTH;
-const EMPTY_SLOT: u64 = 0xffff_ffff;
 
 /// Compile-time bound of one attention body.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AttentionPlan {
+pub(crate) struct AttentionPlan {
     /// Largest mask width M of any call; sizes the score workspace.
     pub max_columns: u64,
     /// Address of `{count, ticks}` pairs both paths add their phases to:
@@ -91,50 +84,105 @@ pub struct AttentionPlan {
     pub min_tensor_rows: u64,
 }
 
-/// Phases of a phased attention body.
-pub const PHASE_NAMES: [&str; 6] = ["setup", "operands", "scores", "softmax", "values", "output"];
-
 impl Default for AttentionPlan {
     /// The GPT-OSS-120B context: 131072 positions.
-    fn default() -> Self { Self { max_columns: 131_072, phases: None, min_tensor_rows: TENSOR_MIN_ROWS } }
+    fn default() -> Self {
+        Self {
+            max_columns: 131_072,
+            phases: None,
+            min_tensor_rows: TENSOR_MIN_ROWS,
+        }
+    }
 }
 
 impl AttentionPlan {
-    fn chunks(&self) -> u64 { self.max_columns.div_ceil(CHUNK).max(1) }
+    fn chunks(&self) -> u64 {
+        self.max_columns.div_ceil(CHUNK).max(1)
+    }
+
     /// Bodies whose mask width fits [`TENSOR_COLUMNS`] carry the tensor-unit
     /// path of many-row calls ([`tensor_attention`]).
-    fn tensor(&self) -> bool { self.max_columns <= TENSOR_COLUMNS }
-    fn line_workspace_bytes(&self) -> u64 { self.chunks() * CHUNK * 32 }
+    fn tensor(&self) -> bool {
+        self.max_columns <= TENSOR_COLUMNS
+    }
+
+    fn line_workspace_bytes(&self) -> u64 {
+        self.chunks() * CHUNK * 32
+    }
+
     /// Linear-memory bytes: one score row of 32 bytes per mask column, then
     /// the tensor-unit path's matrices.
     pub fn workspace_bytes(&self) -> Result<u64, String> {
-        Ok(match self.tensor_map(0)? { Some(map) => map.bytes, None => self.line_workspace_bytes() })
+        Ok(match self.tensor_map(0)? {
+            Some(map) => map.bytes,
+            None => self.line_workspace_bytes(),
+        })
     }
+
     /// The tensor-unit path's matrices after the score rows, from guest `base`.
     fn tensor_map(&self, base: u64) -> Result<Option<TensorMap>, String> {
-        if !self.tensor() { return Ok(None); }
+        if !self.tensor() {
+            return Ok(None);
+        }
         let (m, q) = (self.max_columns, self.max_columns);
         let mut at = base + self.line_workspace_bytes();
-        let mut take = |bytes: u64| { let start = at; at = (at + bytes).next_multiple_of(256); start };
+        let mut take = |bytes: u64| {
+            let start = at;
+            at = (at + bytes).next_multiple_of(256);
+            start
+        };
         let keys = take(2 * m * MAX_WIDTH);
         let values = take(2 * MAX_WIDTH * m);
         let queries = take(2 * q * LANES * MAX_WIDTH);
         let scores = take(4 * m * q * LANES);
         let probabilities = take(2 * q * LANES * m);
         let outputs = take(4 * q * MAX_HEADS * MAX_WIDTH);
-        let matrix = take(native_matmul::workspace_bytes_planned(&self.tensor_widths(),
-            MatrixOutput::F32, MatmulPlan::default())?);
-        Ok(Some(TensorMap { keys, values, queries, scores, probabilities, outputs, matrix,
-            bytes: at - base }))
+        let matrix = take(native_matmul::workspace_bytes_planned(
+            &self.tensor_widths(),
+            MatrixOutput::F32,
+            MatmulPlan::default(),
+        )?);
+        Ok(Some(TensorMap {
+            keys,
+            values,
+            queries,
+            scores,
+            probabilities,
+            outputs,
+            matrix,
+            bytes: at - base,
+        }))
     }
+
     /// The matrix body the tensor-unit path embeds for a body at guest
     /// `workspace`: `Y = X · Wᵀ` in FP32 over register-file slots 0..5.
-    pub fn tensor_matrix(&self, workspace: u64) -> Result<Option<NativeDeviceTask>, String> {
-        let Some(map) = self.tensor_map(workspace)? else { return Ok(None) };
-        native_matmul::emit_callable_planned(MatmulArguments { input: 0, weights: 1, output: 2,
-            rows: 3, outputs: 4, columns: 5, input_stride: None, weight_stride: None },
-            &self.tensor_widths(), map.matrix, &[], MatrixOutput::F32, MatmulPlan::default()).map(Some)
+    pub(crate) fn tensor_matrix(
+        &self,
+        workspace: u64,
+    ) -> Result<Option<NativeDeviceTask>, String> {
+        let Some(map) = self.tensor_map(workspace)? else {
+            return Ok(None);
+        };
+        native_matmul::emit_callable_planned(
+            MatmulArguments {
+                input: 0,
+                weights: 1,
+                output: 2,
+                rows: 3,
+                outputs: 4,
+                columns: 5,
+                input_stride: None,
+                weight_stride: None,
+            },
+            &self.tensor_widths(),
+            map.matrix,
+            &[],
+            MatrixOutput::F32,
+            MatmulPlan::default(),
+        )
+        .map(Some)
     }
+
     /// Contraction widths of the tensor-unit path: the head width (scores)
     /// and the mask width (values).
     fn tensor_widths(&self) -> Vec<u64> {
@@ -143,9 +191,14 @@ impl AttentionPlan {
         widths.dedup();
         widths
     }
+
     fn arena(&self) -> Arena {
         let mut at = 0;
-        let mut take = |bytes: u64| { let start = at; at = (at + bytes).next_multiple_of(256); start };
+        let mut take = |bytes: u64| {
+            let start = at;
+            at = (at + bytes).next_multiple_of(256);
+            start
+        };
         let mask = take(CHUNK + 64);
         let gather = take(4 * CHUNK + 64);
         let slots = take(8 * CHUNK);
@@ -165,21 +218,52 @@ impl AttentionPlan {
         let indices = take(4 * CHUNK);
         let (valid, union) = if self.tensor() {
             (take(TENSOR_COLUMNS + 64), take(UNION_BYTES))
-        } else { (0, 0) };
-        Arena { mask, gather, slots, pointers, stage, scores, transposed, accumulators, output,
-            counts, query, sinks, descriptor, line_query, line_output, all_sinks, indices, valid,
-            union, bytes: at }
+        } else {
+            (0, 0)
+        };
+        Arena {
+            mask,
+            gather,
+            slots,
+            pointers,
+            stage,
+            scores,
+            transposed,
+            accumulators,
+            output,
+            counts,
+            query,
+            sinks,
+            descriptor,
+            line_query,
+            line_output,
+            all_sinks,
+            indices,
+            valid,
+            union,
+            bytes: at,
+        }
     }
-    fn frame(&self) -> u32 { (LOCALS + 256 + self.arena().bytes as u32).next_multiple_of(16) }
+
+    fn frame(&self) -> u32 {
+        (LOCALS + 256 + self.arena().bytes as u32).next_multiple_of(16)
+    }
+
     /// Native stack of the body and its embedded copy and matrix routines.
     pub fn stack_bytes(&self) -> usize {
-        let callee = if self.tensor() { native_matmul::STACK_BYTES } else { 0 };
-        self.frame() as usize + crate::compiler::native_copy::STACK_BYTES.max(callee) + 64
+        let callee = if self.tensor() {
+            native_matmul::STACK_BYTES
+        } else {
+            0
+        };
+        self.frame() as usize
+            + crate::compiler::native_copy::STACK_BYTES.max(callee)
+            + 64
     }
 }
 
 /// Guest offsets of the tensor-unit path's matrices.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct TensorMap {
     /// K rows of one KV head in mask-column order [M, D] (zero rows for
     /// unavailable slots).
@@ -198,7 +282,7 @@ struct TensorMap {
     bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct Arena {
     mask: u64,
     gather: u64,
@@ -227,92 +311,42 @@ struct Arena {
     bytes: u64,
 }
 
-// Frame: X19..X30 at 0, q8..q15 at 96, then the locals.
-const QSAVE: u32 = 96;
-const L_QUERY: u32 = 224;
-const L_GATHER: u32 = 232;
-const L_KEYS: u32 = 240;
-const L_VALUES: u32 = 248;
-const L_MASK: u32 = 256;
-const L_SINKS: u32 = 264;
-const L_OUTPUT: u32 = 272;
-const L_B: u32 = 280;
-const L_QN: u32 = 288;
-const L_G: u32 = 296;
-const L_M: u32 = 304;
-const L_QH: u32 = 312;
-const L_KVH: u32 = 320;
-const L_D: u32 = 328;
-const L_SCALE: u32 = 336;
-const L_W: u32 = 344;
-const L_GROUP: u32 = 352;
-const L_LINE: u32 = 360;
-const L_KV: u32 = 368;
-const L_ORIGIN: u32 = 376;
-const L_SEQ: u32 = 384;
-const L_CHUNKS: u32 = 392;
-const L_ROW_BYTES: u32 = 400;
-const L_QUERY_BYTES: u32 = 408;
-const L_ARENA: u32 = 416;
-const L_SINGLE: u32 = 424;
-const L_WORKSPACE: u32 = 432;
-const L_K: u32 = 440;
-const L_NSEL: u32 = 448;
-const L_LOW: u32 = 456;
-const L_SLICE: u32 = 472;
-const L_QUARTER: u32 = 488;
-const L_HIGH: u32 = 464;
-/// One-chunk line path: staged mask, gather list and its count, chunk width,
-/// staged query row and sinks, and the path flag.
-const L_MPTR: u32 = 496;
-const L_GPTR: u32 = 504;
-const L_GCOUNT: u32 = 512;
-const L_CW: u32 = 520;
-const L_QPTR: u32 = 528;
-const L_SPTR: u32 = 536;
-const L_FAST: u32 = 544;
-/// Tensor-unit path: the matrix register file (X, W, Y, M, N, K), the
-/// available rows, the token batch, the token, the mask batch, and the
-/// staged sinks.
-const L_T_RF: u32 = 576;
-const L_T_ROWS: u32 = 632;
-const L_T_T0: u32 = 640;
-const L_T_TOKEN: u32 = 648;
-const L_T_MASK: u32 = 656;
-const L_T_SINKS: u32 = 664;
-/// CNTVCT of the last phase mark.
-const L_T_PHASE: u32 = 672;
-const LOCALS: u32 = 704;
-
-// Vector registers held across the passes.
-/// The value sums of the eight heads in the value pass.
-const ACC: [u8; 16] = [0, 1, 2, 3, 4, 5, 6, 7, 17, 18, 19, 20, 21, 22, 23, 28];
-const PEAK: [u8; 2] = [8, 9];
-const DEN: [u8; 2] = [10, 11];
-const SCALE: u8 = 12;
-const SINK: [u8; 2] = [13, 14];
-
 fn arena(a: &mut RngdAssembler, dst: u8, offset: u64) -> Result<(), String> {
     a.load(Width::Dword, dst, 31, L_ARENA)?;
-    if offset == 0 { return Ok(()); }
-    if offset < 4096 { return a.add_imm64(dst, dst, offset as u16); }
+    if offset == 0 {
+        return Ok(());
+    }
+    if offset < 4096 {
+        return a.add_imm64(dst, dst, offset as u16);
+    }
     a.mov_imm64(10, offset)?;
     a.add_reg64(dst, dst, 10)
 }
 
 /// `fmla vD.4s, vN.4s, vM.s[lane]`.
-fn fmla_lane(a: &mut RngdAssembler, d: u8, n: u8, m: u8, lane: u8) {
+pub(crate) fn fmla_lane(a: &mut RngdAssembler, d: u8, n: u8, m: u8, lane: u8) {
     let (m, lane) = (u32::from(m), u32::from(lane));
-    a.emit_word(0x4f80_1000 | ((lane & 1) << 21) | (((m >> 4) & 1) << 20) | ((m & 15) << 16)
-        | (((lane >> 1) & 1) << 11) | (u32::from(n) << 5) | u32::from(d));
+    a.emit_word(
+        0x4f80_1000
+            | ((lane & 1) << 21)
+            | (((m >> 4) & 1) << 20)
+            | ((m & 15) << 16)
+            | (((lane >> 1) & 1) << 11)
+            | (u32::from(n) << 5)
+            | u32::from(d),
+    );
 }
 
 /// Copy X{bytes} bytes from X{src} to the arena at `offset` from their
 /// 32-byte aligned cover; X0 = the arena address of the byte X{src} held.
 /// Uses X1..X8 and the copy routine's X9..X12.
-fn stage_span(a: &mut RngdAssembler, entry: Label, offset: u64, src: u8, bytes: u8)
-    -> Result<(), String>
-{
+fn stage_span(
+    a: &mut RngdAssembler,
+    entry: Label,
+    offset: u64,
+    src: u8,
+    bytes: u8,
+) -> Result<(), String> {
     a.mov_imm64(5, 31)?;
     a.and_reg64(6, src, 5)?; // misalignment
     a.sub_reg64(7, src, 6)?; // aligned source
@@ -329,11 +363,20 @@ fn stage_span(a: &mut RngdAssembler, entry: Label, offset: u64, src: u8, bytes: 
 
 /// One strided tensor DMA: X{rows} fragments of `fragment` bytes from
 /// X{src} at stride X{stride} into the arena at `offset`, packed.
-fn gather_rows(a: &mut RngdAssembler, map: &Arena, offset: u64, src: u8, rows: u8, stride: u8,
-    fragment: u8, stalled: Label) -> Result<(), String>
-{
+fn gather_rows(
+    a: &mut RngdAssembler,
+    map: &Arena,
+    offset: u64,
+    src: u8,
+    rows: u8,
+    stride: u8,
+    fragment: u8,
+    stalled: Label,
+) -> Result<(), String> {
     arena(a, 22, map.descriptor)?;
-    for at in (0..256).step_by(8) { a.store(Width::Dword, 31, 22, at)?; }
+    for at in (0..256).step_by(8) {
+        a.store(Width::Dword, 31, 22, at)?;
+    }
     a.store(Width::Dword, src, 22, 0x10)?;
     arena(a, 1, offset)?;
     a.store(Width::Dword, 1, 22, 0x18)?;
@@ -350,17 +393,27 @@ fn gather_rows(a: &mut RngdAssembler, map: &Arena, offset: u64, src: u8, rows: u
         a.store(Width::Half, 1, 22, 0x20 + 2 * axis)?;
         a.store(Width::Half, 1, 22, 0x50 + 2 * axis)?;
     }
-    clean(a, 22, 256)?;
+    a.clean_range(22, 256)?;
     // Destination lines leave the data cache before and after the transfer.
     arena(a, 1, offset)?;
     a.mul_reg64(2, rows, fragment)?;
     maintain(a, 1, 2, 0xd50b_7e20)?; // dc civac
     let blank = TucOperand::Immediate(EMPTY_SLOT);
-    let commands = [(TucCommand::dma_w([0, 1, 2, 3])?, [TucOperand::Register(22), blank, blank, blank]),
-        (TucCommand::wait(false, 1, 0), [TucOperand::Immediate(0); 4])];
+    let commands = [
+        (
+            TucCommand::dma_w([0, 1, 2, 3])?,
+            [TucOperand::Register(22), blank, blank, blank],
+        ),
+        (TucCommand::wait(false, 1, 0), [TucOperand::Immediate(0); 4]),
+    ];
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_completion(
+        &commands,
+        11,
+        [12, 13, 14, 15],
+        Some(stalled),
+    )?;
     arena(a, 1, offset)?;
     a.mul_reg64(2, rows, fragment)?;
     maintain(a, 1, 2, 0xd508_7620) // dc ivac
@@ -368,7 +421,12 @@ fn gather_rows(a: &mut RngdAssembler, map: &Arena, offset: u64, src: u8, rows: u
 
 /// Cache maintenance `op` (DC with Xt in bits 0..4) over [X{address},
 /// +X{bytes}) in 64-byte lines. Uses X3, X4.
-fn maintain(a: &mut RngdAssembler, address: u8, bytes: u8, op: u32) -> Result<(), String> {
+fn maintain(
+    a: &mut RngdAssembler,
+    address: u8,
+    bytes: u8,
+    op: u32,
+) -> Result<(), String> {
     let (next, done) = (a.label(), a.label());
     a.mov_imm64(4, !63_u64)?;
     a.and_reg64(3, address, 4)?;
@@ -386,15 +444,22 @@ fn maintain(a: &mut RngdAssembler, address: u8, bytes: u8, op: u32) -> Result<()
 }
 
 /// The embedded copy and source-indirect row routines.
-#[derive(Clone, Copy)]
-struct Routines { copy: Label, indexed: Label }
+#[derive(Copy, Clone)]
+struct Routines {
+    copy: Label,
+    indexed: Label,
+}
 
 /// X14 rows of X0 bytes from table X16 at the i32 entries X17 (row k at
 /// `X16 + entry_k·X0`) to X15 packed: source-indirect transfers of up to 32
-/// rows ([`crate::compiler::native_copy::emit_indexed_rows`]), and the copy routine
-/// row by row for a group the transfer leaves. Uses X1..X5, X9..X13.
-fn indexed_gather(a: &mut RngdAssembler, routines: Routines) -> Result<(), String> {
-    let (next, done, singles, advanced) = (a.label(), a.label(), a.label(), a.label());
+/// rows ([`crate::compiler::native_copy::emit_indexed_rows`]), and the copy
+/// routine row by row for a group the transfer leaves. Uses X1..X5, X9..X13.
+fn indexed_gather(
+    a: &mut RngdAssembler,
+    routines: Routines,
+) -> Result<(), String> {
+    let (next, done, singles, advanced) =
+        (a.label(), a.label(), a.label(), a.label());
     a.mov_imm64(4, 0)?;
     a.bind(next)?;
     a.cmp_reg64(4, 14)?;
@@ -437,9 +502,13 @@ fn indexed_gather(a: &mut RngdAssembler, routines: Routines) -> Result<(), Strin
 
 /// Select chunk X23 of line L_LINE from cache word `cache`: stage its mask
 /// and gather spans, scan the selected slots, and point at their rows.
-fn select_chunk(a: &mut RngdAssembler, routines: Routines, map: &Arena, cache: u32, stalled: Label)
-    -> Result<(), String>
-{
+fn select_chunk(
+    a: &mut RngdAssembler,
+    routines: Routines,
+    map: &Arena,
+    cache: u32,
+    stalled: Label,
+) -> Result<(), String> {
     stage_chunk(a, routines.copy, map)?;
     scan_chunk(a, map)?;
     point_chunk(a, map, cache, routines, stalled)
@@ -448,7 +517,11 @@ fn select_chunk(a: &mut RngdAssembler, routines: Routines, map: &Arena, cache: u
 /// Stage the mask and gather spans of chunk X23 of line L_LINE: X25 = the
 /// chunk width, X27 = the mask bytes, X26 = the gather entries, X28 = their
 /// count. Uses X0..X8 and the copy routine's X9..X12.
-fn stage_chunk(a: &mut RngdAssembler, entry: Label, map: &Arena) -> Result<(), String> {
+fn stage_chunk(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+) -> Result<(), String> {
     // c0 and the chunk width.
     a.mov_imm64(5, CHUNK)?;
     a.mul_reg64(24, 23, 5)?; // X24 = c0
@@ -535,9 +608,13 @@ fn scan_chunk(a: &mut RngdAssembler, map: &Arena) -> Result<(), String> {
 /// (slice L_SLICE): a span of at most CHUNK rows moves into the stage in one
 /// DMA; a wider spread moves the selected rows into the stage through
 /// [`indexed_gather`]. Uses X0..X8, X14..X17, X22, X24..X28.
-fn point_chunk(a: &mut RngdAssembler, map: &Arena, cache: u32, routines: Routines, stalled: Label)
-    -> Result<(), String>
-{
+fn point_chunk(
+    a: &mut RngdAssembler,
+    map: &Arena,
+    cache: u32,
+    routines: Routines,
+    stalled: Label,
+) -> Result<(), String> {
     let (pointers, direct, done) = (a.label(), a.label(), a.label());
     a.load(Width::Dword, 24, 31, L_NSEL)?;
     a.cmp_imm64(24, 0)?;
@@ -618,7 +695,12 @@ fn point_chunk(a: &mut RngdAssembler, map: &Arena, cache: u32, routines: Routine
 }
 
 /// Score chunk X23 between the arena and the workspace (`out` true writes).
-fn score_chunk(a: &mut RngdAssembler, entry: Label, map: &Arena, out: bool) -> Result<(), String> {
+fn score_chunk(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+    out: bool,
+) -> Result<(), String> {
     let done = a.label();
     a.load(Width::Dword, 1, 31, L_SINGLE)?;
     a.cmp_imm64(1, 0)?;
@@ -632,7 +714,11 @@ fn score_chunk(a: &mut RngdAssembler, entry: Label, map: &Arena, out: bool) -> R
     a.load(Width::Dword, 1, 31, L_WORKSPACE)?;
     a.add_reg64(2, 2, 1)?;
     arena(a, 1, map.scores)?;
-    if out { copy(a, entry, 2, 1, 3)?; } else { copy(a, entry, 1, 2, 3)?; }
+    if out {
+        copy(a, entry, 2, 1, 3)?;
+    } else {
+        copy(a, entry, 1, 2, 3)?;
+    }
     a.bind(done)
 }
 
@@ -649,20 +735,33 @@ fn load_count(a: &mut RngdAssembler, map: &Arena) -> Result<(), String> {
 /// outside the body (KVh = 0, Qh off the multiples of KVh, more than eight
 /// query heads per KV head, D off the multiples of 16 or above 64, M above
 /// the compiled bound); 37 a device stall.
-pub fn emit_attention(plan: &AttentionPlan, workspace: u64) -> Result<NativeDeviceTask, String> {
+pub fn emit_attention(
+    plan: &AttentionPlan,
+    workspace: u64,
+) -> Result<NativeDeviceTask, String> {
     let map = plan.arena();
     let frame = plan.frame();
     let mut a = RngdAssembler::new();
     let (copy_entry, indexed_entry) = (a.label(), a.label());
-    let routines = Routines { copy: copy_entry, indexed: indexed_entry };
-    let (outside, finished, stalled, returned) = (a.label(), a.label(), a.label(), a.label());
+    let routines = Routines {
+        copy: copy_entry,
+        indexed: indexed_entry,
+    };
+    let (outside, finished, stalled, returned) =
+        (a.label(), a.label(), a.label(), a.label());
     a.reserve_stack(frame)?;
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
     for pair in 0..4_u32 {
         let (t1, t2) = (8 + 2 * pair, 9 + 2 * pair);
-        a.emit_word(0xad00_0000 | (((QSAVE + 32 * pair) / 16) << 15) | (t2 << 10) | (31 << 5) | t1);
+        a.emit_word(
+            0xad00_0000
+                | (((QSAVE + 32 * pair) / 16) << 15)
+                | (t2 << 10)
+                | (31 << 5)
+                | t1,
+        );
     }
     a.add_imm64(1, 31, (LOCALS + 255) as u16)?;
     a.align_down_256(1, 1)?;
@@ -672,14 +771,29 @@ pub fn emit_attention(plan: &AttentionPlan, workspace: u64) -> Result<NativeDevi
     a.store(Width::Dword, 1, 31, L_WORKSPACE)?;
     a.load(Width::Dword, 2, 19, 0)?;
     a.add_reg64(2, 2, 20)?; // words
-    for (index, local) in [(0_u32, L_QUERY), (1, L_GATHER), (2, L_KEYS), (3, L_VALUES), (4, L_MASK),
-        (5, L_SINKS), (6, L_OUTPUT)] {
+    for (index, local) in [
+        (0_u32, L_QUERY),
+        (1, L_GATHER),
+        (2, L_KEYS),
+        (3, L_VALUES),
+        (4, L_MASK),
+        (5, L_SINKS),
+        (6, L_OUTPUT),
+    ] {
         a.load(Width::Dword, 1, 2, 8 * index)?;
         a.add_reg64(1, 1, 20)?;
         a.store(Width::Dword, 1, 31, local)?;
     }
-    for (index, local) in [(8_u32, L_B), (9, L_QN), (10, L_G), (11, L_M), (12, L_QH), (13, L_KVH),
-        (14, L_D), (16, L_W)] {
+    for (index, local) in [
+        (8_u32, L_B),
+        (9, L_QN),
+        (10, L_G),
+        (11, L_M),
+        (12, L_QH),
+        (13, L_KVH),
+        (14, L_D),
+        (16, L_W),
+    ] {
         a.load(Width::Dword, 1, 2, 8 * index)?;
         a.store(Width::Dword, 1, 31, local)?;
     }
@@ -734,9 +848,23 @@ pub fn emit_attention(plan: &AttentionPlan, workspace: u64) -> Result<NativeDevi
     let matrix_entry = a.label();
     if let Some(tmap) = tensor {
         let lines = a.label();
-        tensor_attention(&mut a, plan, &map, &tmap,
-            Entries { copy: copy_entry, indexed: indexed_entry, matrix: matrix_entry },
-            Exits { lines, finished, stalled, returned })?;
+        tensor_attention(
+            &mut a,
+            plan,
+            &map,
+            &tmap,
+            Entries {
+                copy: copy_entry,
+                indexed: indexed_entry,
+                matrix: matrix_entry,
+            },
+            Exits {
+                lines,
+                finished,
+                stalled,
+                returned,
+            },
+        )?;
         a.bind(lines)?;
     }
     // One-chunk lines stage the query row, the mask and the gather list once
@@ -784,7 +912,9 @@ pub fn emit_attention(plan: &AttentionPlan, workspace: u64) -> Result<NativeDevi
     a.store(Width::Dword, 0, 31, L_QPTR)?;
     a.mov_imm64(23, 0)?;
     stage_chunk(&mut a, copy_entry, &map)?;
-    for (register, local) in [(27_u8, L_MPTR), (26, L_GPTR), (28, L_GCOUNT), (25, L_CW)] {
+    for (register, local) in
+        [(27_u8, L_MPTR), (26, L_GPTR), (28, L_GCOUNT), (25, L_CW)]
+    {
         a.store(Width::Dword, register, 31, local)?;
     }
     a.bind(staged)?;
@@ -833,7 +963,13 @@ pub fn emit_attention(plan: &AttentionPlan, workspace: u64) -> Result<NativeDevi
     a.bind(returned)?;
     for pair in 0..4_u32 {
         let (t1, t2) = (8 + 2 * pair, 9 + 2 * pair);
-        a.emit_word(0xad40_0000 | (((QSAVE + 32 * pair) / 16) << 15) | (t2 << 10) | (31 << 5) | t1);
+        a.emit_word(
+            0xad40_0000
+                | (((QSAVE + 32 * pair) / 16) << 15)
+                | (t2 << 10)
+                | (31 << 5)
+                | t1,
+        );
     }
     for register in 19..=30_u8 {
         a.load(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
@@ -843,9 +979,16 @@ pub fn emit_attention(plan: &AttentionPlan, workspace: u64) -> Result<NativeDevi
     native_core::append_copy(&mut a, copy_entry)?;
     native_core::append_indexed_rows(&mut a, indexed_entry)?;
     if let Some(matrix) = plan.tensor_matrix(workspace)? {
-        crate::compiler::native_mxfp4::append_callable(&mut a, matrix_entry, &matrix)?;
+        crate::compiler::native_mxfp4::append_callable(
+            &mut a,
+            matrix_entry,
+            &matrix,
+        )?;
     }
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 /// L_SEQ and L_ORIGIN of line L_LINE.
@@ -886,7 +1029,11 @@ fn origin(a: &mut RngdAssembler) -> Result<(), String> {
 
 /// Stage the query rows of KV head L_KV into the transposed lane table and
 /// its sinks into the sink lanes; zero the value accumulators.
-fn prepare_group(a: &mut RngdAssembler, entry: Label, map: &Arena) -> Result<(), String> {
+fn prepare_group(
+    a: &mut RngdAssembler,
+    entry: Label,
+    map: &Arena,
+) -> Result<(), String> {
     // Query rows line·Qh·D + kv·group·D, group·D BF16 values.
     a.load(Width::Dword, 1, 31, L_LINE)?;
     a.load(Width::Dword, 2, 31, L_QUERY_BYTES)?;
@@ -955,7 +1102,12 @@ fn prepare_group(a: &mut RngdAssembler, entry: Label, map: &Arena) -> Result<(),
             a.emit_word(three(0x4ec0_6800, 24, 18, 20)); // c + 3
             for (i, value) in [21_u8, 22, 23, 24].into_iter().enumerate() {
                 let offset = 32 * (column + i as u32) + 4 * u32::from(heads);
-                a.emit_word(0x3d80_0000 | ((offset / 16) << 10) | (7 << 5) | u32::from(value)); // str q, [x7, #offset]
+                a.emit_word(
+                    0x3d80_0000
+                        | ((offset / 16) << 10)
+                        | (7 << 5)
+                        | u32::from(value),
+                ); // str q, [x7, #offset]
             }
         }
     }
@@ -963,7 +1115,9 @@ fn prepare_group(a: &mut RngdAssembler, entry: Label, map: &Arena) -> Result<(),
     a.add_imm64(7, 7, 256)?;
     a.b(step)?;
     a.bind(scalar)?;
-    for offset in (0..(32 * MAX_WIDTH) as u32).step_by(8) { a.store(Width::Dword, 31, 1, offset)?; }
+    for offset in (0..(32 * MAX_WIDTH) as u32).step_by(8) {
+        a.store(Width::Dword, 31, 1, offset)?;
+    }
     a.load(Width::Dword, 3, 31, L_GROUP)?;
     a.load(Width::Dword, 4, 31, L_D)?;
     a.mov_imm64(5, 0)?; // j
@@ -1013,7 +1167,9 @@ fn prepare_group(a: &mut RngdAssembler, entry: Label, map: &Arena) -> Result<(),
     stage_span(a, entry, map.sinks, 26, 27)?;
     a.bind(sinks_staged)?;
     arena(a, 1, map.output)?; // eight FP32 sink lanes, zero beyond the group
-    for offset in (0..32).step_by(8) { a.store(Width::Dword, 31, 1, offset)?; }
+    for offset in (0..32).step_by(8) {
+        a.store(Width::Dword, 31, 1, offset)?;
+    }
     a.load(Width::Dword, 2, 31, L_GROUP)?;
     let (sink, sinks_done) = (a.label(), a.label());
     a.bind(sink)?;
@@ -1031,7 +1187,9 @@ fn prepare_group(a: &mut RngdAssembler, entry: Label, map: &Arena) -> Result<(),
     ldp_q_post(a, SINK[0], SINK[1], 1);
     // Accumulators.
     arena(a, 1, map.accumulators)?;
-    for offset in (0..(4 * LANES * MAX_WIDTH) as u32).step_by(8) { a.store(Width::Dword, 31, 1, offset)?; }
+    for offset in (0..(4 * LANES * MAX_WIDTH) as u32).step_by(8) {
+        a.store(Width::Dword, 31, 1, offset)?;
+    }
     Ok(())
 }
 
@@ -1043,7 +1201,8 @@ fn prepare_group(a: &mut RngdAssembler, entry: Label, map: &Arena) -> Result<(),
 /// scores and peak updates in slot order. The remaining slots take one
 /// slot a step.
 fn chunk_scores(a: &mut RngdAssembler, map: &Arena) -> Result<(), String> {
-    let (quad, single, next, done) = (a.label(), a.label(), a.label(), a.label());
+    let (quad, single, next, done) =
+        (a.label(), a.label(), a.label(), a.label());
     arena(a, 26, map.pointers)?;
     arena(a, 27, map.scores)?;
     a.load(Width::Dword, 24, 31, L_NSEL)?;
@@ -1116,14 +1275,6 @@ fn chunk_scores(a: &mut RngdAssembler, map: &Arena) -> Result<(), String> {
     a.b(next)?;
     a.bind(done)
 }
-
-/// Pointer registers, key loads, widened keys and the two accumulators of
-/// the four slots of a [`chunk_scores`] step. The exponential constants
-/// (v19..v25) are free here: the weight pass loads them again.
-const QUAD_POINTERS: [u8; 4] = [1, 4, 5, 6];
-const QUAD_LOADS: [u8; 4] = [16, 28, 29, 15];
-const QUAD_KEYS: [[u8; 2]; 4] = [[4, 5], [6, 7], [24, 25], [26, 27]];
-const QUAD_ACC: [[u8; 2]; 4] = [[0, 1], [18, 19], [20, 21], [22, 23]];
 
 /// One slot's eight scores in vLo, vHi: `bf16(s · scale)` to the score row
 /// at X27 (advanced 32 B), then the strict `>` peak. Uses v6.
@@ -1241,16 +1392,30 @@ fn chunk_values(a: &mut RngdAssembler, map: &Arena) -> Result<(), String> {
 }
 
 /// The three passes of KV head L_KV of line L_LINE and its output rows.
-fn kv_group(a: &mut RngdAssembler, plan: &AttentionPlan, routines: Routines, map: &Arena,
-    stalled: Label) -> Result<(), String>
-{
+fn kv_group(
+    a: &mut RngdAssembler,
+    plan: &AttentionPlan,
+    routines: Routines,
+    map: &Arena,
+    stalled: Label,
+) -> Result<(), String> {
     let entry = routines.copy;
     prepare_group(a, entry, map)?;
     vector_constants(a)?;
     a.load(Width::Dword, 1, 31, L_SCALE)?;
     splat_register(a, SCALE, 1);
-    a.emit_word(0x4ea0_1c00 | (u32::from(SINK[0]) << 16) | (u32::from(SINK[0]) << 5) | u32::from(PEAK[0]));
-    a.emit_word(0x4ea0_1c00 | (u32::from(SINK[1]) << 16) | (u32::from(SINK[1]) << 5) | u32::from(PEAK[1]));
+    a.emit_word(
+        0x4ea0_1c00
+            | (u32::from(SINK[0]) << 16)
+            | (u32::from(SINK[0]) << 5)
+            | u32::from(PEAK[0]),
+    );
+    a.emit_word(
+        0x4ea0_1c00
+            | (u32::from(SINK[1]) << 16)
+            | (u32::from(SINK[1]) << 5)
+            | u32::from(PEAK[1]),
+    );
     // Slice offset kv·D·2 within a slot row.
     a.load(Width::Dword, 1, 31, L_KV)?;
     a.load(Width::Dword, 2, 31, L_D)?;
@@ -1258,9 +1423,9 @@ fn kv_group(a: &mut RngdAssembler, plan: &AttentionPlan, routines: Routines, map
     a.lsl_imm64(1, 1, 1)?;
     a.store(Width::Dword, 1, 31, L_SLICE)?;
     // Pass 1: scores and the peak.
-    let chunks = |a: &mut RngdAssembler, body: &dyn Fn(&mut RngdAssembler) -> Result<(), String>|
-        -> Result<(), String>
-    {
+    let chunks = |a: &mut RngdAssembler,
+                  body: &dyn Fn(&mut RngdAssembler) -> Result<(), String>|
+     -> Result<(), String> {
         let (next, done) = (a.label(), a.label());
         a.store(Width::Dword, 31, 31, L_K)?;
         a.bind(next)?;
@@ -1281,7 +1446,9 @@ fn kv_group(a: &mut RngdAssembler, plan: &AttentionPlan, routines: Routines, map
         a.load(Width::Dword, 1, 31, L_FAST)?;
         a.cmp_imm64(1, 0)?;
         a.b_cond(Condition::Eq, general)?;
-        for (register, local) in [(27_u8, L_MPTR), (26, L_GPTR), (28, L_GCOUNT), (25, L_CW)] {
+        for (register, local) in
+            [(27_u8, L_MPTR), (26, L_GPTR), (28, L_GCOUNT), (25, L_CW)]
+        {
             a.load(Width::Dword, register, 31, local)?;
         }
         scan_chunk(a, map)?;
@@ -1307,8 +1474,12 @@ fn kv_group(a: &mut RngdAssembler, plan: &AttentionPlan, routines: Routines, map
     vector_constants(a)?;
     a.emit_word(three(0x4ea0_d400, DEN[0], SINK[0], PEAK[0]));
     a.emit_word(three(0x4ea0_d400, DEN[1], SINK[1], PEAK[1]));
-    a.emit_word(0x4ea0_1c00 | (u32::from(DEN[0]) << 16) | (u32::from(DEN[0]) << 5) | 2);
-    a.emit_word(0x4ea0_1c00 | (u32::from(DEN[1]) << 16) | (u32::from(DEN[1]) << 5) | 3);
+    a.emit_word(
+        0x4ea0_1c00 | (u32::from(DEN[0]) << 16) | (u32::from(DEN[0]) << 5) | 2,
+    );
+    a.emit_word(
+        0x4ea0_1c00 | (u32::from(DEN[1]) << 16) | (u32::from(DEN[1]) << 5) | 3,
+    );
     exp8(a, &ELEMENTWISE_EXP, [2, 3]);
     a.emit_word(0x4ea0_1c00 | (2 << 16) | (2 << 5) | u32::from(DEN[0]));
     a.emit_word(0x4ea0_1c00 | (3 << 16) | (3 << 5) | u32::from(DEN[1]));
@@ -1408,30 +1579,42 @@ fn kv_group(a: &mut RngdAssembler, plan: &AttentionPlan, routines: Routines, map
 // ---------------------------------------------------------------------------
 // Tensor-unit path.
 
-#[derive(Clone, Copy)]
-struct Entries { copy: Label, indexed: Label, matrix: Label }
+#[derive(Copy, Clone)]
+struct Entries {
+    copy: Label,
+    indexed: Label,
+    matrix: Label,
+}
 
-#[derive(Clone, Copy)]
-struct Exits { lines: Label, finished: Label, stalled: Label, returned: Label }
-
-/// X{dst} = X20 + guest `offset`.
-fn guest(a: &mut RngdAssembler, dst: u8, offset: u64) -> Result<(), String> {
-    a.mov_imm64(dst, offset)?;
-    a.add_reg64(dst, dst, 20)
+#[derive(Copy, Clone)]
+struct Exits {
+    lines: Label,
+    finished: Label,
+    stalled: Label,
+    returned: Label,
 }
 
 /// `umov wD, vN.h[lane]`.
 fn umov_h(a: &mut RngdAssembler, d: u8, n: u8, lane: u8) {
     let imm5 = (u32::from(lane) << 2) | 2;
-    a.emit_word(0x0e00_3c00 | (imm5 << 16) | (u32::from(n) << 5) | u32::from(d));
+    a.emit_word(
+        0x0e00_3c00 | (imm5 << 16) | (u32::from(n) << 5) | u32::from(d),
+    );
 }
 
 /// `st1 {vT.h}[lane], [xN], xM`: store lane `lane`, then X{n} += X{m}.
 fn st1_h_post(a: &mut RngdAssembler, t: u8, lane: u8, n: u8, m: u8) {
     let lane = u32::from(lane);
     let (q, s, size) = ((lane >> 2) & 1, (lane >> 1) & 1, (lane & 1) << 1);
-    a.emit_word(0x0d80_4000 | (q << 30) | (u32::from(m) << 16) | (s << 12) | (size << 10)
-        | (u32::from(n) << 5) | u32::from(t));
+    a.emit_word(
+        0x0d80_4000
+            | (q << 30)
+            | (u32::from(m) << 16)
+            | (s << 12)
+            | (size << 10)
+            | (u32::from(n) << 5)
+            | u32::from(t),
+    );
 }
 
 /// One strided tensor DMA: X{count} fragments of `fragment` bytes from
@@ -1440,13 +1623,28 @@ fn st1_h_post(a: &mut RngdAssembler, t: u8, lane: u8, n: u8, m: u8) {
 /// [`gather_rows`]: a source is cleaned first; a destination is cleaned and
 /// invalidated before the transfer and invalidated after it. Uses X1..X4,
 /// X11..X16, X22.
-#[allow(clippy::too_many_arguments)]
-fn strided_dma(a: &mut RngdAssembler, map: &Arena, src: u8, dst: u8, count: u8, fragment: u64,
-    src_stride: u8, dst_stride: u8, src_scm: bool, dst_scm: bool, stalled: Label)
-    -> Result<(), String>
-{
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent input of this step, and a \
+              bundle of them would only rename them"
+)]
+fn strided_dma(
+    a: &mut RngdAssembler,
+    map: &Arena,
+    src: u8,
+    dst: u8,
+    count: u8,
+    fragment: u64,
+    src_stride: u8,
+    dst_stride: u8,
+    src_scm: bool,
+    dst_scm: bool,
+    stalled: Label,
+) -> Result<(), String> {
     arena(a, 22, map.descriptor)?;
-    for at in (0..256).step_by(8) { a.store(Width::Dword, 31, 22, at)?; }
+    for at in (0..256).step_by(8) {
+        a.store(Width::Dword, 31, 22, at)?;
+    }
     a.store(Width::Dword, src, 22, 0x10)?;
     a.store(Width::Dword, dst, 22, 0x18)?;
     a.mov_imm64(1, 1)?;
@@ -1464,7 +1662,7 @@ fn strided_dma(a: &mut RngdAssembler, map: &Arena, src: u8, dst: u8, count: u8, 
         a.store(Width::Half, 1, 22, 0x20 + 2 * axis)?;
         a.store(Width::Half, 1, 22, 0x50 + 2 * axis)?;
     }
-    clean(a, 22, 256)?;
+    a.clean_range(22, 256)?;
     if src_scm {
         a.mul_reg64(2, count, src_stride)?;
         maintain(a, src, 2, 0xd50b_7a20)?; // dc cvac
@@ -1474,11 +1672,21 @@ fn strided_dma(a: &mut RngdAssembler, map: &Arena, src: u8, dst: u8, count: u8, 
         maintain(a, dst, 2, 0xd50b_7e20)?; // dc civac
     }
     let blank = TucOperand::Immediate(EMPTY_SLOT);
-    let commands = [(TucCommand::dma_w([0, 1, 2, 3])?, [TucOperand::Register(22), blank, blank, blank]),
-        (TucCommand::wait(false, 1, 0), [TucOperand::Immediate(0); 4])];
+    let commands = [
+        (
+            TucCommand::dma_w([0, 1, 2, 3])?,
+            [TucOperand::Register(22), blank, blank, blank],
+        ),
+        (TucCommand::wait(false, 1, 0), [TucOperand::Immediate(0); 4]),
+    ];
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_completion(
+        &commands,
+        11,
+        [12, 13, 14, 15],
+        Some(stalled),
+    )?;
     if dst_scm {
         a.mul_reg64(2, count, dst_stride)?;
         maintain(a, dst, 2, 0xd508_7620)?; // dc ivac
@@ -1487,18 +1695,26 @@ fn strided_dma(a: &mut RngdAssembler, map: &Arena, src: u8, dst: u8, count: u8, 
 }
 
 /// Matrix register-file entry of a tensor-path call.
-#[derive(Clone, Copy)]
-enum Arg { Reg(u8), Const(u64) }
+#[derive(Copy, Clone)]
+enum Arg {
+    Reg(u8),
+    Const(u64),
+}
 
 /// `Y = X · Wᵀ` in FP32 through the embedded matrix body; a nonzero status
 /// returns it.
-fn matrix_call(a: &mut RngdAssembler, entries: Entries, exits: Exits, args: [Arg; 6])
-    -> Result<(), String>
-{
+fn matrix_call(
+    a: &mut RngdAssembler,
+    entries: Entries,
+    exits: Exits,
+    args: [Arg; 6],
+) -> Result<(), String> {
     for (slot, arg) in args.iter().enumerate() {
         let offset = L_T_RF + 8 * slot as u32;
         match *arg {
-            Arg::Reg(register) => a.store(Width::Dword, register, 31, offset)?,
+            Arg::Reg(register) => {
+                a.store(Width::Dword, register, 31, offset)?
+            }
             Arg::Const(value) => {
                 a.mov_imm64(9, value)?;
                 a.store(Width::Dword, 9, 31, offset)?;
@@ -1512,16 +1728,27 @@ fn matrix_call(a: &mut RngdAssembler, entries: Entries, exits: Exits, args: [Arg
 }
 
 /// Start the phase clock of a phased body.
-fn phase_start(a: &mut RngdAssembler, plan: &AttentionPlan) -> Result<(), String> {
-    if plan.phases.is_none() { return Ok(()); }
+fn phase_start(
+    a: &mut RngdAssembler,
+    plan: &AttentionPlan,
+) -> Result<(), String> {
+    if plan.phases.is_none() {
+        return Ok(());
+    }
     a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
     a.store(Width::Dword, 9, 31, L_T_PHASE)
 }
 
 /// Add the ticks since the last mark to phase `index` and restart the
 /// clock. Uses X9..X12.
-fn phase_mark(a: &mut RngdAssembler, plan: &AttentionPlan, index: u64) -> Result<(), String> {
-    let Some(base) = plan.phases else { return Ok(()) };
+fn phase_mark(
+    a: &mut RngdAssembler,
+    plan: &AttentionPlan,
+    index: u64,
+) -> Result<(), String> {
+    let Some(base) = plan.phases else {
+        return Ok(());
+    };
     a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
     a.load(Width::Dword, 10, 31, L_T_PHASE)?;
     a.store(Width::Dword, 9, 31, L_T_PHASE)?;
@@ -1535,7 +1762,12 @@ fn phase_mark(a: &mut RngdAssembler, plan: &AttentionPlan, index: u64) -> Result
 }
 
 /// Branch to `lines` unless local `local` equals `value`.
-fn require(a: &mut RngdAssembler, local: u32, value: u64, lines: Label) -> Result<(), String> {
+fn require(
+    a: &mut RngdAssembler,
+    local: u32,
+    value: u64,
+    lines: Label,
+) -> Result<(), String> {
     a.load(Width::Dword, 1, 31, local)?;
     a.mov_imm64(2, value)?;
     a.cmp_reg64(1, 2)?;
@@ -1547,17 +1779,22 @@ fn require(a: &mut RngdAssembler, local: u32, value: u64, lines: Label) -> Resul
 /// width and eight query heads per KV head of width 64. Per KV head: the
 /// available slots' rows move by source-indirect transfers
 /// ([`indexed_gather`]), the K rows in mask-column order and Vᵀ (zero for
-/// unavailable slots) and the heads' query rows go to the workspace; the matrix body forms the FP32 products
-/// `S[c, (t, j)] = Σ_l k_c·q_(t,j)`; the core takes each token's eight heads
-/// as FP32 lanes over the selected columns with the source's rounding points
-/// (`bf16(dot · scale)`, the peak over the sink and the selected scores with
-/// strict `>`, `exp(sink − peak) + Σ exp(s − peak)` in column order,
-/// `bf16(w / den)`) and writes the BF16 probability rows; the matrix body
-/// forms `P · V` in FP32, and the core rounds the sums into the output rows.
-/// Other calls branch to `lines` before any output.
-fn tensor_attention(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tmap: &TensorMap,
-    entries: Entries, exits: Exits) -> Result<(), String>
-{
+/// unavailable slots) and the heads' query rows go to the workspace; the matrix
+/// body forms the FP32 products `S[c, (t, j)] = Σ_l k_c·q_(t,j)`; the core
+/// takes each token's eight heads as FP32 lanes over the selected columns with
+/// the source's rounding points (`bf16(dot · scale)`, the peak over the sink
+/// and the selected scores with strict `>`, `exp(sink − peak) + Σ exp(s −
+/// peak)` in column order, `bf16(w / den)`) and writes the BF16 probability
+/// rows; the matrix body forms `P · V` in FP32, and the core rounds the sums
+/// into the output rows. Other calls branch to `lines` before any output.
+fn tensor_attention(
+    a: &mut RngdAssembler,
+    plan: &AttentionPlan,
+    map: &Arena,
+    tmap: &TensorMap,
+    entries: Entries,
+    exits: Exits,
+) -> Result<(), String> {
     let m = plan.max_columns;
     let lines = exits.lines;
     phase_start(a, plan)?;
@@ -1589,7 +1826,8 @@ fn tensor_attention(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tm
     a.mov_reg64(26, 0)?; // X26 = staged gather entries
     a.load(Width::Dword, 7, 31, L_KVH)?;
     a.mov_imm64(24, 0)?; // available count
-    let (next, done, skip, stored) = (a.label(), a.label(), a.label(), a.label());
+    let (next, done, skip, stored) =
+        (a.label(), a.label(), a.label(), a.label());
     a.mov_imm64(4, 0)?;
     arena(a, 3, map.slots)?;
     arena(a, 5, map.valid)?;
@@ -1632,7 +1870,9 @@ fn tensor_attention(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tm
     stage_span(a, entries.copy, map.all_sinks, 26, 27)?;
     a.store(Width::Dword, 0, 31, L_T_SINKS)?;
     arena(a, 1, map.transposed)?;
-    for offset in (0..(2 * MAX_WIDTH) as u32).step_by(8) { a.store(Width::Dword, 31, 1, offset)?; }
+    for offset in (0..(2 * MAX_WIDTH) as u32).step_by(8) {
+        a.store(Width::Dword, 31, 1, offset)?;
+    }
     phase_mark(a, plan, 0)?;
 
     // KV heads.
@@ -1648,8 +1888,19 @@ fn tensor_attention(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tm
     // S = K · Qᵀ: [M, q·group] FP32.
     a.load(Width::Dword, 3, 31, L_QN)?;
     a.lsl_imm64(3, 3, LANES.trailing_zeros() as u8)?;
-    matrix_call(a, entries, exits, [Arg::Const(tmap.keys), Arg::Const(tmap.queries),
-        Arg::Const(tmap.scores), Arg::Const(m), Arg::Reg(3), Arg::Const(MAX_WIDTH)])?;
+    matrix_call(
+        a,
+        entries,
+        exits,
+        [
+            Arg::Const(tmap.keys),
+            Arg::Const(tmap.queries),
+            Arg::Const(tmap.scores),
+            Arg::Const(m),
+            Arg::Reg(3),
+            Arg::Const(MAX_WIDTH),
+        ],
+    )?;
     phase_mark(a, plan, 2)?;
     tensor_softmax(a, plan, map, tmap, entries, exits)?;
     phase_mark(a, plan, 3)?;
@@ -1662,8 +1913,19 @@ fn tensor_attention(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tm
     a.mul_reg64(2, 2, 4)?;
     a.mov_imm64(4, tmap.outputs)?;
     a.add_reg64(2, 2, 4)?;
-    matrix_call(a, entries, exits, [Arg::Const(tmap.probabilities), Arg::Const(tmap.values),
-        Arg::Reg(2), Arg::Reg(1), Arg::Const(MAX_WIDTH), Arg::Const(m)])?;
+    matrix_call(
+        a,
+        entries,
+        exits,
+        [
+            Arg::Const(tmap.probabilities),
+            Arg::Const(tmap.values),
+            Arg::Reg(2),
+            Arg::Reg(1),
+            Arg::Const(MAX_WIDTH),
+            Arg::Const(m),
+        ],
+    )?;
     phase_mark(a, plan, 4)?;
     a.load(Width::Dword, 1, 31, L_KV)?;
     a.add_imm64(1, 1, 1)?;
@@ -1677,14 +1939,21 @@ fn tensor_attention(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tm
 
 /// The workspace operands of KV head L_KV: K rows in mask-column order,
 /// Vᵀ, and the group's query rows `(t, j)`.
-fn tensor_operands(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tmap: &TensorMap,
-    entries: Entries, exits: Exits) -> Result<(), String>
-{
+fn tensor_operands(
+    a: &mut RngdAssembler,
+    plan: &AttentionPlan,
+    map: &Arena,
+    tmap: &TensorMap,
+    entries: Entries,
+    exits: Exits,
+) -> Result<(), String> {
     let m = plan.max_columns;
     let row = 2 * MAX_WIDTH;
     // The available rows of the KV head's slice: K into the stage, V into
     // the union (row unit D·2, entry slot·KVh, table at the slice).
-    for (cache, offset) in [(L_KEYS, map.stage), (L_VALUES, map.union + U_VSTAGE)] {
+    for (cache, offset) in
+        [(L_KEYS, map.stage), (L_VALUES, map.union + U_VSTAGE)]
+    {
         arena(a, 15, offset)?;
         a.load(Width::Dword, 16, 31, cache)?;
         a.load(Width::Dword, 1, 31, L_KV)?;
@@ -1693,7 +1962,13 @@ fn tensor_operands(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tma
         arena(a, 17, map.indices)?;
         a.load(Width::Dword, 14, 31, L_T_ROWS)?;
         a.mov_imm64(0, row)?;
-        indexed_gather(a, Routines { copy: entries.copy, indexed: entries.indexed })?;
+        indexed_gather(
+            a,
+            Routines {
+                copy: entries.copy,
+                indexed: entries.indexed,
+            },
+        )?;
     }
     // K rows in column order: build[c] = stage[slot] or the zero row.
     let (next, done, zero) = (a.label(), a.label(), a.label());
@@ -1750,7 +2025,9 @@ fn tensor_operands(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tma
     a.add_reg64(5, 5, 2)?;
     for _ in 0..(MAX_WIDTH / 8) {
         ldr_q_post(a, 0, 1, 16);
-        for lane in 0..8 { st1_h_post(a, 0, lane, 5, 8); }
+        for lane in 0..8 {
+            st1_h_post(a, 0, lane, 5, 8);
+        }
     }
     a.add_imm64(3, 3, 8)?;
     a.add_imm64(4, 4, 1)?;
@@ -1771,7 +2048,19 @@ fn tensor_operands(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tma
     a.load(Width::Dword, 26, 31, L_QN)?;
     a.load(Width::Dword, 27, 31, L_QUERY_BYTES)?;
     a.mov_imm64(28, LANES * row)?;
-    strided_dma(a, map, 24, 25, 26, LANES * row, 27, 28, false, false, exits.stalled)
+    strided_dma(
+        a,
+        map,
+        24,
+        25,
+        26,
+        LANES * row,
+        27,
+        28,
+        false,
+        false,
+        exits.stalled,
+    )
 }
 
 /// Load the scale, the KV head's sinks (SINK) and the constants.
@@ -1802,9 +2091,14 @@ fn selected(a: &mut RngdAssembler) -> Result<(), String> {
 
 /// Softmax of every token of KV head L_KV in batches of [`TOKEN_BATCH`]:
 /// score columns in, BF16 probability rows out.
-fn tensor_softmax(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tmap: &TensorMap,
-    entries: Entries, exits: Exits) -> Result<(), String>
-{
+fn tensor_softmax(
+    a: &mut RngdAssembler,
+    plan: &AttentionPlan,
+    map: &Arena,
+    tmap: &TensorMap,
+    entries: Entries,
+    exits: Exits,
+) -> Result<(), String> {
     let m = plan.max_columns;
     let column = TOKEN_BATCH * LANES * 4;
     let rows = TOKEN_BATCH * LANES * m * 2;
@@ -1824,7 +2118,19 @@ fn tensor_softmax(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tmap
     a.load(Width::Dword, 27, 31, L_QN)?;
     a.lsl_imm64(27, 27, (LANES * 4).trailing_zeros() as u8)?;
     a.mov_imm64(28, column)?;
-    strided_dma(a, map, 24, 25, 26, column, 27, 28, false, true, exits.stalled)?;
+    strided_dma(
+        a,
+        map,
+        24,
+        25,
+        26,
+        column,
+        27,
+        28,
+        false,
+        true,
+        exits.stalled,
+    )?;
     // Mask rows of the batch.
     a.load(Width::Dword, 1, 31, L_T_T0)?;
     a.mov_imm64(2, m)?;
@@ -1969,9 +2275,12 @@ fn tensor_softmax(a: &mut RngdAssembler, plan: &AttentionPlan, map: &Arena, tmap
 
 /// Output rows: every KV head's FP32 sums of a token batch rounded into the
 /// batch's BF16 rows, one copy out per batch.
-fn tensor_output(a: &mut RngdAssembler, map: &Arena, tmap: &TensorMap, entries: Entries)
-    -> Result<(), String>
-{
+fn tensor_output(
+    a: &mut RngdAssembler,
+    map: &Arena,
+    tmap: &TensorMap,
+    entries: Entries,
+) -> Result<(), String> {
     let sums = TOKEN_BATCH * LANES * MAX_WIDTH * 4;
     a.store(Width::Dword, 31, 31, L_T_T0)?;
     let (next_batch, batches_done) = (a.label(), a.label());
@@ -2051,7 +2360,7 @@ fn tensor_output(a: &mut RngdAssembler, map: &Arena, tmap: &TensorMap, entries: 
 
 /// One generated attention problem in the source word order.
 #[derive(Clone, Debug)]
-pub struct AttentionCase {
+pub(crate) struct AttentionCase {
     pub batch: usize,
     pub queries: usize,
     pub gather_width: usize,
@@ -2071,30 +2380,70 @@ pub struct AttentionCase {
 }
 
 impl AttentionCase {
-    #[allow(clippy::too_many_arguments)]
-    pub fn generate(seed: u64, batch: usize, queries: usize, gather_width: usize,
-        mask_width: usize, query_heads: usize, kv_heads: usize, head_width: usize, window: usize,
-        slots: usize) -> Self
-    {
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "each argument is one independent input of this step, and a \
+                  bundle of them would only rename them"
+    )]
+    pub fn generate(
+        seed: u64,
+        batch: usize,
+        queries: usize,
+        gather_width: usize,
+        mask_width: usize,
+        query_heads: usize,
+        kv_heads: usize,
+        head_width: usize,
+        window: usize,
+        slots: usize,
+    ) -> Self {
         let mut g = Generator::new(seed);
-        let values = |count: usize, scale: f32, g: &mut Generator| -> Vec<u16> {
-            (0..count).map(|_| bf16_bits(g.unit() * scale)).collect()
-        };
-        let query = values(batch * queries * query_heads * head_width, 1.0, &mut g);
+        let values =
+            |count: usize, scale: f32, g: &mut Generator| -> Vec<u16> {
+                (0..count).map(|_| bf16_bits(g.unit() * scale)).collect()
+            };
+        let query =
+            values(batch * queries * query_heads * head_width, 1.0, &mut g);
         let keys = values(slots * kv_heads * head_width, 1.0, &mut g);
         let cache_values = values(slots * kv_heads * head_width, 1.0, &mut g);
         let sinks = values(query_heads, 2.0, &mut g);
-        let gather = (0..batch * gather_width).map(|index| {
-            // Mostly consecutive slots with a padding entry now and then.
-            if g.below(9) == 0 { -1 } else { ((index * 3 + 1) % slots) as i32 }
-        }).collect();
-        let mask = (0..batch * queries * mask_width).map(|_| u8::from(g.below(5) != 0)).collect();
-        Self { batch, queries, gather_width, mask_width, query_heads, kv_heads, head_width,
-            scale: 0.125, window, slots, query, gather, keys, values: cache_values, mask, sinks }
+        let gather = (0..batch * gather_width)
+            .map(|index| {
+                // Mostly consecutive slots with a padding entry now and then.
+                if g.below(9) == 0 {
+                    -1
+                } else {
+                    ((index * 3 + 1) % slots) as i32
+                }
+            })
+            .collect();
+        let mask = (0..batch * queries * mask_width)
+            .map(|_| u8::from(g.below(5) != 0))
+            .collect();
+        Self {
+            batch,
+            queries,
+            gather_width,
+            mask_width,
+            query_heads,
+            kv_heads,
+            head_width,
+            scale: 0.125,
+            window,
+            slots,
+            query,
+            gather,
+            keys,
+            values: cache_values,
+            mask,
+            sinks,
+        }
     }
 }
 
-fn read_bf16(values: &[u16], index: usize) -> f32 { bf16_value(values[index]) }
+fn read_bf16(values: &[u16], index: usize) -> f32 {
+    bf16_value(values[index])
+}
 
 fn exp(value: f32) -> f32 {
     wasm_direct_core::math::elementary::exponential(f64::from(value))
@@ -2102,7 +2451,8 @@ fn exp(value: f32) -> f32 {
 
 /// The source `attend` over one case: BF16 output [B·q, Qh·D].
 pub fn reference(case: &AttentionCase) -> Vec<u16> {
-    let (b, q, gw, mw) = (case.batch, case.queries, case.gather_width, case.mask_width);
+    let (b, q, gw, mw) =
+        (case.batch, case.queries, case.gather_width, case.mask_width);
     let (qh, kvh, d) = (case.query_heads, case.kv_heads, case.head_width);
     let group = qh / kvh;
     let (kv_width, query_width) = (kvh * d, qh * d);
@@ -2111,13 +2461,19 @@ pub fn reference(case: &AttentionCase) -> Vec<u16> {
     let mut scores = vec![0.0_f32; mw];
     for sequence in 0..b {
         for row in 0..q {
-            let origin = if case.window == 0 || mw >= gw { 0 } else {
-                (lead + (row / case.window) * case.window).saturating_sub(case.window).min(gw - mw)
+            let origin = if case.window == 0 || mw >= gw {
+                0
+            } else {
+                (lead + (row / case.window) * case.window)
+                    .saturating_sub(case.window)
+                    .min(gw - mw)
             };
             let line = sequence * q + row;
             let selected = |column: usize| -> Option<usize> {
                 let entry = origin + column;
-                if entry >= gw || case.mask[line * mw + column] == 0 { return None; }
+                if entry >= gw || case.mask[line * mw + column] == 0 {
+                    return None;
+                }
                 let slot = case.gather[sequence * gw + entry];
                 (slot >= 0).then_some(slot as usize)
             };
@@ -2130,14 +2486,21 @@ pub fn reference(case: &AttentionCase) -> Vec<u16> {
                         Some(slot) => {
                             let mut dot = 0.0_f32;
                             for lane in 0..d {
-                                dot += read_bf16(&case.query, line * query_width + head * d + lane)
-                                    * read_bf16(&case.keys, slot * kv_width + kv * d + lane);
+                                dot += read_bf16(
+                                    &case.query,
+                                    line * query_width + head * d + lane,
+                                ) * read_bf16(
+                                    &case.keys,
+                                    slot * kv_width + kv * d + lane,
+                                );
                             }
                             bf16_round(dot * case.scale)
                         }
                         None => f32::NEG_INFINITY,
                     };
-                    if *score > peak { peak = *score; }
+                    if *score > peak {
+                        peak = *score;
+                    }
                 }
                 let mut denominator = exp(sink - peak);
                 for score in scores.iter_mut() {
@@ -2145,15 +2508,22 @@ pub fn reference(case: &AttentionCase) -> Vec<u16> {
                     *score = weight;
                     denominator += weight;
                 }
-                for score in scores.iter_mut() { *score = bf16_round(*score / denominator); }
+                for score in scores.iter_mut() {
+                    *score = bf16_round(*score / denominator);
+                }
                 for lane in 0..d {
                     let mut sum = 0.0_f32;
                     for (column, &score) in scores.iter().enumerate() {
                         if let Some(slot) = selected(column) {
-                            sum += score * read_bf16(&case.values, slot * kv_width + kv * d + lane);
+                            sum += score
+                                * read_bf16(
+                                    &case.values,
+                                    slot * kv_width + kv * d + lane,
+                                );
                         }
                     }
-                    output[line * query_width + head * d + lane] = bf16_bits(sum);
+                    output[line * query_width + head * d + lane] =
+                        bf16_bits(sum);
                 }
             }
         }
@@ -2161,11 +2531,18 @@ pub fn reference(case: &AttentionCase) -> Vec<u16> {
     output
 }
 
-fn bytes16(values: &[u16]) -> Vec<u8> { values.iter().flat_map(|v| v.to_le_bytes()).collect() }
+fn bytes16(values: &[u16]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
 
 /// Run `record` as `attend(words)` on `case`.
-pub fn run_attention(probe: &mut Probe, record: u32, case: &AttentionCase) -> Option<Vec<u16>> {
-    let gather: Vec<u8> = case.gather.iter().flat_map(|v| v.to_le_bytes()).collect();
+pub(crate) fn run_attention(
+    probe: &mut Probe,
+    record: u32,
+    case: &AttentionCase,
+) -> Option<Vec<u16>> {
+    let gather: Vec<u8> =
+        case.gather.iter().flat_map(|v| v.to_le_bytes()).collect();
     let rows = case.batch * case.queries * case.query_heads * case.head_width;
     let addresses = [
         probe.place(&bytes16(&case.query)).ok()?,
@@ -2178,37 +2555,97 @@ pub fn run_attention(probe: &mut Probe, record: u32, case: &AttentionCase) -> Op
         probe.place(&vec![0_u8; 4 * case.mask_width.max(1)]).ok()?,
     ];
     let mut words: Vec<u64> = addresses.to_vec();
-    words.extend([case.batch, case.queries, case.gather_width, case.mask_width, case.query_heads,
-        case.kv_heads, case.head_width].map(|v| v as u64));
+    words.extend(
+        [
+            case.batch,
+            case.queries,
+            case.gather_width,
+            case.mask_width,
+            case.query_heads,
+            case.kv_heads,
+            case.head_width,
+        ]
+        .map(|v| v as u64),
+    );
     words.push(u64::from(case.scale.to_bits()));
     words.push(case.window as u64);
-    let words = probe.place(&words.iter().flat_map(|w| w.to_le_bytes()).collect::<Vec<_>>()).ok()?;
+    let words = probe
+        .place(
+            &words
+                .iter()
+                .flat_map(|w| w.to_le_bytes())
+                .collect::<Vec<_>>(),
+        )
+        .ok()?;
     probe.call(record, &[words])?;
     let bytes = probe.read(addresses[6], 2 * rows).ok()?;
-    Some(bytes.chunks_exact(2).map(|pair| u16::from_le_bytes([pair[0], pair[1]])).collect())
+    Some(
+        bytes
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect(),
+    )
 }
 
 /// The selection cases: a full mask (M = G) and a sliding mask (M < G,
 /// window 2), two sequences of three query rows, four query heads over two
 /// KV heads of width 16, each against [`reference`].
 fn attention_case(probe: &mut Probe, record: u32) -> Option<bool> {
-    let full = AttentionCase::generate(0x5a71 + u64::from(record), 2, 3, 10, 10, 4, 2, 16, 0, 24);
-    let sliding = AttentionCase::generate(0x5a72 + u64::from(record), 2, 3, 7, 5, 4, 2, 16, 2, 24);
-    Some(run_attention(probe, record, &full)? == reference(&full)
-        && run_attention(probe, record, &sliding)? == reference(&sliding))
+    let full = AttentionCase::generate(
+        0x5a71 + u64::from(record),
+        2,
+        3,
+        10,
+        10,
+        4,
+        2,
+        16,
+        0,
+        24,
+    );
+    let sliding = AttentionCase::generate(
+        0x5a72 + u64::from(record),
+        2,
+        3,
+        7,
+        5,
+        4,
+        2,
+        16,
+        2,
+        24,
+    );
+    Some(
+        run_attention(probe, record, &full)? == reference(&full)
+            && run_attention(probe, record, &sliding)? == reference(&sliding),
+    )
 }
 
 /// The attention records of a closure: one integer argument, the
 /// exponential reached, the generated cases equal to [`reference`].
-pub fn find_attention(image: &polytime::RuntimeImage, polyasm: &[u8], closure: &[u32]) -> Vec<u32> {
+pub(crate) fn find_attention(
+    image: &polytime::RuntimeImage,
+    polyasm: &[u8],
+    closure: &[u32],
+) -> Vec<u32> {
     let polyasm = std::sync::Arc::new(polyasm.to_vec());
     let mut found = Vec::new();
     for &record in closure {
-        let Some(shape) = signature(image, record) else { continue };
-        if shape.integers != 1 || shape.floats != 0 || shape.returns != 0 { continue; }
+        let Some(shape) = signature(image, record) else {
+            continue;
+        };
+        if shape.integers != 1 || shape.floats != 0 || shape.returns != 0 {
+            continue;
+        }
         let opcodes = reached_opcodes(image, record);
-        if !(opcodes.contains(&Opcode::Fexp32) && opcodes.contains(&Opcode::Fmul32)) { continue; }
-        if run_case(&polyasm, CASE_LIMIT, move |probe| attention_case(probe, record)) {
+        if !(opcodes.contains(&Opcode::Fexp32)
+            && opcodes.contains(&Opcode::Fmul32))
+        {
+            continue;
+        }
+        if run_case(&polyasm, CASE_LIMIT, move |probe| {
+            attention_case(probe, record)
+        }) {
             found.push(record);
         }
     }
@@ -2221,9 +2658,13 @@ pub fn find_attention(image: &polytime::RuntimeImage, polyasm: &[u8], closure: &
 pub struct SinkAttentionLeaves;
 
 impl LeafLowering for SinkAttentionLeaves {
-    fn name(&self) -> &str { "sink attention" }
+    fn name(&self) -> &str {
+        "sink attention"
+    }
 
-    fn stage_key(&self) -> Option<&str> { Some("attention") }
+    fn stage_key(&self) -> Option<&str> {
+        Some("attention")
+    }
 
     fn lower(&self, context: &LeafContext<'_>) -> Result<LeafLowered, String> {
         let plan = stage_plan(context);
@@ -2232,24 +2673,43 @@ impl LeafLowering for SinkAttentionLeaves {
         for record in stage_records(context) {
             let task = emit_attention(&plan, context.workspace_offset)?;
             workspace_bytes = plan.workspace_bytes()?;
-            bodies.push(LeafBody { record, task, native_stack_bytes: plan.stack_bytes() });
+            bodies.push(LeafBody {
+                record,
+                task,
+                native_stack_bytes: plan.stack_bytes(),
+            });
         }
-        Ok(LeafLowered { bodies, workspace_bytes })
+        Ok(LeafLowered {
+            bodies,
+            workspace_bytes,
+        })
     }
 }
 
 /// The stage's `attention` object: `max_columns`.
 fn stage_plan(context: &LeafContext<'_>) -> AttentionPlan {
-    let mut plan = AttentionPlan { phases: context.phases, ..AttentionPlan::default() };
-    if let Some(columns) = context.stage.get("attention").and_then(|object| object.get("max_columns"))
-        .and_then(|value| value.as_u64()) { plan.max_columns = columns; }
+    let mut plan = AttentionPlan {
+        phases: context.phases,
+        ..AttentionPlan::default()
+    };
+    if let Some(columns) = context
+        .stage
+        .get("attention")
+        .and_then(|object| object.get("max_columns"))
+        .and_then(|value| value.as_u64())
+    {
+        plan.max_columns = columns;
+    }
     plan
 }
 
 /// Attention records of the stage: the stage root that only forwards its
 /// words keeps its body when the record it calls answers the cases.
 fn stage_records(context: &LeafContext<'_>) -> Vec<u32> {
-    let mut records = find_attention(context.image, context.polyasm_bytes, context.closure);
-    if records.len() > 1 { records.retain(|&record| record != context.root_record); }
+    let mut records =
+        find_attention(context.image, context.polyasm_bytes, context.closure);
+    if records.len() > 1 {
+        records.retain(|&record| record != context.root_record);
+    }
     records
 }

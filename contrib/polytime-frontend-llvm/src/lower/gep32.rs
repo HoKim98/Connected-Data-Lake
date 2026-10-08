@@ -2,6 +2,7 @@
 
 use super::*;
 
+/// Names one register of the integer file.
 fn integer(register: Register) -> Banked<IntegerFile> {
     Banked {
         register,
@@ -12,6 +13,11 @@ fn integer(register: Register) -> Banked<IntegerFile> {
 impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Both widths must be 32: a 64-bit pointer with a 32-bit index retains
     /// its high pointer bits and cannot use this complete low-word result.
+    #[allow(
+        clippy::as_conversions,
+        reason = "32-bit GEP arithmetic wraps modulo 2^32, so the cast keeps \
+                  the low word the index width means"
+    )]
     pub(super) fn element_pointer32(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -88,7 +94,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         } else {
                             register
                         }),
-                        by: factor.trailing_zeros() as u8,
+                        by: u8::try_from(factor.trailing_zeros())
+                            .unwrap_or(u8::MAX),
                     }),
                 )?;
             } else if factor != 1 {
@@ -98,7 +105,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::Xconst32(operands::Xconst32 {
                         into: integer(coefficient),
-                        immediate: factor as i32,
+                        immediate: factor.cast_signed(),
                     }),
                 )?;
                 Emitter::emit(
@@ -132,6 +139,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(true)
     }
 
+    /// Adds a 32-bit offset to a base and leaves a 32-bit pointer.
     fn displace32(
         &mut self,
         destination: Register,
@@ -164,6 +172,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Recompute constants in the actual index width. The general selector's
     /// saturating i64 accumulator cannot preserve low bits after a large
     /// constant index is multiplied by its type's allocation size.
+    #[allow(
+        clippy::as_conversions,
+        reason = "32-bit GEP arithmetic wraps modulo 2^32, so each cast keeps \
+                  the low word the index width means"
+    )]
     fn gep_constant32(
         &self,
         instruction: InstructionValue<'ctx>,

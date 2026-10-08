@@ -15,7 +15,7 @@ use wasm_direct_core::primitive::{
 
 use crate::{
     mailbox::{INPUT_MOUSE, Mailbox, OFF_FRAME_SEQ},
-    protocol::{FRAME_INDICES, FRAME_PALETTE, SCREEN_PIXELS},
+    protocol::{FRAME_INDICES, FRAME_PALETTE, INPUT_RELEASE, SCREEN_PIXELS},
 };
 
 /// Writes one 320x200 indexed frame and its palette into a `RUN/frame`
@@ -26,11 +26,7 @@ use crate::{
 ///
 /// `indices` covers 64000 bytes, `palette` 256 entries and `frame` the
 /// 65032-byte frame image.
-pub unsafe fn polydoom_blit(
-    indices: *const u8,
-    palette: *const u32,
-    frame: *mut u8,
-) {
+unsafe fn blit(indices: *const u8, palette: *const u32, frame: *mut u8) {
     for entry in 0..256 {
         let rgb = unsafe { *palette.add(entry) };
         let [blue, green, red, _] = rgb.to_le_bytes();
@@ -72,6 +68,7 @@ pub struct GuestPlatform {
 }
 
 impl GuestPlatform {
+    /// A platform over `mailbox`, its virtual clock at 1 ms.
     #[inline]
     pub const fn new(mailbox: *mut Mailbox) -> Self {
         Self {
@@ -94,6 +91,7 @@ impl GuestPlatform {
         unsafe { &mut *platform.cast::<Self>() }
     }
 
+    /// The mailbox the platform writes.
     #[inline]
     const fn mailbox(&mut self) -> &mut Mailbox {
         // SAFETY: the backend keeps the mailbox alive for the whole run.
@@ -182,7 +180,7 @@ impl DoomPlatform for GuestPlatform {
             return false;
         }
         let frame = unsafe { self.mailbox.cast::<u8>().add(OFF_FRAME_SEQ) };
-        unsafe { polydoom_blit(indices.as_ptr(), palette.as_ptr(), frame) };
+        unsafe { blit(indices.as_ptr(), palette.as_ptr(), frame) };
         self.dirty = true;
         true
     }
@@ -206,7 +204,7 @@ impl DoomPlatform for GuestPlatform {
         loop {
             let word = self.mailbox().pop_word()?;
             if word & INPUT_MOUSE == 0 {
-                return Some((word & 0x8000 == 0, word.low_half()));
+                return Some((word & INPUT_RELEASE == 0, word.low_half()));
             }
             let step = i32::from(((word & 0x3ff) << 6).to_signed() >> 6);
             self.mouse.0 = i32::from(word >> 10 & 7);

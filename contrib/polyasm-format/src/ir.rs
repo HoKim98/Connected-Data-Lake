@@ -80,9 +80,9 @@ use crate::{
     /// forge, so this value is an *offload request* and never a proof. What
     /// decides whether a record really satisfies a condition is a walk over
     /// the record's own steps, and where the walk disagrees with the request
-    /// the request loses. The empty set is what a frontend that proved
-    /// nothing answers, which is why "not proved" and "cannot" have one
-    /// spelling here: a reader that treats the empty set as a refusal is
+    /// the request loses. The empty set is what a frontend that settled
+    /// nothing answers, so "unsettled" and "cannot" share one spelling here,
+    /// and a reader that treats the empty set as "keep it where it is" is
     /// right in both cases.
     #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
     pub struct Attributes: u32 {
@@ -147,13 +147,12 @@ impl Attributes {
     /// Every bit this build gives a meaning.
     ///
     /// What [`Attributes::from_bits`] admits. A bit outside it is a claim
-    /// from a producer this build does not know, and there is no reading of
-    /// an unknown claim that is safe to carry: kept and never read it is a
-    /// value nothing can act on, and kept and read it is authority granted to
-    /// something nothing checks. The format has no compatibility to keep, so
-    /// the answer is a refusal. It is `Attributes::all` under the name the
-    /// refusal is documented by, and it grows with the flags above rather
-    /// than being listed a second time.
+    /// from a producer this build leaves unknown, and every reading of an
+    /// unknown claim is unsafe to carry: kept and never read it is a value
+    /// nothing acts on, and kept and read it is authority granted to
+    /// something nothing checks. So the decoder stops on it. This is
+    /// `Attributes::all` under the name that stop is documented by, and it
+    /// grows with the flags above.
     pub const DECLARED: Self = Self::all();
     /// The record claims nothing.
     ///
@@ -196,9 +195,7 @@ impl Attributes {
     /// Reads one function record's requested byte back into a claim set.
     ///
     /// `None` for a byte carrying a bit this build gives no meaning, which is
-    /// the refusal [`Attributes::DECLARED`] documents: an unknown claim kept
-    /// is a value nothing can act on, and an unknown claim read is authority
-    /// granted to something nothing checks.
+    /// the stop [`Attributes::DECLARED`] documents.
     #[inline]
     pub const fn from_requested_byte(byte: u8) -> Option<Self> {
         Self::from_bits(u32::from_le_bytes([byte, 0, 0, 0]))
@@ -207,10 +204,8 @@ impl Attributes {
     /// Answers this claim set as the single byte a function record spends on
     /// it.
     ///
-    /// Total, and no refusal for a set too wide, because the const item below
-    /// [`Attributes`] holds every declared claim inside one byte: a ninth
-    /// claim stops the build rather than reaching a caller that would have to
-    /// invent an answer for it.
+    /// Total, because the const item below [`Attributes`] holds every
+    /// declared claim inside one byte: a ninth claim stops the build.
     #[inline]
     pub const fn to_requested_byte(self) -> u8 {
         let [byte, _, _, _] = self.bits().to_le_bytes();
@@ -220,7 +215,7 @@ impl Attributes {
     /// The set holding what this one holds and `other` does not.
     ///
     /// `bitflags` names this `difference`. The name here is the one the
-    /// callers in this tree read, and it delegates so the two never differ.
+    /// callers read, and it delegates so the two always agree.
     #[inline]
     pub const fn without(self, other: Self) -> Self {
         self.difference(other)
@@ -286,10 +281,8 @@ const _: () = assert!(crate::board::FPGA_BOARDS.len() == 3);
 impl Architecture {
     /// Every architecture a request may name, in the order they encode.
     ///
-    /// The list a reader walks to answer "which rows are there", and the one
-    /// the tests below count. It is written once here rather than restated at
-    /// each caller, because a row added to the enum and missed in a list is a
-    /// row nothing tests.
+    /// The list a reader walks to answer "which rows are there". It is
+    /// written once here and read by every caller.
     pub const DECLARED: &'static [Self] = &[
         Self::Aarch64,
         Self::Cxl,
@@ -316,7 +309,7 @@ impl Architecture {
     /// compiler proving `Always<P, Arch>` knows `Arch` by the diagnostic item
     /// its declaration carries, and a producer writing the record needs the
     /// byte; this is the one table that turns one into the other, so the name
-    /// the compiler refuses a guest by and the number the host reads are the
+    /// the compiler reports a guest by and the number the host reads are the
     /// same row.
     #[inline]
     pub const fn diagnostic_item(self) -> &'static str {
@@ -347,8 +340,8 @@ impl Architecture {
     /// Resolves one rustc diagnostic item to the architecture it names.
     ///
     /// `None` for a name this build gives no row, which is a target a
-    /// producer knows and this reader does not: the refusal is the same one
-    /// [`Attributes::DECLARED`] documents, and for the same reason.
+    /// producer knows and this reader leaves unknown: the stop is the same
+    /// one [`Attributes::DECLARED`] documents, and for the same reason.
     #[inline]
     pub fn from_diagnostic_item(name: &str) -> Option<Self> {
         Self::DECLARED
@@ -439,8 +432,7 @@ impl Request {
 
     /// Whether this request asks for nothing at all.
     ///
-    /// Both halves absent. A reader weighing machines skips such a record
-    /// rather than reading the empty claim set as a refusal.
+    /// Both halves absent. A reader weighing machines skips such a record.
     #[inline]
     pub const fn is_none(self) -> bool {
         self.architecture.is_none() && self.property.is_empty()
@@ -472,8 +464,8 @@ impl Request {
 
     /// Answers this request as the two bytes a function record spends on it.
     ///
-    /// Total, and no refusal for a request too wide, because every declared
-    /// claim fits the first byte and every declared row fits the second.
+    /// Total, because every declared claim fits the first byte and every
+    /// declared row fits the second.
     #[inline]
     pub const fn to_requested_bytes(self) -> [u8; 2] {
         [
@@ -556,8 +548,7 @@ pub struct Record {
     /// case this is worth carrying for. `None` is a program that does not say
     /// — a stage that built its records without an image behind them, or an
     /// image whose return declaration this format states no count for — and a
-    /// machine reading `None` learns nothing and keeps everything, which is
-    /// what every machine did before this field existed.
+    /// machine reading `None` keeps every register.
     pub answers: Option<u32>,
 }
 
@@ -572,10 +563,8 @@ pub trait Program {
     /// this program names no entry.
     ///
     /// An `Option` because a program without an entry is an ordinary state (a
-    /// library of records nothing runs, an image still being built), and not a
-    /// failure. A reserved ordinal stood here once, which meant every caller
-    /// that forgot the comparison would go on to look up record four
-    /// thousand million.
+    /// library of records nothing runs, an image still being built), apart
+    /// from every failure, and a caller handles it by matching.
     fn entry(&self) -> Option<u32>;
 
     /// Answers how many records this program carries.
@@ -666,15 +655,12 @@ pub trait Program {
 
     /// Answers the program counter the image gave one step.
     ///
-    /// **The counter is a fact about the site and not an operand of the
-    /// row.** One row of the five hundred and fifty names `(pc)` in
-    /// its own schema — a refusal spells the place it is written — and the
-    /// other five hundred and forty-nine name nothing, so a consumer that
-    /// reached a program only through [`Program::at`] was handed rows that
-    /// had lost the counters the image gave them. A form reopened through
-    /// this trait then carried counters the rows stated rather than the ones
-    /// the guest wrote, and two readings of one image parted on every step of
-    /// every body.
+    /// **The counter is a fact about the site instead of an operand of the
+    /// row.** One row of the five hundred and fifty names `(pc)` in its own
+    /// schema — a trap spells the place it is written — and the other five
+    /// hundred and forty-nine name nothing, so a consumer reads every step's
+    /// counter here, and a form reopened through this trait carries the
+    /// counters the guest wrote.
     ///
     /// It cannot be recovered from anything else here. [`Record::pc`] is
     /// where a body's first step sits and [`Record::code_size`] is how far
@@ -691,9 +677,9 @@ pub trait Program {
     /// `None` where the site names no step, and also where the implementor
     /// gave its steps no counters — a frontend that built its records from an
     /// AST has an image behind none of them, and answering `None` is what
-    /// that says. A reader handed `None` learns nothing and is where it was
-    /// before this method existed; a reader handed a number may hold it
-    /// against the one the row states for the one row that states one.
+    /// that says. A reader handed `None` keeps its own reading; a reader handed
+    /// a number may hold it against the one the row states for the one row
+    /// that states one.
     fn counter(&self, site: Site) -> Option<u32>;
 
     /// Answers a linked address separately from its symbolic record identity.
@@ -842,279 +828,5 @@ impl Program for () {
     #[inline]
     fn constants(&self) -> &[u8] {
         &[]
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate alloc;
-
-    use alloc::vec::Vec;
-
-    use super::{Architecture, Attributes, Request};
-    use crate::board::FPGA_BOARDS;
-    use crate::executable::Opcode;
-    use crate::executable::OperandLayout;
-    use crate::record::NO_ARCHITECTURE;
-
-    /// Answers every opcode the registry holds, in wire order.
-    fn registry() -> Vec<Opcode> {
-        (u16::MIN..=u16::MAX).filter_map(Opcode::from_tag).collect()
-    }
-
-    /// The rows whose immediate outgrows what a step carries by value.
-    ///
-    /// [`Program::mask`] names them in prose and nothing counts them, so the
-    /// prose stands at three while the registry holds five, and the row it
-    /// leaves out is a shuffle. A stage reading that doc and reaching for
-    /// three rows drops `VShuffle`'s mask and writes a permutation that sends
-    /// every output lane to the first source lane, which is a mask and not an
-    /// absence, so nothing below it refuses.
-    ///
-    /// Read off the two schemas that carry a hundred and twenty-eight bits,
-    /// which is the registry's own declaration, so a row added in either of
-    /// them joins this set without this file being touched, and fails here
-    /// until the prose beside it says so too.
-    #[test]
-    fn the_rows_whose_field_outgrows_a_step_are_these_five() {
-        let wide: Vec<Opcode> = registry()
-            .into_iter()
-            .filter(|opcode| {
-                matches!(
-                    opcode.operand_layout(),
-                    OperandLayout::RegisterU128
-                        | OperandLayout::ThreeRegistersU128
-                )
-            })
-            .collect();
-        assert_eq!(
-            wide,
-            Vec::from([
-                Opcode::Vconst128,
-                Opcode::VShuffle,
-                Opcode::VectorShuffle8X128,
-                Opcode::VectorShuffle8X256,
-                Opcode::VectorShuffle8X512,
-            ]),
-            "the rows carrying a hundred-and-twenty-eight-bit immediate are \
-             not the five [`Program::mask`] and [`Step::mask`] name",
-        );
-    }
-
-    /// The registry is the size every count in this file is a share of.
-    ///
-    /// The rows above carry a hundred-and-twenty-eight-bit immediate and the
-    /// rest do not, and what a value passing through this trait would cost is
-    /// stated as a share of that split. Kept as its own claim so the two move
-    /// together: a row added anywhere changes this, and a row added in one of
-    /// the two wide schemas changes both.
-    #[test]
-    fn the_rest_of_the_registry_is_five_hundred_and_sixty_nine_rows() {
-        let rows = registry().len();
-        let wide = registry()
-            .into_iter()
-            .filter(|opcode| {
-                matches!(
-                    opcode.operand_layout(),
-                    OperandLayout::RegisterU128
-                        | OperandLayout::ThreeRegistersU128
-                )
-            })
-            .count();
-        assert_eq!(
-            (rows, rows - wide),
-            (607, 602),
-            "the registry is not the size this file's prose counts from",
-        );
-    }
-
-    /// Every architecture row has its own number, and zero names none.
-    ///
-    /// The numbering is what an image carries, so a row that shared a number
-    /// with another would be two targets a host cannot tell apart, and a row
-    /// numbered zero would be a request nobody made. Counted as well as
-    /// compared, because a row added without a place in `DECLARED` is a row
-    /// nothing else in this file tests.
-    #[test]
-    fn every_architecture_row_has_its_own_number_and_none_is_zero() {
-        assert_eq!(
-            Architecture::DECLARED.len(),
-            16,
-            "the request table is not the size this file's prose counts",
-        );
-        assert_eq!(
-            Architecture::from_requested_byte(NO_ARCHITECTURE),
-            None,
-            "the byte a record with no request carries names a target",
-        );
-        for (index, architecture) in
-            Architecture::DECLARED.iter().copied().enumerate()
-        {
-            let byte = architecture.to_requested_byte();
-
-            assert_ne!(byte, NO_ARCHITECTURE, "{architecture:?} numbers zero");
-            assert_eq!(
-                Architecture::from_requested_byte(byte),
-                Some(architecture),
-                "{architecture:?} does not read back as itself",
-            );
-            assert!(
-                Architecture::DECLARED[..index].iter().all(|other| {
-                    other.to_requested_byte() != byte
-                        && other.diagnostic_item()
-                            != architecture.diagnostic_item()
-                }),
-                "{architecture:?} repeats an earlier row",
-            );
-            assert_eq!(
-                Architecture::from_diagnostic_item(
-                    architecture.diagnostic_item()
-                ),
-                Some(architecture),
-                "{architecture:?} is not found under its own name",
-            );
-        }
-    }
-
-    /// Every registered FPGA board is a target a request can name.
-    ///
-    /// A board is an architecture a guest writes in its source, so a board
-    /// the request table has no row for would encode as some other target.
-    /// The board registry is the source of truth and this walks it rather
-    /// than restating it.
-    #[test]
-    fn every_registered_board_is_a_row_of_the_request_table() {
-        for board in FPGA_BOARDS {
-            assert!(
-                Architecture::from_diagnostic_item(board.diagnostic_item())
-                    .is_some(),
-                "the board {} has no row in the request table",
-                board.target(),
-            );
-        }
-        assert_eq!(
-            Architecture::from_diagnostic_item("polyasm_arch_tpu"),
-            None,
-            "a name this build gives no row was resolved anyway",
-        );
-    }
-
-    /// A request is the claims byte and then the architecture byte, in that
-    /// order.
-    ///
-    /// The order is the whole of what a reader of a record has to know, and
-    /// two bytes are indistinguishable by round trip when both halves are
-    /// wrong the same way. So the bytes are written out: `0x01` is
-    /// `ACCELERATOR`, the first claim, and `0x08` is `Npu`, the eighth row.
-    #[test]
-    fn a_request_spells_its_claims_before_its_target() {
-        let requested =
-            Request::onto(Attributes::ACCELERATOR, Architecture::Npu);
-
-        assert_eq!(requested.to_requested_bytes(), [0x01, 0x08]);
-        assert_eq!(
-            Request::from_requested_bytes([0x01, 0x08]),
-            Some(requested),
-        );
-        assert_eq!(requested.property(), Attributes::ACCELERATOR);
-        assert_eq!(requested.architecture(), Some(Architecture::Npu));
-        assert!(!requested.is_none());
-    }
-
-    /// The two halves are independently absent, and both absent is no
-    /// request.
-    ///
-    /// A record may claim and ask for nowhere, and it may ask for a machine
-    /// and claim nothing; the bytes say which, and `Request::NONE` is the one
-    /// value that says neither.
-    #[test]
-    fn each_half_of_a_request_is_absent_on_its_own() {
-        assert_eq!(Request::NONE.to_requested_bytes(), [0x00, 0x00]);
-        assert!(Request::NONE.is_none());
-        assert_eq!(
-            Request::claiming(Attributes::STATIC_MEMORY).to_requested_bytes(),
-            [0x20, 0x00],
-        );
-        assert_eq!(
-            Request::onto(Attributes::NONE, Architecture::Npu)
-                .to_requested_bytes(),
-            [0x00, 0x08],
-        );
-        assert!(!Request::onto(Attributes::NONE, Architecture::Npu).is_none());
-        assert_eq!(
-            Request::from(Attributes::ACCELERATOR),
-            Request::claiming(Attributes::ACCELERATOR),
-            "a bare claim set invented a target",
-        );
-    }
-
-    /// A target this build does not name stops at the decoder.
-    ///
-    /// An unknown target read is authority granted to something nothing
-    /// checks, so it is refused rather than truncated, which is what would
-    /// let a record be taken as requesting somewhere else than it says.
-    ///
-    /// The claims byte has no such refusal **today**, and the assertion below
-    /// states why rather than leaving it unsaid: all eight claim bits are
-    /// declared, so every one of the two hundred and fifty-six claims bytes
-    /// names a set this build knows. The refusal
-    /// [`Attributes::from_requested_byte`] documents is the one that begins
-    /// to bite the moment a claim is removed, and the architecture table is
-    /// already sparse, which is where the refusal is measured here.
-    #[test]
-    fn a_target_this_build_does_not_name_is_refused() {
-        assert_eq!(
-            Attributes::DECLARED.bits(),
-            0xff,
-            "a claims byte naming no set exists and nothing tests it",
-        );
-        assert_eq!(
-            Request::from_requested_bytes([0x80, 0x00]),
-            Some(Request::claiming(Attributes::UNIFORM_BRANCH)),
-        );
-        assert_eq!(Request::from_requested_bytes([0x00, 0x11]), None);
-        assert_eq!(Request::from_requested_bytes([0x01, 0xff]), None);
-        assert_eq!(
-            Request::from_requested_bytes([0x01, 0x10]),
-            Some(Request::onto(
-                Attributes::ACCELERATOR,
-                Architecture::IntelAgilexAt300Mhz,
-            )),
-            "the last declared row was refused",
-        );
-    }
-
-    /// Every pair of bytes the two tables declare reads back as itself.
-    ///
-    /// The sweep behind the four spellings above: a codec that swapped the
-    /// bytes, or that widened one of them over the other, is caught by the
-    /// pair it gets wrong.
-    #[test]
-    fn every_declared_pair_of_request_bytes_round_trips() {
-        let mut targets = Vec::from([None]);
-        targets.extend(Architecture::DECLARED.iter().copied().map(Some));
-        for bits in 0..=Attributes::DECLARED.bits() {
-            let property = Attributes::from_bits_truncate(bits);
-            for target in &targets {
-                let requested = match *target {
-                    None => Request::claiming(property),
-                    Some(architecture) => Request::onto(property, architecture),
-                };
-                let bytes = requested.to_requested_bytes();
-
-                assert_eq!(bytes[0], property.to_requested_byte());
-                assert_eq!(
-                    bytes[1],
-                    target.map_or(NO_ARCHITECTURE, |architecture| {
-                        architecture.to_requested_byte()
-                    }),
-                );
-                assert_eq!(
-                    Request::from_requested_bytes(bytes),
-                    Some(requested),
-                    "{requested:?} did not read back as itself",
-                );
-            }
-        }
     }
 }

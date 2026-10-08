@@ -28,7 +28,6 @@ mod consts;
 pub mod decode;
 pub mod emit;
 mod frame;
-mod global;
 pub mod machine;
 pub mod options;
 mod rtl;

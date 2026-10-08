@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -33,17 +33,13 @@ test = false
 
 [[bin]]
 name = "polylogy-claim"
+bench = false
 path = "src/bin/claim.rs"
 required-features = ["runtime"]
-bench = false
 test = false
 
 [features]
 default = ["works"]
-# The works (`#[export]`) and the gateway route (`#[offload]`) of the
-# `polylogy.poly` module; a library user such as the NPU runtime leaves them
-# out.
-works = []
 # A host build linked into a runtime binary: a dropped `Claim` releases on a
 # thread of its own over a runtime with the default eDMA (io-uring). Every
 # other build runs `polylogy-claim --return` inside `drop`.
@@ -66,9 +62,15 @@ std = [
     "wasm-direct-core/std",
     "wasm-direct-http/std",
 ]
+# Diagnostics as `tracing` events.
+tracing = ["wasm-direct-core/tracing"]
 # A `no_std` host build of the cdylib takes the unwinder of
 # `wasm-direct-core`; the polyasm32 guest build leaves it off.
 unwind = ["wasm-direct-core/unwind"]
+# The works (`#[export]`) and the gateway route (`#[offload]`) of the
+# `polylogy.poly` module; a library user such as the NPU runtime leaves them
+# out.
+works = []
 
 [dependencies]
 base64 = { workspace = true, features = ["alloc"] }

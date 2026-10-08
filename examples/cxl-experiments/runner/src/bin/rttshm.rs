@@ -98,7 +98,7 @@ fn wait_for(flag: &AtomicU64, value: u64) {
 }
 
 fn main() {
-    let mut args = example_runner::arguments().into_iter().skip(1);
+    let mut args = wasm_direct_example_base::arguments().into_iter().skip(1);
     let payload: usize =
         args.next().and_then(|s| s.parse().ok()).unwrap_or(256);
     let count: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(2000);

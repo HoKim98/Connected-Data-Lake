@@ -27,6 +27,7 @@
 //! the shape and `polyasm_format::bank` for the file, and neither restates
 //! the other.
 
+use crate::consts::schema::NOTHING;
 use ::polyasm_format::executable::{Opcode, OperandLayout};
 
 /// Which field of a step the constant its row names is read out of.
@@ -115,7 +116,7 @@ pub struct Schema {
     /// the schema they share rather than as the names they are. It is here
     /// and not written as a `matches!` at the one site that asks it, because
     /// a `matches!` at that site is the shape this whole file exists to
-    /// refuse — including when the person writing it had just proved so.
+    /// stop — including when the person writing it had just proved so.
     pub compares_immediate: bool,
     /// The row's operands name a landing: a step of this record, or the
     /// record a direct call enters.
@@ -130,14 +131,14 @@ pub struct Schema {
     /// over *some* number. For a row that reads it, any number is a
     /// destination, and the one nothing chose is step zero of the record —
     /// which every record has. So a door that cannot resolve a landing has to
-    /// refuse, and this is what tells it whether it is about to.
+    /// stop, and this is what tells it whether it is about to.
     ///
     /// **`RegisterDisplacement` reads `(target)` and answers `false` here**,
     /// and that is the one place this and the registry's source column part.
     /// The number that row carries is a **relocated address**: `polytime-core`
     /// resolves no step index for it and leaves the linked address where the
     /// linker put it, which is why the schema is its own and not `Target`.
-    /// Answering `true` for it would refuse every program that takes a
+    /// Answering `true` for it would stop every program that takes a
     /// record's address, and reading its operand as a landing would give it a
     /// transfer to the first step of its own record.
     pub names_a_landing: bool,
@@ -153,7 +154,7 @@ pub struct Schema {
     /// the site that asks reads the **argument count** off the bank column
     /// and a schema it failed to name would answer no arguments — a silent
     /// zero, which is the loss the module note above describes and not a
-    /// refusal anybody would see.
+    /// stop anybody would see.
     pub enters_a_record: bool,
     /// Which field of a step this row's constant is read out of.
     ///
@@ -161,24 +162,6 @@ pub struct Schema {
     /// flags would let a row claim two of them at once.
     pub constant: Constant,
 }
-
-/// Nothing this backend asks about is true of this schema.
-const NOTHING: Schema = Schema {
-    unary: false,
-    three_registers: false,
-    combines: false,
-    combines_constant: false,
-    shuffle: false,
-    wide_constant: false,
-    halved_word: false,
-    selects: false,
-    accumulates: false,
-    wide_multiply: false,
-    compares_immediate: false,
-    names_a_landing: false,
-    enters_a_record: false,
-    constant: Constant::Immediate,
-};
 
 /// Answers what one row's operand schema is.
 ///

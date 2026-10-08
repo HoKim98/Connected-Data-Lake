@@ -8,11 +8,16 @@ use core::time::Duration;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::builtins;
 
-use crate::fault::{Result, bail};
-use crate::{attr, config::Config, process};
+use crate::{
+    attr,
+    config::Config,
+    consts::cgroup::CONTROLLERS,
+    fault::{Result, bail},
+    process,
+};
 
 /// One cgroup and the limits it carries.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Group {
     /// The path below the cgroup mount, `cgroup_parent/<name>` by default.
@@ -28,9 +33,6 @@ pub struct Group {
     /// `cpu.weight`.
     pub cpu_weight: Option<u64>,
 }
-
-/// The controllers a polylogy group enables in its parents.
-const CONTROLLERS: [&str; 4] = ["cpuset", "cpu", "memory", "pids"];
 
 impl Group {
     /// A group named `name` below the configured parent.

@@ -2,13 +2,13 @@
 
 `runtime/driver.rs`는 `HBM_BASE=0xc000000000`, `PE_MEMORY_BASE=0xc020000000`, `PF_HBM_OFFSET=0x10000000`을 정의한다. `DeviceBuffer`는 PE-visible `address`와 channel-local `dma_address`를 함께 보관한다. `A=DriverConfig.hbm_base`, `O=arena offset`인 resident block은 아래 주소를 갖는다.
 
-| 소유자 | 주소식 |
-|---|---|
-| PE local HBM VA | `0xc020000000+O` |
-| PE private argv offset | `0x20000000+O` |
-| 관리 ioctl3 HBM base | `A` |
-| channel descriptor의 PF-local address | `A+O` |
-| kernel이 더한 physical HBM address | `A+O+0x10000000` |
+| 소유자                                | 주소식           |
+| ------------------------------------- | ---------------- |
+| PE local HBM VA                       | `0xc020000000+O` |
+| PE private argv offset                | `0x20000000+O`   |
+| 관리 ioctl3 HBM base                  | `A`              |
+| channel descriptor의 PF-local address | `A+O`            |
+| kernel이 더한 physical HBM address    | `A+O+0x10000000` |
 
 `DeviceBuffer::task_offset`은 PE address에서 `HBM_BASE`를 뺀다. `RngdSession::dma_address`는 PE address에서 `PE_MEMORY_BASE`를 빼고 `A`를 더한다. 기본 `A=PE_MEMORY_BASE`; kernel `node.rs::PF_HBM_OFFSET`이 channel local address에 256MiB를 더한다. `DriverConfig.hbm_size`는 resident arena의 byte 한도다.
 

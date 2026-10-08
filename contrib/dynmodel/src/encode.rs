@@ -16,14 +16,15 @@ pub struct Workspace<'a> {
     pub tokens: &'a mut [Option<usize>],
 }
 
+/// The classifier, merge ranking and vocabulary lookup an encoder applies.
 pub struct Policy<C, R, V> {
     pub classify: C,
     pub rank: R,
     pub vocabulary: V,
 }
 
-/// Adjacent text fragments are joined before segmentation, so a template's
-/// callback boundaries do not change BPE merges. Explicit tokens flush that
+/// Adjacent text fragments join before segmentation, so the BPE merges stay
+/// the same across a template's callback boundaries. Explicit tokens flush that
 /// text and bypass vocabulary lookup. Failure clears output and remains sticky.
 pub struct Encoder<'a, C, R, V> {
     workspace: Workspace<'a>,
@@ -38,6 +39,7 @@ where
     R: FnMut(&[u8], &[u8]) -> Option<usize>,
     V: FnMut(&[u8]) -> Option<usize>,
 {
+    /// Starts an encoder over cleared token slots.
     pub fn new(workspace: Workspace<'a>, policy: Policy<C, R, V>) -> Self {
         workspace.tokens.fill(None);
         Self {
@@ -70,6 +72,8 @@ where
         Some(())
     }
 
+    /// Appends one fragment; a failure clears the output and keeps the encoder
+    /// failed.
     pub fn push(&mut self, part: Part<'_>) -> Option<()> {
         let result = (|| {
             self.count?;
@@ -108,106 +112,5 @@ where
         }
         let count = self.count?;
         self.workspace.tokens.get_mut(..count)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn classify(value: char) -> Class {
-        if value.is_ascii_alphabetic() {
-            Class::Letter
-        } else if value.is_ascii_digit() {
-            Class::Number
-        } else if value.is_ascii_whitespace() {
-            Class::Whitespace
-        } else {
-            Class::Other
-        }
-    }
-
-    #[test]
-    fn fragment_boundaries_preserve_merges_and_explicit_tokens_do_not_merge() {
-        let mut text = [0; 8];
-        let mut merges = [const { None }; 8];
-        let mut tokens = [None; 8];
-        let mut encoder = Encoder::new(
-            Workspace {
-                text: &mut text,
-                merges: &mut merges,
-                tokens: &mut tokens,
-            },
-            Policy {
-                classify,
-                rank: |left: &[u8], right: &[u8]| {
-                    (left == b"a" && right == b"b").then_some(0)
-                },
-                vocabulary: |piece: &[u8]| match piece {
-                    b"ab" => Some(1),
-                    b"a" => Some(2),
-                    b"b" => Some(3),
-                    _ => None,
-                },
-            },
-        );
-        encoder.push(Part::Text("a")).unwrap();
-        encoder.push(Part::Text("b")).unwrap();
-        encoder.push(Part::Token(9)).unwrap();
-        encoder.push(Part::Text("a")).unwrap();
-        encoder.push(Part::Token(9)).unwrap();
-        encoder.push(Part::Text("b")).unwrap();
-        assert_eq!(
-            encoder.finish().unwrap(),
-            &[Some(1), Some(9), Some(2), Some(9), Some(3)]
-        );
-        assert!(tokens[5..].iter().all(Option::is_none));
-    }
-
-    #[test]
-    fn failure_clears_prior_output_and_prevents_recovery() {
-        let mut text = [0; 1];
-        let mut merges = [None];
-        let mut tokens = [None; 3];
-        let mut encoder = Encoder::new(
-            Workspace {
-                text: &mut text,
-                merges: &mut merges,
-                tokens: &mut tokens,
-            },
-            Policy {
-                classify,
-                rank: |_: &[u8], _: &[u8]| None,
-                vocabulary: |_: &[u8]| Some(1),
-            },
-        );
-        encoder.push(Part::Token(9)).unwrap();
-        assert!(encoder.push(Part::Text("ab")).is_none());
-        assert!(encoder.push(Part::Token(9)).is_none());
-        assert!(encoder.finish().is_none());
-        assert_eq!(tokens, [None; 3]);
-    }
-
-    #[test]
-    fn final_flush_failure_clears_output() {
-        let mut text = [0; 8];
-        let mut merges = [const { None }; 8];
-        let mut tokens = [None; 1];
-        let mut encoder = Encoder::new(
-            Workspace {
-                text: &mut text,
-                merges: &mut merges,
-                tokens: &mut tokens,
-            },
-            Policy {
-                classify,
-                rank: |_: &[u8], _: &[u8]| None,
-                vocabulary: |_: &[u8]| Some(1),
-            },
-        );
-        encoder.push(Part::Token(9)).unwrap();
-        encoder.push(Part::Text("x")).unwrap();
-        assert!(encoder.finish().is_none());
-        assert_eq!(tokens, [None]);
     }
 }

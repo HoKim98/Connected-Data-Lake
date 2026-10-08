@@ -1,19 +1,21 @@
-#![feature(decl_macro)]
-#![feature(option_get_or_try_insert_with)]
 #![feature(const_trait_impl)]
+#![feature(decl_macro)]
+#![feature(macro_attr)]
+#![feature(option_get_or_try_insert_with)]
 
 #[cfg(feature = "bench")]
 mod bench;
 #[cfg(feature = "bench-http")]
 mod bench_http;
 mod build;
+mod consts;
+mod deploy;
 mod gateway;
 mod guest;
 #[cfg(feature = "machine-targets")]
 mod machine;
 mod pipe;
 mod run;
-mod say;
 mod watcher;
 
 use clap::{Parser, Subcommand};

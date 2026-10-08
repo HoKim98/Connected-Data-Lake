@@ -8,18 +8,17 @@ use wasm_direct_core::{builtins, error::bail, export, result::Result};
 
 use crate::{
     class::AcceleratorClass,
+    consts::works::CHUNK,
     graph::{DomainNode, Graph, Summary, View},
     lease::{Demand, Placement},
-    path::Path,
-    plan::{Plan, PlanDemand, Table, TableCosts, plan},
-    render::Format,
     model::{
         Calibration, Candidate, KRange, Offload, OffloadEstimate, k_range,
         offload_efficiency, place, rank,
     },
+    path::Path,
+    plan::{Plan, PlanDemand, Table, TableCosts, plan},
+    render::Format,
 };
-
-const CHUNK: u64 = 1 << 16;
 
 async fn read_stdin() -> Result<Vec<u8>> {
     let mut input = Vec::new();
@@ -89,7 +88,7 @@ struct PlaceAnswer<'g> {
     held: Vec<&'g str>,
     range: KRange,
     placement: Option<Placement>,
-    refusal: Option<String>,
+    failure: Option<String>,
     rankings: Vec<Ranking>,
     offload: Vec<OffloadEstimate>,
     domain: Vec<DomainNode<'g>>,
@@ -102,7 +101,9 @@ struct PlaceAnswer<'g> {
 pub async fn graph_place() -> Result<()> {
     let mut request: PlaceRequest =
         ::serde_json::from_slice(&read_stdin().await?)?;
-    request.graph.classify(core::slice::from_ref(&request.class));
+    request
+        .graph
+        .classify(core::slice::from_ref(&request.class));
     request.graph.derive_acs(request.demand.translated);
     request.graph.normalize();
     let PlaceRequest {
@@ -129,13 +130,14 @@ pub async fn graph_place() -> Result<()> {
         &class,
         u32::try_from(free.len()).unwrap_or(u32::MAX),
     );
-    let (placement, refusal) = match place(&graph, &class, &demand, &calibration) {
-        Ok(placement) => (Some(placement), None),
-        Err(error) => (None, Some(alloc::format!("{error}"))),
-    };
-    let keep = demand
-        .candidates
-        .map_or(usize::MAX, |count| usize::try_from(count).unwrap_or(usize::MAX));
+    let (placement, failure) =
+        match place(&graph, &class, &demand, &calibration) {
+            Ok(placement) => (Some(placement), None),
+            Err(error) => (None, Some(alloc::format!("{error}"))),
+        };
+    let keep = demand.candidates.map_or(usize::MAX, |count| {
+        usize::try_from(count).unwrap_or(usize::MAX)
+    });
     let rankings = ks
         .iter()
         .map(|&k| {
@@ -178,7 +180,7 @@ pub async fn graph_place() -> Result<()> {
         held,
         range,
         placement,
-        refusal,
+        failure,
         rankings,
         offload,
         domain,
@@ -208,14 +210,28 @@ struct PlanAnswer {
 /// the alternatives weighed) out.
 #[export(namespace = "polylogy", name = "graph-plan")]
 pub async fn graph_plan() -> Result<()> {
-    let mut request: PlanRequest = ::serde_json::from_slice(&read_stdin().await?)?;
+    let mut request: PlanRequest =
+        ::serde_json::from_slice(&read_stdin().await?)?;
     request.graph.classify(&request.classes);
     request.graph.derive_acs(request.demand.translated);
     request.graph.normalize();
     let view = View::new(&request.graph);
-    let costs = TableCosts { table: &request.costs, classes: &request.classes };
-    let plan = plan(&view, &request.calibration, &request.classes, &request.demand, &costs);
-    write_stdout(&PlanAnswer { summary: request.graph.summary(), plan }).await
+    let costs = TableCosts {
+        table: &request.costs,
+        classes: &request.classes,
+    };
+    let plan = plan(
+        &view,
+        &request.calibration,
+        &request.classes,
+        &request.demand,
+        &costs,
+    );
+    write_stdout(&PlanAnswer {
+        summary: request.graph.summary(),
+        plan,
+    })
+    .await
 }
 
 /// `graph-domain`: a graph in, the domain tree as indented text out.
@@ -269,7 +285,8 @@ struct RenderRequest {
 /// (`dot`, the default), JSON or the domain trees out, as one JSON string.
 #[export(namespace = "polylogy", name = "graph-render")]
 pub async fn graph_render() -> Result<()> {
-    let mut request: RenderRequest = ::serde_json::from_slice(&read_stdin().await?)?;
+    let mut request: RenderRequest =
+        ::serde_json::from_slice(&read_stdin().await?)?;
     request.graph.confirm_routes();
     write_stdout(&request.graph.render(request.format)).await
 }

@@ -42,12 +42,6 @@ pub struct Port<'a> {
 /// Each image is a complete fixed-width container, each width appears once,
 /// and the bundle orders the ports by width so one set of images bundles to
 /// one sequence of bytes whichever order the producer hands them over in.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "bundle_ports",
-    level = tracing::Level::INFO,
-    skip(ports),
-    err(Display),
-))]
 pub fn bundle(ports: &[Port<'_>]) -> Result<Vec<u8>> {
     let mut ordered = ports.to_vec();
     ordered.sort_by_key(|port| port.width);

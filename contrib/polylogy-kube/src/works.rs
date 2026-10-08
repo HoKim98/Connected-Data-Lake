@@ -1,24 +1,24 @@
 //! The route and works of a cdylib build (`--features works`).
 //!
 //! - `#[offload]` `handle`: the Kubernetes API under `/api`, `/apis`,
-//!   `/version`, `/healthz`, `/livez`, `/readyz` and `/openapi`, served by
-//!   the wasm-direct gateway.
+//!   `/version`, `/healthz`, `/livez`, `/readyz` and `/openapi`, served by the
+//!   wasm-direct gateway.
 //! - `polylogy-kube/reconcile`: one control-plane pass over the store.
 //! - `polylogy-kube/control-plane`: control-plane passes every
 //!   `kube.reconcileMs` milliseconds, for the transitions time drives.
-//! - `polylogy-kube/summary`: the object count of every resource and the
-//!   phase of every pod, node, claim and DeviceLease.
+//! - `polylogy-kube/summary`: the object count of every resource and the phase
+//!   of every pod, node, claim and DeviceLease.
 
-use alloc::{collections::BTreeMap, string::String};
-use core::time::Duration;
+use alloc::{collections::BTreeMap, format, string::String};
+use core::{fmt::Write, time::Duration};
 
-use wasm_direct_core::{builtins, export, print, result::Result};
+use wasm_direct_core::{builtins, export, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
 use crate::{
     api::{self, Ctx},
     clock::Instant,
-    control, json,
+    control, io, json,
     settings::Settings,
 };
 
@@ -35,10 +35,17 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
 async fn pass(settings: &Settings) -> Result<(u64, u64)> {
     let now = Instant::now().await?;
     let ctx = Ctx { settings, now };
-    let mut store = api::open(ctx, true).await.map_err(|_| wasm_direct_core::error::error!(Other))?;
+    let mut store = api::open(ctx, true)
+        .await
+        .map_err(|_| wasm_direct_core::error::error!(Other))?;
     let before = store.seq;
     for problem in control::reconcile(&mut store, ctx).await {
-        print::println!("polylogy-kube: {} {}: {}", problem.code, problem.reason, problem.message);
+        ::wasm_direct_core::tracing::warn!(
+            "polylogy-kube: {} {}: {}",
+            problem.code,
+            problem.reason,
+            problem.message
+        );
     }
     let after = store.seq;
     store.commit().await?;
@@ -49,18 +56,18 @@ async fn pass(settings: &Settings) -> Result<(u64, u64)> {
 pub async fn reconcile() -> Result<()> {
     let settings = Settings::load().await?;
     let (before, after) = pass(&settings).await?;
-    print::println!(
-        "polylogy-kube reconcile: store {} sequence {before} -> {after}",
+    let line = format!(
+        "polylogy-kube reconcile: store {} sequence {before} -> {after}\n",
         settings.store_dir()
     );
-    Ok(())
+    io::write_stdout(line.as_bytes()).await
 }
 
 #[export(namespace = "polylogy-kube", name = "control-plane")]
 pub async fn control_plane() -> Result<()> {
     let settings = Settings::load().await?;
     let period = Duration::from_millis(settings.kube.reconcile_ms.max(10));
-    print::println!(
+    ::wasm_direct_core::tracing::info!(
         "polylogy-kube control-plane: store {} every {} ms",
         settings.store_dir(),
         settings.kube.reconcile_ms
@@ -68,10 +75,16 @@ pub async fn control_plane() -> Result<()> {
     loop {
         match pass(&settings).await {
             Ok((before, after)) if after != before => {
-                print::println!("polylogy-kube control-plane: sequence {before} -> {after}");
+                ::wasm_direct_core::tracing::info!(
+                    "polylogy-kube control-plane: sequence {before} -> {after}"
+                );
             }
             Ok(_) => {}
-            Err(error) => print::println!("polylogy-kube control-plane: pass answers {error}"),
+            Err(error) => {
+                ::wasm_direct_core::tracing::warn!(
+                    "polylogy-kube control-plane: pass answers {error}"
+                );
+            }
         }
         builtins::time::sleep(period).await?;
     }
@@ -81,23 +94,31 @@ pub async fn control_plane() -> Result<()> {
 pub async fn summary() -> Result<()> {
     let settings = Settings::load().await?;
     let now = Instant::now().await?;
-    let ctx = Ctx { settings: &settings, now };
-    let store = api::open(ctx, false).await.map_err(|_| wasm_direct_core::error::error!(Other))?;
+    let ctx = Ctx {
+        settings: &settings,
+        now,
+    };
+    let store = api::open(ctx, false)
+        .await
+        .map_err(|_| wasm_direct_core::error::error!(Other))?;
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for key in store.keys() {
         let storage = key.split('/').next().unwrap_or_default();
         *counts.entry(String::from(storage)).or_insert(0) += 1;
     }
-    print::println!("store {} sequence {}", settings.store_dir(), store.seq);
+    let mut text =
+        format!("store {} sequence {}\n", settings.store_dir(), store.seq);
     for (storage, count) in &counts {
-        print::println!("  {storage}: {count}");
+        let _ = writeln!(text, "  {storage}: {count}");
     }
     for (_, node) in store.range("nodes", None) {
-        let ready = json::condition(node, "Ready").map_or("", |c| json::text(c, &["status"]));
-        print::println!("node {} ready={ready}", json::name(node));
+        let ready = json::condition(node, "Ready")
+            .map_or("", |c| json::text(c, &["status"]));
+        let _ = writeln!(text, "node {} ready={ready}", json::name(node));
     }
     for (_, pod) in store.range("pods", None) {
-        print::println!(
+        let _ = writeln!(
+            text,
             "pod {}/{} phase={} node={} grants={}",
             json::namespace(pod),
             json::name(pod),
@@ -107,7 +128,8 @@ pub async fn summary() -> Result<()> {
         );
     }
     for (_, claim) in store.range("persistentvolumeclaims", None) {
-        print::println!(
+        let _ = writeln!(
+            text,
             "claim {}/{} phase={} volume={}",
             json::namespace(claim),
             json::name(claim),
@@ -116,7 +138,8 @@ pub async fn summary() -> Result<()> {
         );
     }
     for (_, lease) in store.range("deviceleases.polylogy.io", None) {
-        print::println!(
+        let _ = writeln!(
+            text,
             "devicelease {}/{} node={} count={} phase={}",
             json::namespace(lease),
             json::name(lease),
@@ -125,5 +148,7 @@ pub async fn summary() -> Result<()> {
             json::text(lease, &["status", "phase"]),
         );
     }
-    store.release().await
+    let written = io::write_stdout(text.as_bytes()).await;
+    store.release().await?;
+    written
 }

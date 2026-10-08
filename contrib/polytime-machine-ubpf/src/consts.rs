@@ -157,3 +157,62 @@ pub const SOURCE: u8 = 0x08;
 
 /// How many bits one word byte-order conversion turns.
 pub const WORD_BITS: u32 = u32::BITS;
+
+/// The packet envelope of the independent native instruction set.
+///
+/// One word for the twenty PolyASM packet tags: the offset halfword holds the
+/// exact PolyASM opcode tag, the register byte holds answer and context, and
+/// the immediate holds an absolute displacement or an indirect register name.
+/// The encoding lives outside the Linux eBPF vocabulary and apart from every
+/// helper.
+pub(crate) const NATIVE_PACKET: u8 = 0xf8;
+
+/// The userspace `PacketDataRange` word, outside Linux's LD vocabulary.
+///
+/// The register byte names answer/start; the offset is
+/// [`PACKET_RANGE_MARKER`]` | end` and the immediate holds the exact unsigned
+/// u32 prefix.
+pub(crate) const NATIVE_PACKET_RANGE: u8 = 0xe8;
+
+/// The high bits of a `PacketDataRange` word's offset.
+///
+/// A raw Linux opcode sweep and a malformed word miss this marker and end the
+/// run with an error.
+pub(crate) const PACKET_RANGE_MARKER: i16 = 0x1500;
+
+/// The native private-load word.
+pub(crate) const RESTORE: u8 = 0xc8;
+
+/// How many section headers an adopted eBPF object holds at most.
+pub(crate) const SECTION_LIMIT: usize = 32;
+
+/// The native private-store word.
+pub(crate) const SPILL: u8 = 0xd8;
+
+/// Registers a host operation writes its answers to, in signature order.
+pub(crate) const HOST_ANSWER_REGISTERS: [crate::machine::BpfRegister; 6] = [
+    crate::machine::BpfRegister::R0,
+    crate::machine::BpfRegister::R1,
+    crate::machine::BpfRegister::R2,
+    crate::machine::BpfRegister::R3,
+    crate::machine::BpfRegister::R4,
+    crate::machine::BpfRegister::R5,
+];
+
+/// Registers a host operation reads its arguments from, in signature order.
+pub(crate) const HOST_ARGUMENT_REGISTERS: [crate::machine::BpfRegister; 5] = [
+    crate::machine::BpfRegister::R1,
+    crate::machine::BpfRegister::R2,
+    crate::machine::BpfRegister::R3,
+    crate::machine::BpfRegister::R4,
+    crate::machine::BpfRegister::R5,
+];
+
+/// Registers an eBPF callee preserves for its caller.
+pub(crate) const PRESERVED_REGISTER_NAMES: [crate::machine::BpfRegister;
+    PRESERVED_REGISTERS] = [
+    crate::machine::BpfRegister::R6,
+    crate::machine::BpfRegister::R7,
+    crate::machine::BpfRegister::R8,
+    crate::machine::BpfRegister::R9,
+];

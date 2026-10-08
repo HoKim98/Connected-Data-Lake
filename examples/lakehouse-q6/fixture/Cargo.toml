@@ -12,11 +12,10 @@ default = []
 std = []
 
 [dependencies]
-example-runner = { workspace = true }
 arrow-array = { version = "=58.1.0", default-features = false }
 arrow-schema = { version = "=58.1.0", default-features = false }
 parquet = { version = "=58.1.0", default-features = false, features = [
     "arrow",
     "snap",
 ] }
-
+wasm-direct-example-base = { workspace = true }

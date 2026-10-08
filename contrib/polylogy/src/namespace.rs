@@ -35,18 +35,17 @@
 //! A [`Claim`] dropped without [`Claim::release`] returns its devices
 //! before `drop` ends:
 //!
-//! - a host build with the `runtime` feature (a runtime binary such as the
-//!   NPU runtime) releases on a thread of its own over a runtime with the
-//!   default eDMA;
-//! - a module the runtime loads (the polyasm32 guest and the `std` host
-//!   module) runs [`RELEASE_TOOL`] `--return` with the [`Return`] of the
-//!   claim and waits for its exit: it checks the tool's status for the
-//!   span a local release takes and then sleeps in the host's
-//!   `process::wait`. Process spawn, status and wait complete inline on
-//!   every eDMA; the claim resolves the tool over the configured `toolDirs`
-//!   when it is granted;
-//! - a holder that ends before either leaves a lease the ledger reclaims
-//!   once the holder process is gone and the TTL has passed.
+//! - a host build with the `runtime` feature (a runtime binary such as the NPU
+//!   runtime) releases on a thread of its own over a runtime with the default
+//!   eDMA;
+//! - a module the runtime loads (the polyasm32 guest and the `std` host module)
+//!   runs [`RELEASE_TOOL`] `--return` with the [`Return`] of the claim and
+//!   waits for its exit: it checks the tool's status for the span a local
+//!   release takes and then sleeps in the host's `process::wait`. Process
+//!   spawn, status and wait complete inline on every eDMA; the claim resolves
+//!   the tool over the configured `toolDirs` when it is granted;
+//! - a holder that ends before either leaves a lease the ledger reclaims once
+//!   the holder process is gone and the TTL has passed.
 
 use alloc::{
     collections::{BTreeMap, BTreeSet},
@@ -56,16 +55,22 @@ use alloc::{
     vec::Vec,
 };
 
-use polylogy_control::{Config, Ledger, Outcome, Report, Request, attr, process};
+use polylogy_control::{
+    Config, Ledger, Outcome, Report, Request, attr, process,
+};
 use polylogy_graph::{
-    AcceleratorClass, Availability, Body, Calibration, Costs, Demand, Format, Graph,
-    Holder, Lease, Path, Placement, Plan, PlanDemand, Vertex, View, k_range, place,
+    AcceleratorClass, Availability, Body, Calibration, Costs, Demand, Format,
+    Graph, Holder, Lease, Path, Placement, Plan, PlanDemand, Vertex, View,
+    k_range, place,
 };
 use polylogy_probe::kube::{self, ContextEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use wasm_direct_core::error::ErrorKind;
 
+pub use crate::consts::namespace::{HOLDER_POD_LABEL, RELEASE_TOOL};
+#[cfg(not(feature = "runtime"))]
+use crate::consts::namespace::{STATUS_WINDOW_MS, WAIT_SLICE_MS};
 use crate::{
     Fault, Result,
     api::PREFIX,
@@ -74,9 +79,6 @@ use crate::{
     peers::Peer,
     settings::{CONFIG_PATH, NamespaceOptions},
 };
-
-/// The label naming the holder Pod of a claim on a writable cluster.
-pub const HOLDER_POD_LABEL: &str = "polylogy.io/holder-pod";
 
 /// One global namespace over the graph of this machine, the peer gateways
 /// and the Kubernetes clusters of one configuration.
@@ -96,7 +98,7 @@ pub struct Namespace {
 }
 
 /// One device of a claim, in ring order.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
     /// The vertex id.
@@ -121,12 +123,8 @@ pub struct Device {
     pub numa_node: Option<u32>,
 }
 
-/// The tool a claim dropped inside a module the runtime loads runs with
-/// `--return`.
-pub const RELEASE_TOOL: &str = "polylogy-claim";
-
 /// Who returns a claim's devices.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 enum Owner {
     /// This machine's lease ledger: a lease it granted or a recorded lease of
@@ -141,13 +139,13 @@ enum Owner {
 /// One release of a dropped claim, the JSON argument of
 /// `polylogy-claim --return`: the lease, who returns it, and the file the
 /// run's standard error lands in.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Return {
     lease: String,
     owner: Owner,
     /// The standard error file of the run; a release that succeeds removes
-    /// it, a refused one keeps the refusal there.
+    /// it, a failed one keeps the failure there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     log: Option<String>,
 }
@@ -176,7 +174,13 @@ impl Return {
 /// [`RELEASE_TOOL`] resolved over the tool directories when the claim is
 /// granted, with the directory its runs write standard error into.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "runtime", expect(dead_code, reason = "a runtime build releases on a thread of its own"))]
+#[cfg_attr(
+    feature = "runtime",
+    expect(
+        dead_code,
+        reason = "a runtime build releases on a thread of its own"
+    )
+)]
 struct Releaser {
     program: String,
     /// `<state>/proc`.
@@ -186,7 +190,7 @@ struct Releaser {
 }
 
 /// A holder Pod through one kubeconfig context.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct HolderPod {
     kubeconfig: Option<String>,
@@ -206,7 +210,13 @@ pub struct Claim {
     owner: Option<Owner>,
     /// The release tool of a module the runtime loads; `None` in a runtime
     /// build and where the tool directories lack [`RELEASE_TOOL`].
-    #[cfg_attr(feature = "runtime", expect(dead_code, reason = "a runtime build releases on a thread of its own"))]
+    #[cfg_attr(
+        feature = "runtime",
+        expect(
+            dead_code,
+            reason = "a runtime build releases on a thread of its own"
+        )
+    )]
     releaser: Option<Releaser>,
 }
 
@@ -232,29 +242,36 @@ async fn own_pid(config: &Config) -> Option<u32> {
         .and_then(|target| target.trim().parse().ok())
 }
 
-/// [`RELEASE_TOOL`] over the tool directories of `config`; a runtime build
-/// releases on a thread of its own and takes none.
-async fn releaser(config: &Config, lease: &str) -> Option<Releaser> {
-    if cfg!(feature = "runtime") {
-        return None;
-    }
-    let program = match process::resolve(config, RELEASE_TOOL).await {
-        Ok(program) => program,
-        Err(failure) => {
-            wasm_direct_core::print::eprintln!(
-                "polylogy lease {lease}: {}; Claim::release returns it, and after a drop the ledger reclaims it once its holder is gone and its TTL passes",
-                failure.message()
-            );
-            return None;
+cfg_select! {
+    feature = "runtime" => {
+        /// A runtime build releases on a thread of its own and takes no
+        /// release tool.
+        async fn releaser(_: &Config, _: &str) -> Option<Releaser> {
+            None
         }
-    };
-    let dir = config.state_path("proc");
-    attr::mkdir(&dir).await.ok()?;
-    Some(Releaser {
-        program,
-        dir,
-        wait_ms: u32::try_from(config.tool_secs.saturating_mul(1000)).unwrap_or(u32::MAX),
-    })
+    }
+    _ => {
+        /// [`RELEASE_TOOL`] over the tool directories of `config`.
+        async fn releaser(config: &Config, lease: &str) -> Option<Releaser> {
+            let program = match process::resolve(config, RELEASE_TOOL).await {
+                Ok(program) => program,
+                Err(failure) => {
+                    ::wasm_direct_core::tracing::warn!(
+                        "polylogy lease {lease}: {}; Claim::release returns it, and after a drop the ledger reclaims it once its holder is gone and its TTL passes",
+                        failure.message()
+                    );
+                    return None;
+                }
+            };
+            let dir = config.state_path("proc");
+            attr::mkdir(&dir).await.ok()?;
+            Some(Releaser {
+                program,
+                dir,
+                wait_ms: u32::try_from(config.tool_secs.saturating_mul(1000)).unwrap_or(u32::MAX),
+            })
+        }
+    }
 }
 
 /// Marks every device a lease of the ledger records as held.
@@ -300,7 +317,8 @@ impl Namespace {
             network: options.network,
             open_probe: options.open_probe,
         };
-        let (local, _) = node.reach_graph(query.network, query.open_probe).await?;
+        let (local, _) =
+            node.reach_graph(query.network, query.open_probe).await?;
         let cluster = node.join_peers(local, &query).await?;
         let mut graph = cluster.graph;
         for fragment in fragments(&options).await? {
@@ -308,9 +326,15 @@ impl Namespace {
         }
         let mut classes = node.classes().await;
         let mut peer_classes = BTreeSet::new();
-        for state in cluster.peers.iter().filter(|state| state.error.is_none()) {
-            let Ok(peer) = Peer::parse(&state.peer) else { continue };
-            let Ok(offered) = peer.get::<Vec<AcceleratorClass>>(&format!("{PREFIX}/classes")).await else {
+        for state in cluster.peers.iter().filter(|state| state.error.is_none())
+        {
+            let Ok(peer) = Peer::parse(&state.peer) else {
+                continue;
+            };
+            let Ok(offered) = peer
+                .get::<Vec<AcceleratorClass>>(&format!("{PREFIX}/classes"))
+                .await
+            else {
                 continue;
             };
             for class in offered {
@@ -398,17 +422,20 @@ impl Namespace {
     /// gateway, else the class of a Kubernetes extended resource, DRA driver
     /// or DeviceClass of that name.
     pub fn class(&self, name: &str) -> Result<AcceleratorClass> {
-        if let Some(class) = self.classes.iter().find(|class| class.name == name) {
+        if let Some(class) =
+            self.classes.iter().find(|class| class.name == name)
+        {
             return Ok(class.clone());
         }
-        let advertised = self.graph.vertices.iter().any(|vertex| match &vertex.body {
-            Body::KubeDevice(device) => {
-                device.resource.as_deref() == Some(name)
-                    || device.driver.as_deref() == Some(name)
-                    || device.accelerator.as_deref() == Some(name)
-            }
-            _ => false,
-        });
+        let advertised =
+            self.graph.vertices.iter().any(|vertex| match &vertex.body {
+                Body::KubeDevice(device) => {
+                    device.resource.as_deref() == Some(name)
+                        || device.driver.as_deref() == Some(name)
+                        || device.accelerator.as_deref() == Some(name)
+                }
+                _ => false,
+            });
         if !advertised {
             return Err(fault(
                 ErrorKind::NotFound,
@@ -452,7 +479,10 @@ impl Namespace {
 
     /// The placement of one demand over the merged graph with the ledger's
     /// leases held.
-    pub async fn place(&self, demand: &Demand) -> Result<(AcceleratorClass, Graph, Placement)> {
+    pub async fn place(
+        &self,
+        demand: &Demand,
+    ) -> Result<(AcceleratorClass, Graph, Placement)> {
         let class = self.class(&demand.class)?;
         let mut graph = self.graph.clone();
         graph.classify(core::slice::from_ref(&class));
@@ -482,7 +512,11 @@ impl Namespace {
 
     /// The graph a grant of one class reads: the merged graph with the
     /// class classified, ACS derived and the ledger's leases held.
-    async fn granting(&self, classes: &[AcceleratorClass], translated: bool) -> Result<Graph> {
+    async fn granting(
+        &self,
+        classes: &[AcceleratorClass],
+        translated: bool,
+    ) -> Result<Graph> {
         let mut graph = self.graph.clone();
         graph.classify(classes);
         graph.derive_acs(translated);
@@ -495,9 +529,17 @@ impl Namespace {
     /// groups, their forms and the task of every segment. The host lane
     /// runs on this machine and the physical form on every machine with a
     /// gateway; the demand's own `host` and `gateways` take precedence.
-    pub async fn plan(&self, demand: &PlanDemand, costs: &dyn Costs) -> Result<Plan> {
-        let classes: Vec<AcceleratorClass> =
-            self.classes.iter().filter(|class| class.target.is_some()).cloned().collect();
+    pub async fn plan(
+        &self,
+        demand: &PlanDemand,
+        costs: &dyn Costs,
+    ) -> Result<Plan> {
+        let classes: Vec<AcceleratorClass> = self
+            .classes
+            .iter()
+            .filter(|class| class.target.is_some())
+            .cloned()
+            .collect();
         let graph = self.granting(&classes, demand.translated).await?;
         let mut demand = demand.clone();
         if demand.gateways.is_empty() {
@@ -506,19 +548,31 @@ impl Namespace {
         if demand.host.is_none() {
             demand.host = Some(self.here.clone());
         }
-        Ok(polylogy_graph::plan::plan(&View::new(&graph), &self.calibration, &classes, &demand, costs))
+        Ok(polylogy_graph::plan::plan(
+            &View::new(&graph),
+            &self.calibration,
+            &classes,
+            &demand,
+            costs,
+        ))
     }
 
     /// Holds every group of a plan from the owner of its machine, in the
     /// group's form and ring order. A failed grant returns the groups held
     /// before it.
-    pub async fn deploy(&self, plan: &Plan, holder: String, pid: Option<u32>) -> Result<Deployment> {
+    pub async fn deploy(
+        &self,
+        plan: &Plan,
+        holder: String,
+        pid: Option<u32>,
+    ) -> Result<Deployment> {
         let mut held = Vec::with_capacity(plan.groups.len());
         let mut graphs: BTreeMap<&str, Graph> = BTreeMap::new();
         for group in &plan.groups {
             let class = self.class(&group.shape.class)?;
             if !graphs.contains_key(group.shape.class.as_str()) {
-                let graph = self.granting(core::slice::from_ref(&class), false).await?;
+                let graph =
+                    self.granting(core::slice::from_ref(&class), false).await?;
                 graphs.insert(&group.shape.class, graph);
             }
             let graph = &graphs[group.shape.class.as_str()];
@@ -531,8 +585,14 @@ impl Namespace {
                 machine: Some(group.machine.clone()),
                 ..Demand::default()
             };
-            let free = u32::try_from(View::new(graph).accelerators(&class).iter().filter(|(_, free)| *free).count())
-                .unwrap_or(u32::MAX);
+            let free = u32::try_from(
+                View::new(graph)
+                    .accelerators(&class)
+                    .iter()
+                    .filter(|(_, free)| *free)
+                    .count(),
+            )
+            .unwrap_or(u32::MAX);
             let placement = Placement {
                 class: class.name.clone(),
                 machine: group.machine.clone(),
@@ -545,39 +605,69 @@ impl Namespace {
                 alternatives: Vec::new(),
                 form: group.form,
             };
-            let claim = self.grant(class, graph, &demand, placement, holder.clone(), pid).await?;
-            let endpoint = if group.machine == self.here && group.form == polylogy_graph::Form::Physical {
+            let claim = self
+                .grant(class, graph, &demand, placement, holder.clone(), pid)
+                .await?;
+            let endpoint = if group.machine == self.here
+                && group.form == polylogy_graph::Form::Physical
+            {
                 Endpoint::InProcess
             } else {
                 Endpoint::Executor {
                     machine: group.machine.clone(),
-                    gateway: self.machines.get(&group.machine).filter(|peer| !peer.is_empty()).cloned(),
+                    gateway: self
+                        .machines
+                        .get(&group.machine)
+                        .filter(|peer| !peer.is_empty())
+                        .cloned(),
                     lease: claim.lease().id.clone(),
                 }
             };
-            held.push(Held { group: group.clone(), claim, endpoint });
+            held.push(Held {
+                group: group.clone(),
+                claim,
+                endpoint,
+            });
         }
         let graph = self.granting(&self.classes, false).await?;
-        Ok(Deployment::new(plan.clone(), held, graph, self.calibration.clone()))
+        Ok(Deployment::new(
+            plan.clone(),
+            held,
+            graph,
+            self.calibration.clone(),
+        ))
     }
 
     /// Places one demand and takes the placed devices from the owner of
     /// their machine.
     pub async fn claim(&self, demand: Demand) -> Result<Claim> {
         let pid = own_pid(&self.node.settings.control).await;
-        let holder = self.node.settings.own.namespace.holder.clone().unwrap_or_else(|| match pid {
-            Some(pid) => format!("polylogy {pid}"),
-            None => String::from("polylogy"),
-        });
+        let holder = self
+            .node
+            .settings
+            .own
+            .namespace
+            .holder
+            .clone()
+            .unwrap_or_else(|| match pid {
+                Some(pid) => format!("polylogy {pid}"),
+                None => String::from("polylogy"),
+            });
         self.claim_for(demand, holder, pid).await
     }
 
     /// Places one demand for a named holder: `pid` names the holder process
     /// the ledger's reclaim looks for, and a claim without one holds for
     /// its TTL between renewals.
-    pub async fn claim_for(&self, demand: Demand, holder: String, pid: Option<u32>) -> Result<Claim> {
+    pub async fn claim_for(
+        &self,
+        demand: Demand,
+        holder: String,
+        pid: Option<u32>,
+    ) -> Result<Claim> {
         let (class, graph, placement) = self.place(&demand).await?;
-        self.grant(class, &graph, &demand, placement, holder, pid).await
+        self.grant(class, &graph, &demand, placement, holder, pid)
+            .await
     }
 
     /// Takes the devices of one placement from the owner of its machine.
@@ -618,7 +708,12 @@ impl Namespace {
         };
         if peer.is_empty() {
             let report = self.node.ledger().acquire(&request).await?;
-            return Ok(Claim::new(report, Owner::Ledger(config.clone()), config).await);
+            return Ok(Claim::new(
+                report,
+                Owner::Ledger(config.clone()),
+                config,
+            )
+            .await);
         }
         // The holder process runs on this machine; the peer's ledger keeps
         // the lease for its TTL between renewals. A class the peer keeps on
@@ -633,7 +728,9 @@ impl Namespace {
             scope: Scope::Local,
             calibration: None,
         };
-        let report: Report = Peer::parse(peer)?.post(&format!("{PREFIX}/leases"), &forwarded).await?;
+        let report: Report = Peer::parse(peer)?
+            .post(&format!("{PREFIX}/leases"), &forwarded)
+            .await?;
         Ok(Claim::new(report, Owner::Peer(peer.clone()), config).await)
     }
 
@@ -657,10 +754,13 @@ impl Namespace {
             .find_map(|device| device.kube.as_ref())
             .map(|kube| kube.cluster.clone())
             .unwrap_or_default();
-        let context = View::new(graph).vertex(&cluster_id).and_then(|vertex| match &vertex.body {
-            Body::Cluster(cluster) => Some(cluster.name.clone()),
-            _ => None,
-        });
+        let context =
+            View::new(graph).vertex(&cluster_id).and_then(
+                |vertex| match &vertex.body {
+                    Body::Cluster(cluster) => Some(cluster.name.clone()),
+                    _ => None,
+                },
+            );
         // The write right comes from this machine's `kubernetes.contexts`
         // alone; every other cluster takes the claim as a recorded lease.
         let section = self.kube_section()?;
@@ -672,16 +772,38 @@ impl Namespace {
                 .find(|entry| entry.name == name && entry.writable)
         });
         let Some(entry) = writable else {
-            let report = self.node.ledger().hold(&request, &placement.machine, devices).await?;
-            return Ok(Claim::new(report, Owner::Ledger(config.clone()), config).await);
+            let report = self
+                .node
+                .ledger()
+                .hold(&request, &placement.machine, devices)
+                .await?;
+            return Ok(Claim::new(
+                report,
+                Owner::Ledger(config.clone()),
+                config,
+            )
+            .await);
         };
         let pod = self.holder_pod(&section, &entry.name, placement).await?;
         request.labels.insert(
             String::from(HOLDER_POD_LABEL),
             format!("{}/{}", pod.namespace, pod.name),
         );
-        match self.node.ledger().hold(&request, &placement.machine, devices).await {
-            Ok(report) => Ok(Claim::new(report, Owner::Holder { config: config.clone(), pod }, config).await),
+        match self
+            .node
+            .ledger()
+            .hold(&request, &placement.machine, devices)
+            .await
+        {
+            Ok(report) => Ok(Claim::new(
+                report,
+                Owner::Holder {
+                    config: config.clone(),
+                    pod,
+                },
+                config,
+            )
+            .await),
             Err(failure) => {
                 let _ = pod.delete(config).await;
                 Err(failure)
@@ -692,7 +814,13 @@ impl Namespace {
     /// The `kubernetes` section of this machine's configuration: the
     /// kubeconfig, the kubectl tool and the contexts with their write right.
     fn kube_section(&self) -> Result<kube::Config> {
-        match self.node.settings.raw.get("kubernetes").filter(|value| !value.is_null()) {
+        match self
+            .node
+            .settings
+            .raw
+            .get("kubernetes")
+            .filter(|value| !value.is_null())
+        {
             Some(section) => Ok(::serde_json::from_value(section.clone())?),
             None => Ok(kube::Config::default()),
         }
@@ -709,7 +837,11 @@ impl Namespace {
         let config = &self.node.settings.control;
         let options = &self.node.settings.own.namespace;
         let mut units: BTreeMap<(&str, &str), u32> = BTreeMap::new();
-        for kube in placement.devices.iter().filter_map(|device| device.kube.as_ref()) {
+        for kube in placement
+            .devices
+            .iter()
+            .filter_map(|device| device.kube.as_ref())
+        {
             let Some(resource) = kube.resource.as_deref() else {
                 return Err(fault(
                     ErrorKind::Unsupported,
@@ -721,16 +853,24 @@ impl Namespace {
             };
             *units.entry((kube.node.as_str(), resource)).or_default() += 1;
         }
-        let nodes: BTreeSet<&str> = units.keys().map(|(node, _)| *node).collect();
-        let Some(node) = nodes.first().copied().filter(|_| nodes.len() == 1) else {
+        let nodes: BTreeSet<&str> =
+            units.keys().map(|(node, _)| *node).collect();
+        let Some(node) = nodes.first().copied().filter(|_| nodes.len() == 1)
+        else {
             return Err(fault(
                 ErrorKind::InvalidInput,
-                format!("placement on {} spans {} nodes", placement.machine, nodes.len()),
+                format!(
+                    "placement on {} spans {} nodes",
+                    placement.machine,
+                    nodes.len()
+                ),
             ));
         };
         let limits: serde_json::Map<String, Value> = units
             .iter()
-            .map(|((_, resource), count)| (String::from(*resource), json!(count.to_string())))
+            .map(|((_, resource), count)| {
+                (String::from(*resource), json!(count.to_string()))
+            })
             .collect();
         let name = format!("polylogy-claim-{}", process::uuid().await?);
         let pod = HolderPod {
@@ -781,9 +921,18 @@ async fn fragments(options: &NamespaceOptions) -> Result<Vec<Graph>> {
 
 /// The demand a ledger grants a placement by: exactly the placed count on
 /// the placed machine, every other card of the class there left out.
-fn pinned(graph: &Graph, class: &AcceleratorClass, demand: &Demand, placement: &Placement) -> Demand {
+fn pinned(
+    graph: &Graph,
+    class: &AcceleratorClass,
+    demand: &Demand,
+    placement: &Placement,
+) -> Demand {
     let view = View::new(graph);
-    let placed: BTreeSet<&str> = placement.devices.iter().map(|device| device.id.as_str()).collect();
+    let placed: BTreeSet<&str> = placement
+        .devices
+        .iter()
+        .map(|device| device.id.as_str())
+        .collect();
     let mut pinned = demand.clone();
     pinned.request = placement.k;
     pinned.limit = Some(placement.k);
@@ -794,7 +943,10 @@ fn pinned(graph: &Graph, class: &AcceleratorClass, demand: &Demand, placement: &
         let there = view
             .machine_of(&vertex.id)
             .is_some_and(|machine| machine.id == placement.machine);
-        if there && !placed.contains(vertex.id.as_str()) && !pinned.exclude.contains(&vertex.id) {
+        if there
+            && !placed.contains(vertex.id.as_str())
+            && !pinned.exclude.contains(&vertex.id)
+        {
             pinned.exclude.push(vertex.id.clone());
         }
     }
@@ -807,15 +959,29 @@ impl HolderPod {
         if let Some(kubeconfig) = &self.kubeconfig {
             all.extend(["--kubeconfig", kubeconfig.as_str()]);
         }
-        all.extend(["--context", self.context.as_str(), "-n", self.namespace.as_str()]);
+        all.extend([
+            "--context",
+            self.context.as_str(),
+            "-n",
+            self.namespace.as_str(),
+        ]);
         all.extend_from_slice(args);
-        Ok(process::run(config, &self.kubectl, &all).await?.success()?.stdout)
+        Ok(process::run(config, &self.kubectl, &all)
+            .await?
+            .success()?
+            .stdout)
     }
 
     async fn delete(&self, config: &Config) -> Result<String> {
         self.kubectl(
             config,
-            &["delete", "pod", &self.name, "--wait=false", "--ignore-not-found"],
+            &[
+                "delete",
+                "pod",
+                &self.name,
+                "--wait=false",
+                "--ignore-not-found",
+            ],
         )
         .await
     }
@@ -827,7 +993,10 @@ impl Owner {
             Self::Ledger(config) => Ledger::new(&config).release(lease).await,
             Self::Peer(peer) => {
                 Peer::parse(&peer)?
-                    .post(&format!("{PREFIX}/leases/{lease}/release"), &json!({}))
+                    .post(
+                        &format!("{PREFIX}/leases/{lease}/release"),
+                        &json!({}),
+                    )
                     .await
             }
             Self::Holder { config, pod } => {
@@ -907,7 +1076,10 @@ impl Claim {
     /// renews within its TTL.
     pub async fn renew(&mut self, ttl_ms: Option<u64>) -> Result<&Lease> {
         let Some(owner) = &self.owner else {
-            return Err(fault(ErrorKind::NotFound, format!("lease {} released", self.lease.id)));
+            return Err(fault(
+                ErrorKind::NotFound,
+                format!("lease {} released", self.lease.id),
+            ));
         };
         self.lease = owner.renew(&self.lease.id, ttl_ms).await?;
         Ok(&self.lease)
@@ -917,7 +1089,10 @@ impl Claim {
     pub async fn release(mut self) -> Result<Report> {
         match self.owner.take() {
             Some(owner) => owner.release(&self.lease.id).await,
-            None => Err(fault(ErrorKind::NotFound, format!("lease {} released", self.lease.id))),
+            None => Err(fault(
+                ErrorKind::NotFound,
+                format!("lease {} released", self.lease.id),
+            )),
         }
     }
 
@@ -933,11 +1108,13 @@ impl Drop for Claim {
     fn drop(&mut self) {
         if let Some(owner) = self.owner.take() {
             let lease = self.lease.id.clone();
-            #[cfg(feature = "runtime")]
-            release_now(owner, lease);
-            #[cfg(not(feature = "runtime"))]
-            if let Some(releaser) = self.releaser.take() {
-                releaser.run(Return { lease, owner, log: None });
+            cfg_select! {
+                feature = "runtime" => release_now(owner, lease),
+                _ => {
+                    if let Some(releaser) = self.releaser.take() {
+                        releaser.run(Return { lease, owner, log: None });
+                    }
+                }
             }
         }
     }
@@ -950,7 +1127,7 @@ impl Releaser {
     /// the tool's status for [`STATUS_WINDOW_MS`], so a local release
     /// returns as soon as the tool exits, and then sleeps in the host's wait
     /// until the tool exits or the deadline passes, so a long release (VFIO
-    /// mode) costs the waiting thread close to zero CPU. A refused release
+    /// mode) costs the waiting thread close to zero CPU. A failed release
     /// keeps its words in `<state>/proc/release-<lease>.err`; a release past
     /// the deadline runs on, and the ledger's reclaim stays the backstop.
     fn run(self, mut order: Return) {
@@ -961,10 +1138,17 @@ impl Releaser {
         let Ok(text) = ::serde_json::to_string(&order) else {
             return;
         };
-        let Ok(handle) = block_on(host::spawn(&self.program, &["--return", &text], "/", "", &log)) else {
+        let Ok(handle) = block_on(host::spawn(
+            &self.program,
+            &["--return", &text],
+            "/",
+            "",
+            &log,
+        )) else {
             return;
         };
-        let window = block_on(process::now_ms()).map(|start| start..start.saturating_add(STATUS_WINDOW_MS.into()));
+        let window = block_on(process::now_ms())
+            .map(|start| start..start.saturating_add(STATUS_WINDOW_MS.into()));
         loop {
             match block_on(host::status(handle)) {
                 // -1: the tool runs on.
@@ -991,22 +1175,14 @@ impl Releaser {
                     let _ = block_on(host::release(handle));
                     return;
                 }
-                Err(error) if *error.kind() == ErrorKind::TimedOut => left -= slice,
+                Err(error) if *error.kind() == ErrorKind::TimedOut => {
+                    left -= slice
+                }
                 Err(_) => return,
             }
         }
     }
 }
-
-/// The span `drop` checks the release tool's status before it sleeps in the
-/// host's wait: a local release (the tool exits 3-9 ms after its spawn) ends
-/// within it, and a long release spends this span of CPU on the check.
-#[cfg(not(feature = "runtime"))]
-const STATUS_WINDOW_MS: u32 = 10;
-
-/// The longest deadline one `process::wait` takes.
-#[cfg(not(feature = "runtime"))]
-const WAIT_SLICE_MS: u32 = 120_000;
 
 /// Runs a release to its end inside `drop`: a thread of its own over a
 /// runtime with the default eDMA, joined before `drop` ends.
@@ -1024,18 +1200,30 @@ fn release_now(owner: Owner, lease: String) {
         .map(std::thread::JoinHandle::join);
     match ran {
         Ok(Ok(Ok(()))) => {}
-        Ok(Ok(Err(error))) => std::eprintln!("polylogy lease {id} release on drop: runtime {error}"),
-        Ok(Err(_)) => std::eprintln!("polylogy lease {id} release on drop panicked"),
-        Err(error) => std::eprintln!("polylogy lease {id} release on drop: thread {error}"),
+        Ok(Ok(Err(error))) => {
+            ::wasm_direct_core::tracing::warn!(
+                "polylogy lease {id} release on drop: runtime {error}"
+            );
+        }
+        Ok(Err(_)) => {
+            ::wasm_direct_core::tracing::warn!(
+                "polylogy lease {id} release on drop panicked"
+            );
+        }
+        Err(error) => {
+            ::wasm_direct_core::tracing::warn!(
+                "polylogy lease {id} release on drop: thread {error}"
+            );
+        }
     }
 }
 
-/// Releases a lease and reports a refusal on standard error; the ledger
+/// Releases a lease and reports a failure as a warning event; the ledger
 /// reclaims a lease it keeps once its holder is gone and its TTL passes.
 #[cfg(feature = "runtime")]
 async fn release_reported(owner: Owner, lease: String) {
     if let Err(failure) = owner.release(&lease).await {
-        wasm_direct_core::print::eprintln!(
+        ::wasm_direct_core::tracing::warn!(
             "polylogy lease {lease} release on drop: {}; the ledger reclaims it once its holder is gone and its TTL passes",
             failure.message()
         );

@@ -1,3 +1,4 @@
+//! The object-level `POST` guest of the S3 service.
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
@@ -6,20 +7,26 @@ pub mod put_object;
 use cdl::prelude::*;
 use serde::Deserialize;
 
+/// The `uploads` query parameter.
 #[derive(Default, Deserialize)]
 enum Uploads {
+    /// `?uploads`: a `PutObject` upload.
     #[default]
     #[serde(rename = "")]
     Request,
 }
 
+/// The query of an object-level `POST`.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct Query {
+    /// The upload switch.
     #[serde(default)]
     uploads: Option<Uploads>,
 }
 
+/// Serves the object-level `POST` family: `?uploads` takes a
+/// `PutObject` upload.
 #[cfg_attr(
     feature = "export",
     offload(

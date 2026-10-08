@@ -17,7 +17,7 @@ use crate::lift::{
 };
 
 /// What one record does beyond computing its answer.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Effect {
     Elemental,
     Reads,
@@ -31,8 +31,13 @@ pub enum Effect {
 /// registers in order: `alloc(size, align)`, `alloc_zeroed(size, align)`,
 /// `realloc(pointer, size, align, new_size)` and `dealloc(pointer, size,
 /// align)`.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
-pub enum Allocator { Alloc, AllocZeroed, Realloc, Dealloc }
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Allocator {
+    Alloc,
+    AllocZeroed,
+    Realloc,
+    Dealloc,
+}
 
 /// The allocator entry point a record name spells, by the Rust language ABI
 /// every Rust guest links: the plain symbol, or its v0 mangling inside the
@@ -41,7 +46,9 @@ pub fn allocator(name: &str) -> Option<Allocator> {
     let name = match name.strip_prefix("_RNvCs") {
         Some(path) => {
             let named = path.split_once("_7___rustc")?.1;
-            named.trim_start_matches(|digit: char| digit.is_ascii_digit()).strip_prefix('_')?
+            named
+                .trim_start_matches(|digit: char| digit.is_ascii_digit())
+                .strip_prefix('_')?
         }
         None => name,
     };
@@ -58,38 +65,73 @@ pub fn allocator(name: &str) -> Option<Allocator> {
 /// pointer it entered with.
 fn own_frame(evolution: &mut Evolution<'_>, address: u32) -> bool {
     let decomposed = decompose(evolution, address);
-    decomposed.base == Base::Stack && decomposed.index.terms.is_empty() && decomposed.index.constant < 0
+    decomposed.base == Base::Stack
+        && decomposed.index.terms.is_empty()
+        && decomposed.index.constant < 0
 }
 
 /// The effect of every record, callees first, recursion settled by
 /// iterating to a fixed point from the least effect.
-pub fn effects(regions: &BTreeMap<u32, Region>, names: &dyn Fn(u32) -> Option<String>) -> BTreeMap<u32, Effect> {
+pub fn effects(
+    regions: &BTreeMap<u32, Region>,
+    names: &dyn Fn(u32) -> Option<String>,
+) -> BTreeMap<u32, Effect> {
     let mut own: BTreeMap<u32, Effect> = BTreeMap::new();
     let mut calls: BTreeMap<u32, Vec<Option<u32>>> = BTreeMap::new();
     for (&record, region) in regions {
         if let Some(name) = names(record) {
             match allocator(&name) {
-                Some(Allocator::Dealloc) => { own.insert(record, Effect::Frees); continue; }
-                Some(_) => { own.insert(record, Effect::Allocates); continue; }
+                Some(Allocator::Dealloc) => {
+                    own.insert(record, Effect::Frees);
+                    continue;
+                }
+                Some(_) => {
+                    own.insert(record, Effect::Allocates);
+                    continue;
+                }
                 None => {}
             }
         }
         let mut evolution = Evolution::new(region);
         let mut effect = Effect::Elemental;
         let mut callees = Vec::new();
-        let raise = |effect: &mut Effect, to: Effect| if to > *effect { *effect = to };
+        let raise = |effect: &mut Effect, to: Effect| {
+            if to > *effect {
+                *effect = to
+            }
+        };
         let mut statements = Vec::new();
-        region.walk_unguarded(|statement, _| statements.push(statement.kind.clone()));
+        region.walk_unguarded(|statement, _| {
+            statements.push(statement.kind.clone())
+        });
         for kind in statements {
             match kind {
-                Kind::Load { address, .. } if !own_frame(&mut evolution, address) => raise(&mut effect, Effect::Reads),
+                Kind::Load { address, .. }
+                    if !own_frame(&mut evolution, address) =>
+                {
+                    raise(&mut effect, Effect::Reads)
+                }
                 Kind::Compare { .. } => raise(&mut effect, Effect::Reads),
-                Kind::Store { address, .. } if !own_frame(&mut evolution, address) => raise(&mut effect, Effect::Writes),
-                Kind::Copy { .. } | Kind::Move { .. } | Kind::Fill { .. } | Kind::Atomic { .. } =>
-                    raise(&mut effect, Effect::Writes),
-                Kind::Host { .. } | Kind::Opaque { .. } => raise(&mut effect, Effect::Host),
-                Kind::Call { callee: Callee::Record(callee), .. } => callees.push(Some(callee)),
-                Kind::Call { callee: Callee::Address(_), .. } => callees.push(None),
+                Kind::Store { address, .. }
+                    if !own_frame(&mut evolution, address) =>
+                {
+                    raise(&mut effect, Effect::Writes)
+                }
+                Kind::Copy { .. }
+                | Kind::Move { .. }
+                | Kind::Fill { .. }
+                | Kind::Atomic { .. } => raise(&mut effect, Effect::Writes),
+                Kind::Host { .. } | Kind::Opaque { .. } => {
+                    raise(&mut effect, Effect::Host)
+                }
+                Kind::Call {
+                    callee: Callee::Record(callee),
+                    ..
+                } => callees.push(Some(callee)),
+                Kind::Call {
+                    callee: Callee::Address(_),
+                    ..
+                } => callees.push(None),
                 _ => {}
             }
         }
@@ -105,13 +147,17 @@ pub fn effects(regions: &BTreeMap<u32, Region>, names: &dyn Fn(u32) -> Option<St
             for callee in callees {
                 let reached = match callee {
                     Some(callee) => match effect.get(callee) {
-                        Some(Effect::Allocates | Effect::Frees) => Effect::Writes,
+                        Some(Effect::Allocates | Effect::Frees) => {
+                            Effect::Writes
+                        }
                         Some(&other) => other,
                         None => Effect::Host,
                     },
                     None => Effect::Host,
                 };
-                if reached > held { held = reached; }
+                if reached > held {
+                    held = reached;
+                }
             }
             if held != effect[&record] {
                 effect.insert(record, held);

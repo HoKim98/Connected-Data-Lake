@@ -12,12 +12,10 @@ use serde::{Deserialize, Serialize};
 use wasm_direct_core::error::ErrorKind;
 
 use crate::Result;
-
-/// The configuration file every polylogy crate reads.
-pub const CONFIG_PATH: &str = "/etc/polylogy/config.json";
+pub use crate::consts::settings::{CONFIG_PATH, HOLDER_IMAGE};
 
 /// The fields of this crate.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Own {
     /// Gateways (`address:port`) of the other polylogy nodes; their graphs
@@ -29,12 +27,8 @@ pub struct Own {
     pub namespace: NamespaceOptions,
 }
 
-/// The container image of a holder Pod when `namespace.holderImage` is
-/// absent.
-pub const HOLDER_IMAGE: &str = "polylogy-holder";
-
 /// What the global namespace merges and how its claims hold.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NamespaceOptions {
     /// `cluster` merges the graph of every peer gateway; `local` keeps this
@@ -76,7 +70,7 @@ impl Default for NamespaceOptions {
 }
 
 /// The node agent (the kubelet role).
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Agent {
     /// The Kubernetes node name; absent takes the host name.

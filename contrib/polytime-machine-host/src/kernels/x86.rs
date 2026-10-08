@@ -3,10 +3,9 @@
 //! sixteen-by-sixteen word transpose the column-major products stand on, and
 //! the binary32 exponential of the math module over eight binary64 lanes.
 
-#[allow(unused_imports)]
-use std::{prelude::rust_2024::*, eprintln, format, println, thread_local, vec};
 use ::core::arch::x86_64::*;
 use ::std::sync::OnceLock;
+use std::prelude::rust_2024::*;
 
 use ::wasm_direct_core::math::kernel::code;
 
@@ -25,7 +24,11 @@ pub(crate) fn detected() -> bool {
 /// The mask of the first `count` of sixteen lanes.
 #[inline(always)]
 pub(crate) fn lanes(count: usize) -> u16 {
-    if count >= 16 { u16::MAX } else { ((1_u32 << count) - 1) as u16 }
+    if count >= 16 {
+        u16::MAX
+    } else {
+        ((1_u32 << count) - 1) as u16
+    }
 }
 
 /// Widens sixteen bfloat16 words exactly.
@@ -49,7 +52,10 @@ pub(crate) unsafe fn widen_half(raw: __m256i) -> __m512 {
     if nan == 0 {
         return converted;
     }
-    let sign = _mm512_slli_epi32::<16>(_mm512_and_si512(wide, _mm512_set1_epi32(0x8000)));
+    let sign = _mm512_slli_epi32::<16>(_mm512_and_si512(
+        wide,
+        _mm512_set1_epi32(0x8000),
+    ));
     let payload = _mm512_or_si512(
         _mm512_or_si512(sign, _mm512_set1_epi32(0x7f80_0000)),
         _mm512_slli_epi32::<13>(mantissa),
@@ -62,24 +68,38 @@ pub(crate) unsafe fn widen_half(raw: __m256i) -> __m512 {
 #[inline]
 pub(crate) unsafe fn narrow_brain(value: __m512) -> __m256i {
     let bits = _mm512_castps_si512(value);
-    let odd = _mm512_and_si512(_mm512_srli_epi32::<16>(bits), _mm512_set1_epi32(1));
-    let rounded = _mm512_srli_epi32::<16>(_mm512_add_epi32(bits, _mm512_add_epi32(odd, _mm512_set1_epi32(0x7fff))));
+    let odd =
+        _mm512_and_si512(_mm512_srli_epi32::<16>(bits), _mm512_set1_epi32(1));
+    let rounded = _mm512_srli_epi32::<16>(_mm512_add_epi32(
+        bits,
+        _mm512_add_epi32(odd, _mm512_set1_epi32(0x7fff)),
+    ));
     let nan = _mm512_cmp_ps_mask::<_CMP_UNORD_Q>(value, value);
-    _mm512_cvtepi32_epi16(_mm512_mask_blend_epi32(nan, rounded, _mm512_set1_epi32(0x7fc0)))
+    _mm512_cvtepi32_epi16(_mm512_mask_blend_epi32(
+        nan,
+        rounded,
+        _mm512_set1_epi32(0x7fc0),
+    ))
 }
 
 /// Narrows sixteen binary32 values to binary16 words as `single_to_half`.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
 #[inline]
 pub(crate) unsafe fn narrow_half(value: __m512) -> __m256i {
-    let converted = _mm512_cvtps_ph::<{ _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC }>(value);
+    let converted = _mm512_cvtps_ph::<
+        { _MM_FROUND_TO_NEAREST_INT | _MM_FROUND_NO_EXC },
+    >(value);
     let nan = _mm512_cmp_ps_mask::<_CMP_UNORD_Q>(value, value);
     if nan == 0 {
         return converted;
     }
     let bits = _mm512_castps_si512(value);
-    let sign = _mm512_and_si512(_mm512_srli_epi32::<16>(bits), _mm512_set1_epi32(0x8000));
-    let quiet = _mm512_cvtepi32_epi16(_mm512_or_si512(sign, _mm512_set1_epi32(0x7e00)));
+    let sign = _mm512_and_si512(
+        _mm512_srli_epi32::<16>(bits),
+        _mm512_set1_epi32(0x8000),
+    );
+    let quiet =
+        _mm512_cvtepi32_epi16(_mm512_or_si512(sign, _mm512_set1_epi32(0x7e00)));
     _mm256_mask_blend_epi16(nan, converted, quiet)
 }
 
@@ -102,7 +122,9 @@ pub(crate) unsafe fn load(code: u64, at: *const u8, mask: u16) -> __m512 {
 pub(crate) unsafe fn store(code: u64, at: *mut u8, mask: u16, value: __m512) {
     match code {
         code::F32 => _mm512_mask_storeu_ps(at.cast(), mask, value),
-        code::BF16 => _mm256_mask_storeu_epi16(at.cast(), mask, narrow_brain(value)),
+        code::BF16 => {
+            _mm256_mask_storeu_epi16(at.cast(), mask, narrow_brain(value))
+        }
         _ => _mm256_mask_storeu_epi16(at.cast(), mask, narrow_half(value)),
     }
 }
@@ -110,13 +132,27 @@ pub(crate) unsafe fn store(code: u64, at: *mut u8, mask: u16, value: __m512) {
 /// Reads `count` elements `stride` apart as binary32 lanes.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
 #[inline]
-pub(crate) unsafe fn gather(code: u64, base: *const u8, offset: isize, stride: isize, count: usize) -> __m512 {
+pub(crate) unsafe fn gather(
+    code: u64,
+    base: *const u8,
+    offset: isize,
+    stride: isize,
+    count: usize,
+) -> __m512 {
     if stride == 1 {
-        return load(code, base.offset(offset * crate::kernels::element::size(code) as isize), lanes(count));
+        return load(
+            code,
+            base.offset(offset * crate::kernels::element::size(code) as isize),
+            lanes(count),
+        );
     }
     let mut held = [0.0_f32; 16];
     for (lane, slot) in held.iter_mut().enumerate().take(count) {
-        *slot = crate::kernels::element::get32(code, base, offset + lane as isize * stride);
+        *slot = crate::kernels::element::get32(
+            code,
+            base,
+            offset + lane as isize * stride,
+        );
     }
     _mm512_loadu_ps(held.as_ptr())
 }
@@ -124,15 +160,32 @@ pub(crate) unsafe fn gather(code: u64, base: *const u8, offset: isize, stride: i
 /// Writes `count` lanes into elements `stride` apart.
 #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
 #[inline]
-pub(crate) unsafe fn scatter(code: u64, base: *mut u8, offset: isize, stride: isize, count: usize, value: __m512) {
+pub(crate) unsafe fn scatter(
+    code: u64,
+    base: *mut u8,
+    offset: isize,
+    stride: isize,
+    count: usize,
+    value: __m512,
+) {
     if stride == 1 {
-        store(code, base.offset(offset * crate::kernels::element::size(code) as isize), lanes(count), value);
+        store(
+            code,
+            base.offset(offset * crate::kernels::element::size(code) as isize),
+            lanes(count),
+            value,
+        );
         return;
     }
     let mut held = [0.0_f32; 16];
     _mm512_storeu_ps(held.as_mut_ptr(), value);
     for (lane, slot) in held.iter().enumerate().take(count) {
-        crate::kernels::element::put32(code, base, offset + lane as isize * stride, *slot);
+        crate::kernels::element::put32(
+            code,
+            base,
+            offset + lane as isize * stride,
+            *slot,
+        );
     }
 }
 
@@ -144,7 +197,8 @@ pub(crate) unsafe fn transpose(rows: &mut [__m512i; 16]) {
     let mut a = [_mm512_setzero_si512(); 16];
     for pair in 0..8 {
         a[2 * pair] = _mm512_unpacklo_epi32(rows[2 * pair], rows[2 * pair + 1]);
-        a[2 * pair + 1] = _mm512_unpackhi_epi32(rows[2 * pair], rows[2 * pair + 1]);
+        a[2 * pair + 1] =
+            _mm512_unpackhi_epi32(rows[2 * pair], rows[2 * pair + 1]);
     }
     let mut b = [_mm512_setzero_si512(); 16];
     for quad in 0..4 {
@@ -155,7 +209,8 @@ pub(crate) unsafe fn transpose(rows: &mut [__m512i; 16]) {
         b[q + 3] = _mm512_unpackhi_epi64(a[q + 1], a[q + 3]);
     }
     for column in 0..4 {
-        let (x0, x1, x2, x3) = (b[column], b[4 + column], b[8 + column], b[12 + column]);
+        let (x0, x1, x2, x3) =
+            (b[column], b[4 + column], b[8 + column], b[12 + column]);
         let p0 = _mm512_shuffle_i32x4::<0x44>(x0, x1);
         let p1 = _mm512_shuffle_i32x4::<0xee>(x0, x1);
         let p2 = _mm512_shuffle_i32x4::<0x44>(x2, x3);
@@ -174,25 +229,40 @@ pub(crate) unsafe fn transpose(rows: &mut [__m512i; 16]) {
 #[inline]
 pub(crate) unsafe fn exp8(value: __m256) -> __m256 {
     let value = _mm512_cvtps_pd(value);
-    let scaled = _mm512_mul_pd(value, _mm512_set1_pd(::core::f64::consts::LOG2_E));
-    let negative = _mm512_cmp_pd_mask::<_CMP_LT_OQ>(scaled, _mm512_setzero_pd());
-    let half = _mm512_mask_blend_pd(negative, _mm512_set1_pd(0.5), _mm512_set1_pd(-0.5));
+    let scaled =
+        _mm512_mul_pd(value, _mm512_set1_pd(::core::f64::consts::LOG2_E));
+    let negative =
+        _mm512_cmp_pd_mask::<_CMP_LT_OQ>(scaled, _mm512_setzero_pd());
+    let half = _mm512_mask_blend_pd(
+        negative,
+        _mm512_set1_pd(0.5),
+        _mm512_set1_pd(-0.5),
+    );
     let exponent = _mm512_cvttpd_epi32(_mm512_add_pd(scaled, half));
     let reduced = _mm512_sub_pd(
         value,
-        _mm512_mul_pd(_mm512_cvtepi32_pd(exponent), _mm512_set1_pd(::core::f64::consts::LN_2)),
+        _mm512_mul_pd(
+            _mm512_cvtepi32_pd(exponent),
+            _mm512_set1_pd(::core::f64::consts::LN_2),
+        ),
     );
     let mut term = _mm512_set1_pd(1.0);
     let mut sum = _mm512_set1_pd(1.0);
     macro_rules! step {
         (divide $index:expr) => {
-            term = _mm512_mul_pd(term, _mm512_div_pd(reduced, _mm512_set1_pd($index)));
+            term = _mm512_mul_pd(
+                term,
+                _mm512_div_pd(reduced, _mm512_set1_pd($index)),
+            );
             sum = _mm512_add_pd(sum, term);
         };
         // A division by a power of two and the product with its inverse
         // round the same real value, so they answer the same bits.
         (scale $inverse:expr) => {
-            term = _mm512_mul_pd(term, _mm512_mul_pd(reduced, _mm512_set1_pd($inverse)));
+            term = _mm512_mul_pd(
+                term,
+                _mm512_mul_pd(reduced, _mm512_set1_pd($inverse)),
+            );
             sum = _mm512_add_pd(sum, term);
         };
     }
@@ -214,7 +284,10 @@ pub(crate) unsafe fn exp8(value: __m256) -> __m256 {
     step!(scale 0.0625);
     step!(divide 17.0);
     step!(divide 18.0);
-    let biased = _mm512_cvtepi32_epi64(_mm256_add_epi32(exponent, _mm256_set1_epi32(1023)));
+    let biased = _mm512_cvtepi32_epi64(_mm256_add_epi32(
+        exponent,
+        _mm256_set1_epi32(1023),
+    ));
     let scale = _mm512_castsi512_pd(_mm512_slli_epi64::<52>(biased));
     let mut answer = _mm512_mul_pd(sum, scale);
     let nan = _mm512_cmp_pd_mask::<_CMP_UNORD_Q>(value, value);

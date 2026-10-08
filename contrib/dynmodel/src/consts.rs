@@ -3,8 +3,8 @@
 pub const SAFETENSORS_PREFIX_BYTES: usize = 8;
 pub const JSON_OBJECT_START: u8 = b'{';
 pub const BPE_MERGES_HEADER: &str = "#version: 0.2";
-/// Case-insensitive contractions in the Qwen3 pre-tokenizer.
-pub const QWEN_CONTRACTIONS: &[&str] =
+/// Case-insensitive apostrophe suffixes in the Qwen3 pre-tokenizer.
+pub const QWEN_APOSTROPHE_SUFFIXES: &[&str] =
     &["'s", "'t", "'re", "'ve", "'m", "'ll", "'d", "'ſ"];
 pub const UNICODE_LETTER_CATEGORIES: &[&str] = &["Lu", "Ll", "Lt", "Lm", "Lo"];
 pub const UNICODE_NUMBER_CATEGORIES: &[&str] = &["Nd", "Nl", "No"];
@@ -48,6 +48,14 @@ pub const PROTO_BYTES: u64 = 2;
 pub const PROTO_FIXED32: u64 = 5;
 pub const PROTO_U64_BYTES: usize = 8;
 pub const PROTO_U32_BYTES: usize = 4;
+/// The empty varint accumulator and the zero field number.
+pub const PROTO_ZERO: u64 = 0;
+/// The first varint shift.
+pub const PROTO_SHIFT_START: u32 = 0;
+/// The largest tenth varint byte of a 64-bit value.
+pub const PROTO_LAST_MAX: u8 = 1;
+/// The continuation bit of a final varint byte.
+pub const PROTO_FINAL: u8 = 0;
 pub const ONNX_MODEL_GRAPH: u32 = 7;
 pub const ONNX_GRAPH_INITIALIZER: u32 = 5;
 pub const ONNX_GRAPH_SPARSE: u32 = 15;
@@ -87,6 +95,10 @@ pub const GGUF_U32_BYTES: usize = 4;
 pub const GGUF_U64_BYTES: usize = 8;
 pub const GGUF_VALUE_U32: u32 = 4;
 pub const GGUF_VALUE_BOOL: u32 = 7;
+/// The largest byte a GGUF boolean value holds.
+pub const GGUF_BOOL_MAX: u8 = 1;
+/// The byte that pads GGUF metadata up to the tensor-data alignment.
+pub const GGUF_PADDING: u8 = 0;
 pub const GGUF_VALUE_STRING: u32 = 8;
 pub const GGUF_VALUE_ARRAY: u32 = 9;
 pub const GGUF_VALUE_WIDTHS: [usize; 13] =
@@ -101,6 +113,8 @@ pub const GGUF_QUANTIZATION_VERSION: u32 = 2;
 
 /// Allocation-free Hugging Face Qwen3 name construction.
 pub const MODEL_NAME_BYTES: usize = 128;
+/// The fill byte of an unwritten name buffer.
+pub const MODEL_NAME_FILL: u8 = 0;
 pub const QWEN_LAYER_PREFIX: &str = "model.layers.";
 pub const QWEN_EMBEDDING: &str = "model.embed_tokens.weight";
 pub const QWEN_FINAL_NORM: &str = "model.norm.weight";
@@ -123,6 +137,8 @@ pub const QWEN_LAYER_NAMES: crate::layer::Names<'static> =
 pub const TOKEN_DIRECT_RANGES: [(u32, u32); 3] =
     [(33, 126), (161, 172), (174, 255)];
 pub const TOKEN_BYTE_COUNT: u32 = 256;
+/// The step from one alphabet scalar to the next.
+pub const TOKEN_STEP: u32 = 1;
 
 pub const CHAT_ASSISTANT: &str = "assistant";
 pub const CHAT_SYSTEM: &str = "system";

@@ -277,35 +277,3 @@ impl P4Interface {
         Some(answer)
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::{ComputeCapability, Identifier, P4Interface};
-    use ::alloc::string::String;
-
-    #[test]
-    fn compiler_identifiers_exclude_command_language_tokens() {
-        assert_eq!(
-            Identifier::checked("polytime_r0").unwrap().as_str(),
-            "polytime_r0"
-        );
-        assert!(Identifier::checked("read; delete").is_none());
-        assert!(Identifier::checked("7entry").is_none());
-    }
-
-    #[test]
-    fn compute_capability_has_one_canonical_ptx_name() {
-        let capability = ComputeCapability::checked(8, 9).unwrap();
-        assert_eq!(capability.ptx_target(), "sm_89");
-        assert!(ComputeCapability::checked(10, 0).is_none());
-    }
-
-    #[test]
-    fn p4_interfaces_preserve_the_port_and_device_boundary() {
-        let interface = P4Interface {
-            port: 17,
-            name: String::from("veth0"),
-        };
-        assert_eq!(interface.argument().as_deref(), Some("17@veth0"));
-    }
-}

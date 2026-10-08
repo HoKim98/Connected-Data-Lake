@@ -2,13 +2,13 @@ use std::fmt;
 
 use whisper_rs::{WhisperSegment, WhisperTokenId};
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct SpecialTokenIds {
     pub(crate) beg: WhisperTokenId,
 }
 
-#[derive(Copy, Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
+#[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "serde", derive(::serde::Deserialize, ::serde::Serialize))]
 pub struct Word<T = String> {
     pub t0: i64,
     pub t1: i64,
@@ -49,7 +49,7 @@ impl Word<Vec<u8>> {
 }
 
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(::serde::Deserialize, ::serde::Serialize))]
 pub struct Segment {
     pub words: Vec<Word>,
 }

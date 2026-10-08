@@ -22,7 +22,7 @@ pub const MAX_CHANGES: usize = 500_000;
 fn invalid(s: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s.to_string())
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Metadata {
     pub sequence: u64,
     pub pipeline: u64,
@@ -387,7 +387,7 @@ mod tests {
     use super::*;
     use crate::engine::{Change, Row, Store};
     fn root() -> PathBuf {
-        let p = example_runner::temporary_root().join(format!(
+        let p = wasm_direct_example_base::temporary_root().join(format!(
             "disk-test-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

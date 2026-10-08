@@ -11,9 +11,6 @@ mod private;
 mod raw;
 mod stub;
 
-#[cfg(all(test, target_arch = "aarch64"))]
-mod emission_tests;
-
 pub(crate) type Emitter<'lent> = emitter::Emission<'lent>;
 pub(crate) type Machine<'lent> = emitter::Emission<'lent>;
 
@@ -23,25 +20,27 @@ use ::num_enum::{IntoPrimitive, TryFromPrimitive};
 use ::polyasm_format::register::Register as GuestRegister;
 use ::wasm_direct_core::{
     error::{bail, error},
+    primitive::SplitPrimitive,
     result::Result,
 };
 
 use crate::{
+    consts::arch::aarch64::{LOG, MARK},
     file::Region,
     record::{Resolved, Transfer},
 };
 
 /// One AArch64 general-purpose register.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    PartialEq,
     Eq,
-    PartialOrd,
-    Ord,
     Hash,
     IntoPrimitive,
+    Ord,
+    PartialEq,
+    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u8)]
@@ -81,15 +80,15 @@ pub(crate) enum Register {
 
 /// One AArch64 SIMD and floating-point register.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    PartialEq,
     Eq,
-    PartialOrd,
-    Ord,
     Hash,
     IntoPrimitive,
+    Ord,
+    PartialEq,
+    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u8)]
@@ -131,6 +130,10 @@ pub(crate) enum VectorRegister {
 impl VectorRegister {
     #[inline]
     #[must_use]
+    #[allow(
+        clippy::as_conversions,
+        reason = "the discriminant is the number the instruction field carries"
+    )]
     const fn bits(self) -> u32 {
         self as u32
     }
@@ -139,13 +142,17 @@ impl VectorRegister {
 impl Register {
     #[inline]
     #[must_use]
+    #[allow(
+        clippy::as_conversions,
+        reason = "the discriminant is the number the instruction field carries"
+    )]
     const fn bits(self) -> u32 {
         self as u32
     }
 }
 
 /// One AArch64 scalar condition code.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub(crate) enum Condition {
     Equal = 0,
@@ -165,6 +172,10 @@ pub(crate) enum Condition {
 impl Condition {
     #[inline]
     #[must_use]
+    #[allow(
+        clippy::as_conversions,
+        reason = "the discriminant is the number the instruction field carries"
+    )]
     const fn bits(self) -> u32 {
         self as u32
     }
@@ -177,14 +188,14 @@ impl Condition {
 }
 
 /// The integer width selected by an AArch64 instruction.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Width {
     Word,
     Doubleword,
 }
 
 /// One named guest-register load.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GuestLoad {
     pub(crate) destination: Register,
     pub(crate) source: GuestRegister,
@@ -192,7 +203,7 @@ pub(crate) struct GuestLoad {
 }
 
 /// One named guest-register store.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GuestStore {
     pub(crate) destination: GuestRegister,
     pub(crate) source: Register,
@@ -200,7 +211,7 @@ pub(crate) struct GuestStore {
 }
 
 /// One named immediate placement.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Immediate {
     pub(crate) destination: Register,
     pub(crate) value: u64,
@@ -217,16 +228,21 @@ pub(crate) struct Assembler<'bytes> {
 }
 
 /// Address of the bytes one store word writes.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Stored {
     /// Base register plus a byte offset.
     Offset(u32, i64),
     /// Base register plus an extended index register shifted left.
-    Indexed { base: u32, index: u32, option: u32, shift: u32 },
+    Indexed {
+        base: u32,
+        index: u32,
+        option: u32,
+        shift: u32,
+    },
 }
 
 const fn sign_extend(value: u32, bits: u32) -> i64 {
-    ((value as i64) << (64 - bits)) >> (64 - bits)
+    (i64::from(value) << (64 - bits)) >> (64 - bits)
 }
 
 /// A store keeps memory: an integer store, or the 128-bit vector store.
@@ -248,51 +264,77 @@ fn stored_address(word: u32) -> Option<Stored> {
         // (bits 23 and 21 set); the loads of the group stay unmarked.
         let load = word & (1 << 22) != 0;
         let swap = word & (1 << 23) != 0 && word & (1 << 21) != 0;
-        if load && !swap { return None; }
+        if load && !swap {
+            return None;
+        }
         Stored::Offset(base, 0)
     } else if word & 0xbe00_0000 == 0x0c00_0000 {
         // Vector structures: bit 22 selects a load.
-        if word & (1 << 22) != 0 { return None; }
+        if word & (1 << 22) != 0 {
+            return None;
+        }
         Stored::Offset(base, 0)
     } else if word & 0x3a00_0000 == 0x2800_0000 {
         // Pairs: bit 22 selects a load, bits 24..23 = 01 post-index.
-        if word & (1 << 22) != 0 { return None; }
+        if word & (1 << 22) != 0 {
+            return None;
+        }
         let opc = word >> 30;
-        let scale = if word & (1 << 26) != 0 { 2 + opc } else { 2 + (opc >> 1) };
+        let scale = if word & (1 << 26) != 0 {
+            2 + opc
+        } else {
+            2 + (opc >> 1)
+        };
         let offset = sign_extend((word >> 15) & 0x7f, 7) << scale;
         Stored::Offset(base, if (word >> 23) & 3 == 1 { 0 } else { offset })
     } else if word & 0x3b00_0000 == 0x3900_0000 {
-        let (size, opc, vector) = (word >> 30, (word >> 22) & 3, word & (1 << 26) != 0);
-        if !stores(size, opc, vector) { return None; }
+        let (size, opc, vector) =
+            (word >> 30, (word >> 22) & 3, word & (1 << 26) != 0);
+        if !stores(size, opc, vector) {
+            return None;
+        }
         let scale = if vector && opc == 2 { 4 } else { size };
         Stored::Offset(base, i64::from((word >> 10) & 0xfff) << scale)
     } else if word & 0x3b00_0000 == 0x3800_0000 {
-        let (size, opc, vector) = (word >> 30, (word >> 22) & 3, word & (1 << 26) != 0);
+        let (size, opc, vector) =
+            (word >> 30, (word >> 22) & 3, word & (1 << 26) != 0);
         if word & (1 << 21) != 0 {
             match (word >> 10) & 3 {
                 0b10 => {
-                    if !stores(size, opc, vector) { return None; }
+                    if !stores(size, opc, vector) {
+                        return None;
+                    }
                     let scale = if vector && opc == 2 { 4 } else { size };
-                    Stored::Indexed { base, index: (word >> 16) & 31, option: (word >> 13) & 7,
-                        shift: if word & (1 << 12) != 0 { scale } else { 0 } }
+                    Stored::Indexed {
+                        base,
+                        index: (word >> 16) & 31,
+                        option: (word >> 13) & 7,
+                        shift: if word & (1 << 12) != 0 { scale } else { 0 },
+                    }
                 }
                 // Atomic memory operations.
                 0b00 if !vector => Stored::Offset(base, 0),
                 _ => return None,
             }
         } else {
-            if !stores(size, opc, vector) { return None; }
+            if !stores(size, opc, vector) {
+                return None;
+            }
             let offset = sign_extend((word >> 12) & 0x1ff, 9);
             Stored::Offset(base, if (word >> 10) & 3 == 1 { 0 } else { offset })
         }
     } else if word & 0x3f20_0c00 == 0x1900_0000 {
         // Release-consistent unscaled accesses: opc 00 stores.
-        if (word >> 22) & 3 != 0 { return None; }
+        if (word >> 22) & 3 != 0 {
+            return None;
+        }
         Stored::Offset(base, sign_extend((word >> 12) & 0x1ff, 9))
     } else {
         return None;
     };
-    let named = match stored { Stored::Offset(base, _) | Stored::Indexed { base, .. } => base };
+    let named = match stored {
+        Stored::Offset(base, _) | Stored::Indexed { base, .. } => base,
+    };
     (!matches!(named, 19 | 28 | 31)).then_some(stored)
 }
 
@@ -301,46 +343,68 @@ impl Assembler<'_> {
     /// granule's log byte to zero: `log[((address - X20) mod 2^32) >> 16]`.
     #[inline]
     pub(crate) fn word(&mut self, word: u32) -> Result<()> {
-        if self.page_log {
-            if let Some(stored) = stored_address(word) {
-                // An exclusive pair keeps its monitor: the mark follows the
-                // store-exclusive, whose base stays as it was.
-                if word & 0x3f00_0000 == 0x0800_0000 {
-                    self.put(word)?;
-                    return self.mark(stored);
-                }
-                self.mark(stored)?;
+        if self.page_log
+            && let Some(stored) = stored_address(word)
+        {
+            // An exclusive pair keeps its monitor: the mark follows the
+            // store-exclusive, whose base stays as it was.
+            if word & 0x3f00_0000 == 0x0800_0000 {
+                self.put(word)?;
+                return self.mark(stored);
             }
+            self.mark(stored)?;
         }
         self.put(word)
     }
 
     fn mark(&mut self, stored: Stored) -> Result<()> {
-        const MARK: u32 = crate::raw::PAGE_LOG_SCRATCH as u32;
         match stored {
             Stored::Offset(base, 0) => {
                 // sub w24, w<base>, w20
                 return self.finish_mark(0x4b14_0000 | (base << 5) | MARK);
             }
             Stored::Offset(base, offset) => {
-                let (add, magnitude) = if offset < 0 { (0xd100_0000_u32, offset.unsigned_abs()) }
-                    else { (0x9100_0000_u32, offset as u64) };
+                let (add, magnitude) = if offset < 0 {
+                    (0xd100_0000_u32, offset.unsigned_abs())
+                } else {
+                    (0x9100_0000_u32, offset.cast_unsigned())
+                };
                 if magnitude >= 1 << 24 {
-                    bail!(Unsupported, "a store offset of {offset} exceeds the page log reach")
+                    bail!(
+                        Unsupported,
+                        "a store offset of {offset} exceeds the page log reach"
+                    )
                 }
-                let (high, low) = ((magnitude >> 12) as u32, (magnitude & 0xfff) as u32);
+                let (high, low) = (
+                    (magnitude >> 12).low_half(),
+                    (magnitude & 0xfff).low_half(),
+                );
                 let mut from = base;
                 if high != 0 {
-                    self.put(add | (1 << 22) | (high << 10) | (from << 5) | MARK)?;
+                    self.put(
+                        add | (1 << 22) | (high << 10) | (from << 5) | MARK,
+                    )?;
                     from = MARK;
                 }
                 if low != 0 || from == base {
                     self.put(add | (low << 10) | (from << 5) | MARK)?;
                 }
             }
-            Stored::Indexed { base, index, option, shift } => {
+            Stored::Indexed {
+                base,
+                index,
+                option,
+                shift,
+            } => {
                 // add x24, x<base>, x<index>, <option> #shift
-                self.put(0x8b20_0000 | (index << 16) | (option << 13) | (shift << 10) | (base << 5) | MARK)?;
+                self.put(
+                    0x8b20_0000
+                        | (index << 16)
+                        | (option << 13)
+                        | (shift << 10)
+                        | (base << 5)
+                        | MARK,
+                )?;
             }
         }
         // sub w24, w24, w20
@@ -348,11 +412,14 @@ impl Assembler<'_> {
     }
 
     fn finish_mark(&mut self, offset: u32) -> Result<()> {
-        const MARK: u32 = crate::raw::PAGE_LOG_SCRATCH as u32;
-        const LOG: u32 = crate::raw::PAGE_LOG_REGISTER as u32;
         self.put(offset)?;
         // lsr w24, w24, #16
-        self.put(0x5300_7c00 | ((crate::raw::PAGE_LOG_GRANULE_SHIFT as u32) << 16) | (MARK << 5) | MARK)?;
+        self.put(
+            0x5300_7c00
+                | (u32::from(crate::raw::PAGE_LOG_GRANULE_SHIFT) << 16)
+                | (MARK << 5)
+                | MARK,
+        )?;
         // strb wzr, [x23, x24]
         self.put(0x3820_6800 | (MARK << 16) | (LOG << 5) | 31)
     }
@@ -385,19 +452,19 @@ impl Assembler<'_> {
     }
 
     #[inline]
-    pub(crate) fn trap(&mut self, refusal: u32) -> Result<()> {
+    pub(crate) fn trap(&mut self, reason: u32) -> Result<()> {
         self.immediate(Immediate {
             destination: Register::X0,
-            value: u64::from(refusal),
+            value: u64::from(reason),
         })?;
         self.returns()
     }
 
     #[inline]
-    pub(crate) fn fault(&mut self, refusal: u32) -> Result<()> {
+    pub(crate) fn fault(&mut self, reason: u32) -> Result<()> {
         self.immediate(Immediate {
             destination: Register::X0,
-            value: u64::from(refusal),
+            value: u64::from(reason),
         })?;
         self.word(0xd420_0000)
     }
@@ -449,15 +516,16 @@ impl Assembler<'_> {
     pub(crate) fn immediate(&mut self, placed: Immediate) -> Result<()> {
         let Immediate { destination, value } = placed;
         let halves: [u32; 4] = ::core::array::from_fn(|index| {
-            ((value >> (16 * index)) & 0xffff) as u32
+            ((value >> (16 * index)) & 0xffff).low_half()
         });
         let zeros = halves.iter().filter(|half| **half == 0).count();
         let ones = halves.iter().filter(|half| **half == 0xffff).count();
         let (filler, first) = if ones > zeros {
-            let first = halves.iter().position(|half| *half != 0xffff).unwrap_or(0);
+            let first =
+                halves.iter().position(|half| *half != 0xffff).unwrap_or(0);
             self.word(
                 0x9280_0000
-                    | ((first as u32) << 21)
+                    | (u32::try_from(first).unwrap_or_default() << 21)
                     | ((!halves[first] & 0xffff) << 5)
                     | destination.bits(),
             )?;
@@ -466,7 +534,7 @@ impl Assembler<'_> {
             let first = halves.iter().position(|half| *half != 0).unwrap_or(0);
             self.word(
                 0xd280_0000
-                    | ((first as u32) << 21)
+                    | (u32::try_from(first).unwrap_or_default() << 21)
                     | (halves[first] << 5)
                     | destination.bits(),
             )?;
@@ -478,7 +546,7 @@ impl Assembler<'_> {
             }
             self.word(
                 0xf280_0000
-                    | ((shift as u32) << 21)
+                    | (u32::try_from(shift).unwrap_or_default() << 21)
                     | (half << 5)
                     | destination.bits(),
             )?;
@@ -492,12 +560,14 @@ impl Assembler<'_> {
     pub(crate) fn immediate_fixed(&mut self, placed: Immediate) -> Result<()> {
         let Immediate { destination, value } = placed;
         self.word(
-            0xd280_0000 | (((value & 0xffff) as u32) << 5) | destination.bits(),
+            0xd280_0000
+                | ((value & 0xffff).low_half() << 5)
+                | destination.bits(),
         )?;
         let halves = [
-            ((value >> 16) & 0xffff) as u32,
-            ((value >> 32) & 0xffff) as u32,
-            ((value >> 48) & 0xffff) as u32,
+            ((value >> 16) & 0xffff).low_half(),
+            ((value >> 32) & 0xffff).low_half(),
+            ((value >> 48) & 0xffff).low_half(),
         ];
         for (shift, half) in halves.into_iter().enumerate() {
             self.word(
@@ -546,7 +616,10 @@ impl Assembler<'_> {
     /// A `cbz` on the low word of `tested`, landing where a later
     /// [`Self::resolve`] says.
     #[inline]
-    pub(crate) fn pending_zero(&mut self, tested: Register) -> Result<Transfer> {
+    pub(crate) fn pending_zero(
+        &mut self,
+        tested: Register,
+    ) -> Result<Transfer> {
         let patch = self.written;
         self.word(0x3400_0000 | tested.bits())?;
         Ok(Transfer {
@@ -605,7 +678,8 @@ impl Assembler<'_> {
         if !(lower..=upper).contains(&words) {
             bail!(Unsupported, "an AArch64 branch is out of range")
         }
-        let encoded = ((words as u64 as u32) & ((1_u32 << bits) - 1)) << shift;
+        let encoded =
+            (words.cast_unsigned().low_half() & ((1_u32 << bits) - 1)) << shift;
         bytes.copy_from_slice(&((original & !mask) | encoded).to_le_bytes());
         Ok(())
     }

@@ -15,11 +15,9 @@ use alloc::boxed::Box;
 use alloc::vec::Vec;
 
 use crate::info::StateId;
-use crate::m_fixed::fixed_mul;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACUNIT;
-use crate::m_fixed::INT_MAX;
-use crate::m_fixed::INT_MIN;
+use crate::m_fixed::Fixed;
+use crate::m_fixed::fixed_mul;
 use crate::m_random::p_random;
 
 use crate::p_ceilng::CeilingId;
@@ -39,32 +37,37 @@ use crate::p_pspr::setup_psprites;
 use crate::p_setup::SideId;
 use crate::p_setup::{LineId, SectorId, SubsectorId, VertexId};
 use crate::p_spec::FloorId;
-use crate::p_tick::add_thinker;
-use crate::p_tick::remove_thinker;
 use crate::p_tick::ThinkerId;
 use crate::p_tick::ThinkerKind;
 use crate::p_tick::ThinkerPayload;
+use crate::p_tick::add_thinker;
+use crate::p_tick::remove_thinker;
 use crate::p_user::VIEWHEIGHT;
 use crate::r_main::point_in_subsector;
 use crate::r_main::point_to_angle2;
+use crate::s_sound::SoundOrigin;
 use crate::s_sound::s_start_sound;
 use crate::s_sound::s_stop_sound;
-use crate::s_sound::SoundOrigin;
 use crate::sounds::SfxName;
 use crate::st_stuff::st_start;
 
+pub use crate::consts::p_mobj::{
+    FLOATSPEED, FRICTION, GRAVITY, ITEMQUESIZE, MAXMOVE, MTF_AMBUSH,
+    ONCEILINGZ, ONFLOORZ, STOPSPEED,
+};
+pub use crate::d_player::{PlayerId, PlayerState};
+use crate::tables::ANG45;
+use crate::tables::Angle;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
-use crate::tables::Angle;
-use crate::tables::ANG45;
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub enum StateAction {
     None,
     Mobj(fn(&mut GameState, MobjId)),
     Weapon(fn(&mut GameState, PlayerId, i32)),
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub enum ThinkerFn {
     Paused,
     Removed,
@@ -79,18 +82,18 @@ pub enum ThinkerFn {
     Strobe(fn(&mut GameState, StrobeId)),
     Glow(fn(&mut GameState, GlowId)),
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub enum SectorSpecial {
     Door(ThinkerId),
     Ceiling(ThinkerId),
     Floor(ThinkerId),
     Plat(ThinkerId),
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Thinker {
     pub function: ThinkerFn,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct MapThing {
     pub x: i16,
     pub y: i16,
@@ -99,7 +102,7 @@ pub struct MapThing {
     pub options: i16,
 }
 raw_enum! {
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Clone, Copy, Eq, PartialEq)]
     pub enum SpriteNum, spritenum_from_raw, "spritenum" {
         Troo,
         Shtg,
@@ -242,7 +245,7 @@ raw_enum! {
     }
 }
 raw_enum! {
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Clone, Copy, Eq, PartialEq)]
     pub enum StateNum, statenum_from_raw, "statenum" {
         Null,
         Lightdone,
@@ -1213,7 +1216,7 @@ raw_enum! {
         Tech2lamp4,
     }
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct State {
     pub sprite: SpriteNum,
     pub frame: i32,
@@ -1224,7 +1227,7 @@ pub struct State {
     pub misc2: i32,
 }
 raw_enum! {
-    #[derive(Copy, Clone, PartialEq, Eq)]
+    #[derive(Clone, Copy, Eq, PartialEq)]
     pub enum MobjType, mobjtype_from_raw, "mobjtype" {
         Player,
         Possessed,
@@ -1367,7 +1370,7 @@ raw_enum! {
 }
 bitflags::bitflags! {
     /// Behaviour flags of a mobj (`MF_*` in the C source).
-    #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct MobjFlags: i32 {
         const SPECIAL = 1;
         const SOLID = 2;
@@ -1404,7 +1407,7 @@ impl MobjFlags {
 }
 bitflags::bitflags! {
     /// Flags of a map line (`ML_*` in the C source).
-    #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct LineFlags: i16 {
         const BLOCKING = 1;
         const BLOCKMONSTERS = 2;
@@ -1418,7 +1421,7 @@ bitflags::bitflags! {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct MobjInfo {
     pub doomednum: i32,
     pub spawnstate: StateNum,
@@ -1444,7 +1447,7 @@ pub struct MobjInfo {
     pub flags: MobjFlags,
     pub raisestate: StateNum,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Mobj {
     pub thinker: Thinker,
     pub x: Fixed,
@@ -1482,15 +1485,14 @@ pub struct Mobj {
     pub tracer: Option<MobjId>,
     pub id: MobjId,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct PspDef {
     pub state: Option<StateId>,
     pub tics: i32,
     pub sx: Fixed,
     pub sy: Fixed,
 }
-pub use crate::d_player::{PlayerId, PlayerState};
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Subsector {
     pub sector: SectorId,
     pub numlines: i16,
@@ -1515,7 +1517,7 @@ pub struct Sector {
     pub linecount: i32,
     pub lines: Vec<LineId>,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Line {
     pub v1: VertexId,
     pub v2: VertexId,
@@ -1524,7 +1526,8 @@ pub struct Line {
     pub flags: LineFlags,
     pub special: i16,
     pub tag: i16,
-    /// The sides in front of and behind the line (`None` where the line has no such side).
+    /// The sides in front of and behind the line (`None` where the line has no
+    /// such side).
     pub sidenum: [Option<SideId>; 2],
     pub bbox: BBox,
     pub slopetype: SlopeType,
@@ -1537,38 +1540,36 @@ impl Line {
     pub fn front_side(&self) -> SideId {
         self.sidenum[0].expect("line without a front side")
     }
+
     /// The sector in front of the line, which every line of a valid map has.
     pub fn front_sector(&self) -> SectorId {
         self.frontsector.expect("line without a front sector")
     }
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SlopeType {
     Horizontal,
     Vertical,
     Positive,
     Negative,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Vertex {
     pub x: Fixed,
     pub y: Fixed,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct DegenMobj {
     pub thinker: Thinker,
     pub x: Fixed,
     pub y: Fixed,
     pub z: Fixed,
 }
-pub const MTF_AMBUSH: i32 = 8;
-pub const FLOATSPEED: Fixed = Fixed::from_int(4);
-pub const GRAVITY: Fixed = FRACUNIT;
-pub const MAXMOVE: Fixed = Fixed::from_int(30);
-pub const ONFLOORZ: i32 = INT_MIN;
-pub const ONCEILINGZ: i32 = INT_MAX;
-pub const ITEMQUESIZE: i32 = 128;
-pub fn set_mobj_state(state: &mut GameState, mobj: MobjId, mut statenum: StateNum) -> bool {
+pub fn set_mobj_state(
+    state: &mut GameState,
+    mobj: MobjId,
+    mut statenum: StateNum,
+) -> bool {
     loop {
         if statenum == StateNum::Null {
             state.world.p_mobj.mo_mut(mobj).state = None;
@@ -1604,9 +1605,11 @@ pub fn explode_missile(state: &mut GameState, mo: MobjId) {
     set_mobj_state(
         state,
         mo,
-        state.assets.info.mobjinfo[state.world.p_mobj.mo(mo).kind as usize].deathstate,
+        state.assets.info.mobjinfo[state.world.p_mobj.mo(mo).kind as usize]
+            .deathstate,
     );
-    state.world.p_mobj.mo_mut(mo).tics -= p_random(&mut state.world.m_random) & 3;
+    state.world.p_mobj.mo_mut(mo).tics -=
+        p_random(&mut state.world.m_random) & 3;
     if state.world.p_mobj.mo(mo).tics < 1 {
         state.world.p_mobj.mo_mut(mo).tics = 1;
     }
@@ -1620,10 +1623,9 @@ pub fn explode_missile(state: &mut GameState, mo: MobjId) {
         s_start_sound(state, SoundOrigin::Mobj(mo), deathsound);
     }
 }
-pub const STOPSPEED: i32 = 0x1000;
-pub const FRICTION: i32 = 0xe800;
-/// Moves the mobj by `(xmove, ymove)` in steps of at most half of `MAXMOVE`, sliding, exploding or
-/// stopping where something blocks it. Returns false when the mobj was removed on the way.
+/// Moves the mobj by `(xmove, ymove)` in steps of at most half of `MAXMOVE`,
+/// sliding, exploding or stopping where something blocks it. Returns false when
+/// the mobj was removed on the way.
 fn move_in_steps(
     state: &mut GameState,
     mo: MobjId,
@@ -1636,21 +1638,28 @@ fn move_in_steps(
             let m = state.world.p_mobj.mo(mo);
             (m.x, m.y)
         };
-        let (ptryx, ptryy): (Fixed, Fixed) = if xmove > (MAXMOVE / 2) || ymove > (MAXMOVE / 2) {
-            let ptry = (mx + xmove / 2, my + ymove / 2);
-            xmove >>= 1;
-            ymove >>= 1;
-            ptry
-        } else {
-            let ptry = (mx + xmove, my + ymove);
-            ymove = Fixed::ZERO;
-            xmove = ymove;
-            ptry
-        };
+        let (ptryx, ptryy): (Fixed, Fixed) =
+            if xmove > (MAXMOVE / 2) || ymove > (MAXMOVE / 2) {
+                let ptry = (mx + xmove / 2, my + ymove / 2);
+                xmove >>= 1;
+                ymove >>= 1;
+                ptry
+            } else {
+                let ptry = (mx + xmove, my + ymove);
+                ymove = Fixed::ZERO;
+                xmove = ymove;
+                ptry
+            };
         if !try_move(state, mo, ptryx, ptryy) {
             if player.is_some() {
                 slide_move(state, mo);
-            } else if state.world.p_mobj.mo(mo).flags.contains(MobjFlags::MISSILE) {
+            } else if state
+                .world
+                .p_mobj
+                .mo(mo)
+                .flags
+                .contains(MobjFlags::MISSILE)
+            {
                 if state.world.p_map.ceilingline.is_some_and(|ceilingline| {
                     state
                         .world
@@ -1658,8 +1667,13 @@ fn move_in_steps(
                         .line(ceilingline)
                         .backsector
                         .is_some_and(|backsector| {
-                            i32::from(state.world.p_setup.sector_mut(backsector).ceilingpic)
-                                == state.render.r_sky.skyflatnum
+                            i32::from(
+                                state
+                                    .world
+                                    .p_setup
+                                    .sector_mut(backsector)
+                                    .ceilingpic,
+                            ) == state.render.r_sky.skyflatnum
                         })
                 }) {
                     remove_mobj(state, mo);
@@ -1681,16 +1695,15 @@ fn move_in_steps(
 
 /// Momentum lost to friction; a player who stops pushing stops running.
 fn apply_friction(state: &mut GameState, mo: MobjId, player: Option<PlayerId>) {
-    if let Some(player_id) = player {
-        if state.game.g_game.players[player_id]
+    if let Some(player_id) = player
+        && state.game.g_game.players[player_id]
             .cheats
             .contains(CheatFlags::NOMOMENTUM)
-        {
-            let m = state.world.p_mobj.mo_mut(mo);
-            m.momy = Fixed::ZERO;
-            m.momx = m.momy;
-            return;
-        }
+    {
+        let m = state.world.p_mobj.mo_mut(mo);
+        m.momy = Fixed::ZERO;
+        m.momx = m.momy;
+        return;
     }
     let (flags, z, floorz, momx, momy, subsector) = {
         let m = state.world.p_mobj.mo(mo);
@@ -1709,7 +1722,9 @@ fn apply_friction(state: &mut GameState, mo: MobjId, player: Option<PlayerId>) {
             != state
                 .world
                 .p_setup
-                .sector_mut(state.world.p_setup.subsectors[subsector.0 as usize].sector)
+                .sector_mut(
+                    state.world.p_setup.subsectors[subsector.0 as usize].sector,
+                )
                 .floorheight
     {
         return;
@@ -1819,8 +1834,8 @@ fn float_towards_target(state: &mut GameState, mo: MobjId) {
     }
 }
 
-/// Lands the mobj on its floor (bouncing, exploding a missile) or lets it fall. Returns false when a
-/// missile exploded and the tick is over.
+/// Lands the mobj on its floor (bouncing, exploding a missile) or lets it fall.
+/// Returns false when a missile exploded and the tick is over.
 fn fall_or_land(state: &mut GameState, mo: MobjId) -> bool {
     if state.world.p_mobj.mo(mo).z <= state.world.p_mobj.mo(mo).floorz {
         let correct_lost_soul_bounce: i32 =
@@ -1833,7 +1848,8 @@ fn fall_or_land(state: &mut GameState, mo: MobjId) -> bool {
                 .flags
                 .contains(MobjFlags::SKULLFLY)
         {
-            state.world.p_mobj.mo_mut(mo).momz = -state.world.p_mobj.mo(mo).momz;
+            state.world.p_mobj.mo_mut(mo).momz =
+                -state.world.p_mobj.mo(mo).momz;
         }
         if state.world.p_mobj.mo(mo).momz < Fixed::ZERO {
             if state.world.p_mobj.mo(mo).player.is_some()
@@ -1864,7 +1880,8 @@ fn fall_or_land(state: &mut GameState, mo: MobjId) -> bool {
                 .flags
                 .contains(MobjFlags::SKULLFLY)
         {
-            state.world.p_mobj.mo_mut(mo).momz = -state.world.p_mobj.mo(mo).momz;
+            state.world.p_mobj.mo_mut(mo).momz =
+                -state.world.p_mobj.mo(mo).momz;
         }
         if state.world.p_mobj.mo(mo).flags.contains(MobjFlags::MISSILE)
             && !state.world.p_mobj.mo(mo).flags.contains(MobjFlags::NOCLIP)
@@ -1896,8 +1913,8 @@ fn hit_ceiling(state: &mut GameState, mo: MobjId) {
         if state.world.p_mobj.mo(mo).momz > Fixed::ZERO {
             state.world.p_mobj.mo_mut(mo).momz = Fixed::ZERO;
         }
-        state.world.p_mobj.mo_mut(mo).z =
-            state.world.p_mobj.mo(mo).ceilingz - state.world.p_mobj.mo(mo).height;
+        state.world.p_mobj.mo_mut(mo).z = state.world.p_mobj.mo(mo).ceilingz
+            - state.world.p_mobj.mo(mo).height;
         if state
             .world
             .p_mobj
@@ -1905,7 +1922,8 @@ fn hit_ceiling(state: &mut GameState, mo: MobjId) {
             .flags
             .contains(MobjFlags::SKULLFLY)
         {
-            state.world.p_mobj.mo_mut(mo).momz = -state.world.p_mobj.mo(mo).momz;
+            state.world.p_mobj.mo_mut(mo).momz =
+                -state.world.p_mobj.mo(mo).momz;
         }
         if state.world.p_mobj.mo(mo).flags.contains(MobjFlags::MISSILE)
             && !state.world.p_mobj.mo(mo).flags.contains(MobjFlags::NOCLIP)
@@ -1927,7 +1945,8 @@ pub fn zmovement(state: &mut GameState, mo: MobjId) {
                 .player
                 .expect("a mobj that lands hard is a player"),
         );
-        mo_player.viewheight -= state.world.p_mobj.mo(mo).floorz - state.world.p_mobj.mo(mo).z;
+        mo_player.viewheight -=
+            state.world.p_mobj.mo(mo).floorz - state.world.p_mobj.mo(mo).z;
         mo_player.deltaviewheight = (VIEWHEIGHT - mo_player.viewheight) >> 3;
     }
     let momz = state.world.p_mobj.mo(mo).momz;
@@ -1952,7 +1971,9 @@ pub fn nightmare_respawn(state: &mut GameState, mobj: MobjId) {
     let floorheight1 = state
         .world
         .p_setup
-        .sector_mut(state.world.p_setup.subsectors[mobj_subsector.0 as usize].sector)
+        .sector_mut(
+            state.world.p_setup.subsectors[mobj_subsector.0 as usize].sector,
+        )
         .floorheight;
     let fog = spawn_mobj(state, mobj_x, mobj_y, floorheight1, MobjType::Tfog);
     s_start_sound(state, SoundOrigin::Mobj(fog), SfxName::Telept);
@@ -1996,7 +2017,10 @@ pub fn mobj_thinker(state: &mut GameState, id: MobjId) {
     };
     {
         let m = state.world.p_mobj.mo(id);
-        if m.momx != Fixed::ZERO || m.momy != Fixed::ZERO || m.flags.contains(MobjFlags::SKULLFLY) {
+        if m.momx != Fixed::ZERO
+            || m.momy != Fixed::ZERO
+            || m.flags.contains(MobjFlags::SKULLFLY)
+        {
             xymovement(state, id);
             if removed(state) {
                 return;
@@ -2050,7 +2074,13 @@ pub fn mobj_thinker(state: &mut GameState, id: MobjId) {
         }
     }
 }
-pub fn spawn_mobj(state: &mut GameState, x: Fixed, y: Fixed, z: Fixed, kind: MobjType) -> MobjId {
+pub fn spawn_mobj(
+    state: &mut GameState,
+    x: Fixed,
+    y: Fixed,
+    z: Fixed,
+    kind: MobjType,
+) -> MobjId {
     // Built as a local value (starting from the same all-defaults template
     // used for PMobjState::dummy_mobj); spawn() moves it into the arena once
     // fully populated.
@@ -2076,8 +2106,10 @@ pub fn spawn_mobj(state: &mut GameState, x: Fixed, y: Fixed, z: Fixed, kind: Mob
     if state.game.g_game.gameskill != SkillType::Nightmare {
         value.reactiontime = reactiontime;
     }
-    value.lastlook =
-        PlayerId((p_random(&mut state.world.m_random) % MAXPLAYERS as i32).cast_unsigned() as u8);
+    value.lastlook = PlayerId(
+        (p_random(&mut state.world.m_random) % MAXPLAYERS as i32)
+            .cast_unsigned() as u8,
+    );
     let spawnstate_id = StateId(spawnstate as u32);
     let (tics, sprite, frame) = {
         let st = state.assets.info.state_mut(spawnstate_id);
@@ -2117,7 +2149,7 @@ pub fn spawn_mobj(state: &mut GameState, x: Fixed, y: Fixed, z: Fixed, kind: Mob
     id
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MobjId {
     index: u32,
     generation: u32,
@@ -2265,10 +2297,10 @@ impl PMobjState {
     // own remaining body, which keeps dereferencing its `mobj` parameter
     // after calling retire()).
     pub fn retire(&mut self, id: MobjId) {
-        if let Some(slot) = self.mobjs.get_mut(id.index as usize) {
-            if slot.generation == id.generation {
-                slot.retired = true;
-            }
+        if let Some(slot) = self.mobjs.get_mut(id.index as usize)
+            && slot.generation == id.generation
+        {
+            slot.retired = true;
         }
     }
 
@@ -2277,11 +2309,11 @@ impl PMobjState {
     // from exactly the two places that used to Z_Free a mobj: run_thinkers'
     // reaper, and un_archive_thinkers' pre-load teardown loop.
     pub fn deallocate(&mut self, id: MobjId) {
-        if let Some(slot) = self.mobjs.get_mut(id.index as usize) {
-            if slot.generation == id.generation {
-                slot.mobj = None;
-                self.free_list.push(id.index);
-            }
+        if let Some(slot) = self.mobjs.get_mut(id.index as usize)
+            && slot.generation == id.generation
+        {
+            slot.mobj = None;
+            self.free_list.push(id.index);
         }
     }
 
@@ -2317,7 +2349,9 @@ impl PMobjState {
     // `target.filter(|id| is_live(*id))` validity checks.
     pub fn is_live(&self, id: MobjId) -> bool {
         self.mobjs.get(id.index as usize).is_some_and(|slot| {
-            slot.generation == id.generation && !slot.retired && slot.mobj.is_some()
+            slot.generation == id.generation
+                && !slot.retired
+                && slot.mobj.is_some()
         })
     }
 }
@@ -2333,15 +2367,22 @@ pub fn remove_mobj(state: &mut GameState, mobj: MobjId) {
         && kind as u32 != (MobjType::Inv as i32).cast_unsigned()
         && kind as u32 != (MobjType::Ins as i32).cast_unsigned()
     {
-        state.world.p_mobj.itemrespawnque[state.world.p_mobj.iquehead.idx()] = spawnpoint;
+        state.world.p_mobj.itemrespawnque[state.world.p_mobj.iquehead.idx()] =
+            spawnpoint;
         state.world.p_mobj.itemrespawntime[state.world.p_mobj.iquehead.idx()] =
             state.world.p_tick.leveltime;
-        state.world.p_mobj.iquehead = (state.world.p_mobj.iquehead + 1) & (ITEMQUESIZE - 1);
+        state.world.p_mobj.iquehead =
+            (state.world.p_mobj.iquehead + 1) & (ITEMQUESIZE - 1);
         if state.world.p_mobj.iquehead == state.world.p_mobj.iquetail {
-            state.world.p_mobj.iquetail = (state.world.p_mobj.iquetail + 1) & (ITEMQUESIZE - 1);
+            state.world.p_mobj.iquetail =
+                (state.world.p_mobj.iquetail + 1) & (ITEMQUESIZE - 1);
         }
     }
-    unset_thing_position(&mut state.world.p_mobj, &mut state.world.p_setup, mobj);
+    unset_thing_position(
+        &mut state.world.p_mobj,
+        &mut state.world.p_setup,
+        mobj,
+    );
     s_stop_sound(
         &mut state.audio.i_sound,
         &mut state.audio.s_sound,
@@ -2363,7 +2404,8 @@ pub fn respawn_specials(state: &mut GameState) {
     {
         return;
     }
-    let mthing = state.world.p_mobj.itemrespawnque[state.world.p_mobj.iquetail.idx()];
+    let mthing =
+        state.world.p_mobj.itemrespawnque[state.world.p_mobj.iquetail.idx()];
     let x = Fixed::from_int(i32::from(mthing.x));
     let y = Fixed::from_int(i32::from(mthing.y));
     let ss = point_in_subsector(&state.world.p_setup, x, y);
@@ -2395,7 +2437,8 @@ pub fn respawn_specials(state: &mut GameState) {
         m.spawnpoint = mthing;
         m.angle = ANG45 * (i32::from(mthing.angle) / 45).cast_unsigned();
     }
-    state.world.p_mobj.iquetail = (state.world.p_mobj.iquetail + 1) & (ITEMQUESIZE - 1);
+    state.world.p_mobj.iquetail =
+        (state.world.p_mobj.iquetail + 1) & (ITEMQUESIZE - 1);
 }
 pub fn spawn_player(state: &mut GameState, mthing: MapThing) {
     if i32::from(mthing.kind) == 0 {
@@ -2405,7 +2448,9 @@ pub fn spawn_player(state: &mut GameState, mthing: MapThing) {
     if !state.game.g_game.playeringame[player_index] {
         return;
     }
-    if state.game.g_game.players[player_index].playerstate == PlayerState::Reborn {
+    if state.game.g_game.players[player_index].playerstate
+        == PlayerState::Reborn
+    {
         player_reborn(&mut state.game.g_game, PlayerId(player_index as u8));
     }
     let x = Fixed::from_int(i32::from(mthing.x));
@@ -2462,7 +2507,8 @@ pub fn spawn_map_thing(state: &mut GameState, mthing: MapThing) {
         return;
     }
     if i32::from(mthing.kind) <= 4 {
-        state.world.p_setup.playerstarts[(i32::from(mthing.kind) - 1).idx()] = mthing;
+        state.world.p_setup.playerstarts[(i32::from(mthing.kind) - 1).idx()] =
+            mthing;
         if state.game.g_game.deathmatch == 0 {
             spawn_player(state, mthing);
         }
@@ -2524,7 +2570,8 @@ pub fn spawn_map_thing(state: &mut GameState, mthing: MapThing) {
     state.world.p_mobj.mo_mut(mobj).spawnpoint = mthing;
     if state.world.p_mobj.mo(mobj).tics > 0 {
         let tics = state.world.p_mobj.mo(mobj).tics;
-        state.world.p_mobj.mo_mut(mobj).tics = 1 + p_random(&mut state.world.m_random) % tics;
+        state.world.p_mobj.mo_mut(mobj).tics =
+            1 + p_random(&mut state.world.m_random) % tics;
     }
     let flags = state.world.p_mobj.mo(mobj).flags;
     if flags.contains(MobjFlags::COUNTKILL) {
@@ -2540,10 +2587,15 @@ pub fn spawn_map_thing(state: &mut GameState, mthing: MapThing) {
     }
 }
 pub fn spawn_puff(state: &mut GameState, x: Fixed, y: Fixed, mut z: Fixed) {
-    z += Fixed((p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) << 10);
+    z += Fixed(
+        (p_random(&mut state.world.m_random)
+            - p_random(&mut state.world.m_random))
+            << 10,
+    );
     let th = spawn_mobj(state, x, y, z, MobjType::Puff);
     state.world.p_mobj.mo_mut(th).momz = FRACUNIT;
-    state.world.p_mobj.mo_mut(th).tics -= p_random(&mut state.world.m_random) & 3;
+    state.world.p_mobj.mo_mut(th).tics -=
+        p_random(&mut state.world.m_random) & 3;
     if state.world.p_mobj.mo(th).tics < 1 {
         state.world.p_mobj.mo_mut(th).tics = 1;
     }
@@ -2551,11 +2603,22 @@ pub fn spawn_puff(state: &mut GameState, x: Fixed, y: Fixed, mut z: Fixed) {
         set_mobj_state(state, th, StateNum::Puff3);
     }
 }
-pub fn spawn_blood(state: &mut GameState, x: Fixed, y: Fixed, mut z: Fixed, damage: i32) {
-    z += Fixed((p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) << 10);
+pub fn spawn_blood(
+    state: &mut GameState,
+    x: Fixed,
+    y: Fixed,
+    mut z: Fixed,
+    damage: i32,
+) {
+    z += Fixed(
+        (p_random(&mut state.world.m_random)
+            - p_random(&mut state.world.m_random))
+            << 10,
+    );
     let th = spawn_mobj(state, x, y, z, MobjType::Blood);
     state.world.p_mobj.mo_mut(th).momz = FRACUNIT * 2;
-    state.world.p_mobj.mo_mut(th).tics -= p_random(&mut state.world.m_random) & 3;
+    state.world.p_mobj.mo_mut(th).tics -=
+        p_random(&mut state.world.m_random) & 3;
     if state.world.p_mobj.mo(th).tics < 1 {
         state.world.p_mobj.mo_mut(th).tics = 1;
     }
@@ -2566,7 +2629,8 @@ pub fn spawn_blood(state: &mut GameState, x: Fixed, y: Fixed, mut z: Fixed, dama
     }
 }
 pub fn check_missile_spawn(state: &mut GameState, th: MobjId) {
-    state.world.p_mobj.mo_mut(th).tics -= p_random(&mut state.world.m_random) & 3;
+    state.world.p_mobj.mo_mut(th).tics -=
+        p_random(&mut state.world.m_random) & 3;
     let (x, y) = {
         let t = state.world.p_mobj.mo_mut(th);
         if t.tics < 1 {
@@ -2588,7 +2652,9 @@ pub fn subst_null_mobj(state: &mut PMobjState, mobj: Option<MobjId>) -> MobjId {
     if let Some(id) = mobj {
         return id;
     }
-    let id = if let Some(id) = state.dummy_id.filter(|&id| state.mobj_ref(id).is_some()) {
+    let id = if let Some(id) =
+        state.dummy_id.filter(|&id| state.mobj_ref(id).is_some())
+    {
         id
     } else {
         let template = state.dummy_mobj;
@@ -2627,7 +2693,9 @@ pub fn spawn_missile(
     let mut an: Angle = point_to_angle2(sx, sy, dx, dy);
     if dflags.contains(MobjFlags::SHADOW) {
         an += Angle(
-            ((p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) << 20)
+            ((p_random(&mut state.world.m_random)
+                - p_random(&mut state.world.m_random))
+                << 20)
                 .cast_unsigned(),
         );
     }
@@ -2649,15 +2717,21 @@ pub fn spawn_missile(
     th
 }
 
-pub fn spawn_player_missile(state: &mut GameState, source: MobjId, kind: MobjType) {
+pub fn spawn_player_missile(
+    state: &mut GameState,
+    source: MobjId,
+    kind: MobjType,
+) {
     let mut an: Angle = state.world.p_mobj.mo(source).angle;
-    let mut slope = aim_line_attack(state, Some(source), an, 16 * 64 * FRACUNIT);
+    let mut slope =
+        aim_line_attack(state, Some(source), an, 16 * 64 * FRACUNIT);
     if state.world.p_map.linetarget.is_none() {
         an += Angle((1 << 26) as u32);
         slope = aim_line_attack(state, Some(source), an, 16 * 64 * FRACUNIT);
         if state.world.p_map.linetarget.is_none() {
             an -= Angle((2 << 26) as u32);
-            slope = aim_line_attack(state, Some(source), an, 16 * 64 * FRACUNIT);
+            slope =
+                aim_line_attack(state, Some(source), an, 16 * 64 * FRACUNIT);
         }
         if state.world.p_map.linetarget.is_none() {
             an = state.world.p_mobj.mo(source).angle;

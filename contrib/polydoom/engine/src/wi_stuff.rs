@@ -1,25 +1,33 @@
+pub use crate::consts::wi_stuff::{
+    DM_KILLERSX, DM_KILLERSY, DM_MATRIXX, DM_MATRIXY, DM_SPACINGX, DM_TOTALSX,
+    DM_VICTIMSX, DM_VICTIMSY, NG_SPACINGX, NG_STATSY, NUMMAPS,
+    SHOWNEXTLOCDELAY, SP_STATSX, SP_STATSY, SP_TIMEX, SP_TIMEY, WI_SPACINGY,
+    WI_TITLEY,
+};
 use crate::d_mode::GameMode;
 use crate::d_ticcmd::{BT_ATTACK, BT_USE};
 use crate::doomdef::MAXPLAYERS;
 use crate::doomdef::SCREENHEIGHT;
 use crate::doomdef::SCREENWIDTH;
 use crate::doomdef::TICRATE;
-use crate::g_game::world_done;
 use crate::g_game::GGameState;
+use crate::g_game::world_done;
 use crate::game_state::GameState;
 use crate::index::ToIndex;
 use crate::m_random::m_random;
+use crate::s_sound::SoundOrigin;
 use crate::s_sound::change_music;
 use crate::s_sound::s_start_sound;
-use crate::s_sound::SoundOrigin;
 use crate::sounds::MusicName;
 use crate::sounds::SfxName;
 use crate::st_stuff::LoadCallback;
+use crate::v_video::Screen;
 use crate::v_video::cache_loaded_patch;
 use crate::v_video::draw_patch;
-use crate::v_video::Screen;
 use crate::w_wad::LumpNum;
-use crate::w_wad::{check_num_for_name, get_num_for_name, lump_bytes, release_lump_name};
+use crate::w_wad::{
+    check_num_for_name, get_num_for_name, lump_bytes, release_lump_name,
+};
 use alloc::string::ToString;
 use alloc::vec::Vec;
 
@@ -476,7 +484,7 @@ impl WiStuffState {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct WbPlayerStruct {
     pub intercept: bool,
     pub skills: i32,
@@ -486,7 +494,7 @@ pub struct WbPlayerStruct {
     pub frags: [i32; MAXPLAYERS],
     pub score: i32,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct WbStartStruct {
     pub epsd: i32,
     pub didsecret: bool,
@@ -500,13 +508,13 @@ pub struct WbStartStruct {
     pub pnum: usize,
     pub plyr: [WbPlayerStruct; MAXPLAYERS],
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum StateEnum {
     NoState,
     StatCount,
     ShowNextLoc,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Anim {
     pub kind: AnimEnum,
     pub period: i32,
@@ -520,34 +528,17 @@ pub struct Anim {
     pub ctr: i32,
     pub state: i32,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Point {
     pub x: i32,
     pub y: i32,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum AnimEnum {
     Always,
     Random,
     Level,
 }
-pub const NUMMAPS: usize = 9;
-pub const WI_TITLEY: i32 = 2;
-pub const WI_SPACINGY: i32 = 33;
-pub const SP_STATSX: i32 = 50;
-pub const SP_STATSY: i32 = 50;
-pub const SP_TIMEX: i32 = 16;
-pub const SP_TIMEY: i32 = SCREENHEIGHT - 32;
-pub const NG_STATSY: i32 = 50;
-pub const NG_SPACINGX: i32 = 64;
-pub const DM_MATRIXX: i32 = 42;
-pub const DM_MATRIXY: i32 = 68;
-pub const DM_SPACINGX: i32 = 40;
-pub const DM_TOTALSX: i32 = 269;
-pub const DM_KILLERSX: i32 = 10;
-pub const DM_KILLERSY: i32 = 100;
-pub const DM_VICTIMSX: i32 = 5;
-pub const DM_VICTIMSY: i32 = 50;
 static LNODES: [[Point; 9]; 4] = [
     [
         Point { x: 185, y: 164 },
@@ -584,7 +575,6 @@ static LNODES: [[Point; 9]; 4] = [
     ],
     [Point { x: 0, y: 0 }; 9],
 ];
-pub const SHOWNEXTLOCDELAY: i32 = 4;
 pub fn slam_background(state: &mut GameState) {
     let patch = cache_loaded_patch(
         &*state.assets.fs,
@@ -601,7 +591,11 @@ pub fn draw_lf(state: &mut GameState) {
     {
         let index = state.wbs().last.idx();
         let last_lump = state.ui.wi_stuff.lnames[index];
-        let last_patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, last_lump);
+        let last_patch = cache_loaded_patch(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            last_lump,
+        );
         let dest_screen = Screen::Video;
         draw_patch(
             state,
@@ -643,7 +637,11 @@ pub fn draw_el(state: &mut GameState) {
     );
     let index = state.wbs().next.idx();
     let next_lump = state.ui.wi_stuff.lnames[index];
-    let next_patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, next_lump);
+    let next_patch = cache_loaded_patch(
+        &*state.assets.fs,
+        &mut state.assets.w_wad,
+        next_lump,
+    );
     y += 5 * next_patch.height() / 4;
     let dest_screen = Screen::Video;
     draw_patch(
@@ -658,12 +656,19 @@ pub fn draw_on_lnode(state: &mut GameState, n: i32, c: &[Option<LumpNum>]) {
     let mut fits: bool = false;
     let mut i: i32 = 0;
     loop {
-        let patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, c[i.idx()]);
-        let left: i32 = LNODES[state.wbs().epsd.idx()][n.idx()].x - patch.leftoffset();
-        let top: i32 = LNODES[state.wbs().epsd.idx()][n.idx()].y - patch.topoffset();
+        let patch = cache_loaded_patch(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            c[i.idx()],
+        );
+        let left: i32 =
+            LNODES[state.wbs().epsd.idx()][n.idx()].x - patch.leftoffset();
+        let top: i32 =
+            LNODES[state.wbs().epsd.idx()][n.idx()].y - patch.topoffset();
         let right: i32 = left + patch.width();
         let bottom: i32 = top + patch.height();
-        if left >= 0 && right < SCREENWIDTH && top >= 0 && bottom < SCREENHEIGHT {
+        if left >= 0 && right < SCREENWIDTH && top >= 0 && bottom < SCREENHEIGHT
+        {
             fits = true;
         } else {
             i += 1;
@@ -673,7 +678,11 @@ pub fn draw_on_lnode(state: &mut GameState, n: i32, c: &[Option<LumpNum>]) {
         }
     }
     if fits && i < 2 {
-        let patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, c[i.idx()]);
+        let patch = cache_loaded_patch(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            c[i.idx()],
+        );
         let index = state.wbs().epsd.idx();
         let dest_screen = Screen::Video;
         draw_patch(
@@ -703,7 +712,9 @@ pub fn init_animated_back(state: &mut GameState) {
         let mut a = state.ui.wi_stuff.anims()[index][i.idx()];
         a.ctr = -1;
         if a.kind == AnimEnum::Always {
-            a.nexttic = state.ui.wi_stuff.bcnt + 1 + m_random(&mut state.world.m_random) % a.period;
+            a.nexttic = state.ui.wi_stuff.bcnt
+                + 1
+                + m_random(&mut state.world.m_random) % a.period;
         } else if a.kind == AnimEnum::Random {
             a.nexttic = state.ui.wi_stuff.bcnt
                 + 1
@@ -745,7 +756,8 @@ pub fn update_animated_back(state: &mut GameState) {
                         a.nexttic = state.ui.wi_stuff.bcnt + a.period;
                     }
                 }
-                2 if !(state.ui.wi_stuff.state == StateEnum::StatCount && i == 7)
+                2 if !(state.ui.wi_stuff.state == StateEnum::StatCount
+                    && i == 7)
                     && state.wbs().next == a.data1 =>
                 {
                     a.ctr += 1;
@@ -771,14 +783,23 @@ pub fn draw_animated_back(state: &mut GameState) {
         let index = state.wbs().epsd.idx();
         let a = state.ui.wi_stuff.anims()[index][i.idx()];
         if a.ctr >= 0 {
-            let patch =
-                cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, a.p[a.ctr.idx()]);
+            let patch = cache_loaded_patch(
+                &*state.assets.fs,
+                &mut state.assets.w_wad,
+                a.p[a.ctr.idx()],
+            );
             let dest_screen = Screen::Video;
             draw_patch(state, dest_screen, a.loc.x, a.loc.y, &patch);
         }
     }
 }
-pub fn draw_num(state: &mut GameState, mut x: i32, y: i32, mut n: i32, mut digits: i32) -> i32 {
+pub fn draw_num(
+    state: &mut GameState,
+    mut x: i32,
+    y: i32,
+    mut n: i32,
+    mut digits: i32,
+) -> i32 {
     let zero_patch = cache_loaded_patch(
         &*state.assets.fs,
         &mut state.assets.w_wad,
@@ -871,7 +892,13 @@ pub fn draw_time(state: &mut GameState, mut x: i32, y: i32, t: i32) {
             state.ui.wi_stuff.sucks,
         );
         let dest_screen = Screen::Video;
-        draw_patch(state, dest_screen, x - sucks_patch.width(), y, &sucks_patch);
+        draw_patch(
+            state,
+            dest_screen,
+            x - sucks_patch.width(),
+            y,
+            &sucks_patch,
+        );
     }
 }
 pub fn wi_end(state: &mut GameState) {
@@ -931,7 +958,9 @@ pub fn draw_show_next_loc(state: &mut GameState) {
             draw_on_lnode(state, next, &yah);
         }
     }
-    if state.game.doomstat.gamemode != GameMode::Commercial || state.wbs().next != 30 {
+    if state.game.doomstat.gamemode != GameMode::Commercial
+        || state.wbs().next != 30
+    {
         draw_el(state);
     }
 }
@@ -974,7 +1003,8 @@ pub fn update_deathmatch_stats(state: &mut GameState) {
             if state.game.g_game.playeringame[i] {
                 for j in 0..MAXPLAYERS {
                     if state.game.g_game.playeringame[j] {
-                        state.ui.wi_stuff.dm_frags[i][j] = state.plyr_index(i).frags[j];
+                        state.ui.wi_stuff.dm_frags[i][j] =
+                            state.plyr_index(i).frags[j];
                     }
                 }
                 state.ui.wi_stuff.dm_totals[i] = frag_sum(state, i);
@@ -992,7 +1022,8 @@ pub fn update_deathmatch_stats(state: &mut GameState) {
             if state.game.g_game.playeringame[i] {
                 for j in 0..MAXPLAYERS {
                     if state.game.g_game.playeringame[j]
-                        && state.ui.wi_stuff.dm_frags[i][j] != state.plyr_index(i).frags[j]
+                        && state.ui.wi_stuff.dm_frags[i][j]
+                            != state.plyr_index(i).frags[j]
                     {
                         if state.plyr_index(i).frags[j] < 0 {
                             state.ui.wi_stuff.dm_frags[i][j] -= 1;
@@ -1061,8 +1092,8 @@ fn draw_dm_headings(state: &mut GameState) {
     draw_patch(state, dest_screen, DM_VICTIMSX, DM_VICTIMSY, &victims_patch);
 }
 
-/// The players' faces along the top and down the left of the deathmatch matrix, the viewer's marked
-/// with a star.
+/// The players' faces along the top and down the left of the deathmatch matrix,
+/// the viewer's marked with a star.
 fn draw_dm_player_labels(state: &mut GameState) {
     let mut x: i32 = DM_MATRIXX + DM_SPACINGX;
     let mut y: i32 = DM_MATRIXY;
@@ -1188,8 +1219,8 @@ fn stat_percent(state: &mut GameState, i: usize, stat: NetStat) -> i32 {
     found * 100 / total
 }
 
-/// Counts every player's `stat` up by two towards its final value. Returns whether any player is
-/// still counting.
+/// Counts every player's `stat` up by two towards its final value. Returns
+/// whether any player is still counting.
 fn count_up_stat(state: &mut GameState, stat: NetStat) -> bool {
     let mut stillticking = false;
     for i in 0..MAXPLAYERS {
@@ -1217,9 +1248,12 @@ pub fn update_netgame_stats(state: &mut GameState) {
         state.ui.wi_stuff.accel_stage = false;
         for i in 0..MAXPLAYERS {
             if state.game.g_game.playeringame[i] {
-                state.ui.wi_stuff.cnt_kills[i] = stat_percent(state, i, NetStat::Kills);
-                state.ui.wi_stuff.cnt_items[i] = stat_percent(state, i, NetStat::Items);
-                state.ui.wi_stuff.cnt_secret[i] = stat_percent(state, i, NetStat::Secret);
+                state.ui.wi_stuff.cnt_kills[i] =
+                    stat_percent(state, i, NetStat::Kills);
+                state.ui.wi_stuff.cnt_items[i] =
+                    stat_percent(state, i, NetStat::Items);
+                state.ui.wi_stuff.cnt_secret[i] =
+                    stat_percent(state, i, NetStat::Secret);
                 if state.ui.wi_stuff.dofrags {
                     state.ui.wi_stuff.cnt_frags[i] = frag_sum(state, i);
                 }
@@ -1253,7 +1287,8 @@ pub fn update_netgame_stats(state: &mut GameState) {
         let stillticking = count_up_stat(state, NetStat::Secret);
         if !stillticking {
             s_start_sound(state, SoundOrigin::None, SfxName::Barexp);
-            state.ui.wi_stuff.ng_state += 1 + 2 * i32::from(!state.ui.wi_stuff.dofrags);
+            state.ui.wi_stuff.ng_state +=
+                1 + 2 * i32::from(!state.ui.wi_stuff.dofrags);
         }
     } else if state.ui.wi_stuff.ng_state == 8 {
         if state.ui.wi_stuff.bcnt & 3 == 0 {
@@ -1292,16 +1327,20 @@ pub fn update_netgame_stats(state: &mut GameState) {
         }
     }
 }
-/// Draws a column heading (KILLS, ITEMS, SECRET, FRAGS) of the netgame statistics, right-aligned
-/// on column `column`. Returns the heading's height.
+/// Draws a column heading (KILLS, ITEMS, SECRET, FRAGS) of the netgame
+/// statistics, right-aligned on column `column`. Returns the heading's height.
 fn draw_ng_heading(
     state: &mut GameState,
     lump: Option<LumpNum>,
     column: i32,
     star_width: i32,
 ) -> i32 {
-    let patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, lump);
-    let x = 32 + star_width / 2 + 32 * i32::from(!state.ui.wi_stuff.dofrags) + column * NG_SPACINGX
+    let patch =
+        cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, lump);
+    let x = 32
+        + star_width / 2
+        + 32 * i32::from(!state.ui.wi_stuff.dofrags)
+        + column * NG_SPACINGX
         - patch.width();
     draw_patch(state, Screen::Video, x, NG_STATSY, &patch);
     patch.height()
@@ -1323,7 +1362,8 @@ pub fn draw_netgame_stats(state: &mut GameState) {
         state.ui.wi_stuff.star,
     );
     let star_width = star_patch.width();
-    let kills_height = draw_ng_heading(state, state.ui.wi_stuff.kills, 1, star_width);
+    let kills_height =
+        draw_ng_heading(state, state.ui.wi_stuff.kills, 1, star_width);
     draw_ng_heading(state, state.ui.wi_stuff.items, 2, star_width);
     draw_ng_heading(state, state.ui.wi_stuff.secret, 3, star_width);
     if state.ui.wi_stuff.dofrags {
@@ -1332,7 +1372,9 @@ pub fn draw_netgame_stats(state: &mut GameState) {
     let mut y: i32 = NG_STATSY + kills_height;
     for i in 0..MAXPLAYERS {
         if state.game.g_game.playeringame[i] {
-            let mut x: i32 = 32 + star_width / 2 + 32 * i32::from(!state.ui.wi_stuff.dofrags);
+            let mut x: i32 = 32
+                + star_width / 2
+                + 32 * i32::from(!state.ui.wi_stuff.dofrags);
             let p_patch = cache_loaded_patch(
                 &*state.assets.fs,
                 &mut state.assets.w_wad,
@@ -1342,7 +1384,13 @@ pub fn draw_netgame_stats(state: &mut GameState) {
             draw_patch(state, dest_screen, x - p_patch.width(), y, &p_patch);
             if i == state.ui.wi_stuff.me {
                 let dest_screen = Screen::Video;
-                draw_patch(state, dest_screen, x - p_patch.width(), y, &star_patch);
+                draw_patch(
+                    state,
+                    dest_screen,
+                    x - p_patch.width(),
+                    y,
+                    &star_patch,
+                );
             }
             x += NG_SPACINGX;
             let cnt_kills = state.ui.wi_stuff.cnt_kills[i];
@@ -1379,12 +1427,16 @@ pub fn update_stats(state: &mut GameState) {
     if state.ui.wi_stuff.accel_stage && state.ui.wi_stuff.sp_state != 10 {
         state.ui.wi_stuff.accel_stage = false;
         state.ui.wi_stuff.cnt_kills[0] =
-            state.plyr_index(state.ui.wi_stuff.me).skills * 100 / state.wbs().maxkills;
+            state.plyr_index(state.ui.wi_stuff.me).skills * 100
+                / state.wbs().maxkills;
         state.ui.wi_stuff.cnt_items[0] =
-            state.plyr_index(state.ui.wi_stuff.me).sitems * 100 / state.wbs().maxitems;
+            state.plyr_index(state.ui.wi_stuff.me).sitems * 100
+                / state.wbs().maxitems;
         state.ui.wi_stuff.cnt_secret[0] =
-            state.plyr_index(state.ui.wi_stuff.me).ssecret * 100 / state.wbs().maxsecret;
-        state.ui.wi_stuff.cnt_time = state.plyr_index(state.ui.wi_stuff.me).stime / TICRATE;
+            state.plyr_index(state.ui.wi_stuff.me).ssecret * 100
+                / state.wbs().maxsecret;
+        state.ui.wi_stuff.cnt_time =
+            state.plyr_index(state.ui.wi_stuff.me).stime / TICRATE;
         state.ui.wi_stuff.cnt_par = state.wbs().partime / TICRATE;
         s_start_sound(state, SoundOrigin::None, SfxName::Barexp);
         state.ui.wi_stuff.sp_state = 10;
@@ -1395,10 +1447,12 @@ pub fn update_stats(state: &mut GameState) {
             s_start_sound(state, SoundOrigin::None, SfxName::Pistol);
         }
         if state.ui.wi_stuff.cnt_kills[0]
-            >= state.plyr_index(state.ui.wi_stuff.me).skills * 100 / state.wbs().maxkills
+            >= state.plyr_index(state.ui.wi_stuff.me).skills * 100
+                / state.wbs().maxkills
         {
             state.ui.wi_stuff.cnt_kills[0] =
-                state.plyr_index(state.ui.wi_stuff.me).skills * 100 / state.wbs().maxkills;
+                state.plyr_index(state.ui.wi_stuff.me).skills * 100
+                    / state.wbs().maxkills;
             s_start_sound(state, SoundOrigin::None, SfxName::Barexp);
             state.ui.wi_stuff.sp_state += 1;
         }
@@ -1408,10 +1462,12 @@ pub fn update_stats(state: &mut GameState) {
             s_start_sound(state, SoundOrigin::None, SfxName::Pistol);
         }
         if state.ui.wi_stuff.cnt_items[0]
-            >= state.plyr_index(state.ui.wi_stuff.me).sitems * 100 / state.wbs().maxitems
+            >= state.plyr_index(state.ui.wi_stuff.me).sitems * 100
+                / state.wbs().maxitems
         {
             state.ui.wi_stuff.cnt_items[0] =
-                state.plyr_index(state.ui.wi_stuff.me).sitems * 100 / state.wbs().maxitems;
+                state.plyr_index(state.ui.wi_stuff.me).sitems * 100
+                    / state.wbs().maxitems;
             s_start_sound(state, SoundOrigin::None, SfxName::Barexp);
             state.ui.wi_stuff.sp_state += 1;
         }
@@ -1421,10 +1477,12 @@ pub fn update_stats(state: &mut GameState) {
             s_start_sound(state, SoundOrigin::None, SfxName::Pistol);
         }
         if state.ui.wi_stuff.cnt_secret[0]
-            >= state.plyr_index(state.ui.wi_stuff.me).ssecret * 100 / state.wbs().maxsecret
+            >= state.plyr_index(state.ui.wi_stuff.me).ssecret * 100
+                / state.wbs().maxsecret
         {
             state.ui.wi_stuff.cnt_secret[0] =
-                state.plyr_index(state.ui.wi_stuff.me).ssecret * 100 / state.wbs().maxsecret;
+                state.plyr_index(state.ui.wi_stuff.me).ssecret * 100
+                    / state.wbs().maxsecret;
             s_start_sound(state, SoundOrigin::None, SfxName::Barexp);
             state.ui.wi_stuff.sp_state += 1;
         }
@@ -1433,13 +1491,17 @@ pub fn update_stats(state: &mut GameState) {
             s_start_sound(state, SoundOrigin::None, SfxName::Pistol);
         }
         state.ui.wi_stuff.cnt_time += 3;
-        if state.ui.wi_stuff.cnt_time >= state.plyr_index(state.ui.wi_stuff.me).stime / TICRATE {
-            state.ui.wi_stuff.cnt_time = state.plyr_index(state.ui.wi_stuff.me).stime / TICRATE;
+        if state.ui.wi_stuff.cnt_time
+            >= state.plyr_index(state.ui.wi_stuff.me).stime / TICRATE
+        {
+            state.ui.wi_stuff.cnt_time =
+                state.plyr_index(state.ui.wi_stuff.me).stime / TICRATE;
         }
         state.ui.wi_stuff.cnt_par += 3;
         if state.ui.wi_stuff.cnt_par >= state.wbs().partime / TICRATE {
             state.ui.wi_stuff.cnt_par = state.wbs().partime / TICRATE;
-            if state.ui.wi_stuff.cnt_time >= state.plyr_index(state.ui.wi_stuff.me).stime / TICRATE
+            if state.ui.wi_stuff.cnt_time
+                >= state.plyr_index(state.ui.wi_stuff.me).stime / TICRATE
             {
                 s_start_sound(state, SoundOrigin::None, SfxName::Barexp);
                 state.ui.wi_stuff.sp_state += 1;
@@ -1537,7 +1599,10 @@ pub fn draw_stats(state: &mut GameState) {
         draw_time(state, SCREENWIDTH - SP_TIMEX, SP_TIMEY, cnt_par);
     }
 }
-pub fn check_for_accelerate(g_game: &mut GGameState, wi_stuff: &mut WiStuffState) {
+pub fn check_for_accelerate(
+    g_game: &mut GGameState,
+    wi_stuff: &mut WiStuffState,
+) {
     for i in 0..MAXPLAYERS {
         if g_game.playeringame[i] {
             let player = &g_game.players[i];
@@ -1592,7 +1657,8 @@ pub fn wi_ticker(state: &mut GameState) {
 fn load_unload_data(state: &mut GameState, callback: LoadCallback) {
     if state.game.doomstat.gamemode == GameMode::Commercial {
         for i in 0..state.ui.wi_stuff.numcmaps.idx() {
-            state.ui.wi_stuff.lnames[i] = callback(state, &format!("CWILV{i:02}"));
+            state.ui.wi_stuff.lnames[i] =
+                callback(state, &format!("CWILV{i:02}"));
         }
     } else {
         for i in 0..NUMMAPS {
@@ -1628,7 +1694,8 @@ fn load_unload_data(state: &mut GameState, callback: LoadCallback) {
     state.ui.wi_stuff.kills = callback(state, "WIOSTK");
     state.ui.wi_stuff.secret = callback(state, "WIOSTS");
     state.ui.wi_stuff.sp_secret = callback(state, "WISCRT2");
-    let items_name = if check_num_for_name(&state.assets.w_wad, "WIOBJ").is_some()
+    let items_name = if check_num_for_name(&state.assets.w_wad, "WIOBJ")
+        .is_some()
         && state.game.g_game.netgame
         && state.game.g_game.deathmatch == 0
     {
@@ -1650,7 +1717,8 @@ fn load_unload_data(state: &mut GameState, callback: LoadCallback) {
         state.ui.wi_stuff.bp[i] = callback(state, &format!("WIBP{}", i + 1));
     }
     let name = if state.game.doomstat.gamemode == GameMode::Commercial
-        || state.game.doomstat.gamemode == GameMode::Retail && state.wbs().epsd == 3
+        || state.game.doomstat.gamemode == GameMode::Retail
+            && state.wbs().epsd == 3
     {
         "INTERPIC".to_string()
     } else {
@@ -1716,7 +1784,8 @@ pub fn wi_init_variables(state: &mut GameState) {
     if state.wbs().maxsecret == 0 {
         state.wbs().maxsecret = 1;
     }
-    if state.game.doomstat.gamemode != GameMode::Retail && state.wbs().epsd > 2 {
+    if state.game.doomstat.gamemode != GameMode::Retail && state.wbs().epsd > 2
+    {
         state.wbs().epsd -= 3;
     }
 }
@@ -1733,9 +1802,12 @@ pub fn wi_start(state: &mut GameState) {
 }
 pub fn fixup_numanims(wi_stuff: &mut WiStuffState) {
     wi_stuff.numanims = [
-        ::core::mem::size_of::<[Anim; 10]>().wrapping_div(::core::mem::size_of::<Anim>()) as i32,
-        ::core::mem::size_of::<[Anim; 9]>().wrapping_div(::core::mem::size_of::<Anim>()) as i32,
-        ::core::mem::size_of::<[Anim; 6]>().wrapping_div(::core::mem::size_of::<Anim>()) as i32,
+        ::core::mem::size_of::<[Anim; 10]>()
+            .wrapping_div(::core::mem::size_of::<Anim>()) as i32,
+        ::core::mem::size_of::<[Anim; 9]>()
+            .wrapping_div(::core::mem::size_of::<Anim>()) as i32,
+        ::core::mem::size_of::<[Anim; 6]>()
+            .wrapping_div(::core::mem::size_of::<Anim>()) as i32,
         0,
     ];
 }

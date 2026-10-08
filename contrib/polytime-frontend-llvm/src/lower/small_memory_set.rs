@@ -1,9 +1,9 @@
 //! Constant short fills use exact scalar stores without a runtime loop.
 
 use super::*;
+use crate::consts::MAX_INLINE_BYTES;
 
-const MAX_INLINE_BYTES: u64 = 64;
-
+/// Answers the constant one operand holds, zero-extended to 64 bits.
 fn constant_operand(
     instruction: InstructionValue<'_>,
     index: u32,
@@ -45,8 +45,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         else {
             return Ok(false);
         };
-        let Some(byte) =
-            constant_operand(instruction, 1).map(|byte| byte as u8)
+        let Some(byte) = constant_operand(instruction, 1)
+            .and_then(|byte| u8::try_from(byte).ok())
         else {
             return Ok(false);
         };
@@ -100,7 +100,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let mut displacement = 0_i32;
             let mut remaining = count;
             while remaining != 0 {
-                let bytes = if remaining >= 8 {
+                let bytes: u8 = if remaining >= 8 {
                     8
                 } else if remaining >= 4 {
                     4
@@ -131,8 +131,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     (address::Width::ThirtyTwo, _) => store!(XStore8O32),
                     (address::Width::SixtyFour, _) => store!(XStore8O64),
                 }?;
-                displacement += bytes as i32;
-                remaining -= bytes;
+                displacement += i32::from(bytes);
+                remaining -= u64::from(bytes);
             }
         }
         self.unhold(guarded);

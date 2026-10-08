@@ -12,11 +12,16 @@ workspace = true
 [features]
 default = []
 std = ["polytime-machine-shader/std"]
-tracing = ["polytime-machine-shader/tracing"]
+tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
 polytime-machine-shader = { workspace = true, features = ["engine"] }
-wgpu = { version = "29.0.0", default-features = false, features = ["dx12", "metal", "std", "vulkan", "webgpu", "wgsl"] }
-
-[dev-dependencies]
-pollster = "0.4.0"
+wasm-direct-core = { workspace = true }
+wgpu = { workspace = true, features = [
+    "dx12",
+    "metal",
+    "std",
+    "vulkan",
+    "webgpu",
+    "wgsl",
+] }

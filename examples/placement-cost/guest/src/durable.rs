@@ -55,7 +55,7 @@ pub(crate) fn read(path: &Path) -> io::Result<Delta> {
     }
     engine::decode(&b[16..]).map_err(invalid)
 }
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Retention {
     pub segments: usize,
     pub bytes: u64,
@@ -359,11 +359,13 @@ mod tests {
     use super::*;
     use crate::engine::{Change, Row};
     fn temp() -> PathBuf {
-        let p = PathBuf::from(example_runner::temporary_root()).join(format!(
-            "durable-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
+        let p = PathBuf::from(wasm_direct_example_base::temporary_root()).join(
+            format!(
+                "durable-test-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ),
+        );
         fs::create_dir_all(&p).unwrap();
         p
     }
@@ -467,7 +469,7 @@ mod retention_tests {
     use super::*;
     use crate::engine::{Change, Row};
     fn root() -> PathBuf {
-        PathBuf::from(example_runner::temporary_root()).join(format!(
+        PathBuf::from(wasm_direct_example_base::temporary_root()).join(format!(
             "retention-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

@@ -25,7 +25,11 @@ pub struct ApiError {
 pub type ApiResult<T> = core::result::Result<T, ApiError>;
 
 impl ApiError {
-    pub fn new(code: u16, reason: &'static str, message: impl Into<String>) -> Self {
+    pub fn new(
+        code: u16,
+        reason: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
         Self {
             code,
             reason,
@@ -46,14 +50,22 @@ impl ApiError {
 
     pub fn not_found(group: &str, plural: &str, name: &str) -> Self {
         let resource = qualified(group, plural);
-        Self::new(404, "NotFound", alloc::format!("{resource} \"{name}\" not found"))
-            .about(group, plural, name)
+        Self::new(
+            404,
+            "NotFound",
+            alloc::format!("{resource} \"{name}\" not found"),
+        )
+        .about(group, plural, name)
     }
 
     pub fn already_exists(group: &str, plural: &str, name: &str) -> Self {
         let resource = qualified(group, plural);
-        Self::new(409, "AlreadyExists", alloc::format!("{resource} \"{name}\" already exists"))
-            .about(group, plural, name)
+        Self::new(
+            409,
+            "AlreadyExists",
+            alloc::format!("{resource} \"{name}\" already exists"),
+        )
+        .about(group, plural, name)
     }
 
     pub fn conflict(group: &str, plural: &str, name: &str) -> Self {
@@ -68,7 +80,12 @@ impl ApiError {
         .about(group, plural, name)
     }
 
-    pub fn invalid(group: &str, kind: &str, name: &str, message: impl Into<String>) -> Self {
+    pub fn invalid(
+        group: &str,
+        kind: &str,
+        name: &str,
+        message: impl Into<String>,
+    ) -> Self {
         let message = message.into();
         Self::new(
             422,
@@ -109,18 +126,28 @@ impl ApiError {
         status.insert("apiVersion".to_string(), json!("v1"));
         status.insert("metadata".to_string(), json!({}));
         status.insert("status".to_string(), json!("Failure"));
-        status.insert("message".to_string(), Value::String(self.message.clone()));
+        status
+            .insert("message".to_string(), Value::String(self.message.clone()));
         status.insert("reason".to_string(), json!(self.reason));
         if !self.kind.is_empty() || !self.name.is_empty() {
             let mut details = Map::new();
             if !self.name.is_empty() {
-                details.insert("name".to_string(), Value::String(self.name.clone()));
+                details.insert(
+                    "name".to_string(),
+                    Value::String(self.name.clone()),
+                );
             }
             if !self.group.is_empty() {
-                details.insert("group".to_string(), Value::String(self.group.clone()));
+                details.insert(
+                    "group".to_string(),
+                    Value::String(self.group.clone()),
+                );
             }
             if !self.kind.is_empty() {
-                details.insert("kind".to_string(), Value::String(self.kind.clone()));
+                details.insert(
+                    "kind".to_string(),
+                    Value::String(self.kind.clone()),
+                );
             }
             status.insert("details".to_string(), Value::Object(details));
         }
@@ -147,7 +174,11 @@ impl From<Error> for ApiError {
             504 => "Timeout",
             _ => "InternalError",
         };
-        Self::new(code, reason, alloc::format!("the API store answers: {error}"))
+        Self::new(
+            code,
+            reason,
+            alloc::format!("the API store answers: {error}"),
+        )
     }
 }
 

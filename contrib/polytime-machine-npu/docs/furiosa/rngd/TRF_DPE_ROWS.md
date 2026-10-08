@@ -2,11 +2,11 @@
 
 공급 Qwen `binary_bundle.zip`의 first T128 member `7482236ed330efa3c9df12377cc7f3a5.edf`는 PE image를 EDF byte `1753`에, last T128 member `3aa4aab44071be8cb22388260eee3ea3.edf`는 byte `1364`에 둔다. 아래 SPM 주소는 각 PE image의 시작 byte 기준이다. Sub-register writer와 DPE main의 byte 폭은 별개 필드가 결정한다.
 
-| PE image | TRF writer SPM·word | MAC rows | RF rows | DPE main | type/read log |
-|---|---|---:|---:|---|---|
-| first | `0x9eb8`, `0x0010010380000020` | 8 | 56 | `0xabb8` | BF16 3 / 3 |
-| last | `0xee30`, `0x0010010700000020` | 8 | 112 | `0x117c0` | BF16 3 / 3 |
-| last paired context | `0xe608`, `0x0010010700000021` | 8 | 112 | paired main | BF16 3 / 3 |
+| PE image            | TRF writer SPM·word            | MAC rows | RF rows | DPE main    | type/read log |
+| ------------------- | ------------------------------ | -------: | ------: | ----------- | ------------- |
+| first               | `0x9eb8`, `0x0010010380000020` | 8        | 56      | `0xabb8`    | BF16 3 / 3    |
+| last                | `0xee30`, `0x0010010700000020` | 8        | 112     | `0x117c0`   | BF16 3 / 3    |
+| last paired context | `0xe608`, `0x0010010700000021` | 8        | 112     | paired main | BF16 3 / 3    |
 
 Writer word bits 0은 write mode, 2..5는 `mac_rows`, 16..27은 row base, 28..39는 row count, 40..51은 period, 52..63은 valid period다. ELF writer producer `0x3affe80→0x3b001cb`의 식:
 
@@ -21,12 +21,12 @@ skip_flit_count = data_offset / (network_channels * row_bytes)
 
 ## First sub image의 byte 흐름
 
-| SPM field | 값 | 의미 |
-|---|---|---|
-| network `0x9ef8` | flits 448, words/packet 8 | 32B output flit, 8B source word |
-| network `0x9f00` | `02 08 04 06 01 00 00 00` | Dim1Broadcast 네 배 |
-| fetch `0x9f38` | SRAM base `0x5600` | source byte 주소 |
-| fetch `0x9f48/0x9f58` | limits `[2,4,7,8]`, strides `[8,1024,16,128]`B | `2*4*7*8=448` source words |
+| SPM field             | 값                                             | 의미                            |
+| --------------------- | ---------------------------------------------- | ------------------------------- |
+| network `0x9ef8`      | flits 448, words/packet 8                      | 32B output flit, 8B source word |
+| network `0x9f00`      | `02 08 04 06 01 00 00 00`                      | Dim1Broadcast 네 배             |
+| fetch `0x9f38`        | SRAM base `0x5600`                             | source byte 주소                |
+| fetch `0x9f48/0x9f58` | limits `[2,4,7,8]`, strides `[8,1024,16,128]`B | `2*4*7*8=448` source words      |
 
 Fetch source는 `448*8=3584`B, network는 `448*32=14336`B, writer는 `8*56*32=14336`B다. Packet 하나는 `8*8=64`B의 source를 담고 전체 56개 packet이 3584B를 운반한다. Dim1Broadcast는 stream을 네 배로 전개한다. ELF `0x78ee3b0`은 `packet_volume*element_bytes / cfg.word_bytes(8)`로 words/packet을 계산하고 `0x78ee1e0`은 전체 byte 수와 32B flit 폭으로 flit 수를 만든다. `0x3afd5f4/0x3afd5e4`는 network SFR `+0x44/+0x40`에 값을 기록한다.
 
@@ -40,7 +40,7 @@ Last head `0x117c0`은 `acc_info=0x1004001c`, iteration `[4,2,7,4,32]`, register
 
 ## 자체 leaf의 packet 구성
 
-`contrib/polytime-machine-npu/src/compiler/device.rs::NativeGroupedBf16Gemv::configuration`은 `F=P/16` reduction flit과 channel group 2개를 사용한다. TRF fetch 한도는 `8*F`개 8B word, network flit은 `2*F`, words/packet은 `8*F`, writer는 MAC row 1개 × `2*F` RF row다. Network와 writer의 byte 수는 `2*F*32=64*F`로 같다. Input/weight Direct DMA descriptor limits `[1,64,2,F]`은 32B BF16 packet을 64개 physical slice에 배포하고 slice stride `0x400000`B를 쓴다. Weight source row stride는 `2*G*P`B다. `src/native_matmul/device.rs::Tile`은 register read log 4와 `acc_info=0x10020000|F`를 설정한다. Partial packet과 group fold는 [DPE_TILING.md](DPE_TILING.md)에 있다.
+`contrib/polytime-machine-npu/src/compiler/device.rs::NativeGroupedBf16Gemv::configuration`은 `F=P/16` reduction flit과 channel group 2개를 사용한다. TRF fetch 한도는 `8*F`개 8B word, network flit은 `2*F`, words/packet은 `8*F`, writer는 MAC row 1개 × `2*F` RF row다. Network와 writer의 byte 수는 `2*F*32=64*F`로 같다. Input/weight Direct DMA descriptor limits `[1,64,2,F]`은 32B BF16 packet을 64개 physical slice에 배포하고 slice stride `0x400000`B를 쓴다. Weight source row stride는 `2*G*P`B다. `src/compiler/native_matmul/device.rs::Tile`은 register read log 4와 `acc_info=0x10020000|F`를 설정한다. Partial packet과 group fold는 [DPE_TILING.md](DPE_TILING.md)에 있다.
 
 ## 입력 row TRF·weight pair 배치의 성질
 

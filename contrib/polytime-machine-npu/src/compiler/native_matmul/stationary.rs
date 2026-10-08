@@ -9,24 +9,48 @@
 //! row; one DMA gathers each row into a single slice and a second writes the
 //! rows into Y.
 
-use crate::compiler::isa::{Condition, Label, MainSfrImage, RngdAssembler, TucCommand, TucOperand,
-    Width};
+use crate::compiler::isa::{
+    Condition, Label, MainSfrImage, RngdAssembler, TucCommand, TucOperand,
+    Width,
+};
 use crate::compiler::native_matrix::MatrixOutput;
 
-use super::{globalize, phase_start, phase_stop, preamble, publish_span, publish_span_register,
-    region_address, submit, submit_posted, CacheOperation, cache_lines, EMPTY_SLOT, FOLD_DESCRIPTORS,
-    FOLD_IN_BYTES, FOLD_IN_STRIDE, FOLD_LEFT, FOLD_OFFSET, FOLD_OUT_STRIDE, FOLD_ROWS, MAX_PES,
-    OUTPUTS, REGION, REGION_BYTES, ROWS, SCALAR_BYTES, Y_PITCH,
-    SLICE_WINDOW, SPLIT_RB, SPLIT_RB_MAX, SPLIT_RETURN, SPLIT_ROW0, SPLIT_ROWS, SPLIT_W,
-    SPLIT_X, SPLIT_Y, W_BASE, W_STRIDE, X_BASE, X_STRIDE, Y_BASE, WEIGHT_PENDING, WEIGHT_SET,
-    WEIGHT_ROWB, PART_NEXT_W, PART_NEXT_BLOCK, NEXT_SRC, NEXT_N, NEXT_ROWB, NEXT_FRAG, CUR_SRC,
-    CUR_SET, PANEL_OWN, PANEL_NEXT};
+use super::{
+    CUR_SET, CUR_SRC, CacheOperation, EMPTY_SLOT, FOLD_DESCRIPTORS,
+    FOLD_IN_BYTES, FOLD_IN_STRIDE, FOLD_LEFT, FOLD_OFFSET, FOLD_OUT_STRIDE,
+    FOLD_ROWS, MAX_PES, NEXT_FRAG, NEXT_N, NEXT_ROWB, NEXT_SRC, OUTPUTS,
+    PANEL_NEXT, PANEL_OWN, PART_NEXT_BLOCK, PART_NEXT_W, REGION, REGION_BYTES,
+    ROWS, SCALAR_BYTES, SLICE_WINDOW, SPLIT_RB, SPLIT_RB_MAX, SPLIT_RETURN,
+    SPLIT_ROW0, SPLIT_ROWS, SPLIT_W, SPLIT_X, SPLIT_Y, W_BASE, W_STRIDE,
+    WEIGHT_PENDING, WEIGHT_ROWB, WEIGHT_SET, X_BASE, X_STRIDE, Y_BASE, Y_PITCH,
+    cache_lines, globalize, phase_start, phase_stop, preamble, publish_span,
+    publish_span_register, region_address, submit, submit_posted,
+};
+use crate::consts::compiler::native_matmul::stationary::{
+    B_BYTES, B_GROUP, B_NETWORK, B_PAIRED, B_TRF_ALT, B_WORDS, BLOCK,
+    BLOCK_ROWS, CHANNELS, D_MAIN, D_MAIN_LAST, D_MAIN_PART, D_OUT, D_PART,
+    D_STAGE, D_STAGE_END, D_WEIGHT, D_WEIGHT_B, DC_CVAC, DC_IVAC, ELEMENT,
+    FINAL_PENDING, FINAL_TAG, FRAG_W, FRAG_X, GATHER_ROW, GATHER_TAG, GROUP,
+    HIGH_TAG, MAIN_BYTES, MAIN_COPY, MAIN_LAST_OP, MAIN_PART_OP, MAX_FRAGMENT,
+    MAX_GROUP, MAX_ROWS, MIN_CHUNK, NETWORK_WORDS, NEXT_COUNTS, P_BASE,
+    P_FINAL, P_FINAL_HIGH, P_OUT, P_OWN, P_STRIDE, P_THIRD, PANEL_BASE,
+    PANEL_N, PARITY, PART_COMMIT, PART_FETCH, PARTED, PARTS, PE_BASE,
+    PE_OUTPUTS, ROW_BYTES, ROW_CHUNK, ROW0, SL_FINAL, SL_FINAL_HIGH, SL_NEXT,
+    SL_OUT, SL_PART, SL_STAGE, SL_WEIGHT, SLICE_STRIDE, Y_ROW,
+};
+pub(super) use crate::consts::compiler::native_matmul::stationary::{
+    B_MAIN, B_SCALARS, B_TRF, COMMIT, COMMIT_ROWS, FETCH_FLITS, FETCH_ROWS,
+    GATHER, INPUT, ITER_ROWS, MAX_BLOCK_ROWS, MAX_K, PART_MIN_ROWS,
+    RUNTIME_BLOCK, SPLIT, SRAM_END, TEMPLATE_K, WEIGHTS, WEIGHTS_B,
+};
 
 /// Accumulator entries per MAC row. A slice's TRF (64 KiB) holds 8·entries
 /// channel rows of K. Two entries form one flit pair of the DPE feed, so
 /// one pass covers every entry: the output gather moves one piece of sixteen
 /// channels per slice and row.
-pub(super) const fn entries(_columns: u64, _output: MatrixOutput) -> u64 { 2 }
+pub(super) const fn entries(_columns: u64, _output: MatrixOutput) -> u64 {
+    2
+}
 
 /// K widths of the stationary schedule: whole flits up to 1024 columns.
 pub(super) const fn admits(columns: u64) -> bool {
@@ -37,173 +61,69 @@ pub(super) const fn admits(columns: u64) -> bool {
 /// shape, or the narrow shape of `narrow` MAC rows; `None` where the width
 /// has no such block. A call runs the block when its channels are a whole
 /// number of slices and its bases and row strides are 32-byte aligned.
-pub(crate) fn slice_channels(columns: u64, output: MatrixOutput, forms: u8, narrow: Option<u64>)
-    -> Option<u64> {
+pub(crate) fn slice_channels(
+    columns: u64,
+    output: MatrixOutput,
+    forms: u8,
+    narrow: Option<u64>,
+) -> Option<u64> {
     let shape = match narrow {
         Some(mac_rows) => Shape::narrow(columns, mac_rows)?,
         None => Shape::of(columns, output)?,
     };
-    let kind = if shape.parts > 1 { 4 } else if output == MatrixOutput::Bf16 { 2 } else { 1 };
+    let kind = if shape.parts > 1 {
+        4
+    } else if output == MatrixOutput::Bf16 {
+        2
+    } else {
+        1
+    };
     (forms & kind != 0).then_some(shape.channels())
 }
 
 /// The tree depth (`+0xe9`) the width's stationary Main gives its DPE roots.
-pub(crate) fn depth(columns: u64, output: MatrixOutput, narrow: Option<u64>) -> Option<u8> {
+pub(crate) fn depth(
+    columns: u64,
+    output: MatrixOutput,
+    narrow: Option<u64>,
+) -> Option<u8> {
     let shape = match narrow {
         Some(mac_rows) => Shape::narrow(columns, mac_rows)?,
         None => Shape::of(columns, output)?,
     };
-    main_template(shape, output).ok().map(|sfr| sfr.bytes()[0xe9])
+    main_template(shape, output)
+        .ok()
+        .map(|sfr| sfr.bytes()[0xe9])
 }
-
-/// Layout `stationary_forms` bit of the split-K FP32 schedule.
-pub(super) const SPLIT: u8 = 8;
 
 /// K parts `(offset, width)` of a contraction wider than the stationary
 /// schedule: the fewest whole 256-byte column runs of at most 2048 columns,
 /// as even as the runs allow. Every part runs the wide FP32 form.
 pub(super) fn split_parts(columns: u64) -> Option<Vec<(u64, u64)>> {
-    if columns <= MAX_K || columns % 128 != 0 { return None; }
+    if columns <= MAX_K || columns % 128 != 0 {
+        return None;
+    }
     let units = columns / 128;
     let parts = units.div_ceil(MAX_K / 128);
     let (base, extra) = (units / parts, units % parts);
     let mut offset = 0;
-    Some((0..parts).map(|part| {
-        let width = (base + u64::from(part < extra)) * 128;
-        let item = (offset, width);
-        offset += width;
-        item
-    }).collect())
+    Some(
+        (0..parts)
+            .map(|part| {
+                let width = (base + u64::from(part < extra)) * 128;
+                let item = (offset, width);
+                offset += width;
+                item
+            })
+            .collect(),
+    )
 }
-/// Slice SRAM offsets: weight panel, commit packets, resident input rows.
-pub(super) const WEIGHTS: u32 = 0x0_0000;
-/// Second weight buffer: panels alternate between WEIGHTS and WEIGHTS_B.
-pub(super) const WEIGHTS_B: u32 = 0x0_8000;
-pub(super) const GATHER: u32 = 0x1_0000;
-pub(super) const COMMIT: u32 = 0x2_0000;
-pub(super) const INPUT: u32 = 0x2_8000;
-pub(super) const SRAM_END: u64 = 0x8_0000;
-const SLICE_STRIDE: i32 = 0x40_0000;
-pub(super) const MAX_BLOCK_ROWS: u64 = 128;
-/// Widest K of the wide forms: the slice TRF serves 32 KiB of channel rows
-/// (16 channels × 64 flits); wider K reads wrong rows on hardware.
-pub(super) const MAX_K: u64 = 1024;
-
-// Frame words (the resident schedule's scalar area; the two schedules are
-// exclusive within one call).
-const ROW0: u32 = 256;
-const BLOCK_ROWS: u32 = 264;
-const PANEL_BASE: u32 = 272;
-/// Four per-PE channel counts, clear of the scalar words that follow.
-const PE_OUTPUTS: u32 = 384;
-const Y_ROW: u32 = 288;
-const ROW_BYTES: u32 = 296;
-const FRAG_X: u32 = 304;
-const FRAG_W: u32 = 312;
-const MAX_ROWS: u32 = 320;
-const BLOCK: u32 = 328;
-const CHANNELS: u32 = 336;
-const SL_STAGE: u32 = 352;
-const SL_WEIGHT: u32 = 416;
-const SL_OUT: u32 = 448;
-const MAIN_COPY: u32 = 480;
-const ELEMENT: u32 = 488;
-const PE_BASE: u32 = 496;
-const GATHER_ROW: u32 = 504;
-const SL_FINAL: u32 = 512;
-const SL_FINAL_HIGH: u32 = 544;
-/// Slot table of the next panel's weight DMA (the own panel's table is
-/// SL_WEIGHT).
-const SL_NEXT: u32 = 576;
-/// Channels per PE of the current panel: the first channel of PE p is
-/// `PANEL_BASE + p·PANEL_N`; PE_OUTPUTS holds each PE's own count.
-const PANEL_N: u32 = 280;
-/// Per-PE channel counts of the next panel's weights.
-const NEXT_COUNTS: u32 = 608;
-/// Row parts of a block's input: the first panel's DPE runs part i once its
-/// rows land while the later parts stream in.
-const PARTS: usize = 4;
-/// Blocks of fewer rows load whole.
-pub(super) const PART_MIN_ROWS: u16 = 16;
-/// Frame words past the shared scalar words: 1 when the block loads in
-/// parts; per part the fetch and commit bases; the LOADSFR operands of the
-/// part and last-part Main copies; per part the PEs' DMA slots.
-const PARTED: u32 = 1024;
-const PART_FETCH: u32 = 1032;
-const PART_COMMIT: u32 = 1064;
-const MAIN_PART_OP: u32 = 1096;
-const MAIN_LAST_OP: u32 = 1104;
-const SL_PART: u32 = 1112;
-/// The call's input group G and the row bytes each slice holds (2K / G).
-const GROUP: u32 = 1248;
-const ROW_CHUNK: u32 = 1256;
-/// 1 while a panel's Y rows are in flight: the next panel's DPE step waits
-/// for them (tag FINAL_TAG) before its Commit rewrites the packets.
-const FINAL_PENDING: u32 = 1240;
-/// DMA tags of a panel's gather, its rows past 64 and its Y rows, posted in
-/// that order: a PE's transfers complete in posting order, so the wait for
-/// the Y rows covers the other two.
-const GATHER_TAG: u16 = 3;
-const HIGH_TAG: u16 = 6;
-const FINAL_TAG: u16 = 5;
-/// The third panel descriptor block: a panel's block returns two panels
-/// later, once the waits for the panel's transfers retired.
-const P_THIRD: u64 = 0x6000;
-
-// Region offsets.
-const D_STAGE: u64 = 0x0000;
-const D_STAGE_END: u64 = 0x0400;
-/// Weight descriptors of buffer B; buffer A's sit at D_WEIGHT.
-const D_WEIGHT_B: u64 = 0x0400;
-const D_WEIGHT: u64 = 0x0800;
-const D_OUT: u64 = 0x0c00;
-/// Panel tables in two parity blocks: a panel's batch reads the block its
-/// parity names while the core writes the next panel's into the other.
-/// Each block holds the gather, final and own-weight descriptors.
-const P_BASE: u64 = 0x2000;
-const P_STRIDE: u64 = 0x1000;
-const P_OUT: u64 = 0x000;
-const P_FINAL: u64 = 0x400;
-const P_FINAL_HIGH: u64 = 0x800;
-const P_OWN: u64 = 0xc00;
-/// Frame word: the region offset of the current panel's parity block.
-const PARITY: u32 = 344;
-const D_MAIN: u64 = 0x1000;
-/// Part input descriptors (one 1 KiB set per part) and the part and
-/// last-part Main copies.
-const D_PART: u64 = 0x4000;
-const D_MAIN_PART: u64 = 0x5000;
-const D_MAIN_LAST: u64 = 0x5600;
-
-// Data block offsets.
-pub(super) const B_MAIN: u64 = 0;
-pub(super) const B_TRF: u64 = 1536;
-/// Block scalars: row bytes, flits per input row, block rows, channels per
-/// slice, its log2 and the paired-buffer flag, 8 bytes each.
-pub(super) const B_SCALARS: u64 = 1792;
-/// TRF image over WEIGHTS_B.
-const B_TRF_ALT: u64 = 2048;
-const B_BYTES: usize = 2304;
-/// Scalar 5: 1 when a panel's weights fit one buffer of the pair.
-const B_PAIRED: u32 = B_SCALARS as u32 + 40;
-/// Scalars 6..8: the input group G, its fetch network geometry and words
-/// per packet ([`input_group`]).
-const B_GROUP: u32 = B_SCALARS as u32 + 48;
-const B_NETWORK: u32 = B_SCALARS as u32 + 56;
-const B_WORDS: u32 = B_SCALARS as u32 + 64;
-const MAIN_BYTES: u64 = 1320;
-
-/// Main image patch offsets for the block row count.
-pub(super) const FETCH_ROWS: u32 = 0x26;
-pub(super) const FETCH_FLITS: u32 = 0x50;
-pub(super) const ITER_ROWS: u32 = 0xa6;
-pub(super) const COMMIT_ROWS: u32 = 0x112;
 
 /// Slice arrangement of one K width. The TRF of a slice holds `mac_rows ×
 /// entries` channel rows of K; channel `cps·s + mac_rows·e + m` sits in MAC
 /// row m of accumulator entry e. Each entry's K row splits into `parts`
 /// consecutive parts that stream as separate flit runs into the same entry.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(super) struct Shape {
     columns: u64,
     mac_rows: u64,
@@ -214,45 +134,104 @@ pub(super) struct Shape {
 impl Shape {
     pub(super) fn of(columns: u64, output: MatrixOutput) -> Option<Self> {
         if admits(columns) {
-            let shape = Self { columns, mac_rows: 8, entries: entries(columns, output), parts: 1 };
+            let shape = Self {
+                columns,
+                mac_rows: 8,
+                entries: entries(columns, output),
+                parts: 1,
+            };
             return (shape.trf_bytes() <= 0x8000).then_some(shape);
         }
-        let shape = Self { columns, mac_rows: 4, entries: 1, parts: 4 };
-        (columns % 64 == 0 && shape.trf_bytes() <= 0x1_0000
-            && shape.weight_bytes() <= u64::from(GATHER)).then_some(shape)
+        let shape = Self {
+            columns,
+            mac_rows: 4,
+            entries: 1,
+            parts: 4,
+        };
+        (columns % 64 == 0
+            && shape.trf_bytes() <= 0x1_0000
+            && shape.weight_bytes() <= u64::from(GATHER))
+        .then_some(shape)
     }
+
     /// Four MAC rows of two accumulator entries over COLUMNS in one part:
     /// eight channel rows, the narrow slices of one-row calls whose channels
     /// fill a single panel. Two MAC rows under the same Main give wrong sums
     /// (`benchmarks/rngd-matmul-narrow-*`), so MAC_ROWS 4 alone forms it.
     pub(super) fn narrow(columns: u64, mac_rows: u64) -> Option<Self> {
-        let shape = Self { columns, mac_rows, entries: 2, parts: 1 };
-        (admits(columns) && mac_rows == 4 && shape.trf_bytes() <= 0x8000).then_some(shape)
+        let shape = Self {
+            columns,
+            mac_rows,
+            entries: 2,
+            parts: 1,
+        };
+        (admits(columns) && mac_rows == 4 && shape.trf_bytes() <= 0x8000)
+            .then_some(shape)
     }
+
     /// Eight MAC rows of ENTRIES accumulator entries over COLUMNS in one
     /// part: `8 · entries` channel rows in a TRF of at most 32 KiB.
     pub(super) fn with_entries(columns: u64, entries: u64) -> Option<Self> {
-        let shape = Self { columns, mac_rows: 8, entries, parts: 1 };
-        (admits(columns) && entries >= 2 && entries % 2 == 0 && shape.trf_bytes() <= 0x8000)
+        let shape = Self {
+            columns,
+            mac_rows: 8,
+            entries,
+            parts: 1,
+        };
+        (admits(columns)
+            && entries >= 2
+            && entries % 2 == 0
+            && shape.trf_bytes() <= 0x8000)
             .then_some(shape)
     }
-    pub(super) fn flits(self) -> u64 { self.columns / 16 }
-    pub(super) fn part_flits(self) -> u64 { self.flits() / self.parts }
-    pub(super) fn slots(self) -> u64 { self.entries * self.parts }
-    pub(super) fn channels(self) -> u64 { self.mac_rows * self.entries }
-    fn trf_bytes(self) -> u64 { self.channels() * self.flits() * 32 }
-    fn weight_bytes(self) -> u64 { self.channels() * self.columns * 2 }
-    pub(super) fn packet(self, output: MatrixOutput) -> u64 {
-        match output { MatrixOutput::F32 => 4 * self.mac_rows, MatrixOutput::Bf16 => 2 * self.mac_rows }
+
+    pub(super) fn flits(self) -> u64 {
+        self.columns / 16
     }
+
+    pub(super) fn part_flits(self) -> u64 {
+        self.flits() / self.parts
+    }
+
+    pub(super) fn slots(self) -> u64 {
+        self.entries * self.parts
+    }
+
+    pub(super) fn channels(self) -> u64 {
+        self.mac_rows * self.entries
+    }
+
+    fn trf_bytes(self) -> u64 {
+        self.channels() * self.flits() * 32
+    }
+
+    fn weight_bytes(self) -> u64 {
+        self.channels() * self.columns * 2
+    }
+
+    pub(super) fn packet(self, output: MatrixOutput) -> u64 {
+        match output {
+            MatrixOutput::F32 => 4 * self.mac_rows,
+            MatrixOutput::Bf16 => 2 * self.mac_rows,
+        }
+    }
+
     /// Flits the fetch unit reads per input row.
-    pub(super) fn feed_flits(self) -> u64 { self.slots() * self.part_flits() }
+    pub(super) fn feed_flits(self) -> u64 {
+        self.slots() * self.part_flits()
+    }
 }
 
-pub(super) fn main_template(shape: Shape, output: MatrixOutput)
-    -> Result<MainSfrImage, String> {
-    let small = |value: u64| u16::try_from(value).map_err(|_| "stationary field exceeds u16");
-    let wide = |value: u64| i32::try_from(value).map_err(|_| "stationary stride exceeds i32");
+pub(super) fn main_template(
+    shape: Shape,
+    output: MatrixOutput,
+) -> Result<MainSfrImage, String> {
+    let small = |value: u64| {
+        u16::try_from(value).map_err(|_| "stationary field exceeds u16")
+    };
+    let wide = |value: u64| {
+        i32::try_from(value).map_err(|_| "stationary stride exceeds i32")
+    };
     let part_flits = small(shape.part_flits())?;
     let row_bytes = wide(shape.columns * 2)?;
     let part_bytes = wide(shape.columns * 2 / shape.parts)?;
@@ -260,17 +239,28 @@ pub(super) fn main_template(shape: Shape, output: MatrixOutput)
     let pairs = small(shape.slots() / 2)?;
     let mut sfr = MainSfrImage::zeroed();
     sfr.set_u32(0x0c, 0x80)?;
-    for i in 0..8 { sfr.set_u8(0x10 + i, 0xff)?; }
+    for i in 0..8 {
+        sfr.set_u8(0x10 + i, 0xff)?;
+    }
     sfr.set_u32(0x18, INPUT)?;
     sfr.set_u8(0x1c, 32)?;
     // Slots σ = 2p + h in pairs: the feed takes the pair's two flits
     // together. Slot σ reads input part σ mod parts.
-    for (i, limit) in [2, part_flits, pairs, 1, 1, 1, 1, 1].into_iter().enumerate() {
+    for (i, limit) in [2, part_flits, pairs, 1, 1, 1, 1, 1]
+        .into_iter()
+        .enumerate()
+    {
         sfr.set_u16(0x20 + 2 * i, limit)?;
         sfr.set_u16(0xa0 + 2 * i, limit)?;
     }
-    let (h_stride, p_stride) = if shape.parts > 1 { (part_bytes, 2 * part_bytes) } else { (0, 0) };
-    for (i, stride) in [h_stride, 32, p_stride, row_bytes].into_iter().enumerate() {
+    let (h_stride, p_stride) = if shape.parts > 1 {
+        (part_bytes, 2 * part_bytes)
+    } else {
+        (0, 0)
+    };
+    for (i, stride) in
+        [h_stride, 32, p_stride, row_bytes].into_iter().enumerate()
+    {
         sfr.set_i32(0x30 + 4 * i, stride)?;
     }
     sfr.set_u16(0x54, 8)?;
@@ -291,7 +281,10 @@ pub(super) fn main_template(shape: Shape, output: MatrixOutput)
     }
     // One accumulator column: an entry's flush yields one FP32 per MAC row.
     sfr.set_u32(0xe0, 0x1001_0000 | u32::from(small(shape.flits())?))?;
-    for (i, v) in [0, 4, 4, shape.mac_rows as u8, 0, 0, 0, 0, 3, 4, 0, 1].into_iter().enumerate() {
+    for (i, v) in [0, 4, 4, shape.mac_rows as u8, 0, 0, 0, 0, 3, 4, 0, 1]
+        .into_iter()
+        .enumerate()
+    {
         sfr.set_u8(0xe8 + i, v)?;
     }
     sfr.set_u32(0x108, COMMIT)?;
@@ -299,27 +292,30 @@ pub(super) fn main_template(shape: Shape, output: MatrixOutput)
     sfr.set_u8(0x10c, input)?;
     match output {
         MatrixOutput::F32 => sfr.set_u8(0x10d, input)?,
-        MatrixOutput::Bf16 => { sfr.set_u8(0x100, 1)?; sfr.set_u8(0x10d, input / 2)?; }
+        MatrixOutput::Bf16 => {
+            sfr.set_u8(0x100, 1)?;
+            sfr.set_u8(0x10d, input / 2)?;
+        }
     }
     sfr.set_u16(0x110, small(shape.entries)?)?;
     sfr.set_u16(0x112, 1)?;
-    for i in 2..8 { sfr.set_u16(0x110 + 2 * i, 1)?; }
+    for i in 2..8 {
+        sfr.set_u16(0x110 + 2 * i, 1)?;
+    }
     sfr.set_i32(0x120, packet)?;
     sfr.set_i32(0x124, i32::from(small(shape.entries)?) * packet)?;
-    for i in 0..32 { sfr.set_u8(0x140 + i, 0xff)?; }
+    for i in 0..32 {
+        sfr.set_u8(0x140 + i, 0xff)?;
+    }
     Ok(sfr)
 }
-
-/// Largest input group: G consecutive slices hold one copy of a row block.
-const MAX_GROUP: u64 = 8;
-/// Smallest row chunk of a group member, in bytes.
-const MIN_CHUNK: u64 = 128;
 /// Words per packet of the gathering network: four per flit of the
 /// member's chunk make each member's packet its whole chunk of a row, so
 /// every slice's DPE stream is the row in K order; fewer words interleave
 /// the members in smaller pieces (eight words: two flits per turn).
-pub(super) fn group_words(shape: Shape, group: u64) -> u64 { NETWORK_WORDS * shape.flits() / group }
-const NETWORK_WORDS: u64 = 4;
+pub(super) fn group_words(shape: Shape, group: u64) -> u64 {
+    NETWORK_WORDS * shape.flits() / group
+}
 
 /// The input group of a shape and its fetch network geometry: slice
 /// `G·q + i` holds bytes `[i·2K/G, (i+1)·2K/G)` of every row of the block and
@@ -332,11 +328,16 @@ const NETWORK_WORDS: u64 = 4;
 pub(super) fn input_group(shape: Shape) -> (u64, u64, u64) {
     let flits = shape.flits();
     let mut group = 1;
-    while shape.parts == 1 && shape.slots() == 2 && group < MAX_GROUP
-        && flits % (2 * group) == 0 && shape.columns * 2 / (2 * group) >= MIN_CHUNK {
+    while shape.parts == 1
+        && shape.slots() == 2
+        && group < MAX_GROUP
+        && flits % (2 * group) == 0
+        && shape.columns * 2 / (2 * group) >= MIN_CHUNK
+    {
         group *= 2;
     }
-    let network = 0x0000_0002_0000_0801_u64 | u64::from(group.trailing_zeros()) << 24;
+    let network =
+        0x0000_0002_0000_0801_u64 | u64::from(group.trailing_zeros()) << 24;
     (group, network, group_words(shape, group))
 }
 
@@ -347,10 +348,16 @@ pub(super) fn trf_image(shape: Shape) -> Result<[u8; 256], String> {
 }
 
 /// [`trf_image`] reading the channel rows from SRAM BASE.
-pub(super) fn trf_image_at(shape: Shape, base: u32) -> Result<[u8; 256], String> {
-    let small = |value: u64| u16::try_from(value).map_err(|_| "stationary TRF field exceeds u16");
+pub(super) fn trf_image_at(
+    shape: Shape,
+    base: u32,
+) -> Result<[u8; 256], String> {
+    let small = |value: u64| {
+        u16::try_from(value).map_err(|_| "stationary TRF field exceeds u16")
+    };
     let flits = small(shape.flits())?;
-    let row_bytes = u32::try_from(shape.columns * 2).map_err(|_| "stationary row exceeds u32")?;
+    let row_bytes = u32::try_from(shape.columns * 2)
+        .map_err(|_| "stationary row exceeds u32")?;
     let mut trf = [0_u8; 256];
     let put16 = |bytes: &mut [u8; 256], at: usize, value: u16| {
         bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
@@ -360,10 +367,16 @@ pub(super) fn trf_image_at(shape: Shape, base: u32) -> Result<[u8; 256], String>
     };
     put32(&mut trf, 0x00, base);
     let (entries, mac_rows) = (small(shape.entries)?, small(shape.mac_rows)?);
-    for (i, limit) in [4, flits, entries, mac_rows, 1, 1, 1, 1].into_iter().enumerate() {
+    for (i, limit) in [4, flits, entries, mac_rows, 1, 1, 1, 1]
+        .into_iter()
+        .enumerate()
+    {
         put16(&mut trf, 0x10 + 2 * i, limit);
     }
-    for (i, stride) in [8, 32, u32::from(mac_rows) * row_bytes, row_bytes].into_iter().enumerate() {
+    for (i, stride) in [8, 32, u32::from(mac_rows) * row_bytes, row_bytes]
+        .into_iter()
+        .enumerate()
+    {
         put32(&mut trf, 0x20 + 4 * i, stride);
     }
     let rows = small(shape.flits() * shape.entries)?;
@@ -372,7 +385,9 @@ pub(super) fn trf_image_at(shape: Shape, base: u32) -> Result<[u8; 256], String>
     trf[0x49] = 6;
     trf[0x4c] = 1;
     trf[0x70] = 16;
-    let geometry = 0x0010_0100_0000_0000_u64 | (shape.mac_rows << 2) | u64::from(rows) << 28;
+    let geometry = 0x0010_0100_0000_0000_u64
+        | (shape.mac_rows << 2)
+        | u64::from(rows) << 28;
     trf[0x80..0x88].copy_from_slice(&geometry.to_le_bytes());
     Ok(trf)
 }
@@ -380,29 +395,55 @@ pub(super) fn trf_image_at(shape: Shape, base: u32) -> Result<[u8; 256], String>
 /// The Main template, TRF image and scalars of one K width, or `None` when
 /// K lies outside the stationary schedule. Scalars: row bytes, flits per
 /// input row, block rows, channels per slice and its log2.
-pub(super) fn block(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, forms: u8)
-    -> Result<Option<Label>, String> {
-    let Some(shape) = Shape::of(columns, output) else { return Ok(None) };
-    let kind = if shape.parts > 1 { 4 } else if output == MatrixOutput::Bf16 { 2 } else { 1 };
-    if forms & kind == 0 { return Ok(None); }
+pub(super) fn block(
+    a: &mut RngdAssembler,
+    columns: u64,
+    output: MatrixOutput,
+    forms: u8,
+) -> Result<Option<Label>, String> {
+    let Some(shape) = Shape::of(columns, output) else {
+        return Ok(None);
+    };
+    let kind = if shape.parts > 1 {
+        4
+    } else if output == MatrixOutput::Bf16 {
+        2
+    } else {
+        1
+    };
+    if forms & kind == 0 {
+        return Ok(None);
+    }
     shaped_block(a, shape, output).map(Some)
 }
 
 /// [`block`] of the narrow shape ([`Shape::narrow`]) of MAC_ROWS MAC rows:
 /// `2 · mac_rows` channels per slice, so one panel spreads a one-row call's
 /// channels over more slices and each slice's TRF load shrinks in step.
-pub(super) fn narrow_block(a: &mut RngdAssembler, columns: u64, output: MatrixOutput, forms: u8,
-    mac_rows: u64) -> Result<Option<Label>, String> {
-    let Some(shape) = Shape::narrow(columns, mac_rows) else { return Ok(None) };
+pub(super) fn narrow_block(
+    a: &mut RngdAssembler,
+    columns: u64,
+    output: MatrixOutput,
+    forms: u8,
+    mac_rows: u64,
+) -> Result<Option<Label>, String> {
+    let Some(shape) = Shape::narrow(columns, mac_rows) else {
+        return Ok(None);
+    };
     let kind = if output == MatrixOutput::Bf16 { 2 } else { 1 };
-    if forms & kind == 0 { return Ok(None); }
+    if forms & kind == 0 {
+        return Ok(None);
+    }
     shaped_block(a, shape, output).map(Some)
 }
 
 /// The block of one shape: Main template, TRF images over both weight
 /// buffers and the scalars.
-fn shaped_block(a: &mut RngdAssembler, shape: Shape, output: MatrixOutput)
-    -> Result<Label, String> {
+fn shaped_block(
+    a: &mut RngdAssembler,
+    shape: Shape,
+    output: MatrixOutput,
+) -> Result<Label, String> {
     let columns = shape.columns;
     let row_bytes = columns * 2;
     let rows = ((SRAM_END - u64::from(INPUT)) / row_bytes).min(MAX_BLOCK_ROWS);
@@ -411,12 +452,27 @@ fn shaped_block(a: &mut RngdAssembler, shape: Shape, output: MatrixOutput)
     data[B_MAIN as usize..][..MAIN_BYTES as usize]
         .copy_from_slice(main_template(shape, output)?.bytes());
     data[B_TRF as usize..][..256].copy_from_slice(&trf_image(shape)?);
-    data[B_TRF_ALT as usize..][..256].copy_from_slice(&trf_image_at(shape, WEIGHTS_B)?);
-    let paired = u64::from(shape.weight_bytes() <= u64::from(WEIGHTS_B - WEIGHTS));
+    data[B_TRF_ALT as usize..][..256]
+        .copy_from_slice(&trf_image_at(shape, WEIGHTS_B)?);
+    let paired =
+        u64::from(shape.weight_bytes() <= u64::from(WEIGHTS_B - WEIGHTS));
     let (group, network, words) = input_group(shape);
-    for (index, value) in [row_bytes, shape.feed_flits(), rows, channels,
-        u64::from(channels.trailing_zeros()), paired, group, network, words].into_iter().enumerate() {
-        data[B_SCALARS as usize + 8 * index..][..8].copy_from_slice(&value.to_le_bytes());
+    for (index, value) in [
+        row_bytes,
+        shape.feed_flits(),
+        rows,
+        channels,
+        u64::from(channels.trailing_zeros()),
+        paired,
+        group,
+        network,
+        words,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        data[B_SCALARS as usize + 8 * index..][..8]
+            .copy_from_slice(&value.to_le_bytes());
     }
     let entry = a.label();
     a.b(entry)?;
@@ -425,22 +481,20 @@ fn shaped_block(a: &mut RngdAssembler, shape: Shape, output: MatrixOutput)
     Ok(label)
 }
 
-/// Region offset of the block that [`runtime_block`] builds: clear of the
-/// stationary and row-copy tables below 0x4000.
-pub(super) const RUNTIME_BLOCK: u64 = 0x8000;
-
-/// Width of the template blocks that [`runtime_block`] rewrites.
-pub(super) const TEMPLATE_K: u64 = MAX_K;
-
 /// X22 = the stationary block of the call's own K (frame word `k`) for a
-/// width the body never compiled: the template block of the selected output
-/// (`templates`: FP32, BF16 blocks of [`TEMPLATE_K`]) copied into the region
-/// at [`RUNTIME_BLOCK`] with every K field rewritten, its lines cleaned for
-/// the LOADSFR reads. The block equals the one [`block`] emits for that K.
+/// width outside the body's compiled widths: the template block of the selected
+/// output (`templates`: FP32, BF16 blocks of [`TEMPLATE_K`]) copied into the
+/// region at [`RUNTIME_BLOCK`] with every K field rewritten, its lines cleaned
+/// for the LOADSFR reads. The block equals the one [`block`] emits for that K.
 /// K outside the wide forms (a multiple of 16 up to [`MAX_K`]) continues at
 /// REJECT. Uses X1..X11.
-pub(super) fn runtime_block(a: &mut RngdAssembler, templates: (Label, Label), k: u32, kind: u32,
-    reject: Label) -> Result<(), String> {
+pub(super) fn runtime_block(
+    a: &mut RngdAssembler,
+    templates: (Label, Label),
+    k: u32,
+    kind: u32,
+    reject: Label,
+) -> Result<(), String> {
     a.load(Width::Dword, 1, 31, k)?;
     a.mov_imm64(2, 15)?;
     a.and_reg64(2, 1, 2)?;
@@ -522,19 +576,30 @@ pub(super) fn clear_descriptor(a: &mut RngdAssembler) -> Result<(), String> {
     Ok(())
 }
 
-/// Store REGISTER as axis AXIS's limit on both endpoints of the descriptor at X22.
-pub(super) fn limit(a: &mut RngdAssembler, axis: u32, register: u8) -> Result<(), String> {
+/// Store REGISTER as axis AXIS's limit on both endpoints of the descriptor at
+/// X22.
+pub(super) fn limit(
+    a: &mut RngdAssembler,
+    axis: u32,
+    register: u8,
+) -> Result<(), String> {
     a.store(Width::Half, register, 22, 0x20 + 2 * axis)?;
     a.store(Width::Half, register, 22, 0x50 + 2 * axis)
 }
 
-pub(super) fn source_stride(a: &mut RngdAssembler, axis: u32, register: u8)
-    -> Result<(), String> {
+pub(super) fn source_stride(
+    a: &mut RngdAssembler,
+    axis: u32,
+    register: u8,
+) -> Result<(), String> {
     a.store(Width::Word, register, 22, 0x30 + 4 * axis)
 }
 
-pub(super) fn destination_stride(a: &mut RngdAssembler, axis: u32, register: u8)
-    -> Result<(), String> {
+pub(super) fn destination_stride(
+    a: &mut RngdAssembler,
+    axis: u32,
+    register: u8,
+) -> Result<(), String> {
     a.store(Width::Word, register, 22, 0x60 + 4 * axis)
 }
 
@@ -552,9 +617,6 @@ pub(super) fn fragment(a: &mut RngdAssembler) -> Result<(), String> {
     }
     Ok(())
 }
-
-/// Largest DMA fragment: a longer run moves only its first part.
-const MAX_FRAGMENT: u64 = 8192;
 
 /// X1 = the DMA fragment of a row run of X3 bytes whose ends X2 (the
 /// destination ORed with the row pitch) aligns: the whole run as one
@@ -580,16 +642,25 @@ pub(super) fn run_fragment(a: &mut RngdAssembler) -> Result<(), String> {
 
 /// Write the per-PE slot table SLOTS for the descriptors at region offset
 /// TABLE; PEs at or beyond ACTIVE (a frame word) get the empty slot.
-pub(super) fn slots(a: &mut RngdAssembler, table: u64, slots: u32, pes: usize,
-    active: Option<u32>)
-    -> Result<(), String> {
+pub(super) fn slots(
+    a: &mut RngdAssembler,
+    table: u64,
+    slots: u32,
+    pes: usize,
+    active: Option<u32>,
+) -> Result<(), String> {
     tagged_slots(a, table, slots, pes, active, 0)
 }
 
 /// [`slots`] whose DMA_W operands complete on DMA tag TAG.
-pub(super) fn tagged_slots(a: &mut RngdAssembler, table: u64, slots: u32, pes: usize,
-    active: Option<u32>, tag: u64)
-    -> Result<(), String> {
+pub(super) fn tagged_slots(
+    a: &mut RngdAssembler,
+    table: u64,
+    slots: u32,
+    pes: usize,
+    active: Option<u32>,
+    tag: u64,
+) -> Result<(), String> {
     for pe in 0..MAX_PES {
         let empty = a.label();
         let next = a.label();
@@ -617,8 +688,13 @@ pub(super) fn tagged_slots(a: &mut RngdAssembler, table: u64, slots: u32, pes: u
 }
 
 /// Add one to phase counter INDEX when the frame word WORD equals VALUE.
-fn count_when(a: &mut RngdAssembler, phases: Option<u64>, index: u64, word: u32, value: u64)
-    -> Result<(), String> {
+fn count_when(
+    a: &mut RngdAssembler,
+    phases: Option<u64>,
+    index: u64,
+    word: u32,
+    value: u64,
+) -> Result<(), String> {
     let Some(base) = phases else { return Ok(()) };
     let skip = a.label();
     a.load(Width::Dword, 1, 31, word)?;
@@ -643,7 +719,11 @@ fn three(base: u32, d: u8, n: u8, m: u8) -> u32 {
 
 /// Shape and alignment admission of the block at X22: whole slices per fused
 /// PE, 32-byte bases and row strides. Rejected calls continue at REJECT.
-fn admit(a: &mut RngdAssembler, pes: usize, reject: Label) -> Result<(), String> {
+fn admit(
+    a: &mut RngdAssembler,
+    pes: usize,
+    reject: Label,
+) -> Result<(), String> {
     a.load(Width::Dword, 1, 22, B_SCALARS as u32 + 24)?;
     a.mov_imm64(2, pes as u64)?;
     a.mul_reg64(2, 1, 2)?;
@@ -652,7 +732,11 @@ fn admit(a: &mut RngdAssembler, pes: usize, reject: Label) -> Result<(), String>
     a.mul_reg64(3, 3, 2)?;
     a.cmp_reg64(3, 1)?;
     a.b_cond(Condition::Ne, reject)?;
-    for (base, stride) in [(X_BASE, Some(X_STRIDE)), (W_BASE, Some(W_STRIDE)), (Y_BASE, None)] {
+    for (base, stride) in [
+        (X_BASE, Some(X_STRIDE)),
+        (W_BASE, Some(W_STRIDE)),
+        (Y_BASE, None),
+    ] {
         a.load(Width::Dword, 1, 31, base)?;
         if let Some(stride) = stride {
             a.load(Width::Dword, 2, 31, stride)?;
@@ -673,11 +757,23 @@ fn admit(a: &mut RngdAssembler, pes: usize, reject: Label) -> Result<(), String>
 /// order into Y while the tensor DMA loads the next rows and stores the
 /// previous ones. Calls outside the stationary shape and alignment continue
 /// at RESIDENT with X21 intact.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn emit_split(a: &mut RngdAssembler, parts: &[(u64, Label)], pes: usize,
-    entry: Label, resident: Label, done: Label, workspace: u64, workspace_bytes: u64,
-    phases: Option<u64>, returned: Label) -> Result<(), String>
-{
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent input of this step, and a \
+              bundle of them would only rename them"
+)]
+pub(super) fn emit_split(
+    a: &mut RngdAssembler,
+    parts: &[(u64, Label)],
+    pes: usize,
+    entry: Label,
+    resident: Label,
+    done: Label,
+    workspace: u64,
+    workspace_bytes: u64,
+    phases: Option<u64>,
+    returned: Label,
+) -> Result<(), String> {
     let count = parts.len() as u64;
     let reject = a.label();
     let admitted = a.label();
@@ -704,7 +800,12 @@ pub(super) fn emit_split(a: &mut RngdAssembler, parts: &[(u64, Label)], pes: usi
     a.b(resident)?;
     a.bind(admitted)?;
     a.store(Width::Dword, 3, 31, SPLIT_RB_MAX)?;
-    for (from, to) in [(X_BASE, SPLIT_X), (W_BASE, SPLIT_W), (Y_BASE, SPLIT_Y), (ROWS, SPLIT_ROWS)] {
+    for (from, to) in [
+        (X_BASE, SPLIT_X),
+        (W_BASE, SPLIT_W),
+        (Y_BASE, SPLIT_Y),
+        (ROWS, SPLIT_ROWS),
+    ] {
         a.load(Width::Dword, 1, 31, from)?;
         a.store(Width::Dword, 1, 31, to)?;
     }
@@ -783,11 +884,26 @@ pub(super) fn emit_split(a: &mut RngdAssembler, parts: &[(u64, Label)], pes: usi
 
 /// X{dst} = fold buffer: `input` blocks (rows · parts · N) or output blocks
 /// (rows · N) of set X{set} (0 or 1). Uses X5, X6.
-fn fold_buffer(a: &mut RngdAssembler, dst: u8, input: bool, set: u8) -> Result<(), String> {
+fn fold_buffer(
+    a: &mut RngdAssembler,
+    dst: u8,
+    input: bool,
+    set: u8,
+) -> Result<(), String> {
     a.load(Width::Dword, dst, 31, REGION)?;
-    a.mov_imm64(5, u64::from(REGION_BYTES) + if input { 0 } else { 2 * FOLD_IN_STRIDE })?;
+    a.mov_imm64(
+        5,
+        u64::from(REGION_BYTES) + if input { 0 } else { 2 * FOLD_IN_STRIDE },
+    )?;
     a.add_reg64(dst, dst, 5)?;
-    a.mov_imm64(5, if input { FOLD_IN_STRIDE } else { FOLD_OUT_STRIDE })?;
+    a.mov_imm64(
+        5,
+        if input {
+            FOLD_IN_STRIDE
+        } else {
+            FOLD_OUT_STRIDE
+        },
+    )?;
     a.mul_reg64(6, 5, set)?;
     a.add_reg64(dst, dst, 6)
 }
@@ -795,12 +911,19 @@ fn fold_buffer(a: &mut RngdAssembler, dst: u8, input: bool, set: u8) -> Result<(
 /// DMA descriptor `index` (0 load, 1 store) for X{bytes} bytes (whole
 /// 32-byte fragments) from X{source} to X{destination}; its address in
 /// X{26 + index}. Uses X5..X8.
-fn fold_descriptor(a: &mut RngdAssembler, index: u8, destination: u8, source: u8, bytes: u8)
-    -> Result<(), String>
-{
+fn fold_descriptor(
+    a: &mut RngdAssembler,
+    index: u8,
+    destination: u8,
+    source: u8,
+    bytes: u8,
+) -> Result<(), String> {
     let register = 26 + index;
     a.load(Width::Dword, register, 31, REGION)?;
-    a.mov_imm64(5, u64::from(REGION_BYTES) + FOLD_DESCRIPTORS + 256 * u64::from(index))?;
+    a.mov_imm64(
+        5,
+        u64::from(REGION_BYTES) + FOLD_DESCRIPTORS + 256 * u64::from(index),
+    )?;
     a.add_reg64(register, register, 5)?;
     for offset in (0..256).step_by(8) {
         a.store(Width::Dword, 31, register, offset)?;
@@ -827,7 +950,9 @@ fn fold_descriptor(a: &mut RngdAssembler, index: u8, destination: u8, source: u8
     for (limits, strides) in [(0x20_u32, 0x30_u32), (0x50, 0x60)] {
         a.store(Width::Half, 5, register, limits)?;
         a.store(Width::Half, 6, register, limits + 2)?;
-        for axis in 2..8 { a.store(Width::Half, 5, register, limits + 2 * axis)?; }
+        for axis in 2..8 {
+            a.store(Width::Half, 5, register, limits + 2 * axis)?;
+        }
         a.store(Width::Word, 7, register, strides)?;
         a.store(Width::Word, 7, register, strides + 4)?;
     }
@@ -842,7 +967,12 @@ fn fold_descriptor(a: &mut RngdAssembler, index: u8, destination: u8, source: u8
 
 /// Apply `word` (`DC IVAC`/`DC CVAC` without its register) to the 64-byte
 /// lines of [X{base}, X{base} + X{bytes}). Uses X5, X6.
-fn fold_lines(a: &mut RngdAssembler, word: u32, base: u8, bytes: u8) -> Result<(), String> {
+fn fold_lines(
+    a: &mut RngdAssembler,
+    word: u32,
+    base: u8,
+    bytes: u8,
+) -> Result<(), String> {
     let next = a.label();
     let finished = a.label();
     a.mov_reg64(5, base)?;
@@ -862,7 +992,11 @@ fn fold_lines(a: &mut RngdAssembler, word: u32, base: u8, bytes: u8) -> Result<(
 /// WAIT per transfer: transfer i carries DMA tag i, since a tag tracks one
 /// outstanding transfer. A stalled queue returns status 37 at `stalled`.
 /// Uses X5, X6.
-fn fold_post(a: &mut RngdAssembler, count: usize, stalled: Label) -> Result<(), String> {
+fn fold_post(
+    a: &mut RngdAssembler,
+    count: usize,
+    stalled: Label,
+) -> Result<(), String> {
     let empty = TucOperand::Immediate(0xffff_ffff);
     a.mov_imm64(6, (1 << 40) - 1)?;
     for index in 0..count as u8 {
@@ -872,27 +1006,41 @@ fn fold_post(a: &mut RngdAssembler, count: usize, stalled: Label) -> Result<(), 
             a.orr_reg64(26 + index, 26 + index, 5)?;
         }
     }
-    let mut commands = (0..count).map(|index| Ok((TucCommand::dma_w([0, 1, 2, 3])?,
-        [TucOperand::Register(26 + index as u8), empty, empty, empty])))
+    let mut commands = (0..count)
+        .map(|index| {
+            Ok((
+                TucCommand::dma_w([0, 1, 2, 3])?,
+                [TucOperand::Register(26 + index as u8), empty, empty, empty],
+            ))
+        })
         .collect::<Result<Vec<_>, String>>()?;
     for index in 0..count {
-        commands.push((TucCommand::wait(false, 1, index as u16), [TucOperand::Immediate(0); 4]));
+        commands.push((
+            TucCommand::wait(false, 1, index as u16),
+            [TucOperand::Immediate(0); 4],
+        ));
     }
     a.begin_tuc_queue_with_timeout(12, 13, 14, 16, Some(stalled))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_timeout(&commands, 12, [13, 14, 15, 16], Some(stalled))
+    a.submit_tuc_batch_with_timeout(
+        &commands,
+        12,
+        [13, 14, 15, 16],
+        Some(stalled),
+    )
 }
-
-const DC_IVAC: u32 = 0xd508_7620;
-const DC_CVAC: u32 = 0xd50b_7a20;
 
 /// Fold the current row block: chunk i holds FOLD_ROWS rows. Iteration i
 /// waits for the batch that loaded chunk i and stored chunk i-2, posts the
 /// store of chunk i-1 with the load of chunk i+1, then adds chunk i's parts
 /// row by row into its output buffer.
-fn fold(a: &mut RngdAssembler, parts: u64, workspace: u64, phases: Option<u64>,
-    stalled: Label) -> Result<(), String>
-{
+fn fold(
+    a: &mut RngdAssembler,
+    parts: u64,
+    workspace: u64,
+    phases: Option<u64>,
+    stalled: Label,
+) -> Result<(), String> {
     // Frame words: FOLD_LEFT = chunks, FOLD_OFFSET = current chunk.
     a.load(Width::Dword, 1, 31, SPLIT_RB)?;
     a.load(Width::Dword, 2, 31, FOLD_ROWS)?;
@@ -1016,7 +1164,11 @@ fn fold(a: &mut RngdAssembler, parts: u64, workspace: u64, phases: Option<u64>,
     // X1 output, X2.. part pointers walk N elements, eight per step.
     a.mov_reg64(1, 10)?;
     for part in 0..parts as u8 {
-        if part == 0 { a.mov_reg64(2, 9)?; } else { a.add_reg64(2 + part, 1 + part, 11)?; }
+        if part == 0 {
+            a.mov_reg64(2, 9)?;
+        } else {
+            a.add_reg64(2 + part, 1 + part, 11)?;
+        }
     }
     a.load(Width::Dword, 15, 31, OUTPUTS)?;
     let (add, added) = (a.label(), a.label());
@@ -1084,7 +1236,12 @@ fn panel_channels(a: &mut RngdAssembler, pes: usize) -> Result<(), String> {
 /// Per-PE channel counts of a panel at frame words COUNTS: PE q takes
 /// min(n, rest − q·n) channels (zero past the rest), n in X2 and the rest
 /// of the channels from the panel's first in X{rest}. Uses X3, X4; X2 kept.
-fn pe_counts(a: &mut RngdAssembler, pes: usize, rest: u8, counts: u32) -> Result<(), String> {
+fn pe_counts(
+    a: &mut RngdAssembler,
+    pes: usize,
+    rest: u8,
+    counts: u32,
+) -> Result<(), String> {
     for pe in 0..MAX_PES {
         if pe >= pes {
             a.store(Width::Dword, 31, 31, counts + 8 * pe as u32)?;
@@ -1126,8 +1283,14 @@ fn balanced_slices(a: &mut RngdAssembler) -> Result<(), String> {
 /// fragment bytes; COUNTS the per-PE channel counts. Per PE p: rows
 /// p·n .. p·n + count, CHANNELS per slice; a PE of no channels takes the
 /// empty slot.
-fn weight_set(a: &mut RngdAssembler, pes: usize, words: [u32; 4], counts: u32, other: bool,
-    slots: u32) -> Result<(), String> {
+fn weight_set(
+    a: &mut RngdAssembler,
+    pes: usize,
+    words: [u32; 4],
+    counts: u32,
+    other: bool,
+    slots: u32,
+) -> Result<(), String> {
     let (second, done) = (a.label(), a.label());
     a.load(Width::Dword, 1, 31, CUR_SET)?;
     a.cmp_imm64(1, 0)?;
@@ -1135,7 +1298,11 @@ fn weight_set(a: &mut RngdAssembler, pes: usize, words: [u32; 4], counts: u32, o
     for (table, buffer) in [(D_WEIGHT, WEIGHTS), (D_WEIGHT_B, WEIGHTS_B)] {
         // The next panel's weights use the set's table; a panel's own
         // weights use its parity block.
-        let table = if other { Table::Region(table) } else { Table::Panel(P_OWN) };
+        let table = if other {
+            Table::Region(table)
+        } else {
+            Table::Panel(P_OWN)
+        };
         weight_descriptors(a, pes, words, counts, table, buffer)?;
         table_slots(a, table, slots, pes, Some(counts), 1)?;
         if buffer == WEIGHTS {
@@ -1148,13 +1315,23 @@ fn weight_set(a: &mut RngdAssembler, pes: usize, words: [u32; 4], counts: u32, o
 
 /// A descriptor table: a fixed region offset, or an offset in the current
 /// panel's parity block.
-#[derive(Clone, Copy)]
-enum Table { Region(u64), Panel(u64) }
+#[derive(Copy, Clone)]
+enum Table {
+    Region(u64),
+    Panel(u64),
+}
 
 /// X{dst} = the table's entry for PE `pe`. Uses X10.
-fn table_address(a: &mut RngdAssembler, dst: u8, table: Table, pe: usize) -> Result<(), String> {
+fn table_address(
+    a: &mut RngdAssembler,
+    dst: u8,
+    table: Table,
+    pe: usize,
+) -> Result<(), String> {
     match table {
-        Table::Region(offset) => region_address(a, dst, offset + 256 * pe as u64),
+        Table::Region(offset) => {
+            region_address(a, dst, offset + 256 * pe as u64)
+        }
         Table::Panel(offset) => {
             a.load(Width::Dword, dst, 31, REGION)?;
             a.load(Width::Dword, 10, 31, PARITY)?;
@@ -1165,8 +1342,14 @@ fn table_address(a: &mut RngdAssembler, dst: u8, table: Table, pe: usize) -> Res
 }
 
 /// [`tagged_slots`] over a [`Table`].
-fn table_slots(a: &mut RngdAssembler, table: Table, slots: u32, pes: usize,
-    active: Option<u32>, tag: u64) -> Result<(), String> {
+fn table_slots(
+    a: &mut RngdAssembler,
+    table: Table,
+    slots: u32,
+    pes: usize,
+    active: Option<u32>,
+    tag: u64,
+) -> Result<(), String> {
     for pe in 0..MAX_PES {
         let empty = a.label();
         let next = a.label();
@@ -1195,8 +1378,14 @@ fn table_slots(a: &mut RngdAssembler, table: Table, slots: u32, pes: usize,
 
 /// Per-PE weight descriptors at region TABLE for slice SRAM BUFFER; see
 /// [`weight_set`]. Uses X1..X7, X22.
-fn weight_descriptors(a: &mut RngdAssembler, pes: usize, words: [u32; 4], counts: u32,
-    table: Table, buffer: u32) -> Result<(), String> {
+fn weight_descriptors(
+    a: &mut RngdAssembler,
+    pes: usize,
+    words: [u32; 4],
+    counts: u32,
+    table: Table,
+    buffer: u32,
+) -> Result<(), String> {
     let [source, count, row_bytes, frag] = words;
     for pe in 0..pes {
         table_address(a, 22, table, pe)?;
@@ -1238,11 +1427,23 @@ fn weight_descriptors(a: &mut RngdAssembler, pes: usize, words: [u32; 4], counts
 /// Weight-stationary schedule. Entry: X21 names the resident block of the
 /// K width, X22 its stationary block. Calls outside the schedule's shape and
 /// alignment continue at RESIDENT with X21 intact.
-#[allow(clippy::too_many_arguments)]
-pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: usize,
-    fill: Label, resident: Label, done: Label, returned: Label, phases: Option<u64>, high: bool,
-    parts: bool)
-    -> Result<(), String> {
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent input of this step, and a \
+              bundle of them would only rename them"
+)]
+pub(super) fn emit(
+    a: &mut RngdAssembler,
+    element: super::ElementSource,
+    pes: usize,
+    fill: Label,
+    resident: Label,
+    done: Label,
+    returned: Label,
+    phases: Option<u64>,
+    high: bool,
+    parts: bool,
+) -> Result<(), String> {
     // Shape and alignment admission: whole slices of channels.
     let reject = a.label();
     let admitted = a.label();
@@ -1254,7 +1455,11 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.mul_reg64(3, 3, 2)?;
     a.cmp_reg64(3, 1)?;
     a.b_cond(Condition::Ne, reject)?;
-    for (base, stride) in [(X_BASE, Some(X_STRIDE)), (W_BASE, Some(W_STRIDE)), (Y_BASE, None)] {
+    for (base, stride) in [
+        (X_BASE, Some(X_STRIDE)),
+        (W_BASE, Some(W_STRIDE)),
+        (Y_BASE, None),
+    ] {
         a.load(Width::Dword, 1, 31, base)?;
         if let Some(stride) = stride {
             a.load(Width::Dword, 2, 31, stride)?;
@@ -1335,7 +1540,9 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     count_when(a, phases, 6, FRAG_X, 32)?;
     count_when(a, phases, 7, FRAG_W, 32)?;
     // Inputs in lead SCM reach the DMA engines through a cache clean.
-    for (base, stride, rows) in [(X_BASE, X_STRIDE, ROWS), (W_BASE, W_STRIDE, OUTPUTS)] {
+    for (base, stride, rows) in
+        [(X_BASE, X_STRIDE, ROWS), (W_BASE, W_STRIDE, OUTPUTS)]
+    {
         let far = a.label();
         a.load(Width::Dword, 24, 31, base)?;
         a.mov_imm64(1, SLICE_WINDOW)?;
@@ -1383,9 +1590,22 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.store(Width::Dword, 1, 31, NEXT_ROWB)?;
     a.load(Width::Dword, 1, 31, FRAG_W)?;
     a.store(Width::Dword, 1, 31, NEXT_FRAG)?;
-    weight_descriptors(a, pes, [NEXT_SRC, NEXT_N, NEXT_ROWB, NEXT_FRAG], NEXT_COUNTS,
-        Table::Region(D_WEIGHT), WEIGHTS)?;
-    table_slots(a, Table::Region(D_WEIGHT), SL_NEXT, pes, Some(NEXT_COUNTS), 1)?;
+    weight_descriptors(
+        a,
+        pes,
+        [NEXT_SRC, NEXT_N, NEXT_ROWB, NEXT_FRAG],
+        NEXT_COUNTS,
+        Table::Region(D_WEIGHT),
+        WEIGHTS,
+    )?;
+    table_slots(
+        a,
+        Table::Region(D_WEIGHT),
+        SL_NEXT,
+        pes,
+        Some(NEXT_COUNTS),
+        1,
+    )?;
     region_address(a, 22, D_WEIGHT)?;
     publish_span(a, 22, D_OUT - D_WEIGHT)?;
     let mut first_weights = preamble()?;
@@ -1432,8 +1652,14 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     // in: the previous panel's passes retired before the batch's first
     // command, and the TRF (context 1) and DPE (context 0) images occupy
     // separate SFR ranges.
-    let trf_images = (5..=8).map(|register|
-        (op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)])).collect::<Vec<_>>();
+    let trf_images = (5..=8)
+        .map(|register| {
+            (
+                op4,
+                [TucOperand::Register(register), imm(0), imm(0), imm(0)],
+            )
+        })
+        .collect::<Vec<_>>();
     let main_image = (op4, [TucOperand::Register(9), imm(0), imm(0), imm(0)]);
     let trf_steps = vec![
         (TucCommand::execute(true, 0, 0x141), empty),
@@ -1454,41 +1680,87 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     // (tag 16 + i) and moves the fetch and commit bases; the last part runs
     // the last-part Main.
     let set = TucCommand::registers(2, [0; 4], false)?;
-    let mut part_steps = vec![(op4, [TucOperand::Stack(MAIN_PART_OP), imm(0), imm(0), imm(0)])];
+    let mut part_steps = vec![(
+        op4,
+        [TucOperand::Stack(MAIN_PART_OP), imm(0), imm(0), imm(0)],
+    )];
     for part in 0..PARTS {
         if part + 1 == PARTS {
-            part_steps.push((op4, [TucOperand::Stack(MAIN_LAST_OP), imm(0), imm(0), imm(0)]));
+            part_steps.push((
+                op4,
+                [TucOperand::Stack(MAIN_LAST_OP), imm(0), imm(0), imm(0)],
+            ));
         }
         part_steps.extend([
             (TucCommand::wait(false, 1, 16 + part as u16), empty),
-            (set, [TucOperand::Stack(PART_FETCH + 8 * part as u32), imm((4 << 32) | 0xff_1018),
-                imm(0), imm(0)]),
-            (set, [TucOperand::Stack(PART_COMMIT + 8 * part as u32), imm((4 << 32) | 0xff_1108),
-                imm(0), imm(0)]),
+            (
+                set,
+                [
+                    TucOperand::Stack(PART_FETCH + 8 * part as u32),
+                    imm((4 << 32) | 0xff_1018),
+                    imm(0),
+                    imm(0),
+                ],
+            ),
+            (
+                set,
+                [
+                    TucOperand::Stack(PART_COMMIT + 8 * part as u32),
+                    imm((4 << 32) | 0xff_1108),
+                    imm(0),
+                    imm(0),
+                ],
+            ),
             (TucCommand::execute(false, 0, 0x27), empty),
             (TucCommand::wait(false, 0, 0), empty),
         ]);
     }
-    let panel_steps = |variant: usize| -> Result<[Vec<(TucCommand, [TucOperand; 4])>; 5], String> {
+    let panel_steps = |variant: usize| -> Result<
+        [Vec<(TucCommand, [TucOperand; 4])>; 5],
+        String,
+    > {
         let mut weights = Vec::new();
-        if variant & 1 != 0 { weights.push((dma, fused(SL_WEIGHT))); }
+        if variant & 1 != 0 {
+            weights.push((dma, fused(SL_WEIGHT)));
+        }
         weights.extend(trf_images.iter().copied());
         // A parted block's first panel loads its part Mains in its DPE step.
-        if variant & 8 == 0 { weights.push(main_image); }
+        if variant & 8 == 0 {
+            weights.push(main_image);
+        }
         weights.push((wait_weights, empty));
-        if variant & 2 != 0 { weights.push((dma, fused(SL_NEXT))); }
+        if variant & 2 != 0 {
+            weights.push((dma, fused(SL_NEXT)));
+        }
         // Transfers of different tags run side by side on an engine: the
         // row transfers read the gathered rows once the gather retires.
         let mut finals = vec![(TucCommand::wait(false, 1, GATHER_TAG), empty)];
-        if variant & 4 != 0 { finals.push((dma, fused(SL_FINAL_HIGH))); }
+        if variant & 4 != 0 {
+            finals.push((dma, fused(SL_FINAL_HIGH)));
+        }
         finals.push((dma, fused(SL_FINAL)));
         // Variant bit 16: the previous panel's rows are in flight and leave
         // the Commit and gather areas before this DPE pass.
         let mut dpe = if variant & 16 != 0 {
-            vec![(TucCommand::wait(false, 1, FINAL_TAG), empty), (TucCommand::wait(false, 1, HIGH_TAG), empty)]
-        } else { Vec::new() };
-        dpe.extend(if variant & 8 != 0 { part_steps.clone() } else { dpe_steps.to_vec() });
-        Ok([weights, trf_steps.clone(), dpe, gather_steps.to_vec(), finals])
+            vec![
+                (TucCommand::wait(false, 1, FINAL_TAG), empty),
+                (TucCommand::wait(false, 1, HIGH_TAG), empty),
+            ]
+        } else {
+            Vec::new()
+        };
+        dpe.extend(if variant & 8 != 0 {
+            part_steps.clone()
+        } else {
+            dpe_steps.to_vec()
+        });
+        Ok([
+            weights,
+            trf_steps.clone(),
+            dpe,
+            gather_steps.to_vec(),
+            finals,
+        ])
     };
     let mut part_batch = preamble()?;
     for part in 0..PARTS {
@@ -1613,7 +1885,11 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
                 // Copy the whole-block descriptor, then move its source and
                 // destination by the part's rows and set its row count.
                 region_address(a, 1, D_STAGE + 256 * pe as u64)?;
-                region_address(a, 22, D_PART + 0x400 * u64::from(part) + 256 * pe as u64)?;
+                region_address(
+                    a,
+                    22,
+                    D_PART + 0x400 * u64::from(part) + 256 * pe as u64,
+                )?;
                 for offset in (0..256_u32).step_by(16) {
                     let imm7 = (offset / 8) << 15;
                     a.emit_word(0xa940_0c22 | imm7); // ldp x2, x3, [x1, #offset]
@@ -1633,8 +1909,14 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
             }
             region_address(a, 22, D_PART + 0x400 * u64::from(part))?;
             publish_span(a, 22, 256 * pes as u64)?;
-            tagged_slots(a, D_PART + 0x400 * u64::from(part), SL_PART + 32 * part, pes, None,
-                16 + u64::from(part))?;
+            tagged_slots(
+                a,
+                D_PART + 0x400 * u64::from(part),
+                SL_PART + 32 * part,
+                pes,
+                None,
+                16 + u64::from(part),
+            )?;
         }
         a.mov_imm64(1, 1)?;
         a.store(Width::Dword, 1, 31, PARTED)?;
@@ -1647,7 +1929,10 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
         a.mul_reg64(13, 12, 1)?;
         a.sub_reg64(13, 2, 13)?;
         // Main copies of a part (r rows) and of the last part.
-        for (offset, rows, op) in [(D_MAIN_PART, 12_u8, MAIN_PART_OP), (D_MAIN_LAST, 13, MAIN_LAST_OP)] {
+        for (offset, rows, op) in [
+            (D_MAIN_PART, 12_u8, MAIN_PART_OP),
+            (D_MAIN_LAST, 13, MAIN_LAST_OP),
+        ] {
             a.load(Width::Dword, 1, 31, MAIN_COPY)?;
             region_address(a, 22, offset)?;
             a.mov_imm64(3, MAIN_BYTES.div_ceil(8))?;
@@ -1737,7 +2022,14 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.load(Width::Dword, 1, 31, PANEL_OWN)?;
     a.cmp_imm64(1, 0)?;
     a.b_cond(Condition::Eq, skip_own)?;
-    weight_set(a, pes, [CUR_SRC, PANEL_N, ROW_BYTES, FRAG_W], PE_OUTPUTS, false, SL_WEIGHT)?;
+    weight_set(
+        a,
+        pes,
+        [CUR_SRC, PANEL_N, ROW_BYTES, FRAG_W],
+        PE_OUTPUTS,
+        false,
+        SL_WEIGHT,
+    )?;
     a.bind(skip_own)?;
     for pe in 0..pes {
         a.load(Width::Dword, 6, 31, PANEL_N)?;
@@ -1748,7 +2040,8 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
         a.add_reg64(7, 7, 1)?;
         a.store(Width::Dword, 7, 31, PE_BASE)?;
         // Gather: slice s's packets of row t → slice t % 64 at GATHER +
-        // (t / 64)·RB + 8E·s·e, RB = n·e; each row then sits whole in one slice.
+        // (t / 64)·RB + 8E·s·e, RB = n·e; each row then sits whole in one
+        // slice.
         table_address(a, 22, Table::Panel(P_OUT), pe)?;
         clear_descriptor(a)?;
         a.mov_imm64(1, SLICE_WINDOW + u64::from(COMMIT))?;
@@ -1783,9 +2076,12 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
         limit(a, 3, 5)?;
         source_stride(a, 3, 4)?;
         destination_stride(a, 3, 3)?;
-        // Final: gathered rows → Y[ROW0 + t][PE_BASE ..], rows 0..64 and 64..rows.
-        for (table, first) in [(P_FINAL, 0_u64), (P_FINAL_HIGH, 64)].into_iter()
-            .filter(|&(_, first)| high || first == 0) {
+        // Final: gathered rows → Y[ROW0 + t][PE_BASE ..], rows 0..64 and
+        // 64..rows.
+        for (table, first) in [(P_FINAL, 0_u64), (P_FINAL_HIGH, 64)]
+            .into_iter()
+            .filter(|&(_, first)| high || first == 0)
+        {
             let skip = a.label();
             a.load(Width::Dword, 5, 31, BLOCK_ROWS)?;
             if first > 0 {
@@ -1806,7 +2102,9 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
             }
             a.store(Width::Dword, 1, 22, 0x10)?;
             a.load(Width::Dword, 1, 31, ROW0)?;
-            if first > 0 { a.add_imm64(1, 1, first as u16)?; }
+            if first > 0 {
+                a.add_imm64(1, 1, first as u16)?;
+            }
             a.load(Width::Dword, 2, 31, Y_ROW)?;
             a.mul_reg64(1, 1, 2)?;
             a.load(Width::Dword, 3, 31, ELEMENT)?;
@@ -1889,17 +2187,44 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.store(Width::Dword, 1, 31, NEXT_FRAG)?;
     a.mov_imm64(1, 1)?;
     a.store(Width::Dword, 1, 31, PANEL_NEXT)?;
-    weight_set(a, pes, [NEXT_SRC, NEXT_N, NEXT_ROWB, NEXT_FRAG], NEXT_COUNTS, true, SL_NEXT)?;
+    weight_set(
+        a,
+        pes,
+        [NEXT_SRC, NEXT_N, NEXT_ROWB, NEXT_FRAG],
+        NEXT_COUNTS,
+        true,
+        SL_NEXT,
+    )?;
     a.bind(no_next)?;
     region_address(a, 22, D_WEIGHT_B)?;
     publish_span(a, 22, D_OUT - D_WEIGHT_B)?;
     table_address(a, 22, Table::Panel(0), 0)?;
     publish_span(a, 22, P_STRIDE)?;
-    table_slots(a, Table::Panel(P_OUT), SL_OUT, pes, Some(PE_OUTPUTS), u64::from(GATHER_TAG))?;
-    table_slots(a, Table::Panel(P_FINAL), SL_FINAL, pes, Some(PE_OUTPUTS), u64::from(FINAL_TAG))?;
+    table_slots(
+        a,
+        Table::Panel(P_OUT),
+        SL_OUT,
+        pes,
+        Some(PE_OUTPUTS),
+        u64::from(GATHER_TAG),
+    )?;
+    table_slots(
+        a,
+        Table::Panel(P_FINAL),
+        SL_FINAL,
+        pes,
+        Some(PE_OUTPUTS),
+        u64::from(FINAL_TAG),
+    )?;
     if high {
-        table_slots(a, Table::Panel(P_FINAL_HIGH), SL_FINAL_HIGH, pes, Some(PE_OUTPUTS),
-            u64::from(HIGH_TAG))?;
+        table_slots(
+            a,
+            Table::Panel(P_FINAL_HIGH),
+            SL_FINAL_HIGH,
+            pes,
+            Some(PE_OUTPUTS),
+            u64::from(HIGH_TAG),
+        )?;
     }
     // The pending transfer of the next panel.
     let (cleared, recorded) = (a.label(), a.label());
@@ -1951,8 +2276,9 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     a.store(Width::Dword, 1, 31, FINAL_PENDING)?;
     let submitted = a.label();
     // Blocks of at most 64 rows never take the second final transfer.
-    for variant in (0..32_usize).filter(|&variant| (high || variant & 4 == 0)
-        && (parts || variant & 8 == 0)) {
+    for variant in (0..32_usize).filter(|&variant| {
+        (high || variant & 4 == 0) && (parts || variant & 8 == 0)
+    }) {
         let skip = a.label();
         a.cmp_imm64(24, variant as u16)?;
         a.b_cond(Condition::Ne, skip)?;
@@ -1969,7 +2295,9 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
             // The batch runs while the core prepares the next panel; the
             // next submission waits for it to leave the queue.
             let mut batch = preamble()?;
-            for step in &steps { batch.extend_from_slice(step); }
+            for step in &steps {
+                batch.extend_from_slice(step);
+            }
             submit_posted(a, &batch, panel_stall)?;
         }
         a.b(submitted)?;
@@ -2046,4 +2374,3 @@ pub(super) fn emit(a: &mut RngdAssembler, element: super::ElementSource, pes: us
     }
     Ok(())
 }
-

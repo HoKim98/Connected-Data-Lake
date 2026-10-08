@@ -392,11 +392,8 @@ pub struct Module {
     /// reserved ordinal handed to one of them is a lookup past the end of
     /// that table.
     ///
-    /// A caller states it. A constructor stood here that named function zero
-    /// for every module it made, which is a decision — the commonest module
-    /// does begin at its first function, and the ones that do not were
-    /// carrying a live entry they never asked for until something later
-    /// happened to overwrite it.
+    /// A caller states it, so every module carries exactly the entry its
+    /// caller chose.
     pub entry: Option<u32>,
 
     /// Every function this module defines, in the order they are encoded and

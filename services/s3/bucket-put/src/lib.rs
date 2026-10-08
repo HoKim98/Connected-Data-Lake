@@ -1,8 +1,10 @@
+//! The `CreateBucket` guest of the S3 service.
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
 use cdl::prelude::*;
 
+/// Creates the target bucket (`CreateBucket`).
 #[cfg_attr(
     feature = "export",
     offload(

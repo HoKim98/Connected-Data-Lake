@@ -136,7 +136,7 @@ pub const ERROR_HBM_TRAINING: u32 = 1 << 1;
 pub const ERROR_POWER_SENSE: u32 = 1 << 2;
 
 /// The PCI header words that name an RNGD function.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     /// The PCI vendor word.
     pub vendor: u16,
@@ -167,7 +167,7 @@ impl Header {
 }
 
 /// The unit a hwmon channel publishes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Unit {
     /// Millidegrees Celsius, published as `tempN_input`.
     Millidegree,
@@ -176,7 +176,7 @@ pub enum Unit {
 }
 
 /// Where a hwmon channel takes its value from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     /// A 32-bit word at this offset inside the doorbell window, which sits at
     /// [`DOORBELL`] inside BAR0.
@@ -200,7 +200,7 @@ impl Source {
 }
 
 /// One hwmon channel: its label, its source and its unit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Channel {
     /// The text `tempN_label` or `power1_label` publishes.
     pub label: &'static str,
@@ -350,7 +350,7 @@ const CHIP_PREFIX: &str = "rngd";
 /// `npu_check_boot_failure`, `npu_read_fn_config`, `npu_hw_dma_chan_init`,
 /// `npu_setup_irqs` and then `renegade_mgmt_init`, which registers the hwmon
 /// chip last at `npu_mgmt.c:1060`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Step {
     /// What the step does, in the words this driver reports it with.
     pub name: &'static str,
@@ -524,7 +524,9 @@ pub fn hwmon_name(chip: u32, buffer: &mut [u8]) -> Answer<usize> {
     }
     let prefix = CHIP_PREFIX.as_bytes();
     let length = prefix.len() + digits.len() - at;
-    let room = buffer.get_mut(..length).ok_or(Unserved::new("hwmon chip name room"))?;
+    let room = buffer
+        .get_mut(..length)
+        .ok_or(Unserved::new("hwmon chip name room"))?;
     room[..prefix.len()].copy_from_slice(prefix);
     room[prefix.len()..].copy_from_slice(&digits[at..]);
     Ok(length)

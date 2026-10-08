@@ -1,3 +1,5 @@
+//! Request and response bodies, one module per S3 API.
+
 pub mod copy_object;
 pub mod delete_object;
 pub mod get_bucket_location;

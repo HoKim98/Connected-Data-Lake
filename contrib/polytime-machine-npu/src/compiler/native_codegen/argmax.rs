@@ -5,7 +5,7 @@ use polytime::RuntimeImage;
 use super::{Kernel, kernels};
 use crate::compiler::native_argmax::ArgmaxArguments;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct ArgmaxCallable {
     pub record: u32,
     pub arguments: ArgmaxArguments,
@@ -13,9 +13,18 @@ pub struct ArgmaxCallable {
 
 /// Select records answering the earliest index of the strict BF16 maximum.
 pub fn find_argmax_functions(image: &RuntimeImage) -> Vec<ArgmaxCallable> {
-    kernels(image).into_iter().filter_map(|(record, kernel)| match kernel {
-        Kernel::Argmax { input, length } => Some(ArgmaxCallable { record,
-            arguments: ArgmaxArguments { input: input.into(), length: length.into(), output: 0 } }),
-        _ => None,
-    }).collect()
+    kernels(image)
+        .into_iter()
+        .filter_map(|(record, kernel)| match kernel {
+            Kernel::Argmax { input, length } => Some(ArgmaxCallable {
+                record,
+                arguments: ArgmaxArguments {
+                    input: input.into(),
+                    length: length.into(),
+                    output: 0,
+                },
+            }),
+            _ => None,
+        })
+        .collect()
 }

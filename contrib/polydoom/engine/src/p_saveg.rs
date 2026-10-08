@@ -3,18 +3,18 @@ use crate::d_mode::skill_from_raw;
 use crate::d_player::CheatFlags;
 use crate::d_player::NUMPOWERS;
 use crate::d_player::NUMPSPRITES;
-use crate::d_player::{weapontype_from_raw, NUMWEAPONS};
+use crate::d_player::{NUMWEAPONS, weapontype_from_raw};
 use crate::d_player::{Player, PlayerId, PlayerState};
 use crate::d_ticcmd::TicCmd;
-use crate::g_game::vanilla_version_code;
 use crate::g_game::GGameState;
+use crate::g_game::vanilla_version_code;
 use crate::game_state::World;
 use crate::i_system::error;
 use crate::index::ToIndex;
 use crate::info::StateId;
 use crate::m_fixed::Fixed;
-use crate::p_ceilng::add_active_ceiling;
 use crate::p_ceilng::CeilingE;
+use crate::p_ceilng::add_active_ceiling;
 use crate::p_doors::VlDoor;
 use crate::p_doors::VldoorE;
 use crate::p_floor::FloorE;
@@ -26,32 +26,33 @@ use crate::p_mobj::spritenum_from_raw;
 use crate::p_mobj::{LineFlags, MobjFlags};
 use crate::p_mobj::{MapThing, SectorSpecial, Thinker, ThinkerFn};
 use crate::p_mobj::{Mobj, PspDef};
-use crate::p_plats::add_active_plat;
 use crate::p_plats::PlatE;
 use crate::p_plats::PlattypeE;
+use crate::p_plats::add_active_plat;
 use crate::p_setup::PSetupState;
 use crate::p_setup::SectorId;
 use crate::p_setup::SubsectorId;
 use crate::p_spec::Direction;
 use crate::p_spec::{Ceiling, FloorMove, Plat};
+use crate::p_tick::ThinkerKind;
+use crate::p_tick::ThinkerPayload;
 use crate::p_tick::add_thinker;
 use crate::p_tick::free_thinker_payload;
 use crate::p_tick::init_thinkers;
 use crate::p_tick::thinker_function;
-use crate::p_tick::ThinkerKind;
-use crate::p_tick::ThinkerPayload;
 use crate::platform::DoomPlatform;
 use crate::tables::Angle;
 use alloc::string::String;
 use alloc::vec::Vec;
 
+pub use crate::consts::p_saveg::{SAVEGAME_EOF, VERSIONSIZE};
 use crate::d_player::NUMAMMO;
 use crate::doomdef::MAXPLAYERS;
 use crate::game_state::GameState;
 use crate::m_fixed::FRACBITS;
 use crate::m_menu::SAVESTRINGSIZE;
-use crate::p_ceilng::move_ceiling;
 use crate::p_ceilng::MAXCEILINGS;
+use crate::p_ceilng::move_ceiling;
 use crate::p_doors::t_vertical_door;
 use crate::p_floor::move_floor;
 use crate::p_inter::NUMCARDS;
@@ -70,12 +71,12 @@ pub struct PSavegState {
     pub temp_savegame_filename: Option<String>,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum ThinkerClass {
     End,
     Mobj,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SpecialThinkerClass {
     Ceiling,
     Door,
@@ -86,9 +87,10 @@ pub enum SpecialThinkerClass {
     Glow,
     Endspecials,
 }
-pub const SAVEGAME_EOF: u8 = 0x1d;
-pub const VERSIONSIZE: usize = 16;
-pub fn temp_save_game_file(d_main: &DMainState, p_saveg: &mut PSavegState) -> String {
+pub fn temp_save_game_file(
+    d_main: &DMainState,
+    p_saveg: &mut PSavegState,
+) -> String {
     p_saveg
         .temp_savegame_filename
         .get_or_insert_with(|| format!("{}temp.dsg", d_main.savegamedir))
@@ -99,7 +101,10 @@ pub fn save_game_file(d_main: &DMainState, slot: i32) -> String {
 }
 /// Prints the deferred "ran off the end of the file" diagnostic, if a
 /// `saveg_read8` hit one; call once when a load finishes or is abandoned.
-pub fn report_save_game_read_error(p_saveg: &PSavegState, platform: &mut dyn DoomPlatform) {
+pub fn report_save_game_read_error(
+    p_saveg: &PSavegState,
+    platform: &mut dyn DoomPlatform,
+) {
     if p_saveg.savegame_error {
         doom_eprintln!(
             platform,
@@ -157,7 +162,8 @@ fn saveg_write_pad(state: &mut PSavegState) {
 // Vanilla wrote raw pointers here. Loading reads each one as a null-or-present
 // word, so a presence flag takes its place: it keeps the format, loads vanilla
 // saves (any non-zero word means "present") and writes the same bytes for the
-// same game state in every process, with process addresses kept out of the file.
+// same game state in every process, with process addresses kept out of the
+// file.
 fn saveg_read_present(state: &mut PSavegState) -> bool {
     saveg_read32(state) != 0
 }
@@ -253,7 +259,8 @@ fn saveg_read_mobj_t(state: &mut PSavegState, str: &mut Mobj) {
     } else {
         str.player = None;
     }
-    str.lastlook = PlayerId(saveg_read32(state).cast_unsigned() as u8 % MAXPLAYERS as u8);
+    str.lastlook =
+        PlayerId(saveg_read32(state).cast_unsigned() as u8 % MAXPLAYERS as u8);
     saveg_read_mapthing_t(state, &mut str.spawnpoint);
     saveg_read32(state);
     str.tracer = None;
@@ -457,7 +464,9 @@ fn saveg_read_ceiling_e(state: &mut PSavegState) -> CeilingE {
         3 => CeilingE::CrushAndRaise,
         4 => CeilingE::FastCrushAndRaise,
         5 => CeilingE::SilentCrushAndRaise,
-        n => panic!("P_UnArchiveSpecials: invalid ceiling type {n} in savegame"),
+        n => {
+            panic!("P_UnArchiveSpecials: invalid ceiling type {n} in savegame")
+        }
     }
 }
 fn saveg_read_ceiling_t(state: &mut PSavegState, str: &mut Ceiling) {
@@ -668,7 +677,8 @@ pub fn write_save_game_header(state: &mut GameState, description: &str) {
     for _ in description.len()..SAVESTRINGSIZE {
         saveg_write8(&mut state.world.p_saveg, 0_u8);
     }
-    let name = format!("version {}", vanilla_version_code(&state.game.doomstat));
+    let name =
+        format!("version {}", vanilla_version_code(&state.game.doomstat));
     let mut name_bytes = [0u8; 16];
     let copy_len = name.len().min(16);
     name_bytes[..copy_len].copy_from_slice(&name.as_bytes()[..copy_len]);
@@ -715,23 +725,29 @@ pub fn read_save_game_header(state: &mut GameState) -> bool {
     for slot in read_vcheck.iter_mut().take(VERSIONSIZE) {
         *slot = saveg_read8(&mut state.world.p_saveg);
     }
-    let version_name = format!("version {}", vanilla_version_code(&state.game.doomstat));
+    let version_name =
+        format!("version {}", vanilla_version_code(&state.game.doomstat));
     let mut vcheck: [u8; 16] = [0; 16];
     let copy_len = version_name.len().min(16);
     vcheck[..copy_len].copy_from_slice(&version_name.as_bytes()[..copy_len]);
     if cstr_prefix(&read_vcheck) != cstr_prefix(&vcheck) {
         return false;
     }
-    state.game.g_game.gameskill = skill_from_raw(i32::from(saveg_read8(&mut state.world.p_saveg)));
-    state.game.g_game.gameepisode = i32::from(saveg_read8(&mut state.world.p_saveg));
-    state.game.g_game.gamemap = i32::from(saveg_read8(&mut state.world.p_saveg));
+    state.game.g_game.gameskill =
+        skill_from_raw(i32::from(saveg_read8(&mut state.world.p_saveg)));
+    state.game.g_game.gameepisode =
+        i32::from(saveg_read8(&mut state.world.p_saveg));
+    state.game.g_game.gamemap =
+        i32::from(saveg_read8(&mut state.world.p_saveg));
     for i in 0..MAXPLAYERS {
-        state.game.g_game.playeringame[i] = saveg_read8(&mut state.world.p_saveg) != 0;
+        state.game.g_game.playeringame[i] =
+            saveg_read8(&mut state.world.p_saveg) != 0;
     }
     let a: u8 = saveg_read8(&mut state.world.p_saveg);
     let b: u8 = saveg_read8(&mut state.world.p_saveg);
     let c: u8 = saveg_read8(&mut state.world.p_saveg);
-    state.world.p_tick.leveltime = (i32::from(a) << 16) + (i32::from(b) << 8) + i32::from(c);
+    state.world.p_tick.leveltime =
+        (i32::from(a) << 16) + (i32::from(b) << 8) + i32::from(c);
     true
 }
 pub fn read_save_game_eof(p_saveg: &mut PSavegState) -> bool {
@@ -762,7 +778,15 @@ pub fn un_archive_players(g_game: &mut GGameState, p_saveg: &mut PSavegState) {
 pub fn archive_world(p_saveg: &mut PSavegState, p_setup: &mut PSetupState) {
     for i in 0..p_setup.numsectors {
         let sec = p_setup.sector_mut(SectorId(i.cast_unsigned()));
-        let (floorheight, ceilingheight, floorpic, ceilingpic, lightlevel, special, tag) = (
+        let (
+            floorheight,
+            ceilingheight,
+            floorpic,
+            ceilingpic,
+            lightlevel,
+            special,
+            tag,
+        ) = (
             sec.floorheight,
             sec.ceilingheight,
             sec.floorpic,
@@ -781,22 +805,35 @@ pub fn archive_world(p_saveg: &mut PSavegState, p_setup: &mut PSetupState) {
     }
     for i in 0..p_setup.numlines.idx() {
         let li = &p_setup.lines[i];
-        let (flags, special, tag, sidenum) = (li.flags, li.special, li.tag, li.sidenum);
+        let (flags, special, tag, sidenum) =
+            (li.flags, li.special, li.tag, li.sidenum);
         saveg_write16(p_saveg, flags.bits());
         saveg_write16(p_saveg, special);
         saveg_write16(p_saveg, tag);
         for &side in &sidenum {
             if let Some(side) = side {
                 let si = p_setup.side_mut(side);
-                let (textureoffset, rowoffset, toptexture, bottomtexture, midtexture) = (
+                let (
+                    textureoffset,
+                    rowoffset,
+                    toptexture,
+                    bottomtexture,
+                    midtexture,
+                ) = (
                     si.textureoffset,
                     si.rowoffset,
                     si.toptexture,
                     si.bottomtexture,
                     si.midtexture,
                 );
-                saveg_write16(p_saveg, (textureoffset >> FRACBITS).to_bits() as i16);
-                saveg_write16(p_saveg, (rowoffset >> FRACBITS).to_bits() as i16);
+                saveg_write16(
+                    p_saveg,
+                    (textureoffset >> FRACBITS).to_bits() as i16,
+                );
+                saveg_write16(
+                    p_saveg,
+                    (rowoffset >> FRACBITS).to_bits() as i16,
+                );
                 saveg_write16(p_saveg, toptexture);
                 saveg_write16(p_saveg, bottomtexture);
                 saveg_write16(p_saveg, midtexture);
@@ -835,7 +872,8 @@ pub fn un_archive_world(p_saveg: &mut PSavegState, p_setup: &mut PSetupState) {
         let sidenum = li.sidenum;
         for &side in &sidenum {
             if let Some(side) = side {
-                let textureoffset = i32::from(saveg_read16(p_saveg)) << FRACBITS;
+                let textureoffset =
+                    i32::from(saveg_read16(p_saveg)) << FRACBITS;
                 let rowoffset = i32::from(saveg_read16(p_saveg)) << FRACBITS;
                 let toptexture = saveg_read16(p_saveg);
                 let bottomtexture = saveg_read16(p_saveg);
@@ -853,16 +891,16 @@ pub fn un_archive_world(p_saveg: &mut PSavegState, p_setup: &mut PSetupState) {
 pub fn archive_thinkers(world: &mut World) {
     let mut cursor = world.p_tick.head();
     while let Some(id) = cursor {
-        if let ThinkerPayload::Mobj(mobj_id) = world.p_tick.payload(id) {
-            if matches!(thinker_function(world, id), ThinkerFn::Mobj(_)) {
-                saveg_write8(
-                    &mut world.p_saveg,
-                    (ThinkerClass::Mobj as i32).cast_unsigned() as u8,
-                );
-                saveg_write_pad(&mut world.p_saveg);
-                let mobj = world.p_mobj.mobj_mut(mobj_id).expect("live mobj");
-                saveg_write_mobj_t(&mut world.p_saveg, mobj);
-            }
+        if let ThinkerPayload::Mobj(mobj_id) = world.p_tick.payload(id)
+            && matches!(thinker_function(world, id), ThinkerFn::Mobj(_))
+        {
+            saveg_write8(
+                &mut world.p_saveg,
+                (ThinkerClass::Mobj as i32).cast_unsigned() as u8,
+            );
+            saveg_write_pad(&mut world.p_saveg);
+            let mobj = world.p_mobj.mobj_mut(mobj_id).expect("live mobj");
+            saveg_write_mobj_t(&mut world.p_saveg, mobj);
         }
         cursor = world.p_tick.next(id);
     }
@@ -879,9 +917,10 @@ pub fn un_archive_thinkers(state: &mut GameState) {
         // below may free -- capturing it first just mirrors the original
         // ordering, not a use-after-free workaround.
         let next = state.world.p_tick.next(id);
-        // Dispatch on the node's recorded kind, as run_thinkers' reaper does. A live mobj is
-        // retired first (unlinked from its sector and the blockmap); retiring never frees it, and
-        // init_thinkers below wipes the thinker list before the reaper could, so it is freed here.
+        // Dispatch on the node's recorded kind, as run_thinkers' reaper does. A
+        // live mobj is retired first (unlinked from its sector and the
+        // blockmap); retiring never frees it, and init_thinkers below
+        // wipes the thinker list before the reaper could, so it is freed here.
         let kind = state.world.p_tick.kind(id);
         if let ThinkerPayload::Mobj(mobj_id) = state.world.p_tick.payload(id) {
             remove_mobj(state, mobj_id);
@@ -906,8 +945,11 @@ pub fn un_archive_thinkers(state: &mut GameState) {
                     &mut state.world.p_saveg,
                     state.world.p_mobj.mo_mut(mobj_arena_id),
                 );
-                if let Some(player_id) = state.world.p_mobj.mo(mobj_arena_id).player {
-                    state.game.g_game.player_mut(player_id).mo = Some(mobj_arena_id);
+                if let Some(player_id) =
+                    state.world.p_mobj.mo(mobj_arena_id).player
+                {
+                    state.game.g_game.player_mut(player_id).mo =
+                        Some(mobj_arena_id);
                 }
                 {
                     let m = state.world.p_mobj.mo_mut(mobj_arena_id);
@@ -920,7 +962,8 @@ pub fn un_archive_thinkers(state: &mut GameState) {
                     mobj_arena_id,
                 );
                 let subsector = state.world.p_mobj.mo(mobj_arena_id).subsector;
-                let sector = state.world.p_setup.subsectors[subsector.0 as usize].sector;
+                let sector =
+                    state.world.p_setup.subsectors[subsector.0 as usize].sector;
                 let (floorheight, ceilingheight) = {
                     let s = state.world.p_setup.sector_mut(sector);
                     (s.floorheight, s.ceilingheight)
@@ -938,7 +981,10 @@ pub fn un_archive_thinkers(state: &mut GameState) {
                 );
             }
             _ => {
-                error(&format!("Unknown tclass {} in savegame", i32::from(tclass)));
+                error(&format!(
+                    "Unknown tclass {} in savegame",
+                    i32::from(tclass)
+                ));
             }
         }
     }
@@ -962,40 +1008,65 @@ pub fn archive_specials(world: &mut World) {
                     .any(|&entry| entry == Some(id));
                 if in_stasis {
                     let ceiling_id = world.p_tick.ceiling_payload(id);
-                    write_special_class(&mut world.p_saveg, SpecialThinkerClass::Ceiling);
-                    let c = world.p_ceilng.get_mut(ceiling_id).expect("live ceiling");
+                    write_special_class(
+                        &mut world.p_saveg,
+                        SpecialThinkerClass::Ceiling,
+                    );
+                    let c = world
+                        .p_ceilng
+                        .get_mut(ceiling_id)
+                        .expect("live ceiling");
                     saveg_write_ceiling_t(&mut world.p_saveg, c);
                 }
             }
             ThinkerFn::Ceiling(_) => {
                 let ceiling_id = world.p_tick.ceiling_payload(id);
-                write_special_class(&mut world.p_saveg, SpecialThinkerClass::Ceiling);
-                let c = world.p_ceilng.get_mut(ceiling_id).expect("live ceiling");
+                write_special_class(
+                    &mut world.p_saveg,
+                    SpecialThinkerClass::Ceiling,
+                );
+                let c =
+                    world.p_ceilng.get_mut(ceiling_id).expect("live ceiling");
                 saveg_write_ceiling_t(&mut world.p_saveg, c);
             }
             ThinkerFn::Door(_) => {
                 let door_id = world.p_tick.door_payload(id);
-                write_special_class(&mut world.p_saveg, SpecialThinkerClass::Door);
+                write_special_class(
+                    &mut world.p_saveg,
+                    SpecialThinkerClass::Door,
+                );
                 let d = world.p_doors.get_mut(door_id).expect("live door");
                 saveg_write_vldoor_t(&mut world.p_saveg, d);
             }
             ThinkerFn::Floor(_) => {
                 let floor_id = world.p_tick.floor_payload(id);
-                write_special_class(&mut world.p_saveg, SpecialThinkerClass::Floor);
-                let f = world.p_spec.get_floor_mut(floor_id).expect("live floor");
+                write_special_class(
+                    &mut world.p_saveg,
+                    SpecialThinkerClass::Floor,
+                );
+                let f =
+                    world.p_spec.get_floor_mut(floor_id).expect("live floor");
                 saveg_write_floormove_t(&mut world.p_saveg, f);
             }
             ThinkerFn::Plat(_) => {
                 let plat_id = world.p_tick.plat_payload(id);
-                write_special_class(&mut world.p_saveg, SpecialThinkerClass::Plat);
+                write_special_class(
+                    &mut world.p_saveg,
+                    SpecialThinkerClass::Plat,
+                );
                 let p = world.p_plats.get_mut(plat_id).expect("live plat");
                 saveg_write_plat_t(&mut world.p_saveg, p);
             }
             ThinkerFn::LightFlash(_) => {
-                let ThinkerPayload::LightFlash(flash_id) = world.p_tick.payload(id) else {
+                let ThinkerPayload::LightFlash(flash_id) =
+                    world.p_tick.payload(id)
+                else {
                     unreachable!()
                 };
-                write_special_class(&mut world.p_saveg, SpecialThinkerClass::Flash);
+                write_special_class(
+                    &mut world.p_saveg,
+                    SpecialThinkerClass::Flash,
+                );
                 let f = world
                     .p_lights
                     .get_lightflash_mut(flash_id)
@@ -1003,10 +1074,15 @@ pub fn archive_specials(world: &mut World) {
                 saveg_write_lightflash_t(&mut world.p_saveg, f);
             }
             ThinkerFn::Strobe(_) => {
-                let ThinkerPayload::Strobe(strobe_id) = world.p_tick.payload(id) else {
+                let ThinkerPayload::Strobe(strobe_id) =
+                    world.p_tick.payload(id)
+                else {
                     unreachable!()
                 };
-                write_special_class(&mut world.p_saveg, SpecialThinkerClass::Strobe);
+                write_special_class(
+                    &mut world.p_saveg,
+                    SpecialThinkerClass::Strobe,
+                );
                 let s = world
                     .p_lights
                     .get_strobe_mut(strobe_id)
@@ -1014,11 +1090,16 @@ pub fn archive_specials(world: &mut World) {
                 saveg_write_strobe_t(&mut world.p_saveg, s);
             }
             ThinkerFn::Glow(_) => {
-                let ThinkerPayload::Glow(glow_id) = world.p_tick.payload(id) else {
+                let ThinkerPayload::Glow(glow_id) = world.p_tick.payload(id)
+                else {
                     unreachable!()
                 };
-                write_special_class(&mut world.p_saveg, SpecialThinkerClass::Glow);
-                let g = world.p_lights.get_glow_mut(glow_id).expect("live glow");
+                write_special_class(
+                    &mut world.p_saveg,
+                    SpecialThinkerClass::Glow,
+                );
+                let g =
+                    world.p_lights.get_glow_mut(glow_id).expect("live glow");
                 saveg_write_glow_t(&mut world.p_saveg, g);
             }
             _ => {}
@@ -1050,7 +1131,8 @@ fn read_ceiling(world: &mut World) {
         ThinkerPayload::Ceiling(ceiling_arena_id),
         ThinkerKind::Ceiling,
     );
-    world.p_setup.sector_mut(sector).specialdata = Some(SectorSpecial::Ceiling(ceiling_id));
+    world.p_setup.sector_mut(sector).specialdata =
+        Some(SectorSpecial::Ceiling(ceiling_id));
     add_active_ceiling(&mut world.p_ceilng, ceiling_id);
 }
 
@@ -1069,7 +1151,8 @@ fn read_door(world: &mut World) {
         ThinkerPayload::Door(door_arena_id),
         ThinkerKind::Door,
     );
-    world.p_setup.sector_mut(sector).specialdata = Some(SectorSpecial::Door(door_id));
+    world.p_setup.sector_mut(sector).specialdata =
+        Some(SectorSpecial::Door(door_id));
 }
 
 /// Reads one saved `floor` thinker and puts it back on the level.
@@ -1090,7 +1173,8 @@ fn read_floor(world: &mut World) {
         ThinkerPayload::Floor(floor_arena_id),
         ThinkerKind::Floor,
     );
-    world.p_setup.sector_mut(sector).specialdata = Some(SectorSpecial::Floor(floor_id));
+    world.p_setup.sector_mut(sector).specialdata =
+        Some(SectorSpecial::Floor(floor_id));
 }
 
 /// Reads one saved `plat` thinker and puts it back on the level.
@@ -1110,7 +1194,8 @@ fn read_plat(world: &mut World) {
         ThinkerPayload::Plat(plat_arena_id),
         ThinkerKind::Plat,
     );
-    world.p_setup.sector_mut(sector).specialdata = Some(SectorSpecial::Plat(plat_id));
+    world.p_setup.sector_mut(sector).specialdata =
+        Some(SectorSpecial::Plat(plat_id));
     add_active_plat(&mut world.p_plats, plat_id);
 }
 

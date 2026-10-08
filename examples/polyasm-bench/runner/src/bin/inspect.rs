@@ -4,7 +4,8 @@ use polyasm_format::ir::{Program, Site};
 use polytime_core::ir::{Image, LinkedBytes};
 
 fn main() {
-    let args: Vec<_> = example_runner::arguments().into_iter().collect();
+    let args: Vec<_> =
+        wasm_direct_example_base::arguments().into_iter().collect();
     assert_eq!(
         args.len(),
         3,

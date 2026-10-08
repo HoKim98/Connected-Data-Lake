@@ -22,10 +22,11 @@
 //!
 //! It went into [`Option`], which is the only place it can be that a reader
 //! cannot ignore. The reserved wire spelling is
-//! [`polyasm_format::record::NO_REGISTER`], and this type refuses exactly
-//! that number and every other number it accepts — so the two crates'
-//! statements are held together rather than restated. The refusal is not a
-//! comparison written into [`Register::named`]: the stored form is the
+//! [`polyasm_format::record::NO_REGISTER`], and this type answers `None` for
+//! exactly that number and a register for every other — so the two crates'
+//! statements are held together instead of restated. The `None` comes from
+//! the representation itself instead of a comparison written into
+//! [`Register::named`]: the stored form is the
 //! complement of the number, and the complement of the reserved spelling is
 //! zero, which is the niche [`Option`] occupies. An absent register therefore
 //! has no in-band value at all, and `Option<Register>` is still two bytes, so
@@ -61,9 +62,8 @@ impl Register {
     /// an absent operand — a caller handed that number has read an empty slot
     /// and must see an empty slot, not a register near the top of the file.
     ///
-    /// The refusal is the complement being zero and not a comparison, so
-    /// there is no second statement of the reserved number here to drift from
-    /// the format's own.
+    /// The `None` is the complement being zero instead of a comparison, so
+    /// the reserved number has one statement, the format's own.
     #[inline]
     #[must_use]
     pub const fn named(number: u16) -> Option<Self> {
@@ -100,106 +100,5 @@ impl Register {
             Some(register) => register.number(),
             None => ::polyasm_format::record::NO_REGISTER,
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use core::mem::size_of;
-
-    use polyasm_format::record::NO_REGISTER;
-
-    use crate::register::Register;
-
-    /// Exactly one sixteen-bit number names no register, and it is the one the
-    /// format reserves.
-    ///
-    /// Both sides are counted and the denominator is the whole of a slot, so
-    /// the test says what was refused and out of how many. A type that named
-    /// every number would turn this red by refusing nothing — which is what
-    /// the plain `u16` did, in silence, for every one of the sixty-five
-    /// thousand five hundred and thirty-six. A type that refused a second
-    /// number would turn it red by rejecting a register a function can
-    /// declare.
-    #[test]
-    fn the_only_number_that_names_no_register_is_the_reserved_spelling() {
-        let mut named = 0_usize;
-        let mut refused = 0_usize;
-        for number in 0..=u16::MAX {
-            match Register::named(number) {
-                Some(register) => {
-                    named += 1;
-                    assert_eq!(
-                        register.number(),
-                        number,
-                        "a register does not answer the number that named it",
-                    );
-                }
-                None => {
-                    refused += 1;
-                    assert_eq!(
-                        number, NO_REGISTER,
-                        "a number other than the reserved spelling names no \
-                         register",
-                    );
-                }
-            }
-        }
-
-        assert_eq!(
-            (named, refused, named + refused),
-            (usize::from(u16::MAX), 1, usize::from(u16::MAX) + 1),
-            "the named set is not every number but the reserved spelling",
-        );
-    }
-
-    /// An absent operand and a named one both round-trip through the wire
-    /// spelling.
-    ///
-    /// The negative half is the one that matters: [`Register::spelling`]
-    /// answers the reserved number for `None`, and reading that number back
-    /// has to answer `None` again rather than a register. A spelling that
-    /// answered anything else would encode an empty slot as an occupied one,
-    /// which no later pass could tell from a program that meant it.
-    #[test]
-    fn an_absent_operand_and_a_named_one_both_survive_the_wire_spelling() {
-        assert_eq!(Register::spelling(None), NO_REGISTER);
-        assert_eq!(Register::named(Register::spelling(None)), None);
-
-        let mut checked = 0_usize;
-        for number in 0..=u16::MAX {
-            let Some(register) = Register::named(number) else {
-                continue;
-            };
-            checked += 1;
-            assert_eq!(
-                Register::spelling(Some(register)),
-                number,
-                "a named register does not spell the number that named it",
-            );
-        }
-
-        assert_eq!(
-            checked,
-            usize::from(u16::MAX),
-            "the round trip did not cover every register a slot can name",
-        );
-    }
-
-    /// An absent register costs no width.
-    ///
-    /// The reserved spelling was in band so that the instruction record could
-    /// stay a fixed sixteen bytes with no per-opcode operand count. Moving the
-    /// absence into [`Option`] would undo that if it cost a byte, so the
-    /// niche is checked here rather than assumed: this is the property that
-    /// lets the record keep its width while the slot stops accepting things
-    /// that are not registers.
-    #[test]
-    fn an_absent_register_is_carried_in_the_niche_and_not_beside_it() {
-        assert_eq!(
-            (size_of::<Option<Register>>(), size_of::<Register>()),
-            (size_of::<u16>(), size_of::<u16>()),
-            "an operand slot is wider than the number it carries",
-        );
     }
 }

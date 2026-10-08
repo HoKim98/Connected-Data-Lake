@@ -7,7 +7,7 @@ encoded and each layer owns a KV cache. Files and timing use core builtins.
 ## Build
 
 ```sh
-cargo build -p tensor-runner --bin tensor-runner --profile nostd \
+cargo build -p wasm-direct-example-tensor --bin wasm-direct-example-tensor --profile nostd \
   --features example-runtime --target x86_64-unknown-linux-gnu \
   -Zbuild-std=core,alloc --offline
 ```
@@ -20,7 +20,7 @@ for that destination. Set `OUTPUT` separately for each output file below.
 ## Token logits
 
 ```sh
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner qwen \
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor qwen \
   "$MODEL_DIR/model.safetensors" "$OUTPUT" 9707 11
 ```
 
@@ -35,7 +35,7 @@ spare capacity. A failed step rewinds their visible prefixes.
 ## Autoregressive token generation
 
 ```sh
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner qwen-generate \
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor qwen-generate \
   "$MODEL_DIR/model.safetensors" "$OUTPUT" 2 9707 11
 ```
 
@@ -51,7 +51,7 @@ continue with the existing cache.
 ## Token decoding
 
 ```sh
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner qwen-decode \
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor qwen-decode \
   "$MODEL_DIR/vocab.json" "$OUTPUT" 358 2776
 ```
 
@@ -62,7 +62,7 @@ are rejected.
 ## Pre-tokenized pieces
 
 ```sh
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner qwen-encode-pieces \
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor qwen-encode-pieces \
   "$MODEL_DIR/vocab.json" "$MODEL_DIR/merges.txt" "$OUTPUT" Hello ,
 ```
 
@@ -73,7 +73,7 @@ binary search and caller-owned storage.
 ## Ordinary text encoding
 
 ```sh
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner qwen-encode-text \
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor qwen-encode-text \
   "$MODEL_DIR/vocab.json" "$MODEL_DIR/merges.txt" \
   "$MODEL_DIR/DerivedGeneralCategory.txt" "$OUTPUT" 'Hello, world!'
 ```
@@ -121,7 +121,7 @@ text decoding with core filesystem and clock builtins. Set `REQUEST` to a
 JSON request file and `REPORT` to the output path:
 
 ```sh
-cargo build -p tensor-runner \
+cargo build -p wasm-direct-example-tensor \
   --bin inference-host --profile nostd --features inference \
   --target x86_64-unknown-linux-gnu --offline
 target/x86_64-unknown-linux-gnu/nostd/inference-host \

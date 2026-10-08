@@ -13,16 +13,13 @@ use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
 
 use serde_json::{Value, json};
 
+pub use crate::consts::control::volumes::SELECTED_NODE;
 use crate::{
     api::Ctx,
     clock, json, quantity,
     status::ApiResult,
     store::{self, Store},
 };
-
-/// The annotation the scheduler writes with the node of a claim's first
-/// consumer.
-pub const SELECTED_NODE: &str = "volume.kubernetes.io/selected-node";
 
 fn request_of(claim: &Value) -> i64 {
     json::at(claim, &["spec", "resources", "requests", "storage"])
@@ -41,23 +38,37 @@ fn modes(object: &Value, path: &[&str]) -> Vec<String> {
 }
 
 fn fits(volume: &Value, claim: &Value) -> bool {
-    if json::text(volume, &["status", "phase"]) != "Available" || json::at(volume, &["spec", "claimRef"]).is_some() {
+    if json::text(volume, &["status", "phase"]) != "Available"
+        || json::at(volume, &["spec", "claimRef"]).is_some()
+    {
         return false;
     }
-    if json::text(volume, &["spec", "storageClassName"]) != json::text(claim, &["spec", "storageClassName"]) {
+    if json::text(volume, &["spec", "storageClassName"])
+        != json::text(claim, &["spec", "storageClassName"])
+    {
         return false;
     }
-    let volume_mode = json::str_at(volume, &["spec", "volumeMode"]).unwrap_or("Filesystem");
-    let claim_mode = json::str_at(claim, &["spec", "volumeMode"]).unwrap_or("Filesystem");
+    let volume_mode =
+        json::str_at(volume, &["spec", "volumeMode"]).unwrap_or("Filesystem");
+    let claim_mode =
+        json::str_at(claim, &["spec", "volumeMode"]).unwrap_or("Filesystem");
     if volume_mode != claim_mode {
         return false;
     }
     let offered = modes(volume, &["spec", "accessModes"]);
-    if !modes(claim, &["spec", "accessModes"]).iter().all(|mode| offered.contains(mode)) {
+    if !modes(claim, &["spec", "accessModes"])
+        .iter()
+        .all(|mode| offered.contains(mode))
+    {
         return false;
     }
-    let selector = crate::select::Selector::from_object(json::at(claim, &["spec", "selector"]));
-    if json::at(claim, &["spec", "selector"]).is_some() && !selector.matches_labels(volume) {
+    let selector = crate::select::Selector::from_object(json::at(
+        claim,
+        &["spec", "selector"],
+    ));
+    if json::at(claim, &["spec", "selector"]).is_some()
+        && !selector.matches_labels(volume)
+    {
         return false;
     }
     capacity_of(volume) >= request_of(claim)
@@ -74,26 +85,40 @@ fn claim_ref(claim: &Value) -> Value {
     })
 }
 
-fn bind(store: &mut Store, claim_key: &str, claim: &Value, volume_key: &str, volume: &Value) {
+fn bind(
+    store: &mut Store,
+    claim_key: &str,
+    claim: &Value,
+    volume_key: &str,
+    volume: &Value,
+) {
     let mut volume = volume.clone();
     json::set(&mut volume, &["spec", "claimRef"], claim_ref(claim));
     json::set(&mut volume, &["status", "phase"], json!("Bound"));
     json::annotate(&mut volume, "pv.kubernetes.io/bound-by-controller", "yes");
     let volume = store.put(volume_key, volume);
     let mut claim = claim.clone();
-    json::set(&mut claim, &["spec", "volumeName"], json!(json::name(&volume)));
+    json::set(
+        &mut claim,
+        &["spec", "volumeName"],
+        json!(json::name(&volume)),
+    );
     json::annotate(&mut claim, "pv.kubernetes.io/bind-completed", "yes");
     json::annotate(&mut claim, "pv.kubernetes.io/bound-by-controller", "yes");
     json::set(&mut claim, &["status", "phase"], json!("Bound"));
     json::set(
         &mut claim,
         &["status", "accessModes"],
-        json::at(&volume, &["spec", "accessModes"]).cloned().unwrap_or(json!([])),
+        json::at(&volume, &["spec", "accessModes"])
+            .cloned()
+            .unwrap_or(json!([])),
     );
     json::set(
         &mut claim,
         &["status", "capacity"],
-        json::at(&volume, &["spec", "capacity"]).cloned().unwrap_or(json!({})),
+        json::at(&volume, &["spec", "capacity"])
+            .cloned()
+            .unwrap_or(json!({})),
     );
     store.put(claim_key, claim);
 }
@@ -101,33 +126,48 @@ fn bind(store: &mut Store, claim_key: &str, claim: &Value, volume_key: &str, vol
 pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
     let claims: Vec<(String, Value)> = store
         .range("persistentvolumeclaims", None)
-        .filter(|(_, claim)| !json::deleting(claim) && json::text(claim, &["status", "phase"]) != "Bound")
+        .filter(|(_, claim)| {
+            !json::deleting(claim)
+                && json::text(claim, &["status", "phase"]) != "Bound"
+        })
         .map(|(key, claim)| (key.clone(), claim.clone()))
         .collect();
     for (claim_key, claim) in claims {
         let named = json::text(&claim, &["spec", "volumeName"]).to_owned();
         let volumes: Vec<(String, Value)> = store
             .range("persistentvolumes", None)
-            .filter(|(_, volume)| named.is_empty() || json::name(volume) == named)
+            .filter(|(_, volume)| {
+                named.is_empty() || json::name(volume) == named
+            })
             .filter(|(_, volume)| fits(volume, &claim))
             .map(|(key, volume)| (key.clone(), volume.clone()))
             .collect();
-        if let Some((volume_key, volume)) = volumes.iter().min_by_key(|(_, volume)| capacity_of(volume)) {
+        if let Some((volume_key, volume)) =
+            volumes.iter().min_by_key(|(_, volume)| capacity_of(volume))
+        {
             bind(store, &claim_key, &claim, volume_key, volume);
             continue;
         }
         if !named.is_empty() {
             continue;
         }
-        let class_name = json::text(&claim, &["spec", "storageClassName"]).to_owned();
-        let Some(class) = store.find("storageclasses.storage.k8s.io", "", &class_name).cloned() else {
+        let class_name =
+            json::text(&claim, &["spec", "storageClassName"]).to_owned();
+        let Some(class) = store
+            .find("storageclasses.storage.k8s.io", "", &class_name)
+            .cloned()
+        else {
             continue;
         };
-        if json::text(&class, &["provisioner"]) != ctx.settings.kube.local_provisioner {
+        if json::text(&class, &["provisioner"])
+            != ctx.settings.kube.local_provisioner
+        {
             continue;
         }
-        let wait = json::text(&class, &["volumeBindingMode"]) == "WaitForFirstConsumer";
-        let node = json::annotation(&claim, SELECTED_NODE).map(ToOwned::to_owned);
+        let wait = json::text(&class, &["volumeBindingMode"])
+            == "WaitForFirstConsumer";
+        let node =
+            json::annotation(&claim, SELECTED_NODE).map(ToOwned::to_owned);
         if wait && node.is_none() {
             continue;
         }
@@ -137,9 +177,10 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
             .trim_end_matches('/')
             .to_owned();
         let path = format!("{root}/{name}");
-        let storage = json::at(&claim, &["spec", "resources", "requests", "storage"])
-            .cloned()
-            .unwrap_or_else(|| json!("0"));
+        let storage =
+            json::at(&claim, &["spec", "resources", "requests", "storage"])
+                .cloned()
+                .unwrap_or_else(|| json!("0"));
         let mut volume = json!({
             "apiVersion": "v1",
             "kind": "PersistentVolume",
@@ -162,7 +203,11 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
         });
         match &node {
             Some(node) => {
-                json::set(&mut volume, &["spec", "local"], json!({ "path": path }));
+                json::set(
+                    &mut volume,
+                    &["spec", "local"],
+                    json!({ "path": path }),
+                );
                 json::set(
                     &mut volume,
                     &["spec", "nodeAffinity"],
@@ -180,7 +225,11 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
                 );
             }
             None => {
-                json::set(&mut volume, &["spec", "hostPath"], json!({ "path": path, "type": "DirectoryOrCreate" }));
+                json::set(
+                    &mut volume,
+                    &["spec", "hostPath"],
+                    json!({ "path": path, "type": "DirectoryOrCreate" }),
+                );
             }
         }
         let volume_key = store::key("persistentvolumes", "", &name);
@@ -209,7 +258,9 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
             }
             continue;
         }
-        if json::text(&volume, &["spec", "persistentVolumeReclaimPolicy"]) == "Delete" {
+        if json::text(&volume, &["spec", "persistentVolumeReclaimPolicy"])
+            == "Delete"
+        {
             store.delete(&key);
         } else if json::text(&volume, &["status", "phase"]) != "Released" {
             let mut next = volume.clone();

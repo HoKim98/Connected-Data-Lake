@@ -1,4 +1,7 @@
-use std::path::PathBuf;
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+};
 
 use clap::Parser;
 use hound::WavReader;
@@ -53,6 +56,7 @@ fn main() {
         WavReader::open(&audio).expect("Failed to open a wav file");
 
     // Execute ASR
+    let mut stdout = io::stdout().lock();
     let samples_per_chunk = usize::try_from(chunk_size)
         .expect("`--chunk-size` does not fit this machine's pointer width");
     for samples in reader
@@ -88,6 +92,7 @@ fn main() {
                 text
             })
             .join("");
-        println!("[{seconds:02}.{millis:03}] {sentence}");
+        writeln!(stdout, "[{seconds:02}.{millis:03}] {sentence}")
+            .expect("stdout takes the transcript");
     }
 }

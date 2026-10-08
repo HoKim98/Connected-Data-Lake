@@ -17,8 +17,7 @@ use wasm_direct_core::{
 };
 
 use crate::Filesystem;
-
-const CHUNK: u64 = 1 << 16;
+use crate::consts::works::CHUNK;
 
 /// Reads standard input to its end.
 async fn read_stdin() -> Result<Vec<u8>> {
@@ -57,7 +56,9 @@ fn text<'a>(request: &'a Value, key: &str) -> Result<&'a str> {
 fn number(request: &Value, key: &str, default: u64) -> Result<u64> {
     match request.get(key) {
         None | Some(Value::Null) => Ok(default),
-        Some(value) => value.as_u64().ok_or_else(|| ErrorKind::InvalidInput.into()),
+        Some(value) => {
+            value.as_u64().ok_or_else(|| ErrorKind::InvalidInput.into())
+        }
     }
 }
 
@@ -76,13 +77,17 @@ fn contents(bytes: Vec<u8>) -> Value {
     let size = bytes.len();
     match String::from_utf8(bytes) {
         Ok(text) => json!({ "size": size, "text": text }),
-        Err(error) => json!({ "size": size, "base64": STANDARD.encode(error.as_bytes()) }),
+        Err(error) => {
+            json!({ "size": size, "base64": STANDARD.encode(error.as_bytes()) })
+        }
     }
 }
 
 /// Runs one command on the Filesystem the request roots, publishes the
 /// stats rows and prints the answer.
-async fn run(command: impl AsyncFnOnce(Filesystem, Value) -> Result<Value>) -> Result<()> {
+async fn run(
+    command: impl AsyncFnOnce(Filesystem, Value) -> Result<Value>,
+) -> Result<()> {
     let mut flushed = Ok(());
     let result = async {
         let input = read_stdin().await?;
@@ -96,7 +101,9 @@ async fn run(command: impl AsyncFnOnce(Filesystem, Value) -> Result<Value>) -> R
     .await;
     let answer = match result.and_then(|value| flushed.map(|()| value)) {
         Ok(value) => json!({ "ok": value }),
-        Err(error) => json!({ "error": { "kind": format!("{:?}", error.kind()) } }),
+        Err(error) => {
+            json!({ "error": { "kind": format!("{:?}", error.kind()) } })
+        }
     };
     let mut bytes = ::serde_json::to_vec(&answer)?;
     bytes.push(b'\n');
@@ -114,8 +121,12 @@ pub async fn put() -> Result<()> {
         match request.get("expected") {
             None => fs.write(name, &bytes).await,
             Some(Value::Null) => fs.write_if(name, &bytes, None).await,
-            Some(Value::String(expected)) => fs.write_if(name, &bytes, Some(expected)).await,
-            Some(_) => bail!(InvalidInput, "`expected` names an object key or null"),
+            Some(Value::String(expected)) => {
+                fs.write_if(name, &bytes, Some(expected)).await
+            }
+            Some(_) => {
+                bail!(InvalidInput, "`expected` names an object key or null")
+            }
         }
     })
     .await
@@ -133,7 +144,8 @@ pub async fn read() -> Result<()> {
     .await
 }
 
-/// `read-range`: `{root, name, offset, length}` answers `{size, text | base64}`.
+/// `read-range`: `{root, name, offset, length}` answers `{size, text |
+/// base64}`.
 #[export(namespace = "wasm-direct-fs", name = "read-range")]
 pub async fn read_range() -> Result<()> {
     run(async |fs, request| {
@@ -149,7 +161,10 @@ pub async fn read_range() -> Result<()> {
 #[export(namespace = "wasm-direct-fs", name = "list")]
 pub async fn list() -> Result<()> {
     run(async |fs, request| {
-        let directory = request.get("directory").and_then(Value::as_str).unwrap_or_default();
+        let directory = request
+            .get("directory")
+            .and_then(Value::as_str)
+            .unwrap_or_default();
         Ok(Value::Array(fs.list(directory).await?))
     })
     .await
@@ -165,7 +180,8 @@ pub async fn metadata() -> Result<()> {
 #[export(namespace = "wasm-direct-fs", name = "rename")]
 pub async fn rename() -> Result<()> {
     run(async |fs, request| {
-        fs.rename(text(&request, "from")?, text(&request, "to")?).await?;
+        fs.rename(text(&request, "from")?, text(&request, "to")?)
+            .await?;
         Ok(Value::Null)
     })
     .await
@@ -220,11 +236,22 @@ pub async fn import() -> Result<()> {
     run(async |fs, request| {
         let skip: Vec<&str> = match request.get("skip") {
             None | Some(Value::Null) => Vec::new(),
-            Some(Value::Array(patterns)) => patterns.iter().filter_map(Value::as_str).collect(),
+            Some(Value::Array(patterns)) => {
+                patterns.iter().filter_map(Value::as_str).collect()
+            }
             Some(_) => bail!(InvalidInput, "`skip` lists patterns"),
         };
-        let remove = request.get("remove").and_then(Value::as_bool).unwrap_or_default();
-        fs.import(text(&request, "source")?, text(&request, "name")?, &skip, remove).await
+        let remove = request
+            .get("remove")
+            .and_then(Value::as_bool)
+            .unwrap_or_default();
+        fs.import(
+            text(&request, "source")?,
+            text(&request, "name")?,
+            &skip,
+            remove,
+        )
+        .await
     })
     .await
 }

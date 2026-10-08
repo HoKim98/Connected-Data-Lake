@@ -67,7 +67,7 @@ pub struct Metrics {
     /// copied out of it.
     ///
     /// Counted apart from [`Self::carried_copies_coalesced`] and never added
-    /// to it. That one closes a turn and refuses every body that calls; this
+    /// to it. That one closes a turn and stops every body that calls; this
     /// one reads two adjacent steps and reaches the bodies that call, which
     /// is where an allocating scenario spends its time. Two counts that moved
     /// together would say nothing about which of the two reached a body.

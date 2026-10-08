@@ -17,20 +17,28 @@ use alloc::{
 
 use serde_json::{Map, Value, json};
 
-use crate::registry::{Registry, Resource};
+pub use crate::consts::openapi::V2_PROTOBUF;
+use crate::{
+    consts::openapi::{LIST_META, OBJECT_META, STATUS},
+    registry::{Registry, Resource},
+};
 
 /// The reverse-domain prefix of a group's schema names.
 fn schema_prefix(group: &str, version: &str) -> String {
     match group {
         "" => format!("io.k8s.api.core.{version}"),
         "apiextensions.k8s.io" => {
-            format!("io.k8s.apiextensions-apiserver.pkg.apis.apiextensions.{version}")
+            format!(
+                "io.k8s.apiextensions-apiserver.pkg.apis.apiextensions.{version}"
+            )
         }
         group if group.ends_with(".k8s.io") => {
             let head = group.split('.').next().unwrap_or(group);
             format!("io.k8s.api.{head}.{version}")
         }
-        "apps" | "batch" | "policy" | "autoscaling" => format!("io.k8s.api.{group}.{version}"),
+        "apps" | "batch" | "policy" | "autoscaling" => {
+            format!("io.k8s.api.{group}.{version}")
+        }
         group => {
             let mut labels: Vec<&str> = group.split('.').collect();
             labels.reverse();
@@ -39,19 +47,24 @@ fn schema_prefix(group: &str, version: &str) -> String {
     }
 }
 
-const OBJECT_META: &str = "io.k8s.apimachinery.pkg.apis.meta.v1.ObjectMeta";
-const LIST_META: &str = "io.k8s.apimachinery.pkg.apis.meta.v1.ListMeta";
-const STATUS: &str = "io.k8s.apimachinery.pkg.apis.meta.v1.Status";
-
 fn gvk(resource: &Resource) -> Value {
     json!({ "group": resource.group, "version": resource.version, "kind": resource.kind })
 }
 
 /// The operation id kubectl and client generators expect
 /// (`patchCoreV1NamespacedPod`).
-fn operation_id(action: &str, resource: &Resource, namespaced: bool, suffix: &str) -> String {
+fn operation_id(
+    action: &str,
+    resource: &Resource,
+    namespaced: bool,
+    suffix: &str,
+) -> String {
     let mut group = String::new();
-    let base = if resource.group.is_empty() { "core" } else { resource.group.split('.').next().unwrap_or("") };
+    let base = if resource.group.is_empty() {
+        "core"
+    } else {
+        resource.group.split('.').next().unwrap_or("")
+    };
     let mut upper = true;
     for c in base.chars() {
         if c == '-' {
@@ -90,10 +103,19 @@ fn reply(schema: &str) -> Value {
     })
 }
 
-fn operation(action: &str, id: String, resource: &Resource, schema: &str, params: Vec<Value>) -> Value {
+fn operation(
+    action: &str,
+    id: String,
+    resource: &Resource,
+    schema: &str,
+    params: Vec<Value>,
+) -> Value {
     let mut op = Map::new();
     op.insert("operationId".to_string(), Value::String(id));
-    op.insert("tags".to_string(), json!([resource.api_version().replace('/', "_")]));
+    op.insert(
+        "tags".to_string(),
+        json!([resource.api_version().replace('/', "_")]),
+    );
     op.insert("parameters".to_string(), Value::Array(params));
     op.insert("responses".to_string(), reply(schema));
     op.insert("x-kubernetes-action".to_string(), json!(action));
@@ -102,7 +124,10 @@ fn operation(action: &str, id: String, resource: &Resource, schema: &str, params
 }
 
 fn write_params() -> Vec<Value> {
-    ["dryRun", "fieldManager", "fieldValidation", "pretty"].into_iter().map(query).collect()
+    ["dryRun", "fieldManager", "fieldValidation", "pretty"]
+        .into_iter()
+        .map(query)
+        .collect()
 }
 
 fn list_params() -> Vec<Value> {
@@ -140,14 +165,24 @@ fn resource_paths(resource: &Resource, paths: &mut Map<String, Value>) {
     } else {
         format!("{root}/{}", resource.plural)
     };
-    let scope_params: Vec<Value> = if scoped { alloc::vec![path_param("namespace")] } else { Vec::new() };
+    let scope_params: Vec<Value> = if scoped {
+        alloc::vec![path_param("namespace")]
+    } else {
+        Vec::new()
+    };
     let mut patch_params = write_params();
     patch_params.push(query("force"));
     if resource.create_only {
         let mut item = Map::new();
         item.insert(
             "post".to_string(),
-            operation("post", operation_id("create", resource, scoped, ""), resource, &kind, write_params()),
+            operation(
+                "post",
+                operation_id("create", resource, scoped, ""),
+                resource,
+                &kind,
+                write_params(),
+            ),
         );
         item.insert("parameters".to_string(), Value::Array(scope_params));
         paths.insert(base, Value::Object(item));
@@ -156,14 +191,30 @@ fn resource_paths(resource: &Resource, paths: &mut Map<String, Value>) {
     let mut collection = Map::new();
     collection.insert(
         "get".to_string(),
-        operation("list", operation_id("list", resource, scoped, ""), resource, &list, list_params()),
+        operation(
+            "list",
+            operation_id("list", resource, scoped, ""),
+            resource,
+            &list,
+            list_params(),
+        ),
     );
     collection.insert(
         "post".to_string(),
-        operation("post", operation_id("create", resource, scoped, ""), resource, &kind, write_params()),
+        operation(
+            "post",
+            operation_id("create", resource, scoped, ""),
+            resource,
+            &kind,
+            write_params(),
+        ),
     );
     let mut delete_params = list_params();
-    delete_params.extend(["dryRun", "gracePeriodSeconds", "propagationPolicy"].into_iter().map(query));
+    delete_params.extend(
+        ["dryRun", "gracePeriodSeconds", "propagationPolicy"]
+            .into_iter()
+            .map(query),
+    );
     collection.insert(
         "delete".to_string(),
         operation(
@@ -174,7 +225,8 @@ fn resource_paths(resource: &Resource, paths: &mut Map<String, Value>) {
             delete_params,
         ),
     );
-    collection.insert("parameters".to_string(), Value::Array(scope_params.clone()));
+    collection
+        .insert("parameters".to_string(), Value::Array(scope_params.clone()));
     paths.insert(base.clone(), Value::Object(collection));
 
     let mut item_params = scope_params.clone();
@@ -182,15 +234,33 @@ fn resource_paths(resource: &Resource, paths: &mut Map<String, Value>) {
     let mut item = Map::new();
     item.insert(
         "get".to_string(),
-        operation("get", operation_id("read", resource, scoped, ""), resource, &kind, alloc::vec![query("pretty")]),
+        operation(
+            "get",
+            operation_id("read", resource, scoped, ""),
+            resource,
+            &kind,
+            alloc::vec![query("pretty")],
+        ),
     );
     item.insert(
         "put".to_string(),
-        operation("put", operation_id("replace", resource, scoped, ""), resource, &kind, write_params()),
+        operation(
+            "put",
+            operation_id("replace", resource, scoped, ""),
+            resource,
+            &kind,
+            write_params(),
+        ),
     );
     item.insert(
         "patch".to_string(),
-        operation("patch", operation_id("patch", resource, scoped, ""), resource, &kind, patch_params.clone()),
+        operation(
+            "patch",
+            operation_id("patch", resource, scoped, ""),
+            resource,
+            &kind,
+            patch_params.clone(),
+        ),
     );
     item.insert(
         "delete".to_string(),
@@ -199,7 +269,15 @@ fn resource_paths(resource: &Resource, paths: &mut Map<String, Value>) {
             operation_id("delete", resource, scoped, ""),
             resource,
             STATUS,
-            ["dryRun", "gracePeriodSeconds", "propagationPolicy", "pretty"].into_iter().map(query).collect(),
+            [
+                "dryRun",
+                "gracePeriodSeconds",
+                "propagationPolicy",
+                "pretty",
+            ]
+            .into_iter()
+            .map(query)
+            .collect(),
         ),
     );
     item.insert("parameters".to_string(), Value::Array(item_params.clone()));
@@ -233,17 +311,38 @@ fn resource_paths(resource: &Resource, paths: &mut Map<String, Value>) {
         let mut entry = Map::new();
         entry.insert(
             "get".to_string(),
-            operation("get", operation_id("read", resource, scoped, suffix), resource, &schema, alloc::vec![query("pretty")]),
+            operation(
+                "get",
+                operation_id("read", resource, scoped, suffix),
+                resource,
+                &schema,
+                alloc::vec![query("pretty")],
+            ),
         );
         entry.insert(
             "put".to_string(),
-            operation("put", operation_id("replace", resource, scoped, suffix), resource, &schema, write_params()),
+            operation(
+                "put",
+                operation_id("replace", resource, scoped, suffix),
+                resource,
+                &schema,
+                write_params(),
+            ),
         );
         entry.insert(
             "patch".to_string(),
-            operation("patch", operation_id("patch", resource, scoped, suffix), resource, &schema, patch_params.clone()),
+            operation(
+                "patch",
+                operation_id("patch", resource, scoped, suffix),
+                resource,
+                &schema,
+                patch_params.clone(),
+            ),
         );
-        entry.insert("parameters".to_string(), Value::Array(item_params.clone()));
+        entry.insert(
+            "parameters".to_string(),
+            Value::Array(item_params.clone()),
+        );
         paths.insert(format!("{base}/{{name}}/{sub}"), Value::Object(entry));
     }
 }
@@ -361,7 +460,12 @@ pub fn v3_root(registry: &Registry) -> Value {
 }
 
 /// `/openapi/v3/api/v1` and `/openapi/v3/apis/<group>/<version>`.
-pub fn v3_document(registry: &Registry, group: &str, version: &str, release: &str) -> Option<Value> {
+pub fn v3_document(
+    registry: &Registry,
+    group: &str,
+    version: &str,
+    release: &str,
+) -> Option<Value> {
     let resources = registry.of_group_version(group, version);
     if resources.is_empty() {
         return None;
@@ -374,7 +478,10 @@ pub fn v3_document(registry: &Registry, group: &str, version: &str, release: &st
         resource_paths(resource, &mut paths);
         let prefix = schema_prefix(&resource.group, &resource.version);
         let kind = format!("{prefix}.{}", resource.kind);
-        schemas.insert(format!("{prefix}.{}List", resource.kind), list_schema(resource, refs, &kind));
+        schemas.insert(
+            format!("{prefix}.{}List", resource.kind),
+            list_schema(resource, refs, &kind),
+        );
         schemas.insert(kind, kind_schema(resource, refs));
     }
     if group == "apps" || group.is_empty() {
@@ -422,7 +529,10 @@ pub fn v2_document(registry: &Registry, release: &str) -> Value {
         }
         let prefix = schema_prefix(&resource.group, &resource.version);
         let kind = format!("{prefix}.{}", resource.kind);
-        definitions.insert(format!("{prefix}.{}List", resource.kind), list_schema(resource, refs, &kind));
+        definitions.insert(
+            format!("{prefix}.{}List", resource.kind),
+            list_schema(resource, refs, &kind),
+        );
         definitions.insert(kind, kind_schema(resource, refs));
     }
     json!({
@@ -438,7 +548,8 @@ fn rewrite_refs(value: &mut Value) {
     match value {
         Value::Object(map) => {
             if let Some(Value::String(reference)) = map.get_mut("$ref")
-                && let Some(name) = reference.strip_prefix("#/components/schemas/")
+                && let Some(name) =
+                    reference.strip_prefix("#/components/schemas/")
             {
                 *reference = format!("#/definitions/{name}");
             }
@@ -477,9 +588,6 @@ fn to_v2_params(value: &mut Value) {
         _ => {}
     }
 }
-
-/// The media type of the OpenAPI v2 document in protobuf.
-pub const V2_PROTOBUF: &str = "application/com.github.proto-openapi.spec.v2.v1.0+protobuf";
 
 fn varint(out: &mut Vec<u8>, mut value: usize) {
     loop {

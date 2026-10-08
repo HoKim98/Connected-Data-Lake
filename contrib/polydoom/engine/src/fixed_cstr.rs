@@ -4,17 +4,17 @@
 //!
 //! Mirrors the C field's exact on-disk/in-memory layout (`#[repr(transparent)]`
 //! over `[u8; N]`), truncating/padding at construction the way the original
-//! fixed-width `char[N]` field did, rather than growing like a `String`. Some of
-//! these widths are load-bearing for file format compatibility (WAD lump
+//! fixed-width `char[N]` field did, rather than growing like a `String`. Some
+//! of these widths are load-bearing for file format compatibility (WAD lump
 //! directory entries are exactly 8 bytes on disk), so this type intentionally
 //! never becomes a `String` outright.
 //!
-//! Not every `char[N]` field in this codebase uses this type -- only ones acting
-//! as a name/identifier compared or keyed as a unit. A buffer that's just
-//! scratch space for `snprintf`-style formatting stays a plain array.
+//! Not every `char[N]` field in this codebase uses this type -- only ones
+//! acting as a name/identifier compared or keyed as a unit. A buffer that's
+//! just scratch space for `snprintf`-style formatting stays a plain array.
 use alloc::string::String;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 #[repr(transparent)]
 pub struct FixedCStr<const N: usize>(pub [u8; N]);
 
@@ -90,7 +90,11 @@ impl<const N: usize> FixedCStr<N> {
     /// Matches C's `strncasecmp(self, other, n) == 0` for n < N (e.g. comparing
     /// just a sprite name's 4-character prefix, ignoring the frame/rotation
     /// bytes that follow it).
-    pub fn eq_bytes_ignore_ascii_case_n(&self, other_bytes: &[u8], n: usize) -> bool {
+    pub fn eq_bytes_ignore_ascii_case_n(
+        &self,
+        other_bytes: &[u8],
+        n: usize,
+    ) -> bool {
         for i in 0..n.min(N) {
             let a = self.0[i];
             let b = other_bytes.get(i).copied().unwrap_or(0);
@@ -107,6 +111,7 @@ impl<const N: usize> FixedCStr<N> {
 
 impl<const N: usize> ::core::ops::Index<usize> for FixedCStr<N> {
     type Output = u8;
+
     fn index(&self, i: usize) -> &u8 {
         &self.0[i]
     }

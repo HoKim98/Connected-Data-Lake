@@ -145,7 +145,7 @@ pub async fn run(
 }
 
 /// Measurements are returned even when logging is disabled.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Benchmark {
     pub elapsed_nanoseconds: i128,
     pub logits: [f32; NN_CLASSES],

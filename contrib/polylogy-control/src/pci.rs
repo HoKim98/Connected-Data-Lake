@@ -9,29 +9,16 @@ use alloc::{format, string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fault::{Result, bail};
-use crate::{attr, config::Config};
-
-/// Standard capability id of the PCI Express capability.
-pub const CAP_PCIE: u16 = 0x10;
-/// Extended capability id of Advanced Error Reporting.
-pub const EXT_AER: u16 = 0x0001;
-/// Extended capability id of the Device Serial Number.
-pub const EXT_DSN: u16 = 0x0003;
-/// Extended capability id of Access Control Services.
-pub const EXT_ACS: u16 = 0x000d;
-/// Extended capability id of Downstream Port Containment.
-pub const EXT_DPC: u16 = 0x001d;
-
-/// The configuration-space header ends here and the capabilities begin.
-const HEADER_END: usize = 0x40;
-/// The extended configuration space begins here.
-const EXTENDED: usize = 0x100;
-/// A capability list holds at most this many entries.
-const LIST_ROOM: usize = 64;
+pub use crate::consts::pci::{CAP_PCIE, EXT_ACS, EXT_AER, EXT_DPC, EXT_DSN};
+use crate::{
+    attr,
+    config::Config,
+    consts::pci::{EXTENDED, HEADER_END, LIST_ROOM, PREFETCH_64},
+    fault::{Result, bail},
+};
 
 /// The driver binding of a function.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
     /// The bound driver.
@@ -41,7 +28,7 @@ pub struct Binding {
 }
 
 /// The identity and binding of one function.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Function {
     /// Domain, bus, device and function, as sysfs names it.
@@ -61,7 +48,7 @@ pub struct Function {
 }
 
 /// One capability-list entry.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capability {
     /// Capability id.
@@ -73,7 +60,7 @@ pub struct Capability {
 }
 
 /// The PCI Express device/port type.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PortType {
     Endpoint,
@@ -326,16 +313,15 @@ pub async fn switch_of(
     Ok(switched.then(|| upstream.clone()))
 }
 
-/// `IORESOURCE_PREFETCH` and `IORESOURCE_MEM_64` of a `resource` line.
-const PREFETCH_64: u64 = 0x2000 | 0x10_0000;
-
 /// Bytes of the 64-bit prefetchable BARs of one function, from its
 /// `resource` attribute (one `start end flags` line per resource, the first
 /// six the BARs).
 pub async fn prefetch64_bytes(config: &Config, address: &str) -> Result<u64> {
     let text =
         attr::text(&format!("{}/resource", config.device(address))).await?;
-    let hex = |field: &str| u64::from_str_radix(field.trim_start_matches("0x"), 16).ok();
+    let hex = |field: &str| {
+        u64::from_str_radix(field.trim_start_matches("0x"), 16).ok()
+    };
     Ok(text
         .lines()
         .take(6)

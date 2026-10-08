@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -25,34 +25,24 @@ crate-type = ["cdylib"]
 
 [features]
 default = ["minimal"]
-# The minimum is no hardware acceleration at all.
-#
-# Naming `openblas` in `minimal` makes the *default* build of this plugin
-# refuse: `whisper-rs-sys`'s build script panics with "BLAS_INCLUDE_DIRS
-# environment variable must be set when using OpenBLAS" unless that variable
-# is exported, and `cargo check --workspace` stops there. A minimum holds only
-# what a build finds on its own, and `ggml` carries a plain CPU path that it
-# takes when no vendor is named.
-#
-# `--features openblas` asks for it, and the disk answers where the headers
-# are:
+full = ["cuda", "minimal", "openblas"]
+# Proprietary hardware acceleration.
+cuda = ["wasm-direct-transcriber-rt/cuda"]
+# The minimum is no hardware acceleration at all: `ggml` takes its plain CPU
+# path when no vendor is named, so the default build finds everything on its
+# own. `openblas` reads its headers from `BLAS_INCLUDE_DIRS`:
 #
 #     BLAS_INCLUDE_DIRS=$(pkg-config --variable=includedir openblas) \
 #         cargo build -p wasm-direct-gstreamer-plugins --features openblas
 minimal = []
-# full = ["cuda", "minimal", "openblas" "vulkan"]
-full = ["cuda", "minimal", "openblas"]
-# `std` gates no item: the GStreamer bindings and `serde-json` below require
-# the standard library unconditionally.  The feature exists so no consumer
-# reaches a `std` suite through this plugin.
-std = []
-
-# common H/W acceleration
+# Common hardware acceleration.
 openblas = ["wasm-direct-transcriber-rt/openblas"]
+# `std` gates no item: the GStreamer bindings and `serde-json` below require
+# the standard library unconditionally. The feature exists so a consumer
+# reaches no `std` suite through this plugin.
+std = []
+# Common hardware acceleration.
 vulkan = ["wasm-direct-transcriber-rt/vulkan"]
-
-# propriority H/W acceleration
-cuda = ["wasm-direct-transcriber-rt/cuda"]
 
 [dependencies]
 wasm-direct-gstreamer-derive = { workspace = true }
@@ -62,7 +52,3 @@ gst = { workspace = true }
 gst-audio = { workspace = true }
 gst-base = { workspace = true }
 serde-json = { workspace = true, features = ["std"] }
-# tokio = { workspace = true, features = ["rt-multi-thread", "sync"] }
-
-[build-dependencies]
-gst-plugin-version-helper = { workspace = true }

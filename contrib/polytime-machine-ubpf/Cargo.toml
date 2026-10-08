@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-include = ["Cargo.toml", "src/**/*.rs", "tests/**"]
+homepage = { workspace = true }
+include = ["Cargo.toml", "src/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -19,36 +19,24 @@ workspace = true
 
 [features]
 default = []
-# `std` gates no item: the options struct is a `clap` one, so the crate reads
-# `std` whether or not this is on. It stays for the workspace's sake, and
-# forwards to the crates below rather than deciding anything here.
+# The options struct is a `clap` one, so the crate reads `std` in every
+# configuration; this feature forwards the choice to the crates below.
 std = [
     "polytime-core/std",
     "polytime-machine-ebpf/std",
     "wasm-direct-core/std",
 ]
-# Every span this crate opens stands behind this gate, so a build that leaves
-# it off links no subscriber machinery and pays no event cost. The
-# benchmarking lane is such a build, which is why the dependency is optional.
-tracing = [
-    "dep:tracing",
-    "polytime-core/tracing",
-    "polytime-machine-ebpf/tracing",
-    "wasm-direct-core/tracing",
-]
+# Switches the spans of `::wasm_direct_core::tracing` on; a measuring build
+# leaves it off and every span costs nothing.
+tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 polytime-machine-ebpf = { workspace = true }
-tracing = { workspace = true, features = ["attributes"], optional = true }
-# `clap` above is not optional and links `std`, which owns `panic_impl` and the
-# global allocator, so there is no configuration of this crate in which those
-# lang items lack an owner. `foreign-lang-items` hands them over. It is named
-# here rather than behind a feature because a feature would leave the empty
-# default this crate declares refusing to compile with E0152.
+# `clap` above links `std`, which owns `panic_impl` and the global allocator
+# in every configuration of this crate. `foreign-lang-items` hands both over
+# to it, here on the dependency itself, so the empty default feature set
+# builds without E0152.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
-
-[dev-dependencies]
-tempfile = { workspace = true }

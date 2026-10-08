@@ -3,16 +3,16 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -e -o pipefail
 
 ###########################################################
 #   Main Function                                         #
 ###########################################################
 
-# Create kubernetes is available
+# Check that kubectl reads the namespaces
 if ! kubectl get ns >/dev/null 2>/dev/null; then
-    echo 'Error: kubectl has no permission to access namespaces' >&2
-    echo "NOTE: Please check \"${HOME}/.kube/config\" and K8s control planes" >&2
+    echo 'Error: kubectl needs permission to read namespaces' >&2
+    echo "Check \"${HOME}/.kube/config\" and the K8s control planes" >&2
     exit 1
 fi

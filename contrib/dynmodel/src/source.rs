@@ -55,8 +55,8 @@ impl<'a> Source<'a> for Onnx<'a> {
     }
 }
 
-/// ONNX with caller-provided external storage; location validation and byte
-/// range checks remain in the ONNX parser. The reader may maintain lookup
+/// ONNX with caller-provided external storage; the ONNX parser checks the
+/// locations and byte ranges. The reader may maintain lookup
 /// state.
 pub struct ExternalOnnx<'a, F> {
     pub model: Onnx<'a>,

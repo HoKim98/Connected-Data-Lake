@@ -1,6 +1,0 @@
-HEAD /foo/hello/world HTTP/1.1
-Host: example.com
-Authorization: AWS4-HMAC-SHA256 Credential=admin/20250813/us-east-1/s3/aws4_request, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=391ab82b6256a21f74b116a3b35a4ab83f1610f7f6a75c9b188bf4f66b966738
-X-Amz-Content-Sha256: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
-X-Amz-Date: 20250813T150048Z
-

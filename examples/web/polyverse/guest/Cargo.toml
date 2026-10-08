@@ -1,11 +1,11 @@
 [package]
-name = "polyverse-web-guest"
-version.workspace = true
+name = "wasm-direct-example-web-polyverse-guest"
 edition.workspace = true
+version.workspace = true
 
 [dependencies]
 wasm-direct-core = { workspace = true }
-curve = { package = "polyverse-curve-example", path = "../../../polyverse-curve/guest", features = ["std"] }
-gradient = { package = "polyverse-gradient-example", path = "../../../polyverse-gradient/guest", features = ["std"] }
-palette = { package = "polyverse-palette-example", path = "../../../polyverse-palette/guest", features = ["std"] }
-pulse = { package = "polyverse-pulse-example", path = "../../../polyverse-pulse/guest", features = ["std"] }
+wasm-direct-example-polyverse-curve-guest = { workspace = true, features = ["std"] }
+wasm-direct-example-polyverse-gradient-guest = { workspace = true, features = ["std"] }
+wasm-direct-example-polyverse-palette-guest = { workspace = true, features = ["std"] }
+wasm-direct-example-polyverse-pulse-guest = { workspace = true, features = ["std"] }

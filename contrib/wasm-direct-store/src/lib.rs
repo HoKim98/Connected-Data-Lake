@@ -16,6 +16,7 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod consts;
 mod lock;
 mod store;
 mod volume;
@@ -75,9 +76,9 @@ pub fn check_key(key: &str) -> Result<()> {
         || key == "."
         || key == ".."
         || key == ".index"
-        || !key
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+        || !key.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.')
+        })
     {
         bail!(InvalidInput, "invalid collection or record key");
     }

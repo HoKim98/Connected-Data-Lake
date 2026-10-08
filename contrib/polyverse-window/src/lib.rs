@@ -46,7 +46,7 @@ pub struct View {
 }
 
 /// An error creating or presenting a window.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Error {
     Adapter(String),
     Device(String),
@@ -88,7 +88,7 @@ impl ::core::fmt::Display for Error {
 impl ::core::error::Error for Error {}
 
 /// Observable presentation state, including browser initialization failures.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Status {
     Starting,
     Running { frames: u64 },
@@ -128,20 +128,20 @@ pub fn run(view: View) -> Result<Session, Error> {
         presentation: None,
         frames: 0,
     };
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut application = application;
-        event_loop
-            .run_app(&mut application)
-            .map_err(|error| Error::EventLoop(error.to_string()))?;
-        if let Status::Failed(error) = session.status() {
-            return Err(error);
+    cfg_select! {
+        target_arch = "wasm32" => {
+            use ::winit::platform::web::EventLoopExtWebSys;
+            event_loop.spawn_app(application);
         }
-    }
-    #[cfg(target_arch = "wasm32")]
-    {
-        use ::winit::platform::web::EventLoopExtWebSys;
-        event_loop.spawn_app(application);
+        _ => {
+            let mut application = application;
+            event_loop
+                .run_app(&mut application)
+                .map_err(|error| Error::EventLoop(error.to_string()))?;
+            if let Status::Failed(error) = session.status() {
+                return Err(error);
+            }
+        }
     }
     Ok(session)
 }
@@ -159,8 +159,10 @@ struct Application {
 
 impl Application {
     fn fail(&self, event_loop: &ActiveEventLoop, error: Error) {
-        #[cfg(feature = "tracing")]
-        ::tracing::error!(%error, "Polyverse presentation failed");
+        ::wasm_direct_core::tracing::error!(
+            %error,
+            "Polyverse presentation failed",
+        );
         *self.session.status.borrow_mut() = Status::Failed(error);
         event_loop.exit();
     }

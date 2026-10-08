@@ -1,12 +1,16 @@
 //! Bind Qwen3 checkpoint tensors to the shared decoder and sampling math.
 
 use alloc::{vec, vec::Vec};
-use wasm_direct_core::math::{self, consts::*, elementary::Portable};
-use dynmodel::consts::{
-    QWEN_RMS_EPSILON, QWEN_ROPE_BASE, QWEN_SMALL_HEAD, QWEN_SMALL_HIDDEN, QWEN_SMALL_KEYS,
-    QWEN_SMALL_LAYERS, QWEN_SMALL_QUERIES, QWEN_SMALL_VOCABULARY, QWEN_SMALL_WIDTH, QWEN_STOP_TOKEN,
-};
 
+use dynmodel::consts::{
+    QWEN_RMS_EPSILON, QWEN_ROPE_BASE, QWEN_SMALL_HEAD, QWEN_SMALL_HIDDEN,
+    QWEN_SMALL_KEYS, QWEN_SMALL_LAYERS, QWEN_SMALL_QUERIES,
+    QWEN_SMALL_VOCABULARY, QWEN_SMALL_WIDTH, QWEN_STOP_TOKEN,
+};
+use wasm_direct_core::math::{self, consts::*, elementary::Portable};
+
+/// Binds the Qwen3 checkpoint `bytes` to the shared decoder and decodes
+/// greedily from `prompt`, at most `limit` tokens.
 pub fn generate<const CAPACITY: usize>(
     bytes: &[u8],
     prompt: &[usize],

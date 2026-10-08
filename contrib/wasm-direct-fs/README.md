@@ -26,15 +26,15 @@ type is `Filesystem`, rooted at one host directory; `Stat`, `Columns`,
   listing reads the 32 buckets side by side.
 - Row schema (all columns required, PLAIN, uncompressed, one row group):
 
-| Column | Parquet type | Content |
-|---|---|---|
-| `name` | BYTE_ARRAY (STRING) | user file name |
-| `algorithm` | BYTE_ARRAY (STRING) | object key algorithm, `sha256` |
-| `object` | BYTE_ARRAY (STRING) | object key, 64 hex digits |
-| `size` | INT64 | bytes |
-| `created` | INT64 (TIMESTAMP millis, UTC) | first write |
-| `modified` | INT64 (TIMESTAMP millis, UTC) | latest write |
-| `contents` | BYTE_ARRAY | the file's bytes, in a row of a file up to `INLINE` bytes |
+| Column      | Parquet type                  | Content                                                   |
+| ----------- | ----------------------------- | --------------------------------------------------------- |
+| `name`      | BYTE_ARRAY (STRING)           | user file name                                            |
+| `algorithm` | BYTE_ARRAY (STRING)           | object key algorithm, `sha256`                            |
+| `object`    | BYTE_ARRAY (STRING)           | object key, 64 hex digits                                 |
+| `size`      | INT64                         | bytes                                                     |
+| `created`   | INT64 (TIMESTAMP millis, UTC) | first write                                               |
+| `modified`  | INT64 (TIMESTAMP millis, UTC) | latest write                                              |
+| `contents`  | BYTE_ARRAY                    | the file's bytes, in a row of a file up to `INLINE` bytes |
 
 - A file of up to `INLINE` = 4096 bytes keeps its bytes in the seventh
   column of its row; a larger file's row holds the first six columns and
@@ -124,24 +124,24 @@ type is `Filesystem`, rooted at one host directory; `Stat`, `Columns`,
 
 ## Commands
 
-| Command | Signature | Commit point |
-|---|---|---|
-| list | `list(directory) -> Vec<Value>` | directory snapshot |
-| names | `names(directory) -> Vec<String>`, `names_window(directory, start, count)` | directory snapshot |
-| read | `read(name)`, `read_keyed(name)`, `read_parts(name, visit)`, `read_object_parts(key, visit)` | row file open |
-| read range | `read_range(name, offset, length) -> Vec<u8>` | row file open |
-| metadata | `metadata(name) -> Value`, `stat(name) -> Stat` | row file open |
-| columns | `columns(name) -> Columns` | row file open |
-| read column | `read_column(&Columns, &ColumnExtent, buffer) -> Range<usize>` | object immutable under its key |
-| read object | `read_object_into(key, offset, length, buffer) -> u64` | object immutable under its key |
-| write | `write(name, bytes)`, `write_if(name, bytes, expected)`, `write_parts_if(name, expected, fill)` | row file rename |
-| write batch | `write_batch(&[(name, bytes)]) -> Vec<Value>` | row file rename per file, one group commit |
-| rename | `rename(from, to)` | row or directory rename |
-| delete | `delete(name)`, `delete_if(name, expected)` | row unlink or directory detach rename |
-| import | `import(source, name, skip, remove) -> Value` | row rename per file, one group commit per batch of up to 128 files |
-| export | `export(name, destination) -> Value` | host file rename |
-| collect | `collect() -> Value` | unlink per object |
-| flush | `flush()` | stats file rename |
+| Command     | Signature                                                                                       | Commit point                                                       |
+| ----------- | ----------------------------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| list        | `list(directory) -> Vec<Value>`                                                                 | directory snapshot                                                 |
+| names       | `names(directory) -> Vec<String>`, `names_window(directory, start, count)`                      | directory snapshot                                                 |
+| read        | `read(name)`, `read_keyed(name)`, `read_parts(name, visit)`, `read_object_parts(key, visit)`    | row file open                                                      |
+| read range  | `read_range(name, offset, length) -> Vec<u8>`                                                   | row file open                                                      |
+| metadata    | `metadata(name) -> Value`, `stat(name) -> Stat`                                                 | row file open                                                      |
+| columns     | `columns(name) -> Columns`                                                                      | row file open                                                      |
+| read column | `read_column(&Columns, &ColumnExtent, buffer) -> Range<usize>`                                  | object immutable under its key                                     |
+| read object | `read_object_into(key, offset, length, buffer) -> u64`                                          | object immutable under its key                                     |
+| write       | `write(name, bytes)`, `write_if(name, bytes, expected)`, `write_parts_if(name, expected, fill)` | row file rename                                                    |
+| write batch | `write_batch(&[(name, bytes)]) -> Vec<Value>`                                                   | row file rename per file, one group commit                         |
+| rename      | `rename(from, to)`                                                                              | row or directory rename                                            |
+| delete      | `delete(name)`, `delete_if(name, expected)`                                                     | row unlink or directory detach rename                              |
+| import      | `import(source, name, skip, remove) -> Value`                                                   | row rename per file, one group commit per batch of up to 128 files |
+| export      | `export(name, destination) -> Value`                                                            | host file rename                                                   |
+| collect     | `collect() -> Value`                                                                            | unlink per object                                                  |
+| flush       | `flush()`                                                                                       | stats file rename                                                  |
 
 - List entries are `{name, directory, file, symlink}` in byte order; metadata is
   `{name, algorithm, object, size, created, modified}`, and `stat` answers the
@@ -248,18 +248,18 @@ one JSON request from standard input (a pipe), runs one command on the
 Filesystem at `root`, publishes the stats rows and prints `{"ok": …}` or
 `{"error": {"kind": …}}`.
 
-| Work | Request | Answer |
-|---|---|---|
-| `put` | `root`, `name`, `text` or `base64`, `expected` (object key or `null`) | the row |
-| `read` | `root`, `name` | `object`, `size`, `text` or `base64` |
-| `read-range` | `root`, `name`, `offset`, `length` | `size`, `text` or `base64` |
-| `list` | `root`, `directory` | the entries |
-| `metadata` | `root`, `name` | the row |
-| `columns` | `root`, `name` | `object`, `size`, `columns`: `[{name, physical, scale, rows, offset, length}]` |
-| `rename` | `root`, `from`, `to` | `null` |
-| `remove` | `root`, `name`, `expected` (object key) | `null` |
-| `import` | `root`, `source`, `name`, `skip` (patterns), `remove` | `files`, `bytes`, `skipped` |
-| `collect` | `root` | `objects`, `bytes`, `referenced` |
+| Work         | Request                                                               | Answer                                                                         |
+| ------------ | --------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `put`        | `root`, `name`, `text` or `base64`, `expected` (object key or `null`) | the row                                                                        |
+| `read`       | `root`, `name`                                                        | `object`, `size`, `text` or `base64`                                           |
+| `read-range` | `root`, `name`, `offset`, `length`                                    | `size`, `text` or `base64`                                                     |
+| `list`       | `root`, `directory`                                                   | the entries                                                                    |
+| `metadata`   | `root`, `name`                                                        | the row                                                                        |
+| `columns`    | `root`, `name`                                                        | `object`, `size`, `columns`: `[{name, physical, scale, rows, offset, length}]` |
+| `rename`     | `root`, `from`, `to`                                                  | `null`                                                                         |
+| `remove`     | `root`, `name`, `expected` (object key)                               | `null`                                                                         |
+| `import`     | `root`, `source`, `name`, `skip` (patterns), `remove`                 | `files`, `bytes`, `skipped`                                                    |
+| `collect`    | `root`                                                                | `objects`, `bytes`, `referenced`                                               |
 
 ## Build and run
 
@@ -285,16 +285,16 @@ The works build on the LLVM lane. Inside one resident guest on the io-uring
 eDMA (1024 files of one directory, 596-byte rows), the medians per command
 are:
 
-| Command | LLVM lane | Cranelift lane (`-Zcodegen-backend=cranelift`) |
-|---|---|---|
-| metadata | 19.6 µs | 32.1 µs |
-| stat | 16.2 µs | 25.9 µs |
-| read (row-sized file) | 24.6–24.9 µs | 38.9–39.2 µs |
-| metadata of an absent name | 16.0 µs | 20.0 µs |
-| names (1024 files) | 1.67–1.68 ms | 2.67–2.68 ms |
-| fixed row read (guest CPU) | 2.8 µs | 4.9 µs |
-| full row decode (guest CPU) | 34.5 µs | 41.7–41.9 µs |
-| row load: open, one `pread`, close | 7.3–7.4 µs | 8.8–8.9 µs |
+| Command                            | LLVM lane    | Cranelift lane (`-Zcodegen-backend=cranelift`) |
+| ---------------------------------- | ------------ | ---------------------------------------------- |
+| metadata                           | 19.6 µs      | 32.1 µs                                        |
+| stat                               | 16.2 µs      | 25.9 µs                                        |
+| read (row-sized file)              | 24.6–24.9 µs | 38.9–39.2 µs                                   |
+| metadata of an absent name         | 16.0 µs      | 20.0 µs                                        |
+| names (1024 files)                 | 1.67–1.68 ms | 2.67–2.68 ms                                   |
+| fixed row read (guest CPU)         | 2.8 µs       | 4.9 µs                                         |
+| full row decode (guest CPU)        | 34.5 µs      | 41.7–41.9 µs                                   |
+| row load: open, one `pread`, close | 7.3–7.4 µs   | 8.8–8.9 µs                                     |
 
 Writes, reads and the import on the LLVM lane, the machine-host AOT emitter
 and the io-uring eDMA, the SHA-256 rounds on the native kernel, one fresh
@@ -302,21 +302,21 @@ and the io-uring eDMA, the SHA-256 rounds on the native kernel, one fresh
 intervals, and the paired ratio against the build that stores every
 content under `objects/` (`benchmarks/fs-inline-*`):
 
-| Work | Median | 95% interval | Ratio |
-|---|---|---|---|
-| put 1 KiB (carried) | 200 µs | 196–216 µs | 0.570 [0.536, 0.606] |
-| put 4 KiB (carried) | 206 µs | 199–219 µs | 0.624 [0.582, 0.668] |
-| put 64 KiB | 396 µs | 371–420 µs | 0.962 [0.914, 1.012] |
-| put 1 MiB | 1.88 ms | 1.83–1.92 ms | 0.984 [0.951, 1.019] |
-| `write_batch` of 1000 files of 1 KiB, per file | 113 µs | 97–118 µs | 0.685 [0.642, 0.731] |
-| import of the Q6 inputs (50 files, 168 MB) | 270 ms | 262–289 ms | 1.026 [0.969, 1.086] |
-| `lakehouse/q6-fs` over the imported table | 81.6 ms | 80.2–83.6 ms | 0.986 [0.965, 1.007] |
-| metadata of a carried name | 17.7 µs | 17.4–18.0 µs | 1.030 [1.006, 1.054] |
-| metadata of an object-backed name | 15.8 µs | 15.6–15.9 µs | 0.990 [0.975, 1.005] |
-| read 1 KiB (carried) | 13.9 µs | 13.6–14.0 µs | 0.673 [0.661, 0.684] |
-| read 4 KiB (carried) | 14.4 µs | 14.1–14.7 µs | 0.691 [0.677, 0.705] |
-| read 64 KiB | 26.6 µs | 25.5–28.6 µs | 0.956 [0.911, 1.003] |
-| read 1 MiB | 113 µs | 110–128 µs | 0.804 [0.766, 0.844] |
+| Work                                           | Median  | 95% interval | Ratio                |
+| ---------------------------------------------- | ------- | ------------ | -------------------- |
+| put 1 KiB (carried)                            | 200 µs  | 196–216 µs   | 0.570 [0.536, 0.606] |
+| put 4 KiB (carried)                            | 206 µs  | 199–219 µs   | 0.624 [0.582, 0.668] |
+| put 64 KiB                                     | 396 µs  | 371–420 µs   | 0.962 [0.914, 1.012] |
+| put 1 MiB                                      | 1.88 ms | 1.83–1.92 ms | 0.984 [0.951, 1.019] |
+| `write_batch` of 1000 files of 1 KiB, per file | 113 µs  | 97–118 µs    | 0.685 [0.642, 0.731] |
+| import of the Q6 inputs (50 files, 168 MB)     | 270 ms  | 262–289 ms   | 1.026 [0.969, 1.086] |
+| `lakehouse/q6-fs` over the imported table      | 81.6 ms | 80.2–83.6 ms | 0.986 [0.965, 1.007] |
+| metadata of a carried name                     | 17.7 µs | 17.4–18.0 µs | 1.030 [1.006, 1.054] |
+| metadata of an object-backed name              | 15.8 µs | 15.6–15.9 µs | 0.990 [0.975, 1.005] |
+| read 1 KiB (carried)                           | 13.9 µs | 13.6–14.0 µs | 0.673 [0.661, 0.684] |
+| read 4 KiB (carried)                           | 14.4 µs | 14.1–14.7 µs | 0.691 [0.677, 0.705] |
+| read 64 KiB                                    | 26.6 µs | 25.5–28.6 µs | 0.956 [0.911, 1.003] |
+| read 1 MiB                                     | 113 µs  | 110–128 µs   | 0.804 [0.766, 0.844] |
 
 A carried put spends one create of the staged row, one `pwrite`, one fsync
 and one rename on its path, and the lookup of the standing row and the

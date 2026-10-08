@@ -6,18 +6,18 @@ use crate::m_fixed::Fixed;
 use crate::p_ceilng::CeilingId;
 use crate::p_doors::DoorId;
 use crate::p_lights::{FireFlickerId, GlowId, LightFlashId, StrobeId};
-use crate::p_mobj::respawn_specials;
 use crate::p_mobj::PMobjState;
+use crate::p_mobj::respawn_specials;
 use crate::p_mobj::{MobjId, Thinker, ThinkerFn};
 use crate::p_plats::PlatId;
-use crate::p_spec::update_specials;
 use crate::p_spec::FloorId;
+use crate::p_spec::update_specials;
 use crate::p_user::player_think;
 use alloc::vec::Vec;
 
 // A handle into PTickState's own node table -- never constructed outside
 // this module, only handed out by head()/next() and walked by callers.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ThinkerId(u32);
 
 // Mirrors ThinkerFn's payload-carrying variants. Every add_thinker caller
@@ -38,7 +38,7 @@ pub struct ThinkerId(u32);
 // be released from (by the time a node reaches ThinkerFn::Removed,
 // `.function` no longer reveals which concrete type it was either --
 // remove_thinker overwrites it).
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ThinkerKind {
     Mobj,
     Ceiling,
@@ -56,7 +56,7 @@ pub enum ThinkerKind {
 // DoorId/MobjId) instead of a type-erased raw pointer -- this replaces
 // what used to be a single `*mut Thinker` shared by every kind
 // (Mobj, VlDoor, Ceiling, ...).
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub enum ThinkerPayload {
     Mobj(MobjId),
     Ceiling(CeilingId),
@@ -69,7 +69,7 @@ pub enum ThinkerPayload {
     Glow(GlowId),
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct ThinkerNode {
     prev: Option<ThinkerId>,
     next: Option<ThinkerId>,
@@ -210,14 +210,17 @@ pub fn thinker_function(world: &mut World, id: ThinkerId) -> ThinkerFn {
 
 // Every mobj that is still an active Mobj thinker (not yet Removed), in
 // thinker-list order.
-pub fn mobj_thinker_ids(p_mobj: &PMobjState, p_tick: &PTickState) -> Vec<MobjId> {
+pub fn mobj_thinker_ids(
+    p_mobj: &PMobjState,
+    p_tick: &PTickState,
+) -> Vec<MobjId> {
     let mut out = Vec::new();
     let mut cursor = p_tick.head();
     while let Some(id) = cursor {
-        if let ThinkerPayload::Mobj(mobj_id) = p_tick.payload(id) {
-            if matches!(p_mobj.mo(mobj_id).thinker.function, ThinkerFn::Mobj(_)) {
-                out.push(mobj_id);
-            }
+        if let ThinkerPayload::Mobj(mobj_id) = p_tick.payload(id)
+            && matches!(p_mobj.mo(mobj_id).thinker.function, ThinkerFn::Mobj(_))
+        {
+            out.push(mobj_id);
         }
         cursor = p_tick.next(id);
     }
@@ -287,50 +290,72 @@ fn unlink_thinker_node(p_tick: &mut PTickState, id: ThinkerId) {
 }
 
 /// Frees what a removed thinker's payload points at, in the arena of its kind.
-pub fn free_thinker_payload(state: &mut GameState, id: ThinkerId, kind: ThinkerKind) {
+pub fn free_thinker_payload(
+    state: &mut GameState,
+    id: ThinkerId,
+    kind: ThinkerKind,
+) {
     match kind {
         ThinkerKind::Mobj => {
-            if let ThinkerPayload::Mobj(mobj_id) = state.world.p_tick.payload(id) {
+            if let ThinkerPayload::Mobj(mobj_id) =
+                state.world.p_tick.payload(id)
+            {
                 state.world.p_mobj.deallocate(mobj_id);
             }
         }
         ThinkerKind::Door => {
-            if let ThinkerPayload::Door(door_id) = state.world.p_tick.payload(id) {
+            if let ThinkerPayload::Door(door_id) =
+                state.world.p_tick.payload(id)
+            {
                 state.world.p_doors.dealloc(door_id);
             }
         }
         ThinkerKind::Ceiling => {
-            if let ThinkerPayload::Ceiling(ceiling_id) = state.world.p_tick.payload(id) {
+            if let ThinkerPayload::Ceiling(ceiling_id) =
+                state.world.p_tick.payload(id)
+            {
                 state.world.p_ceilng.dealloc(ceiling_id);
             }
         }
         ThinkerKind::Plat => {
-            if let ThinkerPayload::Plat(plat_id) = state.world.p_tick.payload(id) {
+            if let ThinkerPayload::Plat(plat_id) =
+                state.world.p_tick.payload(id)
+            {
                 state.world.p_plats.dealloc(plat_id);
             }
         }
         ThinkerKind::Floor => {
-            if let ThinkerPayload::Floor(floor_id) = state.world.p_tick.payload(id) {
+            if let ThinkerPayload::Floor(floor_id) =
+                state.world.p_tick.payload(id)
+            {
                 state.world.p_spec.dealloc_floor(floor_id);
             }
         }
         ThinkerKind::FireFlicker => {
-            if let ThinkerPayload::FireFlicker(fireflicker_id) = state.world.p_tick.payload(id) {
+            if let ThinkerPayload::FireFlicker(fireflicker_id) =
+                state.world.p_tick.payload(id)
+            {
                 state.world.p_lights.dealloc_fireflicker(fireflicker_id);
             }
         }
         ThinkerKind::LightFlash => {
-            if let ThinkerPayload::LightFlash(lightflash_id) = state.world.p_tick.payload(id) {
+            if let ThinkerPayload::LightFlash(lightflash_id) =
+                state.world.p_tick.payload(id)
+            {
                 state.world.p_lights.dealloc_lightflash(lightflash_id);
             }
         }
         ThinkerKind::Strobe => {
-            if let ThinkerPayload::Strobe(strobe_id) = state.world.p_tick.payload(id) {
+            if let ThinkerPayload::Strobe(strobe_id) =
+                state.world.p_tick.payload(id)
+            {
                 state.world.p_lights.dealloc_strobe(strobe_id);
             }
         }
         ThinkerKind::Glow => {
-            if let ThinkerPayload::Glow(glow_id) = state.world.p_tick.payload(id) {
+            if let ThinkerPayload::Glow(glow_id) =
+                state.world.p_tick.payload(id)
+            {
                 state.world.p_lights.dealloc_glow(glow_id);
             }
         }
@@ -361,9 +386,13 @@ pub fn run_thinkers(state: &mut GameState) {
                 free_thinker_payload(state, id, kind);
                 next
             }
-            ThinkerFn::Paused | ThinkerFn::Unresolved => state.world.p_tick.next(id),
+            ThinkerFn::Paused | ThinkerFn::Unresolved => {
+                state.world.p_tick.next(id)
+            }
             ThinkerFn::Mobj(f) => {
-                if let ThinkerPayload::Mobj(mobj_id) = state.world.p_tick.payload(id) {
+                if let ThinkerPayload::Mobj(mobj_id) =
+                    state.world.p_tick.payload(id)
+                {
                     f(state, mobj_id);
                 }
                 // Read after the call, not before: a think function can spawn
@@ -374,50 +403,65 @@ pub fn run_thinkers(state: &mut GameState) {
                 state.world.p_tick.next(id)
             }
             ThinkerFn::Ceiling(f) => {
-                if let ThinkerPayload::Ceiling(ceiling_id) = state.world.p_tick.payload(id) {
+                if let ThinkerPayload::Ceiling(ceiling_id) =
+                    state.world.p_tick.payload(id)
+                {
                     f(state, ceiling_id);
                 }
                 state.world.p_tick.next(id)
             }
             ThinkerFn::Door(f) => {
-                if let ThinkerPayload::Door(door_id) = state.world.p_tick.payload(id) {
+                if let ThinkerPayload::Door(door_id) =
+                    state.world.p_tick.payload(id)
+                {
                     f(state, door_id);
                 }
                 state.world.p_tick.next(id)
             }
             ThinkerFn::Floor(f) => {
-                if let ThinkerPayload::Floor(floor_id) = state.world.p_tick.payload(id) {
+                if let ThinkerPayload::Floor(floor_id) =
+                    state.world.p_tick.payload(id)
+                {
                     f(state, floor_id);
                 }
                 state.world.p_tick.next(id)
             }
             ThinkerFn::Plat(f) => {
-                if let ThinkerPayload::Plat(plat_id) = state.world.p_tick.payload(id) {
+                if let ThinkerPayload::Plat(plat_id) =
+                    state.world.p_tick.payload(id)
+                {
                     f(state, plat_id);
                 }
                 state.world.p_tick.next(id)
             }
             ThinkerFn::FireFlicker(f) => {
-                if let ThinkerPayload::FireFlicker(fireflicker_id) = state.world.p_tick.payload(id)
+                if let ThinkerPayload::FireFlicker(fireflicker_id) =
+                    state.world.p_tick.payload(id)
                 {
                     f(state, fireflicker_id);
                 }
                 state.world.p_tick.next(id)
             }
             ThinkerFn::LightFlash(f) => {
-                if let ThinkerPayload::LightFlash(lightflash_id) = state.world.p_tick.payload(id) {
+                if let ThinkerPayload::LightFlash(lightflash_id) =
+                    state.world.p_tick.payload(id)
+                {
                     f(state, lightflash_id);
                 }
                 state.world.p_tick.next(id)
             }
             ThinkerFn::Strobe(f) => {
-                if let ThinkerPayload::Strobe(strobe_id) = state.world.p_tick.payload(id) {
+                if let ThinkerPayload::Strobe(strobe_id) =
+                    state.world.p_tick.payload(id)
+                {
                     f(state, strobe_id);
                 }
                 state.world.p_tick.next(id)
             }
             ThinkerFn::Glow(f) => {
-                if let ThinkerPayload::Glow(glow_id) = state.world.p_tick.payload(id) {
+                if let ThinkerPayload::Glow(glow_id) =
+                    state.world.p_tick.payload(id)
+                {
                     f(state, glow_id);
                 }
                 state.world.p_tick.next(id)
@@ -433,7 +477,8 @@ pub fn p_ticker(state: &mut GameState) {
     if !state.game.g_game.netgame
         && state.ui.m_menu.menuactive
         && !state.game.g_game.demoplayback
-        && state.game.g_game.players[state.game.g_game.consoleplayer].viewz != Fixed(1)
+        && state.game.g_game.players[state.game.g_game.consoleplayer].viewz
+            != Fixed(1)
     {
         return;
     }

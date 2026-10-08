@@ -9,17 +9,13 @@ use alloc::{
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{
-    builtins,
-    error::ErrorKind,
-    fd::IntoRawFd,
-    fs::FileOptions,
-    path::PathBuf,
+    builtins, error::ErrorKind, fd::IntoRawFd, fs::FileOptions, path::PathBuf,
 };
 
 use crate::sysfs;
 
 /// One loaded module from `/proc/modules`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Module {
     pub name: String,
     pub size: u64,
@@ -56,7 +52,7 @@ pub async fn modules() -> Vec<Module> {
 }
 
 /// One granted lock from `/proc/locks`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Lock {
     /// `FLOCK`, `POSIX`, `OFDLCK`, `LEASE` or `DELEG`.
     pub kind: String,
@@ -105,8 +101,12 @@ pub async fn locks() -> Vec<Lock> {
 pub async fn file_id(path: &str) -> Option<(u32, u32, u64)> {
     let path = PathBuf::try_from(path).ok()?;
     let options = FileOptions::default().read_only();
-    let fd = builtins::fs::open_file(&path, options).await.ok()?.into_raw_fd();
-    let info = sysfs::proc_text(&alloc::format!("/proc/self/fdinfo/{fd}")).await;
+    let fd = builtins::fs::open_file(&path, options)
+        .await
+        .ok()?
+        .into_raw_fd();
+    let info =
+        sysfs::proc_text(&alloc::format!("/proc/self/fdinfo/{fd}")).await;
     let _ = builtins::pipe::close(fd).await;
     let info = sysfs::pairs(&info?.replace(":\t", "=").replace(": ", "="));
     let inode: u64 = info.get("ino")?.parse().ok()?;
@@ -117,7 +117,8 @@ pub async fn file_id(path: &str) -> Option<(u32, u32, u64)> {
         let id: u64 = fields.next()?.parse().ok()?;
         let _parent = fields.next()?;
         let (major, minor) = fields.next()?.split_once(':')?;
-        (id == mount).then(|| Some((major.parse().ok()?, minor.parse().ok()?)))?
+        (id == mount)
+            .then(|| Some((major.parse().ok()?, minor.parse().ok()?)))?
     })?;
     Some((major, minor, inode))
 }
@@ -129,7 +130,9 @@ pub async fn holders(path: &str, locks: &[Lock]) -> Vec<i64> {
     };
     let mut pids: Vec<i64> = locks
         .iter()
-        .filter(|lock| lock.major == major && lock.minor == minor && lock.inode == inode)
+        .filter(|lock| {
+            lock.major == major && lock.minor == minor && lock.inode == inode
+        })
         .map(|lock| lock.pid)
         .collect();
     pids.sort_unstable();
@@ -143,7 +146,7 @@ pub async fn comm(pid: i64) -> Option<String> {
 }
 
 /// The use of one VFIO group character device.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VfioGroup {
     /// `/dev/vfio/<group>` is absent: no function of the group is on VFIO.
@@ -153,7 +156,7 @@ pub enum VfioGroup {
     /// The open answered `EBUSY`: a process holds the group or one of its
     /// device files.
     Open,
-    /// The open answered another refusal, such as a missing permission.
+    /// The open answered another failure, such as a missing permission.
     Unknown,
 }
 
@@ -172,12 +175,17 @@ pub async fn vfio_group(group: u32) -> VfioGroup {
             let _ = builtins::pipe::close(fd.into_raw_fd()).await;
             VfioGroup::Closed
         }
-        Err(error) if *error.kind() == ErrorKind::ResourceBusy => VfioGroup::Open,
+        Err(error) if *error.kind() == ErrorKind::ResourceBusy => {
+            VfioGroup::Open
+        }
         Err(_) => VfioGroup::Unknown,
     }
 }
 
 /// Indexes modules by name.
 pub fn by_name(modules: &[Module]) -> BTreeMap<&str, &Module> {
-    modules.iter().map(|module| (module.name.as_str(), module)).collect()
+    modules
+        .iter()
+        .map(|module| (module.name.as_str(), module))
+        .collect()
 }

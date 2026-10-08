@@ -27,11 +27,16 @@ use core::{net::Ipv4Addr, time::Duration};
 
 use polylogy_graph::{
     Availability, Edge, EdgeBody, Graph, Holder, Vertex, id,
-    vertex::{Body, Cluster, KubeDevice, Machine, NodeAddress, Origin, quantity_count},
+    vertex::{
+        Body, Cluster, KubeDevice, Machine, NodeAddress, Origin, quantity_count,
+    },
 };
 use serde::{Deserialize, Serialize};
 
-use crate::tool::{Job, Tools};
+use crate::{
+    consts::kube::POD_REQUESTS,
+    tool::{Job, Tools},
+};
 
 /// One context the config names, by name alone or with its settings.
 #[derive(Clone, Debug, Deserialize)]
@@ -96,7 +101,7 @@ impl Default for Config {
 }
 
 /// What one context answers, for the path walk and the report.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Reading {
     pub context: String,
     /// The cluster vertex id.
@@ -261,21 +266,20 @@ struct Usage {
     claims: BTreeMap<String, Vec<Holder>>,
 }
 
-/// One pod per line: namespace, name, node, phase, then the requests of
-/// every container and of every init container, each a JSON object
-/// followed by `|`.
-const POD_REQUESTS: &str = r#"jsonpath={range .items[*]}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.status.phase}{"\t"}{range .spec.containers[*]}{.resources.requests}{"|"}{end}{"\t"}{range .spec.initContainers[*]}{.resources.requests}{"|"}{end}{"\n"}{end}"#;
-
 /// The extended-resource units of `|`-separated request objects, folded
 /// per resource.
 fn requests(text: &str, fold: fn(u64, u64) -> u64) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
     for object in text.split('|').filter(|object| !object.trim().is_empty()) {
-        let Ok(map) = ::serde_json::from_str::<BTreeMap<String, String>>(object) else {
+        let Ok(map) =
+            ::serde_json::from_str::<BTreeMap<String, String>>(object)
+        else {
             continue;
         };
         for (resource, quantity) in map {
-            if let (true, Some(count)) = (resource.contains('/'), quantity_count(&quantity)) {
+            if let (true, Some(count)) =
+                (resource.contains('/'), quantity_count(&quantity))
+            {
                 let entry = out.entry(resource).or_insert(0);
                 *entry = fold(*entry, count);
             }
@@ -290,13 +294,22 @@ fn pod_uses(text: &str) -> Vec<PodUse> {
     text.lines()
         .filter_map(|line| {
             let mut fields = line.split('\t');
-            let (namespace, name, node, phase) =
-                (fields.next()?, fields.next()?, fields.next()?, fields.next()?);
+            let (namespace, name, node, phase) = (
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+                fields.next()?,
+            );
             if node.is_empty() || matches!(phase, "Succeeded" | "Failed") {
                 return None;
             }
-            let mut units = requests(fields.next().unwrap_or_default(), |sum, count| sum + count);
-            for (resource, count) in requests(fields.next().unwrap_or_default(), u64::max) {
+            let mut units =
+                requests(fields.next().unwrap_or_default(), |sum, count| {
+                    sum + count
+                });
+            for (resource, count) in
+                requests(fields.next().unwrap_or_default(), u64::max)
+            {
                 let entry = units.entry(resource).or_insert(0);
                 *entry = (*entry).max(count);
             }
@@ -316,14 +329,19 @@ fn pod_uses(text: &str) -> Vec<PodUse> {
 fn claim_holders(claims: Vec<ResourceClaim>) -> BTreeMap<String, Vec<Holder>> {
     let mut out: BTreeMap<String, Vec<Holder>> = BTreeMap::new();
     for claim in claims {
-        let Some(allocation) = claim.status.allocation else { continue };
+        let Some(allocation) = claim.status.allocation else {
+            continue;
+        };
         for result in allocation.devices.results {
-            out.entry(format!("{}/{}/{}", result.driver, result.pool, result.device))
-                .or_default()
-                .push(Holder::ResourceClaim {
-                    namespace: claim.metadata.namespace.clone(),
-                    name: claim.metadata.name.clone(),
-                });
+            out.entry(format!(
+                "{}/{}/{}",
+                result.driver, result.pool, result.device
+            ))
+            .or_default()
+            .push(Holder::ResourceClaim {
+                namespace: claim.metadata.namespace.clone(),
+                name: claim.metadata.name.clone(),
+            });
         }
     }
     out
@@ -349,11 +367,9 @@ struct Version {
 /// `{"int": ..}`, `{"bool": ..}`, `{"version": ..}`, `{"value": ..}`).
 fn value_text(value: &::serde_json::Value) -> String {
     match value {
-        ::serde_json::Value::Object(map) => map
-            .values()
-            .next()
-            .map(value_text)
-            .unwrap_or_default(),
+        ::serde_json::Value::Object(map) => {
+            map.values().next().map(value_text).unwrap_or_default()
+        }
         ::serde_json::Value::String(text) => text.clone(),
         other => other.to_string(),
     }
@@ -363,7 +379,9 @@ fn value_text(value: &::serde_json::Value) -> String {
 pub fn url_host(url: &str) -> &str {
     let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
     let authority = rest.split('/').next().unwrap_or(rest);
-    let authority = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    let authority = authority
+        .rsplit_once('@')
+        .map_or(authority, |(_, host)| host);
     if let Some(bracketed) = authority.strip_prefix('[') {
         return bracketed.split(']').next().unwrap_or(bracketed);
     }
@@ -393,11 +411,17 @@ pub async fn resolve(tools: &Tools, host: &str) -> Vec<Ipv4Addr> {
         return alloc::vec![address];
     }
     let exit = tools
-        .run(Job::new("getent", &["ahostsv4", host]), Duration::from_secs(10))
+        .run(
+            Job::new("getent", &["ahostsv4", host]),
+            Duration::from_secs(10),
+        )
         .await;
     let mut out = Vec::new();
     for line in exit.stdout.lines() {
-        if let Some(address) = line.split_whitespace().next().and_then(|it| it.parse().ok())
+        if let Some(address) = line
+            .split_whitespace()
+            .next()
+            .and_then(|it| it.parse().ok())
             && !out.contains(&address)
         {
             out.push(address);
@@ -406,18 +430,31 @@ pub async fn resolve(tools: &Tools, host: &str) -> Vec<Ipv4Addr> {
     out
 }
 
-fn device_attributes(device: &Device) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
+fn device_attributes(
+    device: &Device,
+) -> (BTreeMap<String, String>, BTreeMap<String, String>) {
     let (attributes, capacity) = match &device.basic {
-        Some(basic) if device.attributes.is_empty() => (&basic.attributes, &basic.capacity),
+        Some(basic) if device.attributes.is_empty() => {
+            (&basic.attributes, &basic.capacity)
+        }
         _ => (&device.attributes, &device.capacity),
     };
     (
-        attributes.iter().map(|(key, value)| (key.clone(), value_text(value))).collect(),
-        capacity.iter().map(|(key, value)| (key.clone(), value_text(value))).collect(),
+        attributes
+            .iter()
+            .map(|(key, value)| (key.clone(), value_text(value)))
+            .collect(),
+        capacity
+            .iter()
+            .map(|(key, value)| (key.clone(), value_text(value)))
+            .collect(),
     )
 }
 
-fn attribute<'a>(attributes: &'a BTreeMap<String, String>, suffixes: &[&str]) -> Option<&'a String> {
+fn attribute<'a>(
+    attributes: &'a BTreeMap<String, String>,
+    suffixes: &[&str],
+) -> Option<&'a String> {
     attributes.iter().find_map(|(key, value)| {
         let leaf = key.rsplit('/').next().unwrap_or(key);
         suffixes
@@ -443,19 +480,38 @@ fn edge_dotted(graph: &mut Graph, from: &str, to: &str, body: EdgeBody) {
 /// Reads every context and answers the fragment with one reading each.
 pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
     let deadline = Duration::from_secs(config.secs.max(1));
-    let contexts: Vec<Context> = config.contexts.iter().map(ContextEntry::context).collect();
+    let contexts: Vec<Context> =
+        config.contexts.iter().map(ContextEntry::context).collect();
     let mut jobs = Vec::new();
     for context in &contexts {
         let name = context.name.as_str();
-        jobs.push(job(config, name, &["config", "view", "--minify", "-o", "json"]));
-        jobs.push(job(config, name, &["get", "--raw", "/version"]));
-        jobs.push(job(config, name, &["get", "nodes", "-o", "json"]));
-        jobs.push(job(config, name, &["get", "resourceslices.resource.k8s.io", "-o", "json"]));
-        jobs.push(job(config, name, &["get", "pods", "--all-namespaces", "-o", POD_REQUESTS]));
         jobs.push(job(
             config,
             name,
-            &["get", "resourceclaims.resource.k8s.io", "--all-namespaces", "-o", "json"],
+            &["config", "view", "--minify", "-o", "json"],
+        ));
+        jobs.push(job(config, name, &["get", "--raw", "/version"]));
+        jobs.push(job(config, name, &["get", "nodes", "-o", "json"]));
+        jobs.push(job(
+            config,
+            name,
+            &["get", "resourceslices.resource.k8s.io", "-o", "json"],
+        ));
+        jobs.push(job(
+            config,
+            name,
+            &["get", "pods", "--all-namespaces", "-o", POD_REQUESTS],
+        ));
+        jobs.push(job(
+            config,
+            name,
+            &[
+                "get",
+                "resourceclaims.resource.k8s.io",
+                "--all-namespaces",
+                "-o",
+                "json",
+            ],
         ));
     }
     let exits = tools.run_all(jobs, 16, deadline).await;
@@ -463,21 +519,23 @@ pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
     let mut readings = Vec::new();
     for (index, context) in contexts.iter().enumerate() {
         let at = |offset: usize| &exits[index * 6 + offset];
-        let (view, version, nodes, slices, pods, claims) = (at(0), at(1), at(2), at(3), at(4), at(5));
+        let (view, version, nodes, slices, pods, claims) =
+            (at(0), at(1), at(2), at(3), at(4), at(5));
         let cluster_id = id::cluster(&context.name);
         let mut reading = Reading {
             context: context.name.clone(),
             cluster: cluster_id.clone(),
             ..Reading::default()
         };
-        reading.server = ::serde_json::from_str::<::serde_json::Value>(&view.stdout)
-            .ok()
-            .and_then(|value| {
-                value
-                    .pointer("/clusters/0/cluster/server")
-                    .and_then(::serde_json::Value::as_str)
-                    .map(ToString::to_string)
-            });
+        reading.server =
+            ::serde_json::from_str::<::serde_json::Value>(&view.stdout)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .pointer("/clusters/0/cluster/server")
+                        .and_then(::serde_json::Value::as_str)
+                        .map(ToString::to_string)
+                });
         if let Some(server) = &reading.server {
             reading.endpoint_addresses = resolve(tools, url_host(server)).await;
         }
@@ -500,7 +558,8 @@ pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
             cluster = cluster.alias(id::address_alias(&address.to_string()));
         }
         let parsed = if nodes.ok() {
-            ::serde_json::from_str::<List<Node>>(&nodes.stdout).map_err(|error| format!("nodes: {error}"))
+            ::serde_json::from_str::<List<Node>>(&nodes.stdout)
+                .map_err(|error| format!("nodes: {error}"))
         } else if !view.ok() {
             Err(view.reason())
         } else {
@@ -509,7 +568,9 @@ pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
         let list = match parsed {
             Ok(list) => list,
             Err(error) => {
-                cluster = cluster.available(Availability::Faulted { reason: error.clone() });
+                cluster = cluster.available(Availability::Faulted {
+                    reason: error.clone(),
+                });
                 graph.upsert(cluster);
                 reading.error = Some(error);
                 readings.push(reading);
@@ -526,7 +587,9 @@ pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
                 }
             }
         } else {
-            reading.notes.push(format!("resourceslices: {}", slices.reason()));
+            reading
+                .notes
+                .push(format!("resourceslices: {}", slices.reason()));
             Vec::new()
         };
         if !version.ok() {
@@ -539,14 +602,28 @@ pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
             reading.notes.push(format!("pods: {}", pods.reason()));
         }
         if claims.ok() {
-            match ::serde_json::from_str::<List<ResourceClaim>>(&claims.stdout) {
+            match ::serde_json::from_str::<List<ResourceClaim>>(&claims.stdout)
+            {
                 Ok(list) => usage.claims = claim_holders(list.items),
-                Err(error) => reading.notes.push(format!("resourceclaims: {error}")),
+                Err(error) => {
+                    reading.notes.push(format!("resourceclaims: {error}"))
+                }
             }
         } else {
-            reading.notes.push(format!("resourceclaims: {}", claims.reason()));
+            reading
+                .notes
+                .push(format!("resourceclaims: {}", claims.reason()));
         }
-        ingest(config, context, &cluster_id, list.items, slices, &usage, &mut graph, &mut reading);
+        ingest(
+            config,
+            context,
+            &cluster_id,
+            list.items,
+            slices,
+            &usage,
+            &mut graph,
+            &mut reading,
+        );
         readings.push(reading);
     }
     (graph, readings)
@@ -594,7 +671,11 @@ fn ingest(
         }
     }
     for node in nodes {
-        let Node { metadata, spec, status } = node;
+        let Node {
+            metadata,
+            spec,
+            status,
+        } = node;
         let vertex_id = node_ids[&metadata.name].clone();
         let ready = status
             .conditions
@@ -621,7 +702,9 @@ fn ingest(
             .allocatable
             .iter()
             .filter(|(resource, _)| resource.contains('/'))
-            .filter_map(|(resource, quantity)| Some((resource.clone(), quantity_count(quantity)?)))
+            .filter_map(|(resource, quantity)| {
+                Some((resource.clone(), quantity_count(quantity)?))
+            })
             .filter(|(_, count)| *count > 0)
             .collect();
         let mut vertex = Vertex::new(
@@ -645,7 +728,10 @@ fn ingest(
                 labels: metadata.labels,
                 capacity: status.capacity,
                 allocatable: status.allocatable,
-                dra_devices: dra.get(&metadata.name).cloned().unwrap_or_default(),
+                dra_devices: dra
+                    .get(&metadata.name)
+                    .cloned()
+                    .unwrap_or_default(),
                 ready,
             }),
         )
@@ -656,31 +742,43 @@ fn ingest(
         graph.vertices.push(vertex);
         edge_dotted(graph, cluster_id, &vertex_id, EdgeBody::Member { roles });
         for (resource, count) in extended {
-            let units: Vec<(String, BTreeMap<String, String>)> = if count <= config.unit_limit {
-                (0..count)
-                    .map(|index| (format!("{resource}/{index}"), BTreeMap::new()))
-                    .collect()
-            } else {
-                alloc::vec![(
-                    resource.clone(),
-                    BTreeMap::from([(String::from("units"), count.to_string())]),
-                )]
-            };
+            let units: Vec<(String, BTreeMap<String, String>)> =
+                if count <= config.unit_limit {
+                    (0..count)
+                        .map(|index| {
+                            (format!("{resource}/{index}"), BTreeMap::new())
+                        })
+                        .collect()
+                } else {
+                    alloc::vec![(
+                        resource.clone(),
+                        BTreeMap::from([(
+                            String::from("units"),
+                            count.to_string()
+                        )]),
+                    )]
+                };
             // The pods requesting the resource on this node, one holder per
             // requested unit, in list order.
-            let mut holders = usage.pods.iter().flatten().filter(|pod| pod.node == metadata.name).flat_map(|pod| {
-                let units = pod.units.get(&resource).copied().unwrap_or(0);
-                (0..units).map(|_| Holder::Pod {
-                    namespace: pod.namespace.clone(),
-                    name: pod.name.clone(),
-                })
-            });
+            let mut holders = usage
+                .pods
+                .iter()
+                .flatten()
+                .filter(|pod| pod.node == metadata.name)
+                .flat_map(|pod| {
+                    let units = pod.units.get(&resource).copied().unwrap_or(0);
+                    (0..units).map(|_| Holder::Pod {
+                        namespace: pod.namespace.clone(),
+                        name: pod.name.clone(),
+                    })
+                });
             let pooled = units.len() == 1 && count > config.unit_limit;
             for (name, mut capacity) in units {
                 let device = id::kube_device(ctx, &metadata.name, &name);
                 let held: Vec<Holder> = if pooled {
                     let mut all: Vec<Holder> = holders.by_ref().collect();
-                    capacity.insert(String::from("used"), all.len().to_string());
+                    capacity
+                        .insert(String::from("used"), all.len().to_string());
                     if u64::try_from(all.len()).unwrap_or(u64::MAX) < count {
                         all.clear();
                     }
@@ -717,11 +815,18 @@ fn ingest(
             devices,
         } = slice.spec;
         let node = node_name.unwrap_or_default();
-        let holder = node_ids.get(&node).cloned().unwrap_or_else(|| cluster_id.to_string());
+        let holder = node_ids
+            .get(&node)
+            .cloned()
+            .unwrap_or_else(|| cluster_id.to_string());
         let node_key = if node.is_empty() { "*" } else { node.as_str() };
         for device in devices {
             let (attributes, capacity) = device_attributes(&device);
-            let device_id = id::kube_device(ctx, node_key, &format!("{driver}/{}/{}", pool.name, device.name));
+            let device_id = id::kube_device(
+                ctx,
+                node_key,
+                &format!("{driver}/{}/{}", pool.name, device.name),
+            );
             if !placed.insert(device_id.clone()) {
                 continue;
             }
@@ -730,24 +835,35 @@ fn ingest(
                 .get(&format!("{driver}/{}/{}", pool.name, device.name))
                 .cloned()
                 .unwrap_or_default();
-            graph.vertices.push(Vertex::new(
-                device_id.clone(),
-                Body::KubeDevice(KubeDevice {
-                    cluster: cluster_id.to_string(),
-                    node: node.clone(),
-                    name: device.name.clone(),
-                    driver: Some(driver.clone()),
-                    pool: Some(pool.name.clone()),
-                    resource: None,
-                    accelerator: None,
-                    bdf: attribute(&attributes, &["pciBusID", "pci_bus_id", "bdf", "pciAddress"]).cloned(),
-                    numa_node: attribute(&attributes, &["numa", "numaNode", "numa_node"])
+            graph.vertices.push(
+                Vertex::new(
+                    device_id.clone(),
+                    Body::KubeDevice(KubeDevice {
+                        cluster: cluster_id.to_string(),
+                        node: node.clone(),
+                        name: device.name.clone(),
+                        driver: Some(driver.clone()),
+                        pool: Some(pool.name.clone()),
+                        resource: None,
+                        accelerator: None,
+                        bdf: attribute(
+                            &attributes,
+                            &["pciBusID", "pci_bus_id", "bdf", "pciAddress"],
+                        )
+                        .cloned(),
+                        numa_node: attribute(
+                            &attributes,
+                            &["numa", "numaNode", "numa_node"],
+                        )
                         .and_then(|value| value.parse().ok()),
-                    pcie_root: attribute(&attributes, &["pcieRoot"]).cloned(),
-                    attributes,
-                    capacity,
-                }),
-            ).available(availability(held)));
+                        pcie_root: attribute(&attributes, &["pcieRoot"])
+                            .cloned(),
+                        attributes,
+                        capacity,
+                    }),
+                )
+                .available(availability(held)),
+            );
             edge_dotted(graph, &holder, &device_id, EdgeBody::Contains);
         }
     }

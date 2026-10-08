@@ -24,18 +24,8 @@ use crate::compiler::{
     device::NativeDeviceTask,
     isa::{Condition, RngdAssembler, Width},
 };
-
-/// Header bytes before the arena: bump, count and base words.
-const HEADER: u64 = 64;
-
-/// Bytes past the traced arena every call may take.
-const SLACK: u64 = 4096;
-
-/// Start alignment of arena allocations of at least this many bytes.
-pub const DEVICE_ALIGNMENT: u64 = 256;
-
-/// Bytes of the zero block a zeroed allocation copies from.
-const ZERO_BYTES: u64 = 64 * 1024;
+pub use crate::consts::compiler::lower::rngd::fresh::DEVICE_ALIGNMENT;
+use crate::consts::compiler::lower::rngd::fresh::{HEADER, SLACK, ZERO_BYTES};
 
 /// The allocator bodies of one stage and the linear memory they take.
 pub struct Allocations {
@@ -51,44 +41,100 @@ pub struct Allocations {
 /// The allocator bodies of `stage` for every allocator entry point the
 /// records of `closure` call, the header and arena from `offset` on; `None`
 /// for a closure that calls none.
-pub fn lower(image: &polytime::RuntimeImage, closure: &[u32], stage: &Value, invocation_offset: u64, offset: u64)
-    -> Result<Option<Allocations>, String>
-{
-    let entries = crate::compiler::source::allocator_callees(image, closure)?.into_iter().filter_map(|record|
-        image.record_name(record).and_then(calls::allocator).map(|kind| (record, kind))).collect::<Vec<_>>();
-    if entries.is_empty() { return Ok(None); }
-    let table = stage.get("allocations").and_then(Value::as_array).cloned().unwrap_or_default();
-    let ports = table.iter().enumerate().filter_map(|(allocation, entry)| entry.get("port").and_then(Value::as_u64)
-        .map(|word| (allocation as u64, word))).collect::<Vec<_>>();
-    let arena_bytes = stage.get("arena_bytes").and_then(Value::as_u64).unwrap_or(0);
+pub fn lower(
+    image: &polytime::RuntimeImage,
+    closure: &[u32],
+    stage: &Value,
+    invocation_offset: u64,
+    offset: u64,
+) -> Result<Option<Allocations>, String> {
+    let entries = crate::compiler::source::allocator_callees(image, closure)?
+        .into_iter()
+        .filter_map(|record| {
+            image
+                .record_name(record)
+                .and_then(calls::allocator)
+                .map(|kind| (record, kind))
+        })
+        .collect::<Vec<_>>();
+    if entries.is_empty() {
+        return Ok(None);
+    }
+    let table = stage
+        .get("allocations")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let ports = table
+        .iter()
+        .enumerate()
+        .filter_map(|(allocation, entry)| {
+            entry
+                .get("port")
+                .and_then(Value::as_u64)
+                .map(|word| (allocation as u64, word))
+        })
+        .collect::<Vec<_>>();
+    let arena_bytes = stage
+        .get("arena_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
     let header = offset.next_multiple_of(256);
     let arena = header + HEADER;
     // Every allocation may round its start up to the device alignment.
-    let zero = (arena + arena_bytes + SLACK + DEVICE_ALIGNMENT * table.len() as u64).next_multiple_of(256);
+    let zero =
+        (arena + arena_bytes + SLACK + DEVICE_ALIGNMENT * table.len() as u64)
+            .next_multiple_of(256);
     let end = zero + ZERO_BYTES;
-    let bodies = entries.into_iter().map(|(record, kind)| Ok(LeafBody { record,
-        task: body(kind, &ports, header, invocation_offset, zero)?,
-        native_stack_bytes: if kind == Allocator::AllocZeroed { crate::compiler::native_copy::STACK_BYTES + 16 } else { 0 } }))
+    let bodies = entries
+        .into_iter()
+        .map(|(record, kind)| {
+            Ok(LeafBody {
+                record,
+                task: body(kind, &ports, header, invocation_offset, zero)?,
+                native_stack_bytes: if kind == Allocator::AllocZeroed {
+                    crate::compiler::native_copy::STACK_BYTES + 16
+                } else {
+                    0
+                },
+            })
+        })
         .collect::<Result<Vec<_>, String>>()?;
-    Ok(Some(Allocations { bodies, header, arena, end }))
+    Ok(Some(Allocations {
+        bodies,
+        header,
+        arena,
+        end,
+    }))
 }
 
 /// One allocator entry point: allocations hand out the port of their
 /// ordinal or arena bytes, a reallocation copies the kept bytes, a
 /// deallocation answers at once. Uses X9 through X17.
-fn body(kind: Allocator, ports: &[(u64, u64)], header: u64, invocation_offset: u64, zero: u64)
-    -> Result<NativeDeviceTask, String>
-{
+fn body(
+    kind: Allocator,
+    ports: &[(u64, u64)],
+    header: u64,
+    invocation_offset: u64,
+    zero: u64,
+) -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let copy = a.label();
     if kind == Allocator::Dealloc {
         a.mov_imm64(0, 0)?;
         a.ret(30)?;
-        return Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 64 });
+        return Ok(NativeDeviceTask {
+            bytes: a.finish()?,
+            required_load_alignment: 64,
+        });
     }
     // Registers of the language ABI: (size, align) or (pointer, old size,
     // align, new size).
-    let (size, align) = if kind == Allocator::Realloc { (3u32, 2u32) } else { (0, 1) };
+    let (size, align) = if kind == Allocator::Realloc {
+        (3u32, 2u32)
+    } else {
+        (0, 1)
+    };
     a.load(Width::Dword, 11, 19, size * 8)?;
     a.load(Width::Dword, 12, 19, align * 8)?;
     // Device alignment for allocations of whole fragments.
@@ -111,8 +157,12 @@ fn body(kind: Allocator, ports: &[(u64, u64)], header: u64, invocation_offset: u
     let placed = a.label();
     let labels = ports.iter().map(|_| a.label()).collect::<Vec<_>>();
     for (&(allocation, _), &label) in ports.iter().zip(&labels) {
-        let ordinal = u16::try_from(allocation).ok().filter(|&ordinal| ordinal <= 4095)
-            .ok_or_else(|| format!("allocation ordinal {allocation} of a fresh port"))?;
+        let ordinal = u16::try_from(allocation)
+            .ok()
+            .filter(|&ordinal| ordinal <= 4095)
+            .ok_or_else(|| {
+                format!("allocation ordinal {allocation} of a fresh port")
+            })?;
         a.cmp_imm64(10, ordinal)?;
         a.b_cond(Condition::Eq, label)?;
     }
@@ -203,9 +253,13 @@ fn body(kind: Allocator, ports: &[(u64, u64)], header: u64, invocation_offset: u
     a.mov_imm64(0, 0)?;
     a.ret(30)?;
     if kind == Allocator::AllocZeroed {
-        let routine = a.append_data_aligned(&crate::compiler::native_copy::emit()?, 64)?;
+        let routine =
+            a.append_data_aligned(&crate::compiler::native_copy::emit()?, 64)?;
         a.bind(copy)?;
         a.b(routine)?;
     }
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 64 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 64,
+    })
 }

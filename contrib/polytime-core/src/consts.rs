@@ -101,3 +101,34 @@ pub const NULL_BYTE: u8 = 0;
 /// byte is enough because the next object's own alignment moves it further
 /// anyway; reserving more would only waste address space.
 pub const NULL_DATA_BYTES: u32 = 1;
+
+pub(crate) mod elementary {
+    use ::polyasm_format::executable::Opcode;
+
+    /// Every elementary row, in registry order.
+    pub const ROWS: [Opcode; 23] = [
+        Opcode::Fexp64,
+        Opcode::Flog32,
+        Opcode::Flog64,
+        Opcode::Fsin32,
+        Opcode::Fsin64,
+        Opcode::Fcos32,
+        Opcode::Fcos64,
+        Opcode::Ftanh32,
+        Opcode::Ftanh64,
+        Opcode::Ferf32,
+        Opcode::Ferf64,
+        Opcode::Fround32,
+        Opcode::Fround64,
+        Opcode::Fpow32,
+        Opcode::Fpow64,
+        Opcode::F32FromF16,
+        Opcode::F16FromF32,
+        Opcode::F32FromBf16,
+        Opcode::Bf16FromF32,
+        Opcode::F32FromF8E4m3,
+        Opcode::F8E4m3FromF32,
+        Opcode::F32FromF8E5m2,
+        Opcode::F8E5m2FromF32,
+    ];
+}

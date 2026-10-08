@@ -1,9 +1,9 @@
 [package]
-name = "tensor-guest"
-version.workspace = true
+name = "wasm-direct-example-tensor-guest"
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
+rust-version.workspace = true
+version.workspace = true
 
 [lints]
 workspace = true
@@ -12,26 +12,26 @@ workspace = true
 crate-type = ["rlib"]
 
 [features]
+inference = ["dep:wasm-direct-service-ai-inference-protocol", "model", "wasm-direct-core/builtins-fs"]
 model = ["dep:dynmodel"]
 standalone = []
-inference = ["model", "dep:wasm-direct-service-ai-inference-protocol", "wasm-direct-core/builtins-fs"]
 
 [dependencies]
-wasm-direct-service-ai-inference-protocol = { path = "../../../services/ai-inference/protocol", optional = true }
 dynmodel = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
-
-[[example]]
-name = "tensor-model-guest"
-path = "src/model-guest.rs"
-crate-type = ["cdylib"]
-required-features = ["model"]
-
-[[example]]
-name = "tensor-elementary-guest"
-path = "src/elementary-guest.rs"
-crate-type = ["cdylib"]
-required-features = ["standalone"]
+wasm-direct-service-ai-inference-protocol = { workspace = true, optional = true }
 
 [dev-dependencies]
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
+
+[[example]]
+name = "tensor-elementary-guest"
+crate-type = ["cdylib"]
+path = "src/elementary-guest.rs"
+required-features = ["standalone"]
+
+[[example]]
+name = "tensor-model-guest"
+crate-type = ["cdylib"]
+path = "src/model-guest.rs"
+required-features = ["model"]

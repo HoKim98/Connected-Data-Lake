@@ -4,9 +4,9 @@
 //! `wasm-direct::polytime::operator::<Row>` with the descriptor address the
 //! row's register holds and the guest memory base. The entry reads the
 //! descriptor out of the guest memory this thread maps and answers the
-//! operator with [`::polytime_machine_host::kernels::execute`]: blocked, vectorised and
-//! threaded host kernels whose every output bit equals the bodies the
-//! guest's own record runs.
+//! operator with [`::polytime_machine_host::kernels::execute`]: blocked,
+//! vectorised and threaded host kernels whose every output bit equals the
+//! bodies the guest's own record runs.
 
 /// Lends one guest run out of the memory at `base`, within the reservation
 /// this thread made.
@@ -28,17 +28,28 @@ pub(crate) fn binary(
     memory: u64,
 ) -> Option<u64> {
     let base = match usize::try_from(memory) {
-        Ok(0) | Err(_) => ::polytime_machine_host::global::linear_memory_base()?,
+        Ok(0) | Err(_) => {
+            ::polytime_machine_host::global::linear_memory_base()?
+        }
         Ok(base) => base,
     };
-    let mut lend = |address: u64, bytes: u64, _writes: bool| lent(base, address, bytes);
+    let mut lend =
+        |address: u64, bytes: u64, _writes: bool| lent(base, address, bytes);
     #[cfg(feature = "std")]
     if let Some(began) = profile::began() {
-        let word = ::polytime_core::operator::answer_with(descriptor, &mut lend, ::polytime_machine_host::kernels::execute);
+        let word = ::polytime_core::operator::answer_with(
+            descriptor,
+            &mut lend,
+            ::polytime_machine_host::kernels::execute,
+        );
         profile::count(_row, began);
         return Some(word);
     }
-    Some(::polytime_core::operator::answer_with(descriptor, &mut lend, ::polytime_machine_host::kernels::execute))
+    Some(::polytime_core::operator::answer_with(
+        descriptor,
+        &mut lend,
+        ::polytime_machine_host::kernels::execute,
+    ))
 }
 
 /// The operator rows a run answers, counted per row with the wall time
@@ -49,7 +60,10 @@ pub(crate) fn binary(
 mod profile {
     use ::polyasm_format::{executable::Opcode, operator::ROWS};
     use ::std::{
-        sync::{OnceLock, atomic::{AtomicU64, Ordering}},
+        sync::{
+            OnceLock,
+            atomic::{AtomicU64, Ordering},
+        },
         time::Instant,
     };
 
@@ -64,9 +78,15 @@ mod profile {
         TABLE
             .get_or_init(|| {
                 let path = ::std::env::var_os("POLYTIME_ROW_PROFILE")?;
-                // SAFETY: `write` reads only the table, which lives for the process.
+                // SAFETY: `write` reads only the table, which lives for the
+                // process.
                 unsafe { ::libc::atexit(write) };
-                Some(Table { path: path.into(), rows: ::core::array::from_fn(|_| (AtomicU64::new(0), AtomicU64::new(0))) })
+                Some(Table {
+                    path: path.into(),
+                    rows: ::core::array::from_fn(|_| {
+                        (AtomicU64::new(0), AtomicU64::new(0))
+                    }),
+                })
             })
             .as_ref()
     }
@@ -79,12 +99,17 @@ mod profile {
         let Some(table) = table() else { return };
         if let Some(at) = ROWS.iter().position(|known| *known == row) {
             table.rows[at].0.fetch_add(1, Ordering::Relaxed);
-            table.rows[at].1.fetch_add(began.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            table.rows[at].1.fetch_add(
+                began.elapsed().as_nanos() as u64,
+                Ordering::Relaxed,
+            );
         }
     }
 
     extern "C" fn write() {
-        let Some(Some(table)) = TABLE.get() else { return };
+        let Some(Some(table)) = TABLE.get() else {
+            return;
+        };
         let mut text = ::std::string::String::from("{");
         for (row, (count, nanos)) in ROWS.iter().zip(&table.rows) {
             let count = count.load(Ordering::Relaxed);
@@ -92,7 +117,10 @@ mod profile {
                 if text.len() > 1 {
                     text.push(',');
                 }
-                text.push_str(&::std::format!("\"{row:?}\":[{count},{}]", nanos.load(Ordering::Relaxed)));
+                text.push_str(&::std::format!(
+                    "\"{row:?}\":[{count},{}]",
+                    nanos.load(Ordering::Relaxed)
+                ));
             }
         }
         text.push_str("}\n");

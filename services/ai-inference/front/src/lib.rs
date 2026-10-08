@@ -11,6 +11,7 @@
 
 extern crate alloc;
 
+mod consts;
 pub mod openai;
 pub mod regex;
 pub mod sampler;
@@ -21,23 +22,37 @@ pub mod unicode;
 
 use alloc::string::String;
 
-/// A refusal the client sees: HTTP status, OpenAI error type and message.
+/// An error the client sees: HTTP status, OpenAI error type and message.
 #[derive(Clone, Debug)]
 pub struct Fault {
+    /// The HTTP status.
     pub status: u16,
+    /// The OpenAI error type.
     pub kind: &'static str,
+    /// The human-readable message.
     pub message: String,
 }
 
 impl Fault {
-    pub fn new(status: u16, kind: &'static str, message: impl Into<String>) -> Self {
-        Self { status, kind, message: message.into() }
+    /// An error with `status`, `kind` and `message`.
+    pub fn new(
+        status: u16,
+        kind: &'static str,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            status,
+            kind,
+            message: message.into(),
+        }
     }
 
+    /// An `invalid_request_error` with status 400.
     pub fn invalid(message: impl Into<String>) -> Self {
         Self::new(400, "invalid_request_error", message)
     }
 
+    /// A `server_error` with status 500.
     pub fn server(message: impl Into<String>) -> Self {
         Self::new(500, "server_error", message)
     }

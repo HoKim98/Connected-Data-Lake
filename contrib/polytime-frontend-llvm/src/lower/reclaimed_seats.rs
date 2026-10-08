@@ -70,8 +70,7 @@ impl Lowering<'_, '_> {
             self.held.push((candidate.key, 1));
             promoted += 1;
         }
-        #[cfg(feature = "tracing")]
-        ::tracing::trace!(
+        ::wasm_direct_core::tracing::trace!(
             "reclaimedseats\t{}\t{}\t{}",
             self.function.get_name().to_string_lossy(),
             sharing.len(),

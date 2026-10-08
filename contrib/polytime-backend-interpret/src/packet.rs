@@ -9,7 +9,7 @@ use ::wasm_direct_core::error::{bail, error};
 
 pub(crate) mod provenance;
 
-/// Refuses inconsistent storage before an instruction uses its addresses.
+/// Stops inconsistent storage before an instruction uses its addresses.
 pub(crate) fn validate(context: Context<'_>) -> Result<()> {
     let initial_end =
         u64::try_from(context.storage.bytes.len()).map_err(|_| {

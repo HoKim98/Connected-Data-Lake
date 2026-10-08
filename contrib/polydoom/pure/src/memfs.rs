@@ -27,6 +27,7 @@ pub enum Bytes {
 }
 
 impl Bytes {
+    /// The file's bytes.
     #[inline]
     pub fn as_slice(&self) -> &[u8] {
         match self {
@@ -121,6 +122,7 @@ pub struct MemFs {
 }
 
 impl MemFs {
+    /// A file system over `store` with zero open files.
     #[inline]
     pub const fn new(store: Store) -> Self {
         Self {
@@ -137,6 +139,7 @@ impl MemFs {
         unsafe { &mut *fs.cast::<Self>() }
     }
 
+    /// The bytes of an open file.
     #[inline]
     fn data(&self, file: FileId) -> Option<&Bytes> {
         self.open.get(file.0.to_usize())?.as_ref()

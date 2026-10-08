@@ -1,13 +1,19 @@
-//! NPU/TPU targets are grouped by vendor; each branch owns its instruction
-//! encoding, image layout, memory model and transport. A future TPU branch
-//! need not expose PCI or the Linux sysfs conventions used by Furiosa.
+//! Device architectures grouped by vendor; each vendor branch owns its
+//! instruction encoding, image layout, memory model and transport.
+
 pub mod furiosa;
-pub use furiosa::{Architecture as FuriosaArchitecture, WarboyConfig};
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+
+pub use self::furiosa::{Architecture as FuriosaArchitecture, WarboyConfig};
+
+/// A device architecture by vendor.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Architecture {
+    /// A Furiosa architecture.
     Furiosa(FuriosaArchitecture),
 }
+
 impl Architecture {
+    /// The architecture's name.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Furiosa(arch) => arch.name(),

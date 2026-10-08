@@ -32,7 +32,7 @@ pub struct LlvmFrontendOptions {
     /// Whether the LLVM pipeline is allowed to vectorize a loop.
     ///
     /// The selection below is scalar, so a vectorized loop is a loop this
-    /// frontend has to refuse. It is off, and named.
+    /// frontend has to stop. It is off, and named.
     #[arg(
         long = "llvm-loop-vectorization",
         env = "POLYTIME_LLVM_LOOP_VECTORIZATION",
@@ -137,7 +137,7 @@ pub struct LlvmFrontendOptions {
     /// A value a turn of a loop carries through and a parameter the file
     /// cannot hold above its window are both seats no eviction can ever take
     /// back, so narrowing the plan around them changes nothing and the body
-    /// is refused at the same place on every rung. With this on, the second
+    /// is stopped at the same place on every rung. With this on, the second
     /// attempt and every attempt after it gives those values frame slots at
     /// their definition instead. Turning it off is how the cost of that is
     /// read, since a load per reading is what it buys the body with.
@@ -228,7 +228,7 @@ pub struct LlvmFrontendOptions {
     /// other from one source.
     ///
     /// **It stands on.** The third writer that faulted `regex-stage-1` on the
-    /// two refused arms was the reading answering a register the file no
+    /// two stopped arms was the reading answering a register the file no
     /// longer held — a phi's edge store writes a live value's own register
     /// into the phi's slot — and [`crate::consts::RESIDENT_WINDOW`] says what
     /// parts that from the register a flush withheld. Turning it off leaves
@@ -278,9 +278,9 @@ pub struct LlvmFrontendOptions {
 
     /// Whether a body this selection cannot spell becomes a trapping record.
     ///
-    /// One instruction it has no spelling for otherwise refuses the whole
+    /// One instruction it has no spelling for otherwise stops the whole
     /// image, however far from the guest's actual work that instruction sits.
-    /// A trapping stub keeps the image buildable and keeps the refusal
+    /// A trapping stub keeps the image buildable and keeps the stop
     /// where it belongs (at the body, if anything ever enters it) rather
     /// than at the link. It is off by default, because an image full of
     /// traps that nobody counted is worse than one that did not build.
@@ -298,10 +298,10 @@ pub struct LlvmFrontendOptions {
     /// The plan decides up front what lives in a register, but selection
     /// still needs working registers it cannot foresee. When it runs out,
     /// something holding one is written to a slot and read back at its
-    /// following use, so running out of registers stands short of a refusal. A
+    /// following use, so running out of registers stands short of a stop. A
     /// body reserves one slot per value it defines, which is the most it can
     /// ever evict; this is the ceiling on that, so a pathological body is
-    /// refused rather than given an enormous frame.
+    /// stopped rather than given an enormous frame.
     #[arg(
         long = "llvm-spill-slots",
         env = "POLYTIME_LLVM_SPILL_SLOTS",

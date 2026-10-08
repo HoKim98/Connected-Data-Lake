@@ -19,11 +19,43 @@
 //! SRAM with a pass-through Main, so both alternating runs share the FP32
 //! fetch format.
 
-use crate::compiler::{device::{NativeDeviceTask, sram_page_table},
-    isa::{Condition, MainSfrImage, RngdAssembler, TucCommand, TucOperand, Width}};
+use crate::compiler::{
+    device::{NativeDeviceTask, sram_page_table},
+    isa::{
+        Condition, MainSfrImage, RngdAssembler, TucCommand, TucOperand, Width,
+    },
+};
+pub(crate) use crate::consts::compiler::native_stream::BRANCH_COUNT16;
+use crate::consts::compiler::native_stream::{
+    ACTIVE, ARG_SCALAR, CHUNK_FLITS, DC_CIVAC, DC_CVAC, DC_IVAC, EMPTY_SLOT,
+    FRAGMENT, INPUTS, LEFT, LOCAL_WINDOW, LOCALS, MAIN_BYTES, MAIN_STEP,
+    MAX_PES, N_DESCRIPTORS, N_EPSILON, N_FRAME, N_GAMMA, N_GROUP, N_IN, N_LEFT,
+    N_MAINS, N_MIRRORED, N_OUT, N_PARITY, N_PARTIALS, N_PATTERNS, N_PENDING,
+    N_PREV_BYTES, N_PREV_OUT, N_REGION, N_REGION_BYTES, N_ROWB, N_TICKS,
+    N_UNITS, N_WIDTH, NG, NGW, NI, NORM_GROUP, NORM_MAX_WIDTH, NX, NXW, NY, NZ,
+    OFFSET, OP, OUT, P_ELEMENT, P_INPUTS, P_MAX_UNITS, P_OUT_ELEMENT,
+    P_OUT_SRAM, P_SRAM, PAIR_BATCH, PAIR_KB, PAIR_PES, PAIR_ROWS, PAIR_UNITS,
+    PARAM_SHIFT, PASS_SLICES, PK1, PK2, POUT, PP1, PP2, PX, PXS, Q_BATCH,
+    Q_COEF, Q_FRAME, Q_GROUPS, Q_IN, Q_KB, Q_LEFT, Q_LOCALS, Q_OUT, Q_PAIRS,
+    Q_PE_ROWS, Q_REGION, Q_ROWB, Q_SLOTS, Q_UNITS, Q_WINDOW, QR_BYTES,
+    QR_DESCRIPTORS, QR_K1, QR_K2, QR_MAINS, R_ARGS, R_DESCRIPTORS, R_FRAME,
+    R_IN, R_MAIN, R_MAINS, R_OUT, R_REGION_BYTES, R_RUN_ARGS, R_RUNS, REGION,
+    REGION_BYTES, RING, RUN_ARG_EPSILON, RUN_SET, S_FRAME, S_LOCALS, SL_IN,
+    SL_OUT, SLICE_STRIDE, SLICE_WINDOW, SLICES, SLICES_TOTAL, STALL_RECORD,
+    TAGS, UNIT_SEARCH, UNITS, V_BATCH, V_EPS, V_FRAME, V_GAMMA, V_IN, V_LEFT,
+    V_LOCALS, V_MAINS, V_MAX_WIDTH, V_MIRROR, V_OUT, V_PART_STRIDE, V_PARTS,
+    V_PBYTES, V_REGION, V_ROW_STRIDE, V_ROWB, V_ROWS, V_SHARE, V_SL_G, V_SL_O,
+    V_SL_R, V_SL_X, V_SLICE_ROWS, V_TAIL, V_TICKS, V_WIDTH, V_WINDOW, VG, VGW,
+    VI, VP, VR_BYTES, VR_DESC, VR_MAINS, VR_PARTIALS, VR_RUNS, VR_SPREAD,
+    VR_ZERO, VT, VX, VXW, VY, VZ, WINDOW,
+};
+pub use crate::consts::compiler::native_stream::{
+    CORE_NORM_ROWS, CORE_PAIR_ELEMENTS, NORM_STACK_BYTES, PAIR_ROW_ELEMENTS,
+    PAIR_STACK_BYTES, RANGED_NORM_STACK_BYTES, STACK_BYTES, STREAMS,
+};
 
 /// Streamed elementwise operations.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Stream {
     /// `bf16(x · 1/(1 + exp(-x)))` of FP32 `x`.
     SiluF32ToBf16,
@@ -57,77 +89,97 @@ pub enum Stream {
     ExpF32,
 }
 
-/// Every stream, in engine order.
-pub const STREAMS: [Stream; 15] = [Stream::SiluF32ToBf16, Stream::MulBf16, Stream::AddF32Bf16ToBf16,
-    Stream::AddBf16, Stream::SiluProductRoundedF32, Stream::SiluProductBf16, Stream::AddF32, Stream::MulF32,
-    Stream::AddF32ToBf16, Stream::MulF32ToBf16, Stream::WidenBf16, Stream::NarrowF32, Stream::AddF32Bf16ToF32,
-    Stream::SigmoidF32, Stream::ExpF32];
-
 /// Integer argument slots: inputs in call order, output, length.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct StreamArguments {
     pub inputs: [Option<u32>; 2],
     pub output: u32,
     pub length: u32,
 }
 
-/// Branch unit count mode: the branch ID advances every 16 operands.
-pub(crate) const BRANCH_COUNT16: u64 = 0x1000_0002;
-/// Flits of one 128-element BF16 chunk.
-const CHUNK_FLITS: u16 = 16;
-
 impl Stream {
     /// The stream of a core elementwise operation over HBM arrays.
-    pub fn for_elementwise(operation: crate::compiler::native_core::Elementwise) -> Option<Self> {
+    pub fn for_elementwise(
+        operation: crate::compiler::native_core::Elementwise,
+    ) -> Option<Self> {
         use crate::compiler::native_core::Elementwise;
         match operation {
             Elementwise::SiluF32ToBf16 => Some(Self::SiluF32ToBf16),
             Elementwise::MulBf16 => Some(Self::MulBf16),
             Elementwise::AddF32Bf16ToBf16 => Some(Self::AddF32Bf16ToBf16),
             Elementwise::AddBf16 => Some(Self::AddBf16),
-            Elementwise::SiluProductRoundedF32 => Some(Self::SiluProductRoundedF32),
+            Elementwise::SiluProductRoundedF32 => {
+                Some(Self::SiluProductRoundedF32)
+            }
             Elementwise::SiluProductBf16 => Some(Self::SiluProductBf16),
             _ => None,
         }
     }
 
-    pub fn input_count(self) -> usize {
+    pub(crate) fn input_count(self) -> usize {
         match self {
-            Self::SiluF32ToBf16 | Self::WidenBf16 | Self::NarrowF32 | Self::SigmoidF32 | Self::ExpF32 => 1,
+            Self::SiluF32ToBf16
+            | Self::WidenBf16
+            | Self::NarrowF32
+            | Self::SigmoidF32
+            | Self::ExpF32 => 1,
             _ => 2,
         }
     }
+
     /// Element bytes of input `input`.
     pub fn element(self, input: usize) -> u64 {
         match (self, input) {
-            (Self::SiluF32ToBf16, _) | (Self::AddF32Bf16ToBf16, 0)
-            | (Self::SiluProductRoundedF32, _) | (Self::SiluProductBf16, 0)
-            | (Self::AddF32 | Self::MulF32 | Self::AddF32ToBf16 | Self::MulF32ToBf16 | Self::NarrowF32, _)
-            | (Self::AddF32Bf16ToF32, 0) | (Self::SigmoidF32 | Self::ExpF32, _) => 4,
+            (Self::SiluF32ToBf16, _)
+            | (Self::AddF32Bf16ToBf16, 0)
+            | (Self::SiluProductRoundedF32, _)
+            | (Self::SiluProductBf16, 0)
+            | (
+                Self::AddF32
+                | Self::MulF32
+                | Self::AddF32ToBf16
+                | Self::MulF32ToBf16
+                | Self::NarrowF32,
+                _,
+            )
+            | (Self::AddF32Bf16ToF32, 0)
+            | (Self::SigmoidF32 | Self::ExpF32, _) => 4,
             _ => 2,
         }
     }
+
     /// Element bytes of the output.
-    pub fn output_element(self) -> u64 {
+    pub(crate) fn output_element(self) -> u64 {
         match self {
-            Self::AddF32 | Self::MulF32 | Self::WidenBf16 | Self::AddF32Bf16ToF32 | Self::SigmoidF32
-                | Self::ExpF32 => 4,
+            Self::AddF32
+            | Self::MulF32
+            | Self::WidenBf16
+            | Self::AddF32Bf16ToF32
+            | Self::SigmoidF32
+            | Self::ExpF32 => 4,
             _ => 2,
         }
     }
+
     /// Slice SRAM offsets of the operand runs.
     fn input_sram(self, input: usize) -> u32 {
         match self {
             Self::SiluF32ToBf16 => 0,
             Self::MulBf16 | Self::AddBf16 => input as u32 * 0x2_0000,
             Self::AddF32Bf16ToBf16 => input as u32 * 0x4_0000,
-            Self::SiluProductRoundedF32 | Self::SiluProductBf16 => input as u32 * 0x2_0000,
-            Self::AddF32 | Self::MulF32 | Self::AddF32ToBf16 | Self::MulF32ToBf16 => input as u32 * 0x2_0000,
+            Self::SiluProductRoundedF32 | Self::SiluProductBf16 => {
+                input as u32 * 0x2_0000
+            }
+            Self::AddF32
+            | Self::MulF32
+            | Self::AddF32ToBf16
+            | Self::MulF32ToBf16 => input as u32 * 0x2_0000,
             Self::WidenBf16 | Self::NarrowF32 => 0,
             Self::AddF32Bf16ToF32 => input as u32 * 0x1_0000,
             Self::SigmoidF32 | Self::ExpF32 => 0,
         }
     }
+
     /// FP32 copy of the BF16 run of the sum; BF16 SiLU run of the product.
     fn widened_sram(self) -> u32 {
         match self {
@@ -135,10 +187,17 @@ impl Stream {
             _ => 0x2_0000,
         }
     }
+
     /// FP32 copy of the BF16 run of [`Self::AddF32Bf16ToF32`].
-    fn widened_f32_sram(self) -> u32 { 0x2_0000 }
+    fn widened_f32_sram(self) -> u32 {
+        0x2_0000
+    }
+
     /// BF16 copy of the product's right FP32 run.
-    fn rounded_sram(self) -> u32 { 0x5_0000 }
+    fn rounded_sram(self) -> u32 {
+        0x5_0000
+    }
+
     /// The product's results take the left run the SiLU Main has read.
     fn output_sram(self) -> u32 {
         match self {
@@ -150,94 +209,103 @@ impl Stream {
             _ => 0x4_0000,
         }
     }
+
     /// Units per slice and pass: every run fits its SRAM area.
     fn max_units(self) -> u64 {
         match self {
-            Self::AddF32Bf16ToBf16 | Self::SiluProductRoundedF32 | Self::SiluProductBf16 | Self::AddF32
-                | Self::MulF32 | Self::AddF32ToBf16 | Self::MulF32ToBf16 | Self::WidenBf16
-                | Self::NarrowF32 | Self::SigmoidF32 | Self::ExpF32 => 256,
+            Self::AddF32Bf16ToBf16
+            | Self::SiluProductRoundedF32
+            | Self::SiluProductBf16
+            | Self::AddF32
+            | Self::MulF32
+            | Self::AddF32ToBf16
+            | Self::MulF32ToBf16
+            | Self::WidenBf16
+            | Self::NarrowF32
+            | Self::SigmoidF32
+            | Self::ExpF32 => 256,
             Self::AddF32Bf16ToF32 => 128,
             _ => 512,
         }
     }
+
     fn core(self) -> crate::compiler::native_core::Elementwise {
         match self {
-            Self::SiluF32ToBf16 => crate::compiler::native_core::Elementwise::SiluF32ToBf16,
+            Self::SiluF32ToBf16 => {
+                crate::compiler::native_core::Elementwise::SiluF32ToBf16
+            }
             Self::MulBf16 => crate::compiler::native_core::Elementwise::MulBf16,
             Self::AddBf16 => crate::compiler::native_core::Elementwise::AddBf16,
-            Self::AddF32Bf16ToBf16 => crate::compiler::native_core::Elementwise::AddF32Bf16ToBf16,
-            Self::SiluProductRoundedF32 => crate::compiler::native_core::Elementwise::SiluProductRoundedF32,
-            Self::SiluProductBf16 => crate::compiler::native_core::Elementwise::SiluProductBf16,
+            Self::AddF32Bf16ToBf16 => {
+                crate::compiler::native_core::Elementwise::AddF32Bf16ToBf16
+            }
+            Self::SiluProductRoundedF32 => {
+                crate::compiler::native_core::Elementwise::SiluProductRoundedF32
+            }
+            Self::SiluProductBf16 => {
+                crate::compiler::native_core::Elementwise::SiluProductBf16
+            }
             Self::AddF32 => crate::compiler::native_core::Elementwise::AddF32,
             Self::MulF32 => crate::compiler::native_core::Elementwise::MulF32,
-            Self::AddF32ToBf16 => crate::compiler::native_core::Elementwise::AddF32ToBf16,
-            Self::MulF32ToBf16 => crate::compiler::native_core::Elementwise::MulF32ToBf16,
-            Self::WidenBf16 => crate::compiler::native_core::Elementwise::WidenBf16,
-            Self::NarrowF32 => crate::compiler::native_core::Elementwise::NarrowF32,
-            Self::AddF32Bf16ToF32 => crate::compiler::native_core::Elementwise::AddF32Bf16ToF32,
-            Self::SigmoidF32 => crate::compiler::native_core::Elementwise::SigmoidF32,
+            Self::AddF32ToBf16 => {
+                crate::compiler::native_core::Elementwise::AddF32ToBf16
+            }
+            Self::MulF32ToBf16 => {
+                crate::compiler::native_core::Elementwise::MulF32ToBf16
+            }
+            Self::WidenBf16 => {
+                crate::compiler::native_core::Elementwise::WidenBf16
+            }
+            Self::NarrowF32 => {
+                crate::compiler::native_core::Elementwise::NarrowF32
+            }
+            Self::AddF32Bf16ToF32 => {
+                crate::compiler::native_core::Elementwise::AddF32Bf16ToF32
+            }
+            Self::SigmoidF32 => {
+                crate::compiler::native_core::Elementwise::SigmoidF32
+            }
             Self::ExpF32 => crate::compiler::native_core::Elementwise::ExpF32,
         }
     }
+
     /// Main images of one pass, executed in order.
     fn main_count(self) -> usize {
         match self {
-            Self::AddF32Bf16ToBf16 | Self::SiluProductBf16 | Self::AddF32Bf16ToF32 => 2,
+            Self::AddF32Bf16ToBf16
+            | Self::SiluProductBf16
+            | Self::AddF32Bf16ToF32 => 2,
             Self::SiluProductRoundedF32 => 3,
             _ => 1,
         }
     }
-    /// Main `+0x230` branch word the batch writes after the image of Main `main`.
+
+    /// Main `+0x230` branch word the batch writes after the image of Main
+    /// `main`.
     fn branch(self, main: usize) -> Option<u64> {
         match (self, main) {
-            (Self::MulBf16 | Self::AddBf16, 0) | (Self::AddF32Bf16ToBf16, 1)
-            | (Self::SiluProductRoundedF32, 2) | (Self::SiluProductBf16, 1)
-            | (Self::AddF32 | Self::MulF32 | Self::AddF32ToBf16 | Self::MulF32ToBf16, 0)
+            (Self::MulBf16 | Self::AddBf16, 0)
+            | (Self::AddF32Bf16ToBf16, 1)
+            | (Self::SiluProductRoundedF32, 2)
+            | (Self::SiluProductBf16, 1)
+            | (
+                Self::AddF32
+                | Self::MulF32
+                | Self::AddF32ToBf16
+                | Self::MulF32ToBf16,
+                0,
+            )
             | (Self::AddF32Bf16ToF32, 1) => Some(BRANCH_COUNT16),
             _ => None,
         }
     }
 }
 
-const SLICES: u64 = 64;
-const MAX_PES: usize = 4;
-const SLICE_WINDOW: u64 = 0x1000_0000;
-const SLICE_STRIDE: u64 = 0x40_0000;
-const EMPTY_SLOT: u64 = 0xffff_ffff;
-const FRAGMENT: u64 = 256;
-/// SiLU register-file ring: 64 entries of four FP32 lanes.
-const RING: u64 = 64;
-
-// Frame words after the saved X19..X30.
-const INPUTS: [u32; 2] = [96, 104];
-const OUT: u32 = 112;
-const LEFT: u32 = 120;
-const WINDOW: u32 = 128;
-const UNITS: u32 = 136;
-const REGION: u32 = 152;
-const SL_IN: [u32; 2] = [160, 192];
-const SL_OUT: u32 = 224;
-/// Slices of the PE whose run descriptors the engine writes.
-const PASS_SLICES: u32 = 256;
-const LOCALS: u32 = 272;
-// Region offsets (256-byte aligned region).
-const R_IN: [u64; 2] = [0, 1024];
-const R_OUT: u64 = 2048;
-const R_MAIN: u64 = 3072;
-/// Byte step between the Main copies of one pass.
-const MAIN_STEP: u64 = 1344;
-const R_ARGS: u64 = 7168;
-const REGION_BYTES: u32 = 7680;
-const MAIN_BYTES: u64 = 1320;
-/// The core body reads its FP32 scalar word at byte 256 of the table.
-const ARG_SCALAR: u32 = 256;
-/// Stall record in the lead PE's IPC queue area that the host reads.
-const STALL_RECORD: u64 = 0x40_ffe0;
-
-
 fn common_main(main: &mut MainSfrImage) -> Result<(), String> {
     main.set_u32(0x0c, 0x80)?;
-    for offset in 0x10..0x18 { main.set_u8(offset, 0xff)?; }
+    for offset in 0x10..0x18 {
+        main.set_u8(offset, 0xff)?;
+    }
     for axis in 0..8 {
         main.set_u16(0x20 + axis * 2, 1)?;
         main.set_u16(0x110 + axis * 2, 1)?;
@@ -246,7 +314,9 @@ fn common_main(main: &mut MainSfrImage) -> Result<(), String> {
     main.set_u8(0x5c, 1)?;
     main.set_u8(0x80, 10)?;
     main.set_i32(0x120, 16)?;
-    for offset in 0x140..0x160 { main.set_u8(offset, 0xff)?; }
+    for offset in 0x140..0x160 {
+        main.set_u8(offset, 0xff)?;
+    }
     // Vector route: IO ← VAU, Arithmetic ← DataPath.
     main.set_u16(0x160, 0x1005)?;
     main.set_u8(0x164, 0xff)?;
@@ -259,14 +329,16 @@ fn common_main(main: &mut MainSfrImage) -> Result<(), String> {
     main.set_u8(0x454, 0x23)?; // reader 4: OperandRead, access unit 2
     main.set_u8(0x455, 0x02)?; // writer 5: OperandWrite
     for indexer in [0x4e8_usize, 0x508] {
-        for axis in 0..8 { main.set_u16(indexer + axis * 2, 1)?; }
+        for axis in 0..8 {
+            main.set_u16(indexer + axis * 2, 1)?;
+        }
         main.set_u16(indexer + 16, 16)?;
     }
     Ok(())
 }
 
 /// Arithmetic unit of an alternating-run Main.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Pair {
     /// FMA MulF: `a · b`.
     Mul,
@@ -300,7 +372,13 @@ fn widen_main(source: u32, target: u32) -> Result<MainSfrImage, String> {
 /// route `route` (a unit's source selectors, `+0x338`) with `word` the
 /// unit's operation word at `unit`, committed as FP32 32-byte packets at
 /// `target`.
-fn unary_main(route: u32, unit: usize, word: u32, source: u32, target: u32) -> Result<MainSfrImage, String> {
+fn unary_main(
+    route: u32,
+    unit: usize,
+    word: u32,
+    source: u32,
+    target: u32,
+) -> Result<MainSfrImage, String> {
     let mut main = MainSfrImage::zeroed();
     common_main(&mut main)?;
     main.set_u32(0x18, source)?;
@@ -344,13 +422,19 @@ fn narrow_main(source: u32, target: u32) -> Result<MainSfrImage, String> {
 /// `second` (FP32 32-byte flits when `fp32`, else BF16 16-byte flits
 /// widened at fetch) enter `pair` in turn; the result rounds to BF16 and
 /// Commit stores it at `target` as 16-byte packets.
-pub(crate) fn pair_main(pair: Pair, fp32: bool, first: u32, second: u32, target: u32)
-    -> Result<MainSfrImage, String>
-{
+pub(crate) fn pair_main(
+    pair: Pair,
+    fp32: bool,
+    first: u32,
+    second: u32,
+    target: u32,
+) -> Result<MainSfrImage, String> {
     let mut main = MainSfrImage::zeroed();
     common_main(&mut main)?;
     let flit: i32 = if fp32 { 32 } else { 16 };
-    if !fp32 { main.set_u32(0x0c, 0x0008_0080)?; }
+    if !fp32 {
+        main.set_u32(0x0c, 0x0008_0080)?;
+    }
     main.set_u32(0x18, first)?;
     main.set_u8(0x1c, flit as u8)?;
     main.set_u16(0x22, CHUNK_FLITS)?;
@@ -402,9 +486,12 @@ pub(crate) fn pair_main(pair: Pair, fp32: bool, first: u32, second: u32, target:
 
 /// [`pair_main`] over FP32 runs whose results stay FP32: Commit stores each
 /// result flit as one 32-byte packet with no conversion.
-pub(crate) fn pair_main_f32(pair: Pair, first: u32, second: u32, target: u32)
-    -> Result<MainSfrImage, String>
-{
+pub(crate) fn pair_main_f32(
+    pair: Pair,
+    first: u32,
+    second: u32,
+    target: u32,
+) -> Result<MainSfrImage, String> {
     let mut main = pair_main(pair, true, first, second, target)?;
     main.set_u8(0x10c, 32)?;
     main.set_u8(0x10d, 32)?;
@@ -440,48 +527,121 @@ fn silu_main_at(source: u32, target: u32) -> Result<MainSfrImage, String> {
     // IO → FPU (sigmoid, mode 6) → Mul0 (× ring operand) → IO.
     main.set_u32(0x338, 0x0040_2060)?;
     main.set_u32(0x360, 0xf000_0106)?;
-    for indexer in [0x4e8_usize, 0x508] { main.set_u16(indexer, RING as u16)?; }
+    for indexer in [0x4e8_usize, 0x508] {
+        main.set_u16(indexer, RING as u16)?;
+    }
     Ok(main)
 }
 
-/// Route-10 Main template `index` of `stream`; [`patch`] sets its per-pass counts.
+/// Route-10 Main template `index` of `stream`; [`patch`] sets its per-pass
+/// counts.
 fn main_template(stream: Stream, index: usize) -> Result<MainSfrImage, String> {
     match (stream, index) {
         (Stream::SiluF32ToBf16, _) => silu_main(stream),
-        (Stream::MulBf16, _) => pair_main(Pair::Mul, false, stream.input_sram(0),
-            stream.input_sram(1), stream.output_sram()),
-        (Stream::AddBf16, _) => pair_main(Pair::Add, false, stream.input_sram(0),
-            stream.input_sram(1), stream.output_sram()),
-        (Stream::AddF32Bf16ToBf16, 0) => widen_main(stream.input_sram(1), stream.widened_sram()),
-        (Stream::AddF32Bf16ToBf16, _) => pair_main(Pair::Add, true, stream.input_sram(0),
-            stream.widened_sram(), stream.output_sram()),
-        (Stream::SiluProductRoundedF32, 0) => silu_main_at(stream.input_sram(0),
-            stream.widened_sram()),
-        (Stream::SiluProductRoundedF32, 1) => narrow_main(stream.input_sram(1),
-            stream.rounded_sram()),
-        (Stream::SiluProductRoundedF32, _) => pair_main(Pair::Mul, false, stream.widened_sram(),
-            stream.rounded_sram(), stream.output_sram()),
-        (Stream::SiluProductBf16, 0) => silu_main_at(stream.input_sram(0), stream.widened_sram()),
-        // The BF16 run leads: the alternating fetch steps forward to the SiLU run.
-        (Stream::SiluProductBf16, _) => pair_main(Pair::Mul, false, stream.input_sram(1),
-            stream.widened_sram(), stream.output_sram()),
-        (Stream::AddF32, _) => pair_main_f32(Pair::Add, stream.input_sram(0), stream.input_sram(1),
-            stream.output_sram()),
-        (Stream::MulF32, _) => pair_main_f32(Pair::Mul, stream.input_sram(0), stream.input_sram(1),
-            stream.output_sram()),
-        (Stream::AddF32ToBf16, _) => pair_main(Pair::Add, true, stream.input_sram(0), stream.input_sram(1),
-            stream.output_sram()),
-        (Stream::MulF32ToBf16, _) => pair_main(Pair::Mul, true, stream.input_sram(0), stream.input_sram(1),
-            stream.output_sram()),
-        (Stream::WidenBf16, _) => widen_main(stream.input_sram(0), stream.output_sram()),
-        (Stream::NarrowF32, _) => narrow_main(stream.input_sram(0), stream.output_sram()),
-        (Stream::AddF32Bf16ToF32, 0) => widen_main(stream.input_sram(1), stream.widened_f32_sram()),
-        (Stream::AddF32Bf16ToF32, _) => pair_main_f32(Pair::Add, stream.input_sram(0), stream.widened_f32_sram(),
-            stream.output_sram()),
-        (Stream::SigmoidF32, _) => unary_main(0x0020_0060, 0x360, 0xf000_0106, stream.input_sram(0),
-            stream.output_sram()),
-        (Stream::ExpF32, _) => unary_main(0x0030_0600, 0x378, 0xf000_0101, stream.input_sram(0),
-            stream.output_sram()),
+        (Stream::MulBf16, _) => pair_main(
+            Pair::Mul,
+            false,
+            stream.input_sram(0),
+            stream.input_sram(1),
+            stream.output_sram(),
+        ),
+        (Stream::AddBf16, _) => pair_main(
+            Pair::Add,
+            false,
+            stream.input_sram(0),
+            stream.input_sram(1),
+            stream.output_sram(),
+        ),
+        (Stream::AddF32Bf16ToBf16, 0) => {
+            widen_main(stream.input_sram(1), stream.widened_sram())
+        }
+        (Stream::AddF32Bf16ToBf16, _) => pair_main(
+            Pair::Add,
+            true,
+            stream.input_sram(0),
+            stream.widened_sram(),
+            stream.output_sram(),
+        ),
+        (Stream::SiluProductRoundedF32, 0) => {
+            silu_main_at(stream.input_sram(0), stream.widened_sram())
+        }
+        (Stream::SiluProductRoundedF32, 1) => {
+            narrow_main(stream.input_sram(1), stream.rounded_sram())
+        }
+        (Stream::SiluProductRoundedF32, _) => pair_main(
+            Pair::Mul,
+            false,
+            stream.widened_sram(),
+            stream.rounded_sram(),
+            stream.output_sram(),
+        ),
+        (Stream::SiluProductBf16, 0) => {
+            silu_main_at(stream.input_sram(0), stream.widened_sram())
+        }
+        // The BF16 run leads: the alternating fetch steps forward to the SiLU
+        // run.
+        (Stream::SiluProductBf16, _) => pair_main(
+            Pair::Mul,
+            false,
+            stream.input_sram(1),
+            stream.widened_sram(),
+            stream.output_sram(),
+        ),
+        (Stream::AddF32, _) => pair_main_f32(
+            Pair::Add,
+            stream.input_sram(0),
+            stream.input_sram(1),
+            stream.output_sram(),
+        ),
+        (Stream::MulF32, _) => pair_main_f32(
+            Pair::Mul,
+            stream.input_sram(0),
+            stream.input_sram(1),
+            stream.output_sram(),
+        ),
+        (Stream::AddF32ToBf16, _) => pair_main(
+            Pair::Add,
+            true,
+            stream.input_sram(0),
+            stream.input_sram(1),
+            stream.output_sram(),
+        ),
+        (Stream::MulF32ToBf16, _) => pair_main(
+            Pair::Mul,
+            true,
+            stream.input_sram(0),
+            stream.input_sram(1),
+            stream.output_sram(),
+        ),
+        (Stream::WidenBf16, _) => {
+            widen_main(stream.input_sram(0), stream.output_sram())
+        }
+        (Stream::NarrowF32, _) => {
+            narrow_main(stream.input_sram(0), stream.output_sram())
+        }
+        (Stream::AddF32Bf16ToF32, 0) => {
+            widen_main(stream.input_sram(1), stream.widened_f32_sram())
+        }
+        (Stream::AddF32Bf16ToF32, _) => pair_main_f32(
+            Pair::Add,
+            stream.input_sram(0),
+            stream.widened_f32_sram(),
+            stream.output_sram(),
+        ),
+        (Stream::SigmoidF32, _) => unary_main(
+            0x0020_0060,
+            0x360,
+            0xf000_0106,
+            stream.input_sram(0),
+            stream.output_sram(),
+        ),
+        (Stream::ExpF32, _) => unary_main(
+            0x0030_0600,
+            0x378,
+            0xf000_0101,
+            stream.input_sram(0),
+            stream.output_sram(),
+        ),
     }
 }
 
@@ -502,14 +662,21 @@ pub(crate) fn pair_patch(a: &mut RngdAssembler) -> Result<(), String> {
     a.store(Width::Word, 5, 23, 0x50)?;
     a.lsl_imm64(5, 3, 4)?;
     a.store(Width::Half, 5, 23, 0x110)?;
-    for offset in [0x4ea_u32, 0x50a] { a.store(Width::Half, 3, 23, offset)?; }
+    for offset in [0x4ea_u32, 0x50a] {
+        a.store(Width::Half, 3, 23, offset)?;
+    }
     Ok(())
 }
 
 /// Patch Main copy `index` at X23 for X3 units per slice. Uses X5, X6.
-fn patch(a: &mut RngdAssembler, stream: Stream, index: usize) -> Result<(), String> {
+fn patch(
+    a: &mut RngdAssembler,
+    stream: Stream,
+    index: usize,
+) -> Result<(), String> {
     match (stream, index) {
-        (Stream::SiluF32ToBf16, _) | (Stream::SiluProductRoundedF32 | Stream::SiluProductBf16, 0) => {
+        (Stream::SiluF32ToBf16, _)
+        | (Stream::SiluProductRoundedF32 | Stream::SiluProductBf16, 0) => {
             // F = 16·units flits; F commits; ring turns ceil(2F / 64).
             a.lsl_imm64(5, 3, 4)?;
             a.store(Width::Half, 5, 23, 0x22)?;
@@ -518,13 +685,17 @@ fn patch(a: &mut RngdAssembler, stream: Stream, index: usize) -> Result<(), Stri
             a.lsl_imm64(6, 5, 1)?;
             a.add_imm64(6, 6, (RING - 1) as u16)?;
             a.lsr_imm64(6, 6, 6)?;
-            for offset in [0x4ea_u32, 0x50a] { a.store(Width::Half, 6, 23, offset)?; }
+            for offset in [0x4ea_u32, 0x50a] {
+                a.store(Width::Half, 6, 23, offset)?;
+            }
             Ok(())
         }
         // The narrowing Main moves the same 16 flits and packets a unit.
-        (Stream::AddF32Bf16ToBf16, 0) | (Stream::SiluProductRoundedF32, 1)
-            | (Stream::WidenBf16 | Stream::NarrowF32, _) | (Stream::AddF32Bf16ToF32, 0)
-            | (Stream::SigmoidF32 | Stream::ExpF32, _) => widen_patch(a),
+        (Stream::AddF32Bf16ToBf16, 0)
+        | (Stream::SiluProductRoundedF32, 1)
+        | (Stream::WidenBf16 | Stream::NarrowF32, _)
+        | (Stream::AddF32Bf16ToF32, 0)
+        | (Stream::SigmoidF32 | Stream::ExpF32, _) => widen_patch(a),
         _ => pair_patch(a),
     }
 }
@@ -532,37 +703,11 @@ fn patch(a: &mut RngdAssembler, stream: Stream, index: usize) -> Result<(), Stri
 /// X{dst} = region base + OFFSET. Uses X10.
 fn region(a: &mut RngdAssembler, dst: u8, offset: u64) -> Result<(), String> {
     a.load(Width::Dword, dst, 31, REGION)?;
-    if offset == 0 { return Ok(()); }
+    if offset == 0 {
+        return Ok(());
+    }
     a.mov_imm64(10, offset)?;
     a.add_reg64(dst, dst, 10)
-}
-
-/// Clean [X{address}, X{address} + bytes) to the point of coherency. Uses X8..X11.
-fn clean(a: &mut RngdAssembler, address: u8, bytes: u64) -> Result<(), String> {
-    a.emit_word(0xd53b_002a); // mrs x10, ctr_el0
-    a.lsr_imm64(10, 10, 16)?;
-    a.mov_imm64(11, 15)?;
-    a.and_reg64(10, 10, 11)?;
-    a.mov_imm64(11, 4)?;
-    a.emit_word(0x9aca_216a); // lslv x10, x11, x10
-    a.sub_imm64(11, 10, 1)?;
-    a.mov_imm64(8, u64::MAX)?;
-    a.eor_reg64(11, 11, 8)?;
-    a.and_reg64(8, address, 11)?;
-    a.mov_imm64(9, bytes)?;
-    a.add_reg64(9, address, 9)?;
-    let next = a.label();
-    let done = a.label();
-    a.dsb_sy();
-    a.bind(next)?;
-    a.cmp_reg64(8, 9)?;
-    a.b_cond(Condition::Cs, done)?;
-    a.dc_cvac(8)?;
-    a.add_reg64(8, 8, 10)?;
-    a.b(next)?;
-    a.bind(done)?;
-    a.dsb_sy();
-    Ok(())
 }
 
 /// Write one run descriptor at X22 over the pass's slices (frame word
@@ -579,7 +724,11 @@ fn run_descriptor(a: &mut RngdAssembler) -> Result<(), String> {
     a.load(Width::Dword, 7, 31, PASS_SLICES)?;
     for base in [0x20_u32, 0x50] {
         for axis in 0..8 {
-            let register = match axis { 1 => 5, 2 => 7, _ => 6 };
+            let register = match axis {
+                1 => 5,
+                2 => 7,
+                _ => 6,
+            };
             a.store(Width::Half, register, 22, base + 2 * axis)?;
         }
     }
@@ -593,42 +742,26 @@ fn run_descriptor(a: &mut RngdAssembler) -> Result<(), String> {
 }
 
 /// Rebase a lead SCM address into the lead PE window for fused PE `pe`.
-fn globalize(a: &mut RngdAssembler, register: u8, pe: usize) -> Result<(), String> {
-    if pe == 0 { return Ok(()); }
+fn globalize(
+    a: &mut RngdAssembler,
+    register: u8,
+    pe: usize,
+) -> Result<(), String> {
+    if pe == 0 {
+        return Ok(());
+    }
     a.load(Width::Dword, 10, 31, WINDOW)?;
     a.add_reg64(register, register, 10)
 }
 
-/// Frame words of the shared elementwise engine past the common words.
-const OP: u32 = 272;
-const P_INPUTS: u32 = 280;
-const P_ELEMENT: [u32; 2] = [288, 296];
-const P_SRAM: [u32; 2] = [304, 312];
-const P_OUT_SRAM: u32 = 320;
-const P_MAX_UNITS: u32 = 328;
-/// Slices of the pass over every PE, and the element offset of the PE's run.
-const SLICES_TOTAL: u32 = 336;
-const OFFSET: u32 = 344;
-/// PEs of the pass.
-const ACTIVE: u32 = 352;
-/// Element bytes of the stream's output.
-const P_OUT_ELEMENT: u32 = 360;
-const S_LOCALS: u32 = 384;
-const S_FRAME: u32 = S_LOCALS + 256 + REGION_BYTES;
-/// Parameter row of one stream: inputs, element bytes of each input, the
-/// SRAM offsets of the inputs and the output, units per slice, the byte
-/// offset of the stream's Main images in the Main data and their word count.
-const PARAM_SHIFT: u8 = 7;
-/// DMA tags of the first input, the second input and the output.
-const TAGS: [u64; 3] = [1, 2, 3];
-/// Widest search past the least unit count for a count that divides the units.
-const UNIT_SEARCH: u16 = 31;
-
-pub const STACK_BYTES: usize = S_FRAME as usize + crate::compiler::native_core::STACK_BYTES + 64;
-
 /// Store the descriptor at X22 with DMA tag `tag` in slot table TABLE for PE
 /// `pe`; the pass cleans every descriptor once before its batch. Uses X10.
-fn publish_tagged(a: &mut RngdAssembler, table: u32, pe: usize, tag: u64) -> Result<(), String> {
+fn publish_tagged(
+    a: &mut RngdAssembler,
+    table: u32,
+    pe: usize,
+    tag: u64,
+) -> Result<(), String> {
     globalize(a, 22, pe)?;
     a.mov_imm64(10, tag << 40)?;
     a.orr_reg64(22, 22, 10)?;
@@ -638,25 +771,41 @@ fn publish_tagged(a: &mut RngdAssembler, table: u32, pe: usize, tag: u64) -> Res
 /// Entry text of one elementwise leaf of the shared engine: the leaf's
 /// arguments in X10..X13 (lhs, rhs, output, length) and its stream's index
 /// in X9, then a branch that the linker binds to [`emit_shared`]'s body.
-pub fn shared_entry(index: u32, stream: Stream, arguments: StreamArguments)
-    -> Result<Vec<u8>, String>
-{
+pub fn shared_entry(
+    index: u32,
+    stream: Stream,
+    arguments: StreamArguments,
+) -> Result<Vec<u8>, String> {
     let load = |register: u32, slot: u32| 0xf940_0260 | (slot << 10) | register; // ldr xR, [x19, #8·slot]
     let lhs = arguments.inputs[0].ok_or("stream input slot")?;
-    let rhs = if stream.input_count() == 2 { arguments.inputs[1].ok_or("stream input slot")? }
-        else { lhs };
-    if [lhs, rhs, arguments.output, arguments.length].iter().any(|&slot| slot > 4095)
-        || index > 0xffff {
+    let rhs = if stream.input_count() == 2 {
+        arguments.inputs[1].ok_or("stream input slot")?
+    } else {
+        lhs
+    };
+    if [lhs, rhs, arguments.output, arguments.length]
+        .iter()
+        .any(|&slot| slot > 4095)
+        || index > 0xffff
+    {
         return Err(String::from("stream entry slot exceeds its field"));
     }
-    let words = [load(10, lhs), load(11, rhs), load(12, arguments.output),
-        load(13, arguments.length), 0xd280_0009 | (index << 5), 0x1400_0000];
+    let words = [
+        load(10, lhs),
+        load(11, rhs),
+        load(12, arguments.output),
+        load(13, arguments.length),
+        0xd280_0009 | (index << 5),
+        0x1400_0000,
+    ];
     Ok(words.iter().flat_map(|word| word.to_le_bytes()).collect())
 }
 
 /// One TUC batch of a pass of `stream`: both input runs and the Main image
 /// go out before the waits, so the transfers and the image load overlap.
-fn pass_batch(stream: Stream) -> Result<Vec<(TucCommand, [TucOperand; 4])>, String> {
+fn pass_batch(
+    stream: Stream,
+) -> Result<Vec<(TucCommand, [TucOperand; 4])>, String> {
     let imm = TucOperand::Immediate;
     let empty = [imm(0); 4];
     let op4 = TucCommand::registers(4, [0; 4], false)?;
@@ -666,20 +815,33 @@ fn pass_batch(stream: Stream) -> Result<Vec<(TucCommand, [TucOperand; 4])>, Stri
         std::array::from_fn(|pe| TucOperand::Stack(table + 8 * pe as u32))
     };
     let mut commands = vec![
-        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::imm_to_sfr(0, 1)?,
+            [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)],
+        ),
         (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
-        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::imm_to_sfr(0, 128)?,
+            [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)],
+        ),
     ];
     for &input in SL_IN.iter().take(stream.input_count()) {
         commands.push((dma, table(input)));
     }
     for index in 0..stream.main_count() {
-        let image = TucOperand::Register(match index { 0 => 9, 1 => 25, _ => 26 });
+        let image = TucOperand::Register(match index {
+            0 => 9,
+            1 => 25,
+            _ => 26,
+        });
         commands.push((op4, [image, imm(0), imm(0), imm(0)]));
         if let Some(branch) = stream.branch(index) {
             // The branch word goes in by SETSFR after the image, as the
             // supplied product batches write it.
-            commands.push((set, [imm(branch), imm(0x0000_0008_00ff_1230), imm(0), imm(0)]));
+            commands.push((
+                set,
+                [imm(branch), imm(0x0000_0008_00ff_1230), imm(0), imm(0)],
+            ));
         }
         if index == 0 {
             for &tag in TAGS.iter().take(stream.input_count()) {
@@ -691,7 +853,10 @@ fn pass_batch(stream: Stream) -> Result<Vec<(TucCommand, [TucOperand; 4])>, Stri
             (TucCommand::wait(false, 0, 0), empty),
         ]);
     }
-    commands.extend([(dma, table(SL_OUT)), (TucCommand::wait(false, 1, TAGS[2] as u16), empty)]);
+    commands.extend([
+        (dma, table(SL_OUT)),
+        (TucCommand::wait(false, 1, TAGS[2] as u16), empty),
+    ]);
     Ok(commands)
 }
 
@@ -705,9 +870,16 @@ fn pass_batch(stream: Stream) -> Result<Vec<(TucCommand, [TucOperand; 4])>, Stri
 /// contiguous in the arrays). Arrays outside HBM, unaligned arrays, an
 /// output inside an input past its base, and a tail below one unit take the
 /// stream's core body.
-pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, String> {
-    if pes == 0 || pes > MAX_PES { return Err(String::from("stream PE count")); }
-    if streams.is_empty() || streams.len() > 64 { return Err(String::from("stream count")); }
+pub fn emit_shared(
+    streams: &[Stream],
+    pes: usize,
+) -> Result<NativeDeviceTask, String> {
+    if pes == 0 || pes > MAX_PES {
+        return Err(String::from("stream PE count"));
+    }
+    if streams.is_empty() || streams.len() > 64 {
+        return Err(String::from("stream count"));
+    }
     let mut a = RngdAssembler::new();
     let returned = a.label();
     let tail = a.label();
@@ -727,12 +899,29 @@ pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, S
             main_bytes.extend_from_slice(main_template(stream, index)?.bytes());
             main_bytes.resize(offset + MAIN_STEP as usize * (index + 1), 0);
         }
-        let mut row = [stream.input_count() as u64, stream.element(0), stream.element(1),
-            u64::from(stream.input_sram(0)), u64::from(stream.input_sram(1)),
-            u64::from(stream.output_sram()), stream.max_units(), offset as u64,
-            MAIN_STEP * stream.main_count() as u64 / 8, stream.output_element(), 0, 0, 0, 0, 0, 0].to_vec();
+        let mut row = [
+            stream.input_count() as u64,
+            stream.element(0),
+            stream.element(1),
+            u64::from(stream.input_sram(0)),
+            u64::from(stream.input_sram(1)),
+            u64::from(stream.output_sram()),
+            stream.max_units(),
+            offset as u64,
+            MAIN_STEP * stream.main_count() as u64 / 8,
+            stream.output_element(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ]
+        .to_vec();
         row.truncate(1 << (PARAM_SHIFT - 3));
-        for value in row { params.extend_from_slice(&value.to_le_bytes()); }
+        for value in row {
+            params.extend_from_slice(&value.to_le_bytes());
+        }
     }
     let main_data = a.append_data_aligned(&main_bytes, 16)?;
     let param_data = a.append_data_aligned(&params, 8)?;
@@ -747,8 +936,18 @@ pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, S
     a.adr(25, param_data)?;
     a.lsl_imm64(1, 9, PARAM_SHIFT)?;
     a.add_reg64(25, 25, 1)?;
-    for (index, word) in [P_INPUTS, P_ELEMENT[0], P_ELEMENT[1], P_SRAM[0], P_SRAM[1],
-        P_OUT_SRAM, P_MAX_UNITS].into_iter().enumerate() {
+    for (index, word) in [
+        P_INPUTS,
+        P_ELEMENT[0],
+        P_ELEMENT[1],
+        P_SRAM[0],
+        P_SRAM[1],
+        P_OUT_SRAM,
+        P_MAX_UNITS,
+    ]
+    .into_iter()
+    .enumerate()
+    {
         a.load(Width::Dword, 1, 25, 8 * index as u32)?;
         a.store(Width::Dword, 1, 31, word)?;
     }
@@ -796,7 +995,8 @@ pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, S
         a.b_cond(Condition::Cc, tail)?;
         a.bind(independent)?;
     }
-    // Lead window of the fused PEs: ((([0xfffe0]+0x80)<<3) + ([0xfffe8]&3)) << 29.
+    // Lead window of the fused PEs: ((([0xfffe0]+0x80)<<3) + ([0xfffe8]&3)) <<
+    // 29.
     a.store(Width::Dword, 31, 31, WINDOW)?;
     if pes > 1 {
         a.mov_imm64(3, 0xfffe0)?;
@@ -863,7 +1063,7 @@ pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, S
             region(&mut a, 23, R_MAIN + MAIN_STEP * main as u64)?;
             a.load(Width::Dword, 3, 31, UNITS)?;
             patch(&mut a, stream, main)?;
-            clean(&mut a, 23, MAIN_BYTES)?;
+            a.clean_range(23, MAIN_BYTES)?;
         }
         a.bind(next)?;
     }
@@ -961,7 +1161,7 @@ pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, S
         }
     }
     region(&mut a, 22, R_IN[0])?;
-    clean(&mut a, 22, R_OUT + 256 * pes as u64 - R_IN[0])?;
+    a.clean_range(22, R_OUT + 256 * pes as u64 - R_IN[0])?;
     // LOADSFR operands: X4 SRAM page table, X9 Main copy, X25 and X26 the
     // second and third Mains.
     a.adr(4, page_table)?;
@@ -981,8 +1181,12 @@ pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, S
         a.load(Width::Dword, 1, 31, OP)?;
         a.cmp_imm64(1, index as u16)?;
         a.b_cond(Condition::Ne, next)?;
-        a.submit_tuc_batch_with_completion(&pass_batch(stream)?, 11, [12, 13, 14, 15],
-            Some(stalled))?;
+        a.submit_tuc_batch_with_completion(
+            &pass_batch(stream)?,
+            11,
+            [12, 13, 14, 15],
+            Some(stalled),
+        )?;
         a.b(submitted)?;
         a.bind(next)?;
     }
@@ -1058,86 +1262,29 @@ pub fn emit_shared(streams: &[Stream], pes: usize) -> Result<NativeDeviceTask, S
     a.ret(30)?;
     // The core bodies, 256-byte aligned, share one copy routine.
     for (&stream, &entry) in streams.iter().zip(&core_entries) {
-        while a.word_count() % 64 != 0 { a.emit_word(0xd503_201f); }
+        while a.word_count() % 64 != 0 {
+            a.emit_word(0xd503_201f);
+        }
         a.bind(entry)?;
-        crate::compiler::native_core::emit_elementwise_local_into(&mut a, stream.core(),
-            crate::compiler::native_core::ElementwiseArguments { left: 0,
-                right: (stream.input_count() == 2).then_some(1), output: 2, length: 3,
-                scalar: ARG_SCALAR }, copy_entry)?;
+        crate::compiler::native_core::emit_elementwise_local_into(
+            &mut a,
+            stream.core(),
+            crate::compiler::native_core::ElementwiseArguments {
+                left: 0,
+                right: (stream.input_count() == 2).then_some(1),
+                output: 2,
+                length: 3,
+                scalar: ARG_SCALAR,
+            },
+            copy_entry,
+        )?;
     }
     crate::compiler::native_core::append_copy(&mut a, copy_entry)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
-
-// RMSNorm rows on the lead PE's 64 slices: the core keeps the source's
-// lane-order FP32 square sums and `1 / sqrt(sum / width + epsilon)`; the
-// vector units compute `y = bf16(x · inverse)` and `bf16(y · gamma)`.
-// Slice r holds row r of a group of at most NORM_GROUP rows: the BF16 row,
-// its FP32 widening, a run of the row's inverse and the gamma row.
-const NX: u32 = 0;
-const NXW: u32 = 0x1_0000;
-const NI: u32 = 0x2_0000;
-const NY: u32 = 0x3_0000;
-const NG: u32 = 0x3_8000;
-const NZ: u32 = 0x4_0000;
-/// Widest normalized row: 32 units of 128 elements.
-const NORM_MAX_WIDTH: u64 = 4096;
-const LOCAL_WINDOW: u64 = 0x1000_0000;
-// Frame words after the saved X19..X30.
-const N_IN: u32 = 96;
-const N_GAMMA: u32 = 104;
-const N_OUT: u32 = 112;
-const N_LEFT: u32 = 120;
-const N_WIDTH: u32 = 128;
-const N_UNITS: u32 = 136;
-const N_ROWB: u32 = 144;
-const N_GROUP: u32 = 152;
-const N_REGION: u32 = 160;
-// Region: four descriptors, three Mains, NORM_GROUP inverse patterns of 256 bytes.
-const N_DESCRIPTORS: u64 = 0;
-const N_MAINS: u64 = 1024;
-const N_PATTERNS: u64 = 5120;
-/// Rows per batch: one row per slice of the lead PE.
-const NORM_GROUP: u64 = 32;
-/// Calls of at most this many rows run the core body: about 4 µs per row
-/// against a slice batch of about 12 µs plus 1.6 µs per row.
-pub const CORE_NORM_ROWS: u64 = 4;
-const N_REGION_BYTES: u32 = 5120 + NORM_GROUP as u32 * 256;
-const N_FRAME: u32 = LOCALS + 256 + N_REGION_BYTES;
-const DC_CVAC: u32 = 0xd50b_7a20;
-const DC_CIVAC: u32 = 0xd50b_7e20;
-const DC_IVAC: u32 = 0xd508_7620;
-
-/// Native stack of the RMSNorm body and its core fallback.
-pub const NORM_STACK_BYTES: usize = N_FRAME as usize + crate::compiler::native_core::NORM_STACK_BYTES + 64;
-
-// Ranged RMSNorm on the slices: the core's inverse runs feed an FP32 scale
-// product, whose FP32 rows multiply the widened gamma before one BF16
-// rounding. Slice r also holds the FP32 products (NY, 16 KiB) and the
-// widened gamma (NGW).
-const NGW: u32 = 0x5_0000;
-const R_DESCRIPTORS: u64 = 0;
-const R_MAINS: u64 = 1024;
-/// Four Main images.
-const R_RUN_ARGS: u64 = R_MAINS + 4 * MAIN_STEP;
-/// The inverse routine's argument table: seven slots and epsilon at byte 256.
-const RUN_ARG_EPSILON: u32 = 256;
-const R_RUNS: u64 = R_RUN_ARGS + 512;
-/// Bytes of one of the two inverse run sets.
-const RUN_SET: u64 = NORM_GROUP * crate::compiler::native_core::INVERSE_RUN_BYTES;
-const R_REGION_BYTES: u32 = (R_RUNS + 2 * RUN_SET) as u32;
-// Frame words beyond the shared norm words.
-const N_PARTIALS: u32 = 168;
-const N_MIRRORED: u32 = 176;
-const N_EPSILON: u32 = 184;
-/// CNTVCT of the last phase mark ([`norm_phase_base`]).
-const N_TICKS: u32 = 192;
-/// The run set of the group being prepared, 1 while a batch is in flight,
-/// and that batch's output span.
-const N_PARITY: u32 = 200;
-const N_PENDING: u32 = 208;
-const N_PREV_OUT: u32 = 216;
-const N_PREV_BYTES: u32 = 224;
 
 /// Base address of the telemetry `{count, ticks}` pairs of a profiled
 /// compile's ranged RMSNorm bodies: 0 setup, 1 the core's inverse runs, 2
@@ -1150,9 +1297,13 @@ fn norm_phase_base() -> Option<u64> {
 /// Add the ticks since the last mark to phase `index` (the first mark only
 /// starts the clock). Uses X9..X12.
 fn norm_phase(a: &mut RngdAssembler, index: Option<u64>) -> Result<(), String> {
-    let Some(base) = norm_phase_base() else { return Ok(()) };
+    let Some(base) = norm_phase_base() else {
+        return Ok(());
+    };
     a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0
-    let Some(index) = index else { return a.store(Width::Dword, 9, 31, N_TICKS) };
+    let Some(index) = index else {
+        return a.store(Width::Dword, 9, 31, N_TICKS);
+    };
     a.load(Width::Dword, 10, 31, N_TICKS)?;
     a.store(Width::Dword, 9, 31, N_TICKS)?;
     a.sub_reg64(9, 9, 10)?;
@@ -1163,28 +1314,39 @@ fn norm_phase(a: &mut RngdAssembler, index: Option<u64>) -> Result<(), String> {
     a.emit_word(0xa900_314b); // stp x11, x12, [x10]
     a.dc_civac(10)
 }
-const R_FRAME: u32 = LOCALS + 256 + R_REGION_BYTES;
-pub const RANGED_NORM_STACK_BYTES: usize = max_usize(R_FRAME as usize
-    + crate::compiler::native_core::RANGED_STACK_BYTES, V_FRAME as usize) + 64;
 
-const fn max_usize(a: usize, b: usize) -> usize { if a > b { a } else { b } }
+const fn max_usize(a: usize, b: usize) -> usize {
+    if a > b { a } else { b }
+}
 
 /// `rms_norm_rows(input, gamma, output, rows, width, epsilon, partials,
 /// mirrored)` with the scale and gamma products on the vector units: per
 /// group of at most NORM_GROUP rows the core writes each row's ranged
-/// inverse as a 256-byte FP32 run ([`crate::compiler::native_core::emit_rms_inverse_runs`]),
-/// and the slices compute `y = x · inverse` in FP32 and `bf16(y · gamma)`.
-/// Rows outside the PE-local window, at most CORE_NORM_ROWS rows, widths
-/// that are not whole 128-element units or exceed 4096, and operands off
-/// 256-byte boundaries take the core body.
-pub fn emit_rms_norm_ranged(arguments: crate::compiler::native_core::RangedNormArguments)
-    -> Result<NativeDeviceTask, String>
-{
-    use crate::compiler::native_core::{RangedNormArguments, INVERSE_RUN_BYTES};
+/// inverse as a 256-byte FP32 run
+/// ([`crate::compiler::native_core::emit_rms_inverse_runs`]), and the slices
+/// compute `y = x · inverse` in FP32 and `bf16(y · gamma)`. Rows outside the
+/// PE-local window, at most CORE_NORM_ROWS rows, widths off whole
+/// 128-element units or above 4096, and operands off 256-byte boundaries take
+/// the core body.
+pub fn emit_rms_norm_ranged(
+    arguments: crate::compiler::native_core::RangedNormArguments,
+) -> Result<NativeDeviceTask, String> {
+    use crate::compiler::native_core::{
+        INVERSE_RUN_BYTES, RangedNormArguments,
+    };
     let core = crate::compiler::native_core::emit_rms_norm_ranged(arguments)?;
-    let runs = crate::compiler::native_core::emit_rms_inverse_runs(RangedNormArguments { input: 0,
-        gamma: 1, output: 2, rows: 3, width: 4, epsilon: RUN_ARG_EPSILON, partials: 5,
-        mirrored: 6 })?;
+    let runs = crate::compiler::native_core::emit_rms_inverse_runs(
+        RangedNormArguments {
+            input: 0,
+            gamma: 1,
+            output: 2,
+            rows: 3,
+            width: 4,
+            epsilon: RUN_ARG_EPSILON,
+            partials: 5,
+            mirrored: 6,
+        },
+    )?;
     let mut a = RngdAssembler::new();
     let core_entry = a.label();
     let runs_entry = a.label();
@@ -1196,17 +1358,26 @@ pub fn emit_rms_norm_ranged(arguments: crate::compiler::native_core::RangedNormA
     let skip = a.label();
     a.b(skip)?;
     let mut main_bytes = Vec::new();
-    for main in [widen_main(NX, NXW)?, pair_main_f32(Pair::Mul, NXW, NI, NY)?,
-        widen_main(NG, NGW)?, pair_main(Pair::Mul, true, NY, NGW, NZ)?] {
+    for main in [
+        widen_main(NX, NXW)?,
+        pair_main_f32(Pair::Mul, NXW, NI, NY)?,
+        widen_main(NG, NGW)?,
+        pair_main(Pair::Mul, true, NY, NGW, NZ)?,
+    ] {
         main_bytes.extend_from_slice(main.bytes());
-        main_bytes.resize(main_bytes.len().next_multiple_of(MAIN_STEP as usize), 0);
+        main_bytes
+            .resize(main_bytes.len().next_multiple_of(MAIN_STEP as usize), 0);
     }
     let main_data = a.append_data_aligned(&main_bytes, 16)?;
     let page_table = a.append_data_aligned(&sram_page_table(), 64)?;
     let partial_mains = a.append_data_aligned(&partial_main_bytes()?, 16)?;
     a.bind(skip)?;
     // Admission on X1 input, X2 gamma, X3 output, X4 rows, X5 width.
-    for (slot, register) in [(arguments.input, 1_u8), (arguments.gamma, 2), (arguments.output, 3)] {
+    for (slot, register) in [
+        (arguments.input, 1_u8),
+        (arguments.gamma, 2),
+        (arguments.output, 3),
+    ] {
         a.load(Width::Dword, register, 19, slot * 8)?;
         a.add_reg64(register, 20, register)?;
     }
@@ -1269,7 +1440,10 @@ pub fn emit_rms_norm_ranged(arguments: crate::compiler::native_core::RangedNormA
     a.store(Width::Dword, 6, 31, N_UNITS)?;
     a.add_reg64(6, 5, 5)?;
     a.store(Width::Dword, 6, 31, N_ROWB)?;
-    for (slot, local) in [(arguments.partials, N_PARTIALS), (arguments.mirrored, N_MIRRORED)] {
+    for (slot, local) in [
+        (arguments.partials, N_PARTIALS),
+        (arguments.mirrored, N_MIRRORED),
+    ] {
         a.load(Width::Dword, 6, 19, slot * 8)?;
         a.store(Width::Dword, 6, 31, local)?;
     }
@@ -1299,8 +1473,12 @@ pub fn emit_rms_norm_ranged(arguments: crate::compiler::native_core::RangedNormA
         a.mov_imm64(1, R_MAINS + MAIN_STEP * index)?;
         a.add_reg64(23, 23, 1)?;
         a.load(Width::Dword, 3, 31, N_UNITS)?;
-        if index % 2 == 0 { widen_patch(&mut a)?; } else { pair_patch(&mut a)?; }
-        clean(&mut a, 23, MAIN_BYTES)?;
+        if index % 2 == 0 {
+            widen_patch(&mut a)?;
+        } else {
+            pair_patch(&mut a)?;
+        }
+        a.clean_range(23, MAIN_BYTES)?;
     }
 
     norm_phase(&mut a, Some(0))?;
@@ -1419,28 +1597,63 @@ pub fn emit_rms_norm_ranged(arguments: crate::compiler::native_core::RangedNormA
     let op4 = TucCommand::registers(4, [0; 4], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
     let wait_dma = TucCommand::wait(false, 1, 0);
-    let lead = |register: u8| [TucOperand::Register(register), imm(EMPTY_SLOT),
-        imm(EMPTY_SLOT), imm(EMPTY_SLOT)];
-    let branch = (TucCommand::registers(2, [0, 1, 0, 0], false)?,
-        [imm(BRANCH_COUNT16), imm(0x0000_0008_00ff_1230), imm(0), imm(0)]);
-    let exec = [(TucCommand::execute(false, 0, 0x2b), empty), (TucCommand::wait(false, 0, 0), empty)];
+    let lead = |register: u8| {
+        [
+            TucOperand::Register(register),
+            imm(EMPTY_SLOT),
+            imm(EMPTY_SLOT),
+            imm(EMPTY_SLOT),
+        ]
+    };
+    let branch = (
+        TucCommand::registers(2, [0, 1, 0, 0], false)?,
+        [
+            imm(BRANCH_COUNT16),
+            imm(0x0000_0008_00ff_1230),
+            imm(0),
+            imm(0),
+        ],
+    );
+    let exec = [
+        (TucCommand::execute(false, 0, 0x2b), empty),
+        (TucCommand::wait(false, 0, 0), empty),
+    ];
     let mut commands = vec![
-        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::imm_to_sfr(0, 1)?,
+            [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)],
+        ),
         (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
-        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
-        (dma, lead(24)), (wait_dma, empty),
-        (dma, lead(25)), (wait_dma, empty),
-        (dma, lead(26)), (wait_dma, empty),
+        (
+            TucCommand::imm_to_sfr(0, 128)?,
+            [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)],
+        ),
+        (dma, lead(24)),
+        (wait_dma, empty),
+        (dma, lead(25)),
+        (wait_dma, empty),
+        (dma, lead(26)),
+        (wait_dma, empty),
     ];
     for (index, &register) in mains.iter().enumerate() {
-        commands.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
-        if index % 2 == 1 { commands.push(branch); }
+        commands.push((
+            op4,
+            [TucOperand::Register(register), imm(0), imm(0), imm(0)],
+        ));
+        if index % 2 == 1 {
+            commands.push(branch);
+        }
         commands.extend(exec);
     }
     commands.extend([(dma, lead(27)), (wait_dma, empty)]);
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_timeout(&commands, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_timeout(
+        &commands,
+        11,
+        [12, 13, 14, 15],
+        Some(stalled),
+    )?;
     norm_phase(&mut a, Some(3))?;
     // The batch is in flight: its output lines drop once it retires.
     a.load(Width::Dword, 25, 31, N_GROUP)?;
@@ -1504,94 +1717,37 @@ pub fn emit_rms_norm_ranged(arguments: crate::compiler::native_core::RangedNormA
     partials_path(&mut a, arguments, partial_mains, page_table)?;
     // The core bodies, 256-byte aligned: the whole ranged body returns to
     // the caller itself; the inverse routine returns here.
-    while a.word_count() % 64 != 0 { a.emit_word(0xd503_201f); }
+    while a.word_count() % 64 != 0 {
+        a.emit_word(0xd503_201f);
+    }
     a.bind(core_entry)?;
     for word in core.bytes.chunks(4) {
         a.emit_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
     }
-    while a.word_count() % 64 != 0 { a.emit_word(0xd503_201f); }
+    while a.word_count() % 64 != 0 {
+        a.emit_word(0xd503_201f);
+    }
     a.bind(runs_entry)?;
     for word in runs.bytes.chunks(4) {
         a.emit_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
     }
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
-
-// Vector-unit square sums: eight rows per even lead slice, its odd partner
-// slice zero (the reduce adds slice pairs). A batch of up to V_BATCH rows
-// moves into VX; the square-sum Mains commit each row's range
-// partials `fp32(sum / width)` (mirrored: four-column blocks folded
-// (s0 + s3) + (s1 + s2), added in block order; sequential: the transpose
-// engine turns the rows into column entries of eight rows and each lane adds
-// its row's squares in column order) and the partials move to the frame;
-// the core adds `epsilon / partials` to each partial, folds them in range
-// order and writes each row's `1 / sqrt(total)` as a 256-byte run; the
-// scale Mains then compute `bf16((x · inverse) · gamma)` over the rows in
-// place in the slices.
-const VX: u32 = 0x0_0000;
-const VT: u32 = 0x0_8000;
-const VP: u32 = 0x1_0000;
-const VXW: u32 = 0x1_8000;
-const VI: u32 = 0x2_0000;
-const VY: u32 = 0x2_8000;
-const VG: u32 = 0x3_0000;
-const VGW: u32 = 0x3_8000;
-const VZ: u32 = 0x4_0000;
-/// Rows of one slice and of one batch; widest row (each region holds eight
-/// FP32 rows in 32 KiB).
-const V_SLICE_ROWS: u64 = 8;
-const V_BATCH: u64 = 128;
-const V_MAX_WIDTH: u64 = 1024;
-// Frame words after the saved X19..X30.
-const V_IN: u32 = 96;
-const V_GAMMA: u32 = 104;
-const V_OUT: u32 = 112;
-const V_LEFT: u32 = 120;
-const V_WIDTH: u32 = 128;
-const V_ROWB: u32 = 136;
-const V_PARTS: u32 = 144;
-const V_MIRROR: u32 = 152;
-const V_EPS: u32 = 160;
-const V_REGION: u32 = 168;
-const V_ROWS: u32 = 176;
-const V_PBYTES: u32 = 184;
-const V_ROW_STRIDE: u32 = 192;
-const V_PART_STRIDE: u32 = 200;
-/// CNTVCT of the last phase mark ([`norm_phase_base`]).
-const V_TICKS: u32 = 208;
-/// The lead PE window and the spread scale pass's rows per PE.
-const V_WINDOW: u32 = 216;
-const V_SHARE: u32 = 224;
-/// The square-sum batch's queue tail while the scale descriptors take shape.
-const V_TAIL: u32 = 232;
-/// Per-PE DMA_W slot words of the spread scale pass, 32 bytes each.
-const V_SL_X: u32 = 272;
-const V_SL_R: u32 = 304;
-const V_SL_G: u32 = 336;
-const V_SL_O: u32 = 368;
-// Region: eight descriptors, seven Main images, a zero block, the partials
-// of a batch (16 slices of at most 1 KiB) and its inverse runs.
-const VR_DESC: u64 = 0;
-const V_MAINS: usize = 7;
-const VR_MAINS: u64 = 2048;
-const VR_ZERO: u64 = (VR_MAINS + V_MAINS as u64 * MAIN_STEP).next_multiple_of(256);
-const VR_PARTIALS: u64 = VR_ZERO + 256;
-const VR_RUNS: u64 = VR_PARTIALS + V_BATCH / V_SLICE_ROWS * 1024;
-/// The spread scale pass's descriptors: x rows, inverse runs, gamma and
-/// results, one per fused PE each.
-const VR_SPREAD: u64 = VR_RUNS + V_BATCH * 256;
-const VR_BYTES: u32 = (VR_SPREAD + 4 * MAX_PES as u64 * 256) as u32;
-/// Scalar words of the partials path below its region.
-const V_LOCALS: u32 = 512;
-const V_FRAME: u32 = V_LOCALS + 256 + VR_BYTES;
 
 /// The partial path's Main images, MAIN_STEP apart: mirrored square sums,
 /// transpose, sequential square sums, widen x, x · inverse, widen gamma,
 /// · gamma. Counts, widths and divisors take their values at run time.
 fn partial_main_bytes() -> Result<Vec<u8>, String> {
     let common = |main: &mut MainSfrImage| -> Result<(), String> {
-        for offset in 0x10..0x18 { main.set_u8(offset, 0xff)?; }
-        for offset in 0x140..0x160 { main.set_u8(offset, 0xff)?; }
+        for offset in 0x10..0x18 {
+            main.set_u8(offset, 0xff)?;
+        }
+        for offset in 0x140..0x160 {
+            main.set_u8(offset, 0xff)?;
+        }
         for axis in 0..8 {
             main.set_u16(0x20 + 2 * axis, 1)?;
             main.set_u16(0x110 + 2 * axis, 1)?;
@@ -1640,12 +1796,19 @@ fn partial_main_bytes() -> Result<Vec<u8>, String> {
     transpose.set_u32(0x18, VX)?;
     transpose.set_u8(0x1c, 16)?;
     // [16-byte access, 2 per block row, 4 rows, column blocks, 2 row groups].
-    for (axis, limit) in [(1, 2), (2, 4), (4, 2)] { transpose.set_u16(0x20 + 2 * axis, limit)?; }
-    for (axis, stride) in [(0, 16), (1, 16), (3, 32)] { transpose.set_i32(0x30 + 4 * axis, stride)?; }
+    for (axis, limit) in [(1, 2), (2, 4), (4, 2)] {
+        transpose.set_u16(0x20 + 2 * axis, limit)?;
+    }
+    for (axis, stride) in [(0, 16), (1, 16), (3, 32)] {
+        transpose.set_i32(0x30 + 4 * axis, stride)?;
+    }
     transpose.set_u16(0x54, 2)?;
     transpose.set_u8(0x80, 12)?;
-    // Transpose engine: blocks of 4 rows x 16 BF16 columns into 16 entries of 4.
-    for (offset, value) in [(0xf8, 0x10), (0xf9, 0x04), (0xfa, 0x10), (0xfb, 0x02)] {
+    // Transpose engine: blocks of 4 rows x 16 BF16 columns into 16 entries of
+    // 4.
+    for (offset, value) in
+        [(0xf8, 0x10), (0xf9, 0x04), (0xfa, 0x10), (0xfb, 0x02)]
+    {
         transpose.set_u8(offset, value)?;
     }
     transpose.set_u32(0x108, VT)?;
@@ -1654,7 +1817,9 @@ fn partial_main_bytes() -> Result<Vec<u8>, String> {
     // Entry (column c, row group g) at 16c + 8g.
     transpose.set_u16(0x110, 16)?;
     transpose.set_u16(0x114, 2)?;
-    for (axis, stride) in [(0, 16), (1, 256), (2, 8)] { transpose.set_i32(0x120 + 4 * axis, stride)?; }
+    for (axis, stride) in [(0, 16), (1, 256), (2, 8)] {
+        transpose.set_i32(0x120 + 4 * axis, stride)?;
+    }
     transpose.set_u16(0x160, 0x1005)?;
     transpose.set_u8(0x164, 0xff)?;
     transpose.set_u32(0x1c8, 0x0005_0000)?;
@@ -1683,9 +1848,15 @@ fn partial_main_bytes() -> Result<Vec<u8>, String> {
     sequential.set_u8(0x3f2, 1)?;
     sequential.set_u8(0x3f3, 1)?;
     let mut bytes = Vec::new();
-    for main in [mirrored, transpose, sequential, widen_main(VX, VXW)?,
-        pair_main_f32(Pair::Mul, VXW, VI, VY)?, widen_main(VG, VGW)?,
-        pair_main(Pair::Mul, true, VY, VGW, VZ)?] {
+    for main in [
+        mirrored,
+        transpose,
+        sequential,
+        widen_main(VX, VXW)?,
+        pair_main_f32(Pair::Mul, VXW, VI, VY)?,
+        widen_main(VG, VGW)?,
+        pair_main(Pair::Mul, true, VY, VGW, VZ)?,
+    ] {
         bytes.extend_from_slice(main.bytes());
         bytes.resize(bytes.len().next_multiple_of(MAIN_STEP as usize), 0);
     }
@@ -1695,18 +1866,29 @@ fn partial_main_bytes() -> Result<Vec<u8>, String> {
 /// The descriptor at X{at}: X{src} → X{dst} in fragments of X{fragment}
 /// bytes over `axes` `(count, source stride, destination stride)` of
 /// registers (axis 1 on). Then clean it. Uses X7..X10.
-fn axes_list_descriptor(a: &mut RngdAssembler, at: u8, src: u8, dst: u8, fragment: u8,
-    axes: &[(u8, u8, u8)]) -> Result<(), String>
-{
+fn axes_list_descriptor(
+    a: &mut RngdAssembler,
+    at: u8,
+    src: u8,
+    dst: u8,
+    fragment: u8,
+    axes: &[(u8, u8, u8)],
+) -> Result<(), String> {
     for offset in (0..256).step_by(8) {
         a.store(Width::Dword, 31, at, offset)?;
     }
     a.store(Width::Dword, src, at, 0x10)?;
     a.store(Width::Dword, dst, at, 0x18)?;
     a.mov_imm64(7, 1)?;
-    for (limits, strides, side) in [(0x20_u32, 0x30_u32, 1_usize), (0x50, 0x60, 2)] {
+    for (limits, strides, side) in
+        [(0x20_u32, 0x30_u32, 1_usize), (0x50, 0x60, 2)]
+    {
         for axis in 0..8_usize {
-            let register = if axis >= 1 && axis <= axes.len() { axes[axis - 1].0 } else { 7 };
+            let register = if axis >= 1 && axis <= axes.len() {
+                axes[axis - 1].0
+            } else {
+                7
+            };
             a.store(Width::Half, register, at, limits + 2 * axis as u32)?;
         }
         a.store(Width::Word, fragment, at, strides)?;
@@ -1722,10 +1904,17 @@ fn axes_list_descriptor(a: &mut RngdAssembler, at: u8, src: u8, dst: u8, fragmen
 /// [`norm_phase`] of the partials path, phases 8.. at the same base: 8
 /// setup, 9 rows and square sums, 10 inverse runs, 11 scale descriptors,
 /// 12 scale batch. Uses X10..X13.
-fn partial_phase(a: &mut RngdAssembler, index: Option<u64>) -> Result<(), String> {
-    let Some(base) = norm_phase_base() else { return Ok(()) };
+fn partial_phase(
+    a: &mut RngdAssembler,
+    index: Option<u64>,
+) -> Result<(), String> {
+    let Some(base) = norm_phase_base() else {
+        return Ok(());
+    };
     a.emit_word(0xd53b_e04d); // mrs x13, cntvct_el0
-    let Some(index) = index else { return a.store(Width::Dword, 13, 31, V_TICKS) };
+    let Some(index) = index else {
+        return a.store(Width::Dword, 13, 31, V_TICKS);
+    };
     a.load(Width::Dword, 10, 31, V_TICKS)?;
     a.store(Width::Dword, 13, 31, V_TICKS)?;
     a.sub_reg64(13, 13, 10)?;
@@ -1739,22 +1928,35 @@ fn partial_phase(a: &mut RngdAssembler, index: Option<u64>) -> Result<(), String
 
 /// The vector-partials RMSNorm of [`emit_rms_norm_ranged`]: entered with X1
 /// input, X2 gamma, X3 output, X4 rows, X5 width; returns to the caller.
-fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core::RangedNormArguments,
-    mains: crate::compiler::isa::Label, page_table: crate::compiler::isa::Label) -> Result<(), String>
-{
-    use crate::compiler::native_core::{dup_lane, INVERSE_RUN_BYTES};
-    let (stalled, returned, next_batch, finished) = (a.label(), a.label(), a.label(), a.label());
+fn partials_path(
+    a: &mut RngdAssembler,
+    arguments: crate::compiler::native_core::RangedNormArguments,
+    mains: crate::compiler::isa::Label,
+    page_table: crate::compiler::isa::Label,
+) -> Result<(), String> {
+    use crate::compiler::native_core::{INVERSE_RUN_BYTES, dup_lane};
+    let (stalled, returned, next_batch, finished) =
+        (a.label(), a.label(), a.label(), a.label());
     a.reserve_stack(V_FRAME)?;
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
-    for (register, local) in [(1_u8, V_IN), (2, V_GAMMA), (3, V_OUT), (4, V_LEFT), (5, V_WIDTH)] {
+    for (register, local) in [
+        (1_u8, V_IN),
+        (2, V_GAMMA),
+        (3, V_OUT),
+        (4, V_LEFT),
+        (5, V_WIDTH),
+    ] {
         a.store(Width::Dword, register, 31, local)?;
     }
     partial_phase(a, None)?;
     a.add_reg64(6, 5, 5)?;
     a.store(Width::Dword, 6, 31, V_ROWB)?;
-    for (slot, local) in [(arguments.partials, V_PARTS), (arguments.mirrored, V_MIRROR)] {
+    for (slot, local) in [
+        (arguments.partials, V_PARTS),
+        (arguments.mirrored, V_MIRROR),
+    ] {
         a.load(Width::Dword, 6, 19, slot * 8)?;
         a.store(Width::Dword, 6, 31, local)?;
     }
@@ -1779,7 +1981,9 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
     // The zero block that the odd slices' rows take.
     a.mov_imm64(2, VR_ZERO)?;
     a.add_reg64(2, 1, 2)?;
-    for offset in (0..256).step_by(8) { a.store(Width::Dword, 31, 2, offset)?; }
+    for offset in (0..256).step_by(8) {
+        a.store(Width::Dword, 31, 2, offset)?;
+    }
     a.mov_imm64(3, 256)?;
     lines(a, DC_CVAC, 2, 3)?;
     // Main copies at region + VR_MAINS, 32 bytes a step.
@@ -1847,12 +2051,16 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
     for index in 3..7_u64 {
         main_at(a, index)?;
         a.lsr_imm64(3, 21, 7)?;
-        if index % 2 == 1 { widen_patch(a)?; } else { pair_patch(a)?; }
+        if index % 2 == 1 {
+            widen_patch(a)?;
+        } else {
+            pair_patch(a)?;
+        }
     }
     a.load(Width::Dword, 23, 31, V_REGION)?;
     a.mov_imm64(1, VR_MAINS)?;
     a.add_reg64(23, 23, 1)?;
-    clean(a, 23, V_MAINS as u64 * MAIN_STEP)?;
+    a.clean_range(23, V_MAINS as u64 * MAIN_STEP)?;
     // Partial layouts: mirrored, one 8-byte commit per (row, range) in row
     // order, G·64 bytes a slice; sequential, word j + 8p of a slice for row
     // j and range p, G·32 bytes a slice.
@@ -1877,18 +2085,46 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
     let empty = [imm(0); 4];
     let op4 = TucCommand::registers(4, [0; 4], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
-    let lead = |register: u8| [TucOperand::Register(register), imm(EMPTY_SLOT),
-        imm(EMPTY_SLOT), imm(EMPTY_SLOT)];
-    let branch = (TucCommand::registers(2, [0, 1, 0, 0], false)?,
-        [imm(BRANCH_COUNT16), imm(0x0000_0008_00ff_1230), imm(0), imm(0)]);
+    let lead = |register: u8| {
+        [
+            TucOperand::Register(register),
+            imm(EMPTY_SLOT),
+            imm(EMPTY_SLOT),
+            imm(EMPTY_SLOT),
+        ]
+    };
+    let branch = (
+        TucCommand::registers(2, [0, 1, 0, 0], false)?,
+        [
+            imm(BRANCH_COUNT16),
+            imm(0x0000_0008_00ff_1230),
+            imm(0),
+            imm(0),
+        ],
+    );
     let prologue = [
-        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::imm_to_sfr(0, 1)?,
+            [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)],
+        ),
         (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
-        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::imm_to_sfr(0, 128)?,
+            [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)],
+        ),
     ];
-    let exec = |mask: u16| [(TucCommand::execute(false, 0, mask), empty),
-        (TucCommand::wait(false, 0, 0), empty)];
-    let load_main = |register: u8| (op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]);
+    let exec = |mask: u16| {
+        [
+            (TucCommand::execute(false, 0, mask), empty),
+            (TucCommand::wait(false, 0, 0), empty),
+        ]
+    };
+    let load_main = |register: u8| {
+        (
+            op4,
+            [TucOperand::Register(register), imm(0), imm(0), imm(0)],
+        )
+    };
 
     partial_phase(a, Some(0))?;
     a.bind(next_batch)?;
@@ -1977,10 +2213,16 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
         a.add_reg64(register, 1, 2)?;
         a.orr_reg64(register, register, 10)?;
     }
-    let rows_in = [(dma, lead(21)), (dma, lead(22)), (dma, lead(20)),
-        (TucCommand::wait(false, 1, 1), empty), (TucCommand::wait(false, 1, 2), empty),
-        (TucCommand::wait(false, 1, 4), empty)];
-    let partials_out = [(dma, lead(23)), (TucCommand::wait(false, 1, 3), empty)];
+    let rows_in = [
+        (dma, lead(21)),
+        (dma, lead(22)),
+        (dma, lead(20)),
+        (TucCommand::wait(false, 1, 1), empty),
+        (TucCommand::wait(false, 1, 2), empty),
+        (TucCommand::wait(false, 1, 4), empty),
+    ];
+    let partials_out =
+        [(dma, lead(23)), (TucCommand::wait(false, 1, 3), empty)];
     let mut mirrored_batch = prologue.to_vec();
     mirrored_batch.extend(rows_in);
     mirrored_batch.push(load_main(24));
@@ -1999,10 +2241,20 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
     a.load(Width::Dword, 1, 31, V_MIRROR)?;
     a.cmp_imm64(1, 0)?;
     a.b_cond(Condition::Eq, sequential_sums)?;
-    a.submit_tuc_batch_with_timeout(&mirrored_batch, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_timeout(
+        &mirrored_batch,
+        11,
+        [12, 13, 14, 15],
+        Some(stalled),
+    )?;
     a.b(summed)?;
     a.bind(sequential_sums)?;
-    a.submit_tuc_batch_with_timeout(&sequential_batch, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_timeout(
+        &sequential_batch,
+        11,
+        [12, 13, 14, 15],
+        Some(stalled),
+    )?;
     a.bind(summed)?;
     // The scale pass's descriptors take shape while the square sums run;
     // the queue tail waits in the frame.
@@ -2033,9 +2285,15 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
         a.mov_imm64(16, SLICE_STRIDE)?;
         a.load(Width::Dword, 5, 31, V_WIDTH)?;
         a.lsr_imm64(17, 5, 6)?;
-        let at = |a: &mut RngdAssembler, register: u8, kind: u64| -> Result<(), String> {
+        let at = |a: &mut RngdAssembler,
+                  register: u8,
+                  kind: u64|
+         -> Result<(), String> {
             a.load(Width::Dword, register, 31, V_REGION)?;
-            a.mov_imm64(10, VR_SPREAD + 256 * (MAX_PES as u64 * kind + pe as u64))?;
+            a.mov_imm64(
+                10,
+                VR_SPREAD + 256 * (MAX_PES as u64 * kind + pe as u64),
+            )?;
             a.add_reg64(register, register, 10)
         };
         // x rows: row bytes of fragments, one row a slice.
@@ -2070,8 +2328,12 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
         a.add_reg64(2, 2, 3)?;
         spread_global(a, 2, pe)?;
         axes_list_descriptor(a, 24, 1, 2, 15, &[(14, 15, 15), (11, 16, 6)])?;
-        for (register, slots, tag) in [(21_u8, V_SL_X, 1_u64), (22, V_SL_R, 2), (23, V_SL_G, 3),
-            (24, V_SL_O, 4)] {
+        for (register, slots, tag) in [
+            (21_u8, V_SL_X, 1_u64),
+            (22, V_SL_R, 2),
+            (23, V_SL_G, 3),
+            (24, V_SL_O, 4),
+        ] {
             spread_global(a, register, pe)?;
             a.mov_imm64(10, tag << 40)?;
             a.orr_reg64(register, register, 10)?;
@@ -2150,7 +2412,14 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
     for (lane, register) in [(0_u32, 1_u32), (1, 2), (2, 3), (3, 4)] {
         let (q, s) = (lane >> 1, lane & 1);
         // ld1 {v9.s}[lane], [xR], x27
-        a.emit_word(0x0dc0_8000 | (q << 30) | (27 << 16) | (s << 12) | (register << 5) | 9);
+        a.emit_word(
+            0x0dc0_8000
+                | (q << 30)
+                | (27 << 16)
+                | (s << 12)
+                | (register << 5)
+                | 9,
+        );
     }
     a.emit_word(0x4e33_d529); // fadd v9.4s, v9.4s, v19.4s
     a.emit_word(0x4e29_d508); // fadd v8.4s, v8.4s, v9.4s
@@ -2243,18 +2512,33 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
         std::array::from_fn(|pe| TucOperand::Stack(slots + 8 * pe as u32))
     };
     let mut scale_batch = prologue.to_vec();
-    scale_batch.extend([(dma, spread(V_SL_X)), (dma, spread(V_SL_R)), (dma, spread(V_SL_G)),
-        (TucCommand::wait(false, 1, 1), empty), (TucCommand::wait(false, 1, 2), empty),
-        (TucCommand::wait(false, 1, 3), empty)]);
+    scale_batch.extend([
+        (dma, spread(V_SL_X)),
+        (dma, spread(V_SL_R)),
+        (dma, spread(V_SL_G)),
+        (TucCommand::wait(false, 1, 1), empty),
+        (TucCommand::wait(false, 1, 2), empty),
+        (TucCommand::wait(false, 1, 3), empty),
+    ]);
     for (index, register) in [9_u8, 26, 28, 29].into_iter().enumerate() {
         scale_batch.push(load_main(register));
-        if index % 2 == 1 { scale_batch.push(branch); }
+        if index % 2 == 1 {
+            scale_batch.push(branch);
+        }
         scale_batch.extend(exec(0x2b));
     }
-    scale_batch.extend([(dma, spread(V_SL_O)), (TucCommand::wait(false, 1, 4), empty)]);
+    scale_batch.extend([
+        (dma, spread(V_SL_O)),
+        (TucCommand::wait(false, 1, 4), empty),
+    ]);
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&scale_batch, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_completion(
+        &scale_batch,
+        11,
+        [12, 13, 14, 15],
+        Some(stalled),
+    )?;
     partial_phase(a, Some(4))?;
     // Local outputs leave the cache; the next batch's rows follow.
     a.load(Width::Dword, 25, 31, V_ROWS)?;
@@ -2299,8 +2583,14 @@ fn partials_path(a: &mut RngdAssembler, arguments: crate::compiler::native_core:
 /// Rebase a lead SCM address in X{register} into the lead PE window for
 /// fused PE `pe` (frame word V_WINDOW); other addresses keep their value.
 /// Uses X10.
-fn spread_global(a: &mut RngdAssembler, register: u8, pe: usize) -> Result<(), String> {
-    if pe == 0 { return Ok(()); }
+fn spread_global(
+    a: &mut RngdAssembler,
+    register: u8,
+    pe: usize,
+) -> Result<(), String> {
+    if pe == 0 {
+        return Ok(());
+    }
     let far = a.label();
     a.mov_imm64(10, LOCAL_WINDOW)?;
     a.cmp_reg64(register, 10)?;
@@ -2313,7 +2603,12 @@ fn spread_global(a: &mut RngdAssembler, register: u8, pe: usize) -> Result<(), S
 /// Apply the cache operation `word` to the 64-byte lines of
 /// [X{base}, X{base} + X{bytes}) when the span lies in the PE-local window.
 /// Uses X8..X10.
-fn lines(a: &mut RngdAssembler, word: u32, base: u8, bytes: u8) -> Result<(), String> {
+fn lines(
+    a: &mut RngdAssembler,
+    word: u32,
+    base: u8,
+    bytes: u8,
+) -> Result<(), String> {
     let (next, finished) = (a.label(), a.label());
     a.mov_imm64(10, LOCAL_WINDOW)?;
     a.cmp_reg64(base, 10)?;
@@ -2336,11 +2631,23 @@ fn lines(a: &mut RngdAssembler, word: u32, base: u8, bytes: u8) -> Result<(), St
 /// Write the descriptor at X{at}: X{src} → X{dst}, X{count} 256-byte
 /// fragments at strides X{src_step}/X{dst_step}, over X{slices} slices at
 /// strides X{src_slice}/X{dst_slice}. Then clean it. Uses X7..X10.
-#[allow(clippy::too_many_arguments)]
-fn slice_descriptor(a: &mut RngdAssembler, at: u8, src: u8, dst: u8, count: u8,
-    src_step: u8, dst_step: u8, slices: u8, src_slice: u8, dst_slice: u8)
-    -> Result<(), String>
-{
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent input of this step, and a \
+              bundle of them would only rename them"
+)]
+fn slice_descriptor(
+    a: &mut RngdAssembler,
+    at: u8,
+    src: u8,
+    dst: u8,
+    count: u8,
+    src_step: u8,
+    dst_step: u8,
+    slices: u8,
+    src_slice: u8,
+    dst_slice: u8,
+) -> Result<(), String> {
     for offset in (0..256).step_by(8) {
         a.store(Width::Dword, 31, at, offset)?;
     }
@@ -2349,7 +2656,11 @@ fn slice_descriptor(a: &mut RngdAssembler, at: u8, src: u8, dst: u8, count: u8,
     a.mov_imm64(7, 1)?;
     for base in [0x20_u32, 0x50] {
         for axis in 0..8 {
-            let register = match axis { 1 => count, 2 => slices, _ => 7 };
+            let register = match axis {
+                1 => count,
+                2 => slices,
+                _ => 7,
+            };
             a.store(Width::Half, register, at, base + 2 * axis)?;
         }
     }
@@ -2366,11 +2677,11 @@ fn slice_descriptor(a: &mut RngdAssembler, at: u8, src: u8, dst: u8, count: u8,
 
 /// `rms_norm_rows(input, gamma, output, rows, width, epsilon)` with the
 /// scale and gamma products on the vector units. Rows outside the PE-local
-/// window, widths that are not whole 128-element units or exceed 4096, and
-/// operands off 256-byte boundaries take the core body.
-pub fn emit_rms_norm(arguments: crate::compiler::native_core::NormArguments)
-    -> Result<NativeDeviceTask, String>
-{
+/// window, widths off whole 128-element units or above 4096, and operands
+/// off 256-byte boundaries take the core body.
+pub fn emit_rms_norm(
+    arguments: crate::compiler::native_core::NormArguments,
+) -> Result<NativeDeviceTask, String> {
     use crate::compiler::native_core::{dup_lane, three};
     let core = crate::compiler::native_core::emit_rms_norm_rows(arguments)?;
     let mut a = RngdAssembler::new();
@@ -2382,16 +2693,24 @@ pub fn emit_rms_norm(arguments: crate::compiler::native_core::NormArguments)
     let skip = a.label();
     a.b(skip)?;
     let mut main_bytes = Vec::new();
-    for main in [widen_main(NX, NXW)?, pair_main(Pair::Mul, true, NXW, NI, NY)?,
-        pair_main(Pair::Mul, false, NY, NG, NZ)?] {
+    for main in [
+        widen_main(NX, NXW)?,
+        pair_main(Pair::Mul, true, NXW, NI, NY)?,
+        pair_main(Pair::Mul, false, NY, NG, NZ)?,
+    ] {
         main_bytes.extend_from_slice(main.bytes());
-        main_bytes.resize(main_bytes.len().next_multiple_of(MAIN_STEP as usize), 0);
+        main_bytes
+            .resize(main_bytes.len().next_multiple_of(MAIN_STEP as usize), 0);
     }
     let main_data = a.append_data_aligned(&main_bytes, 16)?;
     let page_table = a.append_data_aligned(&sram_page_table(), 64)?;
     a.bind(skip)?;
     // Admission on X1 input, X2 gamma, X3 output, X4 rows, X5 width.
-    for (slot, register) in [(arguments.input, 1_u8), (arguments.gamma, 2), (arguments.output, 3)] {
+    for (slot, register) in [
+        (arguments.input, 1_u8),
+        (arguments.gamma, 2),
+        (arguments.output, 3),
+    ] {
         a.load(Width::Dword, register, 19, slot * 8)?;
         a.add_reg64(register, 20, register)?;
     }
@@ -2463,8 +2782,12 @@ pub fn emit_rms_norm(arguments: crate::compiler::native_core::NormArguments)
         a.mov_imm64(1, N_MAINS + MAIN_STEP * index)?;
         a.add_reg64(23, 23, 1)?;
         a.load(Width::Dword, 3, 31, N_UNITS)?;
-        if index == 0 { widen_patch(&mut a)?; } else { pair_patch(&mut a)?; }
-        clean(&mut a, 23, MAIN_BYTES)?;
+        if index == 0 {
+            widen_patch(&mut a)?;
+        } else {
+            pair_patch(&mut a)?;
+        }
+        a.clean_range(23, MAIN_BYTES)?;
     }
 
     a.bind(next_group)?;
@@ -2502,8 +2825,18 @@ pub fn emit_rms_norm(arguments: crate::compiler::native_core::NormArguments)
         a.mul_reg64(10, 10, 26)?;
         a.add_reg64(pointer, 21, 10)?;
     }
-    crate::compiler::native_core::lane_square_sums(&mut a, &pointers[..4], 22, 22)?;
-    crate::compiler::native_core::lane_square_sums(&mut a, &pointers[4..], 22, 23)?;
+    crate::compiler::native_core::lane_square_sums(
+        &mut a,
+        &pointers[..4],
+        22,
+        22,
+    )?;
+    crate::compiler::native_core::lane_square_sums(
+        &mut a,
+        &pointers[4..],
+        22,
+        23,
+    )?;
     for (sums, inverse) in [(22_u8, 16_u8), (23, 17)] {
         a.emit_word(three(0x6e20_fc00, inverse, sums, 20)); // fdiv = sum / width
         a.emit_word(three(0x4e20_d400, inverse, inverse, 19)); // fadd += epsilon
@@ -2583,29 +2916,65 @@ pub fn emit_rms_norm(arguments: crate::compiler::native_core::NormArguments)
     let op4 = TucCommand::registers(4, [0; 4], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
     let wait_dma = TucCommand::wait(false, 1, 0);
-    let lead = |register: u8| [TucOperand::Register(register), imm(EMPTY_SLOT),
-        imm(EMPTY_SLOT), imm(EMPTY_SLOT)];
-    let branch = (TucCommand::registers(2, [0, 1, 0, 0], false)?,
-        [imm(BRANCH_COUNT16), imm(0x0000_0008_00ff_1230), imm(0), imm(0)]);
-    let exec = [(TucCommand::execute(false, 0, 0x2b), empty), (TucCommand::wait(false, 0, 0), empty)];
+    let lead = |register: u8| {
+        [
+            TucOperand::Register(register),
+            imm(EMPTY_SLOT),
+            imm(EMPTY_SLOT),
+            imm(EMPTY_SLOT),
+        ]
+    };
+    let branch = (
+        TucCommand::registers(2, [0, 1, 0, 0], false)?,
+        [
+            imm(BRANCH_COUNT16),
+            imm(0x0000_0008_00ff_1230),
+            imm(0),
+            imm(0),
+        ],
+    );
+    let exec = [
+        (TucCommand::execute(false, 0, 0x2b), empty),
+        (TucCommand::wait(false, 0, 0), empty),
+    ];
     let mut commands = vec![
-        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::imm_to_sfr(0, 1)?,
+            [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)],
+        ),
         (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
-        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
-        (dma, lead(24)), (wait_dma, empty),
-        (dma, lead(25)), (wait_dma, empty),
-        (dma, lead(26)), (wait_dma, empty),
+        (
+            TucCommand::imm_to_sfr(0, 128)?,
+            [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)],
+        ),
+        (dma, lead(24)),
+        (wait_dma, empty),
+        (dma, lead(25)),
+        (wait_dma, empty),
+        (dma, lead(26)),
+        (wait_dma, empty),
         (op4, [TucOperand::Register(9), imm(0), imm(0), imm(0)]),
     ];
     commands.extend(exec);
-    commands.extend([(op4, [TucOperand::Register(21), imm(0), imm(0), imm(0)]), branch]);
+    commands.extend([
+        (op4, [TucOperand::Register(21), imm(0), imm(0), imm(0)]),
+        branch,
+    ]);
     commands.extend(exec);
-    commands.extend([(op4, [TucOperand::Register(28), imm(0), imm(0), imm(0)]), branch]);
+    commands.extend([
+        (op4, [TucOperand::Register(28), imm(0), imm(0), imm(0)]),
+        branch,
+    ]);
     commands.extend(exec);
     commands.extend([(dma, lead(27)), (wait_dma, empty)]);
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_completion(
+        &commands,
+        11,
+        [12, 13, 14, 15],
+        Some(stalled),
+    )?;
     // The DMA wrote local output lines; drop the core's copies.
     a.load(Width::Dword, 25, 31, N_GROUP)?;
     a.load(Width::Dword, 26, 31, N_ROWB)?;
@@ -2647,96 +3016,54 @@ pub fn emit_rms_norm(arguments: crate::compiler::native_core::NormArguments)
     a.release_stack(N_FRAME)?;
     a.ret(30)?;
     // The core body, 256-byte aligned; it returns to the caller itself.
-    while a.word_count() % 64 != 0 { a.emit_word(0xd503_201f); }
+    while a.word_count() % 64 != 0 {
+        a.emit_word(0xd503_201f);
+    }
     a.bind(core_entry)?;
     for word in core.bytes.chunks(4) {
         a.emit_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
     }
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
-
-// Pair rotations (RoPE) of row groups on the lead PE's slices. Slice r holds
-// row r of a batch of at most PAIR_ROWS rows: the BF16 row X, the row with
-// the halves of every group swapped (Xs) and two coefficient rows, each
-// pair's (a, d) and (b, c) repeated for every group (K1, K2). The FMA
-// multiplies X·K1 and Xs·K2 into FP32 runs; Clip Add sums them and Commit
-// rounds once to BF16, the source's `bf16(l·a + r·b)` and `bf16(l·c + r·d)`:
-// a BF16 product is exact in FP32, so the sum is the only rounding before
-// the BF16 one.
-const PX: u32 = 0;
-const PXS: u32 = 0x8000;
-const PK1: u32 = 0x1_0000;
-const PK2: u32 = 0x1_8000;
-const PP1: u32 = 0x2_0000;
-const PP2: u32 = 0x3_0000;
-const POUT: u32 = 0x4_0000;
-/// Rows of one PE in a batch: one slice each.
-const PAIR_ROWS: u64 = 64;
-/// Fused PEs of a batch; each takes a run of the batch's rows on its own
-/// slices.
-const PAIR_PES: u64 = 4;
-/// Rows of one batch over every PE.
-const PAIR_BATCH: u64 = 128;
-/// Elements below which a call keeps the core body: 8 rows of 896 took
-/// 15.6 µs on the slices and 14.3 µs on the core, 64 rows of 128 17.5 µs and
-/// 21.4 µs (`benchmarks/rngd-rope-vector-20261003T010100`).
-pub const CORE_PAIR_ELEMENTS: u64 = 8192;
-/// Units of 128 elements a row holds at most (the FP32 runs' SRAM areas).
-const PAIR_UNITS: u64 = 16;
-/// Widest row the vector pair body admits, in elements.
-pub const PAIR_ROW_ELEMENTS: u64 = PAIR_UNITS * 128;
-// Frame words.
-const Q_IN: u32 = 96;
-const Q_COEF: u32 = 104;
-const Q_OUT: u32 = 112;
-const Q_PAIRS: u32 = 120;
-const Q_GROUPS: u32 = 128;
-const Q_LEFT: u32 = 136;
-const Q_ROWB: u32 = 144;
-const Q_UNITS: u32 = 152;
-const Q_BATCH: u32 = 160;
-const Q_REGION: u32 = 168;
-const Q_KB: u32 = 176;
-/// The lead PE window and the batch rows of each PE.
-const Q_WINDOW: u32 = 184;
-const Q_PE_ROWS: u32 = 192;
-/// Slot tables of the six transfers (X, Xs right halves, Xs left halves,
-/// K1, K2, out), one 8-byte slot per PE.
-const Q_SLOTS: u32 = 200;
-const Q_LOCALS: u32 = (Q_SLOTS + 6 * 8 * PAIR_PES as u32).next_multiple_of(16);
-// Region: six descriptors per PE, three Main images, the K1 and K2 staging rows.
-const QR_DESCRIPTORS: u64 = 0;
-const QR_MAINS: u64 = 6 * 256 * PAIR_PES;
-const QR_K1: u64 = QR_MAINS + 3 * MAIN_STEP + 256 - (QR_MAINS + 3 * MAIN_STEP) % 256;
-const PAIR_KB: u64 = 256;
-const QR_K2: u64 = QR_K1 + PAIR_BATCH * PAIR_KB;
-const QR_BYTES: u32 = (QR_K2 + PAIR_BATCH * PAIR_KB) as u32;
-const Q_FRAME: u32 = Q_LOCALS + 256 + QR_BYTES;
-/// Native stack of the pair-rotation body and its core fallback.
-pub const PAIR_STACK_BYTES: usize = Q_FRAME as usize + 160;
 
 /// DMA tag of transfer `transfer` (0..6) on every PE. A wait follows the
 /// lead PE's run, the longest of the batch, as in the other multi-PE
 /// bodies.
-fn pair_tag(transfer: usize) -> u64 { 1 + transfer as u64 }
+fn pair_tag(transfer: usize) -> u64 {
+    1 + transfer as u64
+}
 
 const _: () = assert!(PAIR_BATCH <= PAIR_PES * PAIR_ROWS);
 
 /// The descriptor at X{at}: X{src} → X{dst} in fragments of X{fragment}
 /// bytes, over two axes `(count, source stride, destination stride)` of
 /// registers. Then clean it. Uses X7..X10.
-fn axes_descriptor(a: &mut RngdAssembler, at: u8, src: u8, dst: u8, fragment: u8,
-    axes: [(u8, u8, u8); 2]) -> Result<(), String>
-{
+fn axes_descriptor(
+    a: &mut RngdAssembler,
+    at: u8,
+    src: u8,
+    dst: u8,
+    fragment: u8,
+    axes: [(u8, u8, u8); 2],
+) -> Result<(), String> {
     for offset in (0..256).step_by(8) {
         a.store(Width::Dword, 31, at, offset)?;
     }
     a.store(Width::Dword, src, at, 0x10)?;
     a.store(Width::Dword, dst, at, 0x18)?;
     a.mov_imm64(7, 1)?;
-    for (limits, strides, side) in [(0x20_u32, 0x30_u32, 1_usize), (0x50, 0x60, 2)] {
+    for (limits, strides, side) in
+        [(0x20_u32, 0x30_u32, 1_usize), (0x50, 0x60, 2)]
+    {
         for axis in 0..8_u32 {
-            let register = match axis { 1 => axes[0].0, 2 => axes[1].0, _ => 7 };
+            let register = match axis {
+                1 => axes[0].0,
+                2 => axes[1].0,
+                _ => 7,
+            };
             a.store(Width::Half, register, at, limits + 2 * axis)?;
         }
         a.store(Width::Word, fragment, at, strides)?;
@@ -2754,16 +3081,29 @@ fn axes_descriptor(a: &mut RngdAssembler, at: u8, src: u8, dst: u8, fragment: u8
 /// per row and halves of whole 32-byte pieces within 128 bytes take the
 /// slices when the rows sit in HBM, or in the PE-local window with at least
 /// CORE_PAIR_ELEMENTS elements; every other call takes the core body.
-pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, rows: u32)
-    -> Result<NativeDeviceTask, String>
-{
-    let core = crate::compiler::native_core::emit_pairwise_rows(arguments, Some(rows))?;
+pub fn emit_pair_rows(
+    arguments: crate::compiler::native_core::PairArguments,
+    rows: u32,
+) -> Result<NativeDeviceTask, String> {
+    let core = crate::compiler::native_core::emit_pairwise_rows(
+        arguments,
+        Some(rows),
+    )?;
     let mut a = RngdAssembler::new();
-    let (core_entry, returned, stalled, next_batch, finished, skip) =
-        (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+    let (core_entry, returned, stalled, next_batch, finished, skip) = (
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+    );
     a.b(skip)?;
     let mut main_bytes = Vec::new();
-    let product = |first: u32, second: u32, target: u32| -> Result<MainSfrImage, String> {
+    let product = |first: u32,
+                   second: u32,
+                   target: u32|
+     -> Result<MainSfrImage, String> {
         // BF16 runs widened at fetch; FP32 results in 32-byte packets.
         let mut main = pair_main(Pair::Mul, false, first, second, target)?;
         main.set_u8(0x10c, 32)?;
@@ -2772,18 +3112,25 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
         main.set_u16(0x1c2, 0)?;
         Ok(main)
     };
-    for main in [product(PX, PK1, PP1)?, product(PXS, PK2, PP2)?,
-        pair_main(Pair::Add, true, PP1, PP2, POUT)?] {
+    for main in [
+        product(PX, PK1, PP1)?,
+        product(PXS, PK2, PP2)?,
+        pair_main(Pair::Add, true, PP1, PP2, POUT)?,
+    ] {
         main_bytes.extend_from_slice(main.bytes());
-        main_bytes.resize(main_bytes.len().next_multiple_of(MAIN_STEP as usize), 0);
+        main_bytes
+            .resize(main_bytes.len().next_multiple_of(MAIN_STEP as usize), 0);
     }
     let main_data = a.append_data_aligned(&main_bytes, 16)?;
     let page_table = a.append_data_aligned(&sram_page_table(), 64)?;
     a.bind(skip)?;
     // Admission on X1 input, X2 coefficients, X3 output, X4 pairs, X5 groups,
     // X6 rows.
-    for (slot, register) in [(arguments.input, 1_u8), (arguments.coefficients, 2),
-        (arguments.output, 3)] {
+    for (slot, register) in [
+        (arguments.input, 1_u8),
+        (arguments.coefficients, 2),
+        (arguments.output, 3),
+    ] {
         a.load(Width::Dword, register, 19, slot * 8)?;
         a.add_reg64(register, 20, register)?;
     }
@@ -2843,8 +3190,15 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
     for register in 19..=30_u8 {
         a.store(Width::Dword, register, 31, u32::from(register - 19) * 8)?;
     }
-    for (register, local) in [(1_u8, Q_IN), (2, Q_COEF), (3, Q_OUT), (4, Q_PAIRS), (5, Q_GROUPS),
-        (6, Q_LEFT), (8, Q_UNITS)] {
+    for (register, local) in [
+        (1_u8, Q_IN),
+        (2, Q_COEF),
+        (3, Q_OUT),
+        (4, Q_PAIRS),
+        (5, Q_GROUPS),
+        (6, Q_LEFT),
+        (8, Q_UNITS),
+    ] {
         a.store(Width::Dword, register, 31, local)?;
     }
     a.lsl_imm64(7, 7, 1)?;
@@ -2879,7 +3233,7 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
         a.add_reg64(23, 23, 1)?;
         a.load(Width::Dword, 3, 31, Q_UNITS)?;
         pair_patch(&mut a)?;
-        clean(&mut a, 23, MAIN_BYTES)?;
+        a.clean_range(23, MAIN_BYTES)?;
     }
 
     a.bind(next_batch)?;
@@ -2965,7 +3319,12 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
         a.b_cond(Condition::Cc, active)?;
         a.mov_imm64(1, EMPTY_SLOT)?;
         for transfer in 0..6_u32 {
-            a.store(Width::Dword, 1, 31, Q_SLOTS + 32 * transfer + 8 * pe as u32)?;
+            a.store(
+                Width::Dword,
+                1,
+                31,
+                Q_SLOTS + 32 * transfer + 8 * pe as u32,
+            )?;
         }
         a.b(published)?;
         a.bind(active)?;
@@ -2974,8 +3333,13 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
         a.csel64(12, 12, 1, Condition::Cc)?;
         // X21..X24, X26, X27: the PE's descriptors.
         a.load(Width::Dword, 1, 31, Q_REGION)?;
-        for (index, register) in [21_u8, 22, 23, 24, 26, 27].into_iter().enumerate() {
-            a.mov_imm64(2, QR_DESCRIPTORS + 256 * (6 * pe as u64 + index as u64))?;
+        for (index, register) in
+            [21_u8, 22, 23, 24, 26, 27].into_iter().enumerate()
+        {
+            a.mov_imm64(
+                2,
+                QR_DESCRIPTORS + 256 * (6 * pe as u64 + index as u64),
+            )?;
             a.add_reg64(register, 1, 2)?;
         }
         // X11 units, X13 row bytes, X14 slice stride, X15 256, X16 groups,
@@ -3017,7 +3381,8 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
         a.mov_imm64(2, SLICE_WINDOW + u64::from(PXS))?;
         a.add_reg64(2, 2, 17)?;
         axes_descriptor(&mut a, 23, 1, 2, 17, [(16, 18, 18), (12, 13, 14)])?;
-        for (register, staging, sram) in [(24_u8, QR_K1, PK1), (26, QR_K2, PK2)] {
+        for (register, staging, sram) in [(24_u8, QR_K1, PK1), (26, QR_K2, PK2)]
+        {
             a.load(Width::Dword, 1, 31, Q_REGION)?;
             a.mov_imm64(2, staging)?;
             a.add_reg64(1, 1, 2)?;
@@ -3028,20 +3393,34 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
                 a.add_reg64(1, 1, 10)?;
             }
             a.mov_imm64(2, SLICE_WINDOW + u64::from(sram))?;
-            axes_descriptor(&mut a, register, 1, 2, 18, [(16, 31, 18), (12, 19, 14)])?;
+            axes_descriptor(
+                &mut a,
+                register,
+                1,
+                2,
+                18,
+                [(16, 31, 18), (12, 19, 14)],
+            )?;
         }
         a.mov_imm64(1, SLICE_WINDOW + u64::from(POUT))?;
         axes_descriptor(&mut a, 27, 1, 30, 15, [(11, 15, 15), (12, 14, 13)])?;
         // Slots: the descriptor through the lead window for PE p > 0, and
         // a tag of its own per PE and transfer.
-        for (transfer, register) in [21_u8, 22, 23, 24, 26, 27].into_iter().enumerate() {
+        for (transfer, register) in
+            [21_u8, 22, 23, 24, 26, 27].into_iter().enumerate()
+        {
             if pe > 0 {
                 a.load(Width::Dword, 10, 31, Q_WINDOW)?;
                 a.add_reg64(register, register, 10)?;
             }
             a.mov_imm64(10, pair_tag(transfer) << 40)?;
             a.orr_reg64(register, register, 10)?;
-            a.store(Width::Dword, register, 31, Q_SLOTS + 32 * transfer as u32 + 8 * pe as u32)?;
+            a.store(
+                Width::Dword,
+                register,
+                31,
+                Q_SLOTS + 32 * transfer as u32 + 8 * pe as u32,
+            )?;
         }
         a.bind(published)?;
     }
@@ -3062,15 +3441,33 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
     let op4 = TucCommand::registers(4, [0; 4], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
     let table = |transfer: u32| -> [TucOperand; 4] {
-        std::array::from_fn(|pe| TucOperand::Stack(Q_SLOTS + 32 * transfer + 8 * pe as u32))
+        std::array::from_fn(|pe| {
+            TucOperand::Stack(Q_SLOTS + 32 * transfer + 8 * pe as u32)
+        })
     };
-    let branch = (TucCommand::registers(2, [0, 1, 0, 0], false)?,
-        [imm(BRANCH_COUNT16), imm(0x0000_0008_00ff_1230), imm(0), imm(0)]);
-    let exec = [(TucCommand::execute(false, 0, 0x2b), empty), (TucCommand::wait(false, 0, 0), empty)];
+    let branch = (
+        TucCommand::registers(2, [0, 1, 0, 0], false)?,
+        [
+            imm(BRANCH_COUNT16),
+            imm(0x0000_0008_00ff_1230),
+            imm(0),
+            imm(0),
+        ],
+    );
+    let exec = [
+        (TucCommand::execute(false, 0, 0x2b), empty),
+        (TucCommand::wait(false, 0, 0), empty),
+    ];
     let mut commands = vec![
-        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::imm_to_sfr(0, 1)?,
+            [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)],
+        ),
         (op4, [TucOperand::Register(4), imm(0), imm(0), imm(0)]),
-        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::imm_to_sfr(0, 128)?,
+            [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)],
+        ),
     ];
     // The five input runs of every PE go out on tags of their own ahead
     // of the first Main image, and the waits follow, so the transfers and
@@ -3082,10 +3479,15 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
         vec![(TucCommand::wait(false, 1, pair_tag(transfer) as u16), empty)]
     };
     for (index, &register) in mains.iter().enumerate() {
-        commands.push((op4, [TucOperand::Register(register), imm(0), imm(0), imm(0)]));
+        commands.push((
+            op4,
+            [TucOperand::Register(register), imm(0), imm(0), imm(0)],
+        ));
         commands.push(branch);
         if index == 0 {
-            for transfer in 0..5 { commands.extend(waits(transfer)); }
+            for transfer in 0..5 {
+                commands.extend(waits(transfer));
+            }
         }
         commands.extend(exec);
     }
@@ -3093,7 +3495,12 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
     commands.extend(waits(5));
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(stalled))?;
+    a.submit_tuc_batch_with_completion(
+        &commands,
+        11,
+        [12, 13, 14, 15],
+        Some(stalled),
+    )?;
     // The DMA wrote local output lines; drop the core's copies.
     a.load(Width::Dword, 25, 31, Q_BATCH)?;
     a.load(Width::Dword, 26, 31, Q_ROWB)?;
@@ -3139,12 +3546,17 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
     a.release_stack(Q_FRAME)?;
     a.ret(30)?;
     // The core body, 256-byte aligned; it returns to the caller itself.
-    while a.word_count() % 64 != 0 { a.emit_word(0xd503_201f); }
+    while a.word_count() % 64 != 0 {
+        a.emit_word(0xd503_201f);
+    }
     a.bind(core_entry)?;
     for word in core.bytes.chunks(4) {
         a.emit_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
     }
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -3155,7 +3567,7 @@ pub fn emit_pair_rows(arguments: crate::compiler::native_core::PairArguments, ro
 /// The element encoding of one slice SRAM run a lane Main fetches or
 /// commits. Every lane computes in 32 bits: the fetch widens narrower
 /// elements, the commit narrows them.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Lane {
     F32,
     Bf16,
@@ -3188,11 +3600,13 @@ impl Lane {
     }
 
     /// Whether the lane holds integers.
-    pub const fn integral(self) -> bool { matches!(self, Self::I32 | Self::I16 | Self::I8) }
+    pub const fn integral(self) -> bool {
+        matches!(self, Self::I32 | Self::I16 | Self::I8)
+    }
 }
 
 /// One unit of the vector arithmetic unit, by its operation word's place.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Unit {
     And,
     Or,
@@ -3215,8 +3629,14 @@ pub enum Unit {
 }
 
 /// The four routed clusters of the arithmetic unit.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Cluster { Logic, Fxp, Fp, Clip, Divider }
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Cluster {
+    Logic,
+    Fxp,
+    Fp,
+    Clip,
+    Divider,
+}
 
 impl Unit {
     /// Main offset of the unit's 64-bit operation word; its scalar words
@@ -3295,7 +3715,10 @@ impl Unit {
     /// Bytes one register-file access of the unit reads: the FP cluster
     /// takes four FP32 lanes an access, the other clusters a whole flit.
     const fn access(self) -> u16 {
-        match self.place().0 { Cluster::Fp | Cluster::Divider => 16, _ => 32 }
+        match self.place().0 {
+            Cluster::Fp | Cluster::Divider => 16,
+            _ => 32,
+        }
     }
 }
 
@@ -3314,18 +3737,24 @@ fn cluster_route(chain: &[u32], input: u32, out: u32) -> u32 {
 /// Operation word that takes the unit's operand from scalar word 0:
 /// operation `op`, operand order `arg` (0 stream ∘ operand, 2 operand ∘
 /// stream), the register comparator always true.
-pub const fn scalar_mode(op: u64, arg: u64) -> u64 { 0xf000_0100 | arg << 4 | op }
+pub const fn scalar_mode(op: u64, arg: u64) -> u64 {
+    0xf000_0100 | arg << 4 | op
+}
 
 /// Operation word that takes the unit's operand from the register file
 /// under the alternating runs' condition (branch ID 8, mask 8).
-pub const fn runs_mode(op: u64, arg: u64) -> u64 { 0x0088_0000_0002_0020 & !0xf0 | arg << 4 | op }
+pub const fn runs_mode(op: u64, arg: u64) -> u64 {
+    0x0088_0000_0002_0020 & !0xf0 | arg << 4 | op
+}
 
 /// Operation word that takes the unit's operand from the register file on
 /// every access (the ring of the stream's own flits).
-pub const fn ring_mode(op: u64, arg: u64) -> u64 { 0x00f0_0000_0001_0000 | arg << 4 | op }
+pub const fn ring_mode(op: u64, arg: u64) -> u64 {
+    0x00f0_0000_0001_0000 | arg << 4 | op
+}
 
 /// One unit's operation in a lane Main.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct UnitOp {
     pub unit: Unit,
     pub mode: u64,
@@ -3333,11 +3762,17 @@ pub struct UnitOp {
 }
 
 impl UnitOp {
-    pub const fn new(unit: Unit, mode: u64, scalar: u32) -> Self { Self { unit, mode, scalars: [scalar, 0, 0] } }
+    pub const fn new(unit: Unit, mode: u64, scalar: u32) -> Self {
+        Self {
+            unit,
+            mode,
+            scalars: [scalar, 0, 0],
+        }
+    }
 }
 
 /// Where a lane Main's register-file operand comes from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Operand {
     /// Scalar words alone.
     None,
@@ -3347,7 +3782,11 @@ pub enum Operand {
     /// Alternating chunks of `chunk` flits: the run at `first` writes the
     /// register file of `reader`, the stream's chunk reads it beside its own
     /// flit; the results of the stream's chunks commit.
-    Runs { first: u32, reader: Unit, chunk: u16 },
+    Runs {
+        first: u32,
+        reader: Unit,
+        chunk: u16,
+    },
 }
 
 /// One lane Main: `flits` flits of the run at `source` through `ops`, the
@@ -3379,11 +3818,20 @@ pub fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
     main.set_u32(0x18, spec.source)?;
     main.set_u8(0x1c, width)?;
     main.set_u16(0x54, words)?;
-    let flits = u16::try_from(spec.flits).map_err(|_| String::from("lane Main flit count"))?;
-    if spec.repeat && spec.operand != Operand::None { return Err(String::from("lane Main repeat beside an operand")); }
+    let flits = u16::try_from(spec.flits)
+        .map_err(|_| String::from("lane Main flit count"))?;
+    if spec.repeat && spec.operand != Operand::None {
+        return Err(String::from("lane Main repeat beside an operand"));
+    }
     match spec.operand {
-        Operand::Runs { first, reader, chunk } => {
-            if chunk == 0 || flits % chunk != 0 { return Err(String::from("lane Main chunk")); }
+        Operand::Runs {
+            first,
+            reader,
+            chunk,
+        } => {
+            if chunk == 0 || flits % chunk != 0 {
+                return Err(String::from("lane Main chunk"));
+            }
             // [flit, chunk flits, the two runs, chunks]: the first run's
             // chunk, then the stream's.
             main.set_u32(0x18, first)?;
@@ -3419,7 +3867,10 @@ pub fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
             let accesses = u32::from(32 / reader.access()) * spec.flits;
             for indexer in [0x4e8_usize, 0x508] {
                 main.set_u16(indexer, RING as u16)?;
-                main.set_u16(indexer + 2, accesses.div_ceil(RING as u32) as u16)?;
+                main.set_u16(
+                    indexer + 2,
+                    accesses.div_ceil(RING as u32) as u16,
+                )?;
                 main.set_u16(indexer + 16, reader.access())?;
             }
         }
@@ -3440,7 +3891,9 @@ pub fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
         main.set_u32(at, op.mode as u32)?;
         main.set_u32(at + 4, (op.mode >> 32) as u32)?;
         if op.unit != Unit::Exp {
-            for (index, scalar) in op.scalars.iter().enumerate() { main.set_u32(at + 8 + 4 * index, *scalar)?; }
+            for (index, scalar) in op.scalars.iter().enumerate() {
+                main.set_u32(at + 8 + 4 * index, *scalar)?;
+            }
         }
         match cluster {
             Cluster::Logic => chains[0].push(place),
@@ -3455,7 +3908,9 @@ pub fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
     main.set_u32(0x338, cluster_route(&chains[2], 6, 5))?;
     main.set_u32(0x3f8, cluster_route(&chains[3], 4, 3))?;
     if let Some((word, scalar)) = spec.branch {
-        if matches!(spec.operand, Operand::Runs { .. }) { return Err(String::from("lane Main branch beside runs")); }
+        if matches!(spec.operand, Operand::Runs { .. }) {
+            return Err(String::from("lane Main branch beside runs"));
+        }
         main.set_u32(0x230, word)?;
         main.set_u32(0x238, scalar)?;
     }
@@ -3484,12 +3939,18 @@ pub fn lane_main(spec: &LaneMain) -> Result<MainSfrImage, String> {
 /// condition enable, FP32 (`floating`) or I32 lanes, and `comparator`
 /// (1 equal, 2 less, 3 greater, 4 magnitude less, 5 magnitude greater).
 /// The result is tag bit 0 of each lane.
-pub const fn compare_word(floating: bool, comparator: u32) -> u32 { 1 | (floating as u32) << 4 | comparator << 8 }
+pub const fn compare_word(floating: bool, comparator: u32) -> u32 {
+    1 | (floating as u32) << 4 | comparator << 8
+}
 
 /// Operation word applied where tag bit 0 equals `tag` (comparator 0
 /// equal, ID `tag`, mask 1); every other lane passes the unit unchanged.
-pub const fn when_mode(op: u64, arg: u64, tag: u64) -> u64 { op | arg << 4 | 2 << 8 | tag << 24 | 1 << 28 }
+pub const fn when_mode(op: u64, arg: u64, tag: u64) -> u64 {
+    op | arg << 4 | 2 << 8 | tag << 24 | 1 << 28
+}
 
 /// Operation word taking scalar 0 where tag bit 0 is set and scalar 1
 /// elsewhere (comparator 1 always true).
-pub const fn choose_mode(op: u64, arg: u64) -> u64 { op | arg << 4 | 2 << 8 | 1 << 10 | 1 << 24 | 1 << 28 | 15 << 36 }
+pub const fn choose_mode(op: u64, arg: u64) -> u64 {
+    op | arg << 4 | 2 << 8 | 1 << 10 | 1 << 24 | 1 << 28 | 15 << 36
+}

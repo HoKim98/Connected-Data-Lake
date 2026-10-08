@@ -71,7 +71,7 @@ impl<'a> Cursor<'a> {
                     self.text()?;
                 }
                 GGUF_VALUE_BOOL => {
-                    if self.take(width)?[ZERO] > ONE as u8 {
+                    if self.take(width)?[ZERO] > GGUF_BOOL_MAX {
                         return None;
                     }
                 }
@@ -83,7 +83,7 @@ impl<'a> Cursor<'a> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct Entry<'a, const RANK: usize> {
     name: &'a str,
     dimensions: [usize; RANK],
@@ -121,6 +121,8 @@ impl<
     const DEPTH: usize,
 > Gguf<'a, TENSORS, RANK, METADATA, DEPTH>
 {
+    /// Reads the header, metadata and tensor descriptors and checks the data
+    /// layout.
     pub fn new(bytes: &'a [u8]) -> Option<Self> {
         let mut cursor = Cursor {
             bytes,
@@ -239,7 +241,7 @@ impl<
         if cursor
             .take(data_start.checked_sub(cursor.offset)?)?
             .iter()
-            .any(|&b| b != ZERO as u8)
+            .any(|&b| b != GGUF_PADDING)
         {
             return None;
         }
@@ -254,15 +256,19 @@ impl<
             }
             end = entry.end;
         }
-        #[cfg(feature = "tracing")]
-        ::tracing::info!(tensors = len, "GGUF index validation completed");
+        ::wasm_direct_core::tracing::info!(
+            tensors = len,
+            "GGUF index check completed"
+        );
         Some(Self { entries, data, len })
     }
 
+    /// The number of tensors.
     pub fn len(&self) -> usize {
         self.len
     }
 
+    /// Whether the checkpoint holds zero tensors.
     pub fn is_empty(&self) -> bool {
         self.len == ZERO
     }

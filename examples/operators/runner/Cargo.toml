@@ -1,18 +1,17 @@
 [package]
-name = "operators-runner"
-version.workspace = true
+name = "wasm-direct-example-operators"
 edition.workspace = true
 license.workspace = true
+version.workspace = true
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "std", "help", "usage", "error-context"] }
-operators-guest = { path = "../guest", features = ["host"] }
-serde-json = { workspace = true, features = ["std"] }
-wasm-direct-fs = { workspace = true, features = ["store"] }
+clap = { workspace = true, features = ["derive", "error-context", "help", "std", "usage"] }
 polylogy = { workspace = true, features = ["runtime"] }
 polylogy-control = { workspace = true, features = ["std"] }
 polylogy-graph = { workspace = true, features = ["std"] }
 polytime-machine-npu = { workspace = true, features = ["linux"] }
-wasm-direct-core = { workspace = true, features = ["runtime", "edma-io-uring", "std"] }
-
-wasm-direct-dylib-polytime = { workspace = true, features = ["clap", "llvm", "npu", "runtime-jit"] }
+serde-json = { workspace = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = ["edma-io-uring", "runtime", "std"] }
+wasm-direct-dylib-polytime = { workspace = true, features = ["clap", "npu", "runtime-jit"] }
+wasm-direct-example-operators-guest = { workspace = true, features = ["host"] }
+wasm-direct-fs = { workspace = true, features = ["store"] }

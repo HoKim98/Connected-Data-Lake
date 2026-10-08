@@ -31,14 +31,13 @@ use super::{
     crawl::Crawl,
     mib::{Agent, Interface, LldpRemote},
 };
-use crate::{fragment, net::Network};
-
-/// LLDP port id subtypes (IEEE 802.1AB).
-const PORT_MAC: i64 = 3;
-const PORT_NAME: i64 = 5;
-/// LLDP system capability bits, most significant first in the octets.
-const CAPABILITY_BRIDGE: u8 = 0x20;
-const CAPABILITY_ROUTER: u8 = 0x08;
+use crate::{
+    consts::snmp::join::{
+        CAPABILITY_BRIDGE, CAPABILITY_ROUTER, PORT_MAC, PORT_NAME,
+    },
+    fragment,
+    net::Network,
+};
 
 fn edge(graph: &mut Graph, from: &str, to: &str, body: EdgeBody) {
     graph.connect(Edge::new(from.to_string(), to.to_string(), body));
@@ -46,7 +45,11 @@ fn edge(graph: &mut Graph, from: &str, to: &str, body: EdgeBody) {
 
 /// Adds a vertex observed from afar unless a fuller one is known.
 fn stub(graph: &mut Graph, vertex: Vertex) {
-    match graph.vertices.iter_mut().find(|known| known.id == vertex.id) {
+    match graph
+        .vertices
+        .iter_mut()
+        .find(|known| known.id == vertex.id)
+    {
         Some(known) => {
             for alias in vertex.aliases {
                 if !known.aliases.contains(&alias) {
@@ -80,19 +83,28 @@ fn local_interface(agent: &Agent, number: u32) -> Option<&Interface> {
     if let Some(port) = port
         && let Some(id) = &port.id
     {
-        let found = agent.interfaces.iter().find(|interface| match port.id_subtype {
-            Some(PORT_MAC) => interface.mac.as_deref() == Some(id.as_str()),
-            Some(PORT_NAME) => {
-                interface.name.as_deref() == Some(id.as_str())
-                    || interface.descr.as_deref() == Some(id.as_str())
-            }
-            _ => false,
-        });
+        let found =
+            agent
+                .interfaces
+                .iter()
+                .find(|interface| match port.id_subtype {
+                    Some(PORT_MAC) => {
+                        interface.mac.as_deref() == Some(id.as_str())
+                    }
+                    Some(PORT_NAME) => {
+                        interface.name.as_deref() == Some(id.as_str())
+                            || interface.descr.as_deref() == Some(id.as_str())
+                    }
+                    _ => false,
+                });
         if found.is_some() {
             return found;
         }
     }
-    agent.interfaces.iter().find(|interface| interface.index == number)
+    agent
+        .interfaces
+        .iter()
+        .find(|interface| interface.index == number)
 }
 
 fn is_switch(agent: &Agent) -> bool {
@@ -108,7 +120,10 @@ fn chassis(agent: &Agent, key: &str) -> String {
         .unwrap_or_else(|| key.to_string())
 }
 
-fn remote_is_switch(remote: &LldpRemote, switches: &BTreeMap<String, ()>) -> bool {
+fn remote_is_switch(
+    remote: &LldpRemote,
+    switches: &BTreeMap<String, ()>,
+) -> bool {
     if let Some(chassis) = &remote.chassis_id
         && switches.contains_key(chassis)
     {
@@ -153,7 +168,11 @@ fn far_port(graph: &mut Graph, remote: &LldpRemote) -> Option<String> {
                 name: remote.system_name.clone(),
                 description: remote.system_descr.clone(),
                 object_id: None,
-                management: remote.management.iter().map(ToString::to_string).collect(),
+                management: remote
+                    .management
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect(),
             }),
         )
         .alias(id::chassis_alias(chassis)),
@@ -182,7 +201,9 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
     let local_addresses: Vec<Ipv4Addr> = local
         .interfaces
         .iter()
-        .flat_map(|interface| interface.ipv4.iter().map(|(address, _)| *address))
+        .flat_map(|interface| {
+            interface.ipv4.iter().map(|(address, _)| *address)
+        })
         .collect();
     let mut switches = BTreeMap::new();
     for agent in crawl.agents.iter().filter(|agent| is_switch(agent)) {
@@ -201,10 +222,12 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
         if is_switch(agent) && !is_local {
             // The switch, its ports, its cables and its forwarding table.
             let switch = id::switch(&own_chassis);
-            let mut management: Vec<String> = aliases.iter().map(ToString::to_string).collect();
+            let mut management: Vec<String> =
+                aliases.iter().map(ToString::to_string).collect();
             for address in &agent.addresses {
                 let text = address.address.to_string();
-                if !address.address.is_loopback() && !management.contains(&text) {
+                if !address.address.is_loopback() && !management.contains(&text)
+                {
                     management.push(text);
                 }
             }
@@ -233,13 +256,17 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
                 };
                 let vertex = id::switch_port(&own_chassis, &port);
                 port_of.insert(interface.index, vertex.clone());
-                let pvid = agent.pvids.iter().find_map(|(bridge_port, vlan)| {
-                    agent
-                        .fdb
-                        .iter()
-                        .any(|entry| entry.bridge_port == *bridge_port && entry.if_index == Some(interface.index))
-                        .then_some(*vlan)
-                });
+                let pvid =
+                    agent.pvids.iter().find_map(|(bridge_port, vlan)| {
+                        agent
+                            .fdb
+                            .iter()
+                            .any(|entry| {
+                                entry.bridge_port == *bridge_port
+                                    && entry.if_index == Some(interface.index)
+                            })
+                            .then_some(*vlan)
+                    });
                 graph.upsert(
                     Vertex::new(
                         vertex.clone(),
@@ -247,7 +274,10 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
                             chassis_id: own_chassis.clone(),
                             port_id: port.clone(),
                             if_index: Some(interface.index),
-                            name: interface.name.clone().or_else(|| interface.descr.clone()),
+                            name: interface
+                                .name
+                                .clone()
+                                .or_else(|| interface.descr.clone()),
                             speed_mbps: interface.speed_mbps,
                             oper_up: interface.oper_up,
                             vlans: pvid.into_iter().collect(),
@@ -260,32 +290,60 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
             // Ports cabled to another switch.
             let mut uplinks: BTreeSet<u32> = BTreeSet::new();
             for remote in &agent.neighbours_lldp {
-                let Some(interface) = local_interface(agent, remote.local_port) else { continue };
-                let Some(from) = port_of.get(&interface.index).cloned() else { continue };
+                let Some(interface) = local_interface(agent, remote.local_port)
+                else {
+                    continue;
+                };
+                let Some(from) = port_of.get(&interface.index).cloned() else {
+                    continue;
+                };
                 let speed_mbps = interface.speed_mbps;
                 if remote_is_switch(remote, &switches) {
                     uplinks.insert(interface.index);
                     if let Some(to) = far_port(&mut graph, remote) {
-                        edge(&mut graph, &from, &to, EdgeBody::NetLink { speed_mbps });
+                        edge(
+                            &mut graph,
+                            &from,
+                            &to,
+                            EdgeBody::NetLink { speed_mbps },
+                        );
                     }
                 } else if let Some(far) = far_interface(remote) {
                     let to = far.id.clone();
                     stub(&mut graph, far);
-                    edge(&mut graph, &from, &to, EdgeBody::NetLink { speed_mbps });
+                    edge(
+                        &mut graph,
+                        &from,
+                        &to,
+                        EdgeBody::NetLink { speed_mbps },
+                    );
                 }
             }
-            let learned = || agent.fdb.iter().filter(|entry| entry.status.is_none_or(|status| status == 3));
+            let learned = || {
+                agent.fdb.iter().filter(|entry| {
+                    entry.status.is_none_or(|status| status == 3)
+                })
+            };
             // The distinct stations each port's forwarding table holds.
             let mut stations: BTreeMap<u32, BTreeSet<String>> = BTreeMap::new();
             for entry in learned() {
                 if let Some(index) = entry.if_index {
-                    stations.entry(index).or_default().insert(id::normalize_mac(&entry.mac));
+                    stations
+                        .entry(index)
+                        .or_default()
+                        .insert(id::normalize_mac(&entry.mac));
                 }
             }
             for entry in learned() {
-                let Some(index) = entry.if_index else { continue };
-                let Some(from) = port_of.get(&index).cloned() else { continue };
-                let line = if !uplinks.contains(&index) && stations.get(&index).is_some_and(|macs| macs.len() == 1) {
+                let Some(index) = entry.if_index else {
+                    continue;
+                };
+                let Some(from) = port_of.get(&index).cloned() else {
+                    continue;
+                };
+                let line = if !uplinks.contains(&index)
+                    && stations.get(&index).is_some_and(|macs| macs.len() == 1)
+                {
                     Line::Solid
                 } else {
                     Line::Dotted
@@ -303,7 +361,12 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
                     )
                     .alias(id::mac_alias(&entry.mac)),
                 );
-                graph.connect(Edge::with_line(from, to, line, EdgeBody::Learned { vlan: entry.fdb }));
+                graph.connect(Edge::with_line(
+                    from,
+                    to,
+                    line,
+                    EdgeBody::Learned { vlan: entry.fdb },
+                ));
             }
             continue;
         }
@@ -311,7 +374,9 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
         // A host: this machine, or a remote one known only through SNMP.
         let interface_id = |interface: &Interface| -> String {
             match (is_local, &interface.name) {
-                (true, Some(name)) if local.interfaces.iter().any(|it| it.name == *name) => {
+                (true, Some(name))
+                    if local.interfaces.iter().any(|it| it.name == *name) =>
+                {
                     id::net_interface(machine, name)
                 }
                 _ => format!(
@@ -336,7 +401,9 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
                 None
             };
             let mut built = match known {
-                Some(local_interface) => fragment::interface_vertex(machine, local_interface, local),
+                Some(local_interface) => {
+                    fragment::interface_vertex(machine, local_interface, local)
+                }
                 None => {
                     let mut far = Vertex::new(
                         vertex.clone(),
@@ -348,11 +415,13 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
                                 .unwrap_or_default(),
                             if_index: Some(interface.index),
                             mac: interface.mac.clone(),
-                            mtu: interface.mtu.and_then(|mtu| u32::try_from(mtu).ok()),
+                            mtu: interface
+                                .mtu
+                                .and_then(|mtu| u32::try_from(mtu).ok()),
                             speed_mbps: interface.speed_mbps,
-                            oper_state: interface
-                                .oper_up
-                                .map(|up| String::from(if up { "up" } else { "down" })),
+                            oper_state: interface.oper_up.map(|up| {
+                                String::from(if up { "up" } else { "down" })
+                            }),
                             ..NetInterface::default()
                         }),
                     );
@@ -369,11 +438,15 @@ pub fn build(crawl: &Crawl, machine: &str, local: &Network) -> Graph {
                 stub(&mut graph, built);
                 continue;
             };
-            built = built.alias(id::chassis_alias(&format!("{own_chassis}/{port}")));
+            built = built
+                .alias(id::chassis_alias(&format!("{own_chassis}/{port}")));
             graph.upsert(built);
         }
         for remote in &agent.neighbours_lldp {
-            let Some(interface) = local_interface(agent, remote.local_port) else { continue };
+            let Some(interface) = local_interface(agent, remote.local_port)
+            else {
+                continue;
+            };
             let from = interface_id(interface);
             let speed_mbps = interface.speed_mbps;
             if let Some(to) = far_port(&mut graph, remote) {

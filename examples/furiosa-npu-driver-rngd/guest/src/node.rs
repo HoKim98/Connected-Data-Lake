@@ -156,7 +156,7 @@ pub const UNSERVED: i32 = -38;
 pub const NO_ROOM: i32 = -28;
 
 /// The role one character device plays.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Role {
     /// `npu{N}mgmt`, the management node and its sysfs surface.
     Management,
@@ -200,7 +200,7 @@ impl Role {
 }
 
 /// The exclusion one class of node applies to a second opener.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Exclusion {
     /// Every opener is admitted and the driver keeps no count.
     Shared,
@@ -216,7 +216,7 @@ pub enum Exclusion {
 
 /// One character device: its suffix, its role, its ioctl table and the device
 /// resources it addresses.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Node {
     /// The suffix after `npu{N}`, such as `mgmt`. An element node carries
     /// `pe`, and its name continues with the range its bitmap covers, so the
@@ -376,7 +376,7 @@ const FIXED: [Node; FIXED_NODES] = [
 
 /// The refusal one operation answers, carrying the error number a vendor
 /// client sees and the contract that produced it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
     code: i32,
     contract: &'static str,
@@ -441,7 +441,8 @@ fn empty_function() -> Function {
     Function::EMPTY
 }
 
-static STATE: crate::table::Table<Function> = crate::table::Table::new(empty_function);
+static STATE: crate::table::Table<Function> =
+    crate::table::Table::new(empty_function);
 
 fn state(chip: u32) -> Outcome<&'static Function> {
     STATE
@@ -644,7 +645,7 @@ pub extern "C" fn rngd_node_p2pmem_extent(bar4_len: u64) -> i64 {
 }
 
 /// A checked PCI address for the sixteen-byte `GET_DISTANCE` argument.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Bdf {
     pub domain: u32,
     pub bus: u32,

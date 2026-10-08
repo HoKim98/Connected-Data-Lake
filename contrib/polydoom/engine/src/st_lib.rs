@@ -3,10 +3,10 @@ use crate::game_state::GameState;
 use crate::i_system::error;
 use crate::index::ToIndex;
 use crate::st_stuff::ST_Y;
+use crate::v_video::Screen;
 use crate::v_video::cache_loaded_patch;
 use crate::v_video::copy_rect;
 use crate::v_video::draw_patch;
-use crate::v_video::Screen;
 use crate::w_wad::LumpNum;
 use crate::w_wad::WWadState;
 use crate::w_wad::{get_num_for_name, lump_bytes};
@@ -15,7 +15,7 @@ use crate::w_wad::{get_num_for_name, lump_bytes};
 // what a raw `*mut i32` used to point at here (tallnum/shortnum/faces/keys,
 // or one weapon's 2-element on/off pair within arms). Resolved back to a
 // slice via StStuffState::digit_set.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum StDigitSet {
     TallNum,
     ShortNum,
@@ -23,7 +23,7 @@ pub enum StDigitSet {
     Arms(usize),
     Keys,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct StNumber {
     pub x: i32,
     pub y: i32,
@@ -32,12 +32,12 @@ pub struct StNumber {
     pub p: StDigitSet,
     pub data: i32,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct StPercent {
     pub n: StNumber,
     pub p: Option<LumpNum>,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct StMultiIcon {
     pub x: i32,
     pub y: i32,
@@ -45,7 +45,7 @@ pub struct StMultiIcon {
     pub p: StDigitSet,
     pub data: i32,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct StBinIcon {
     pub x: i32,
     pub y: i32,
@@ -58,12 +58,22 @@ pub struct StLibState {
     sttminus: Option<LumpNum>,
 }
 
-pub fn stlib_init(fs: &dyn DoomFileSystem, st_lib: &mut StLibState, w_wad: &mut WWadState) {
+pub fn stlib_init(
+    fs: &dyn DoomFileSystem,
+    st_lib: &mut StLibState,
+    w_wad: &mut WWadState,
+) {
     let lumpnum = get_num_for_name(w_wad, "STTMINUS");
     lump_bytes(fs, w_wad, lumpnum);
     st_lib.sttminus = Some(lumpnum);
 }
-pub fn stlib_init_num(n: &mut StNumber, x: i32, y: i32, pl: StDigitSet, width: i32) {
+pub fn stlib_init_num(
+    n: &mut StNumber,
+    x: i32,
+    y: i32,
+    pl: StDigitSet,
+    width: i32,
+) {
     n.x = x;
     n.y = y;
     n.oldnum = 0;
@@ -73,7 +83,11 @@ pub fn stlib_init_num(n: &mut StNumber, x: i32, y: i32, pl: StDigitSet, width: i
 pub fn stlib_draw_num(state: &mut GameState, n: &mut StNumber, mut num: i32) {
     let mut numdigits: i32 = n.width;
     let zero_lump = state.ui.st_stuff.digit_set(n.p)[0];
-    let zero_patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, zero_lump);
+    let zero_patch = cache_loaded_patch(
+        &*state.assets.fs,
+        &mut state.assets.w_wad,
+        zero_lump,
+    );
     let w: i32 = zero_patch.width();
     let h: i32 = zero_patch.height();
 
@@ -116,8 +130,11 @@ pub fn stlib_draw_num(state: &mut GameState, n: &mut StNumber, mut num: i32) {
         numdigits -= 1;
         x -= w;
         let digit_lump = state.ui.st_stuff.digit_set(n.p)[(num % 10).idx()];
-        let digit_patch =
-            cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, digit_lump);
+        let digit_patch = cache_loaded_patch(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            digit_lump,
+        );
         let dest_screen = Screen::Video;
         draw_patch(state, dest_screen, x, n.y, &digit_patch);
         num /= 10;
@@ -132,7 +149,12 @@ pub fn stlib_draw_num(state: &mut GameState, n: &mut StNumber, mut num: i32) {
         draw_patch(state, dest_screen, x - 8, n.y, &patch);
     }
 }
-pub fn stlib_update_num(state: &mut GameState, n: &mut StNumber, num: i32, on: bool) {
+pub fn stlib_update_num(
+    state: &mut GameState,
+    n: &mut StNumber,
+    num: i32,
+    on: bool,
+) {
     if on {
         stlib_draw_num(state, n, num);
     }
@@ -155,13 +177,22 @@ pub fn stlib_update_percent(
     refresh: i32,
 ) {
     if refresh != 0 && on {
-        let patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, per.p);
+        let patch = cache_loaded_patch(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            per.p,
+        );
         let dest_screen = Screen::Video;
         draw_patch(state, dest_screen, per.n.x, per.n.y, &patch);
     }
     stlib_update_num(state, &mut per.n, num, on);
 }
-pub fn stlib_init_mult_icon(i: &mut StMultiIcon, x: i32, y: i32, il: StDigitSet) {
+pub fn stlib_init_mult_icon(
+    i: &mut StMultiIcon,
+    x: i32,
+    y: i32,
+    il: StDigitSet,
+) {
     i.x = x;
     i.y = y;
     i.oldinum = -1;
@@ -177,8 +208,11 @@ pub fn stlib_update_mult_icon(
     if on && (mi.oldinum != inum || refresh) && inum != -1 {
         if mi.oldinum != -1 {
             let old_lump = state.ui.st_stuff.digit_set(mi.p)[mi.oldinum.idx()];
-            let old_patch =
-                cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, old_lump);
+            let old_patch = cache_loaded_patch(
+                &*state.assets.fs,
+                &mut state.assets.w_wad,
+                old_lump,
+            );
             let x: i32 = mi.x - old_patch.leftoffset();
             let y: i32 = mi.y - old_patch.topoffset();
             let w: i32 = old_patch.width();
@@ -201,13 +235,22 @@ pub fn stlib_update_mult_icon(
             );
         }
         let new_lump = state.ui.st_stuff.digit_set(mi.p)[inum.idx()];
-        let new_patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, new_lump);
+        let new_patch = cache_loaded_patch(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            new_lump,
+        );
         let dest_screen = Screen::Video;
         draw_patch(state, dest_screen, mi.x, mi.y, &new_patch);
         mi.oldinum = inum;
     }
 }
-pub fn stlib_init_bin_icon(b: &mut StBinIcon, x: i32, y: i32, i: Option<LumpNum>) {
+pub fn stlib_init_bin_icon(
+    b: &mut StBinIcon,
+    x: i32,
+    y: i32,
+    i: Option<LumpNum>,
+) {
     b.x = x;
     b.y = y;
     b.oldval = false;
@@ -221,7 +264,11 @@ pub fn stlib_update_bin_icon(
     refresh: bool,
 ) {
     if on && (bi.oldval != val || refresh) {
-        let patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, bi.p);
+        let patch = cache_loaded_patch(
+            &*state.assets.fs,
+            &mut state.assets.w_wad,
+            bi.p,
+        );
         let x: i32 = bi.x - patch.leftoffset();
         let y: i32 = bi.y - patch.topoffset();
         let w: i32 = patch.width();

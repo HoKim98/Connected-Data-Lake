@@ -232,9 +232,9 @@ pub enum Shape {
     /// A read-modify-write of `width` bytes of memory.
     ///
     /// A variant carrying no width, and nothing else about the word either,
-    /// is one the runtime meets and refuses, which leaves the atomic family
-    /// the one thing the emitter beside it writes and nothing runs. What that
-    /// costs is written on [`Shape::Atomic::width`].
+    /// is one the runtime meets and stops with an error, which leaves the
+    /// atomic family the one thing the emitter beside it writes and nothing
+    /// runs. What that costs is written on [`Shape::Atomic::width`].
     Atomic {
         /// How many bytes the read-modify-write touches.
         ///
@@ -279,11 +279,10 @@ pub enum Shape {
         /// same operands, so nothing but this tells them apart.
         ///
         /// It is carried here because a width alone cannot say it. A variant
-        /// holding a width and nothing else refuses all three `ldsx` words
-        /// for that reason alone: a runtime reading only the width widens
-        /// every narrow load by zero and answers the wrong number for half of
-        /// a program the instruction set allows, which is worse than refusing
-        /// it.
+        /// holding a width and nothing else reads all three `ldsx` words
+        /// wrong: a runtime reading only the width widens every narrow load by
+        /// zero and answers the wrong number for half of a program the
+        /// instruction set allows.
         signed: bool,
 
         /// How many bytes the access moves.
@@ -323,7 +322,7 @@ pub enum Shape {
     /// of, because PolyASM's stores name a register. It is read here anyway:
     /// a program handed to this runtime does not have to have come from that
     /// emitter, and a store of a constant is an instruction the set holds, so
-    /// refusing it would stop a program every other eBPF runs.
+    /// running it keeps every program other eBPF runtimes run.
     StoreImmediate {
         /// How many bytes the access moves.
         width: u32,
@@ -443,9 +442,9 @@ pub enum Shape {
 
 /// Answers what one instruction word asks for.
 ///
-/// Every refusal here is a word this runtime is handed and cannot run, which
-/// for a program this tree emitted means the emitter and the runtime have
-/// drifted, so it is refused loudly rather than skipped.
+/// Every error here is a word this runtime is handed and has no meaning for,
+/// which for a program this tree emitted means the emitter and the runtime
+/// have drifted, so the error names the word.
 pub fn shape(insn: Insn) -> Result<Shape> {
     if insn.opcode == 0x11 {
         let named = match insn.immediate as u16 {
@@ -778,19 +777,19 @@ pub fn shape(insn: Insn) -> Result<Shape> {
         defined(insn, Shape::BrIfXugteq64U32)?;
         return Ok(Shape::BrIfXugteq64U32);
     }
-    if insn.opcode == crate::private::SPILL {
+    if insn.opcode == crate::consts::SPILL {
         defined(insn, Shape::XSpill64)?;
         return Ok(Shape::XSpill64);
     }
-    if insn.opcode == crate::private::RESTORE {
+    if insn.opcode == crate::consts::RESTORE {
         defined(insn, Shape::XRestore64)?;
         return Ok(Shape::XRestore64);
     }
-    if insn.opcode == crate::packet::NATIVE_PACKET_RANGE {
+    if insn.opcode == crate::consts::NATIVE_PACKET_RANGE {
         defined(insn, Shape::PacketDataRange)?;
         return Ok(Shape::PacketDataRange);
     }
-    if insn.opcode == crate::packet::NATIVE_PACKET {
+    if insn.opcode == crate::consts::NATIVE_PACKET {
         let opcode = match insn.offset as u16 {
             tag if tag == ::polyasm_format::executable::Opcode::PacketDataLoad8Abs.tag() => Shape::PacketDataLoad8Abs,
             tag if tag == ::polyasm_format::executable::Opcode::PacketDataLoad16BeAbs.tag() => Shape::PacketDataLoad16BeAbs,
@@ -988,160 +987,160 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::Xadd64U32 => destination < 10 && source < 10,
         Shape::Xmadd32 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 8 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
                 && ((insn.immediate as u32 >> 4) & 0xf) < 10
         }
         Shape::Xsub32 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::Xsub64U32 => destination < 10 && source < 10,
         Shape::XMul32 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XMul64 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::Xshl32 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::Xshr32S => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::Xshr32U => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::Xshl64 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::Xshr64S => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::Xshr64U => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XDiv32S => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XDiv64S => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XDiv32U => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XDiv64U => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XRem32S => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XRem64S => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XRem32U => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XRem64U => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XBand32 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XBand64 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XBor32 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XBor64 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XBxor32 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::XBxor64 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 4 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
         }
         Shape::Xadd128 => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 16 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
                 && ((insn.immediate as u32 >> 4) & 0xf) < 10
                 && ((insn.immediate as u32 >> 8) & 0xf) < 10
                 && ((insn.immediate as u32 >> 12) & 0xf) < 10
@@ -1150,7 +1149,7 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 16 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
                 && ((insn.immediate as u32 >> 4) & 0xf) < 10
                 && ((insn.immediate as u32 >> 8) & 0xf) < 10
                 && ((insn.immediate as u32 >> 12) & 0xf) < 10
@@ -1159,14 +1158,14 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 8 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
                 && ((insn.immediate as u32 >> 4) & 0xf) < 10
         }
         Shape::Xwidemul64U => {
             destination < 10
                 && source < 10
                 && insn.immediate as u32 >> 8 == 0
-                && ((insn.immediate as u32 >> 0) & 0xf) < 10
+                && ((insn.immediate as u32) & 0xf) < 10
                 && ((insn.immediate as u32 >> 4) & 0xf) < 10
         }
         Shape::AtomicAddI32Little => {
@@ -1276,7 +1275,7 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
         Shape::PacketDataRange => {
             destination < 10
                 && source < 10
-                && insn.offset & !0xf == crate::packet::PACKET_RANGE_MARKER
+                && insn.offset & !0xf == crate::consts::PACKET_RANGE_MARKER
                 && insn.offset & 0xf < 10
         }
         Shape::PacketDataLoad8Abs => destination < 10 && source <= 10,
@@ -1443,16 +1442,16 @@ fn defined(insn: Insn, named: Shape) -> Result<()> {
 /// operation alone answers the plain move for both, which is what this one
 /// answered for all six of upstream's `movsx` cases.
 ///
-/// # Why an empty offset is the plain move and any other count is refused
+/// # Why an empty offset is the plain move and any other count ends with an error
 ///
 /// The field is in every word, and a move that extends nothing carries no
 /// count in it. That is the set's own spelling, so the absence is the field's
 /// and not a zero this runtime chose to read as one.
 ///
 /// A count that is not one of the three widths below the register being
-/// written is neither move, and it is refused rather than run as the plain
-/// one: the kernel rejects such a word, and answering the source unchanged
-/// for it would be this runtime running a program no other eBPF runs.
+/// written is neither move, and it ends with an error rather than running as
+/// the plain one: the kernel rejects such a word, and answering the source
+/// unchanged for it would be this runtime running a program no other eBPF runs.
 fn moved(insn: Insn, register: bool, wide: bool) -> Result<Shape> {
     let holds = if wide { DOUBLE_WORD_BITS } else { WORD_BITS };
     let Some(count) = u32::try_from(insn.offset).ok().and_then(NonZeroU32::new)
@@ -1524,9 +1523,9 @@ pub fn extended(value: u64, bits: u32, wide: bool) -> Result<u64> {
 /// family rather than merely a cheaper one.
 ///
 /// Division by zero answers zero and a remainder by zero answers the
-/// dividend, which is what the kernel's own interpreter does. A runtime that
-/// refused instead would refuse a program the kernel runs, and the two
-/// machines are here to be the same machine.
+/// dividend, which is what the kernel's own interpreter does. This runtime
+/// runs every program the kernel runs, so the two machines stay one
+/// machine.
 pub fn operate(
     operation: u8,
     wide: bool,
@@ -1650,12 +1649,12 @@ pub enum Atomic {
     },
 }
 
-/// Answers what one atomic word's immediate names, or refuses it.
+/// Answers what one atomic word's immediate names, or an error.
 ///
 /// eBPF spells six and no more. A number naming none of them is a word this
 /// runtime is handed and cannot run, which for a program this tree emitted
-/// means the emitter and the runtime have drifted, so it is refused rather
-/// than performed as whichever operation the nibble happens to collide with.
+/// means the emitter and the runtime have drifted, so it ends with an error
+/// rather than running as whichever operation the nibble collides with.
 pub fn atomic(immediate: i32) -> Result<Atomic> {
     if immediate == ATOMIC_XCHG {
         return Ok(Atomic::Exchange);
@@ -1684,9 +1683,10 @@ pub fn atomic(immediate: i32) -> Result<Atomic> {
 /// The width is turned into a bit count through [`u8::BITS`] rather than
 /// through a number written here, and the three counts it reaches are the
 /// three [`swapped`] names beside it. A width reaching any other
-/// count is refused rather than widened by however many bits it asked for:
-/// [`shape`] answers no such load, so reaching this is a word built by hand,
-/// and a register has no room above its eighth byte for one to widen into.
+/// count ends with an error rather than widened by however many bits it asked
+/// for: [`shape`] answers no such load, so reaching this is a word built by
+/// hand, and a register has no room above its eighth byte for one to widen
+/// into.
 pub fn widened(value: u64, width: u32) -> Result<u64> {
     let bits = match width.checked_mul(u8::BITS) {
         Some(bits @ (u8::BITS | HALF_WORD_BITS | WORD_BITS)) => bits,

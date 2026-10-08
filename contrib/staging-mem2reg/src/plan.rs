@@ -24,7 +24,7 @@ use cranelift_codegen::{
 };
 
 /// Where a value points, as far as this pass can tell.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(crate) enum Address {
     /// Not the result of a `stack_addr`, so it names no slot this pass owns.
     #[default]
@@ -34,7 +34,7 @@ pub(crate) enum Address {
 }
 
 /// One fixed-width location inside one stack slot.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Eq, Hash, PartialEq)]
 pub(crate) struct Cell {
     pub(crate) slot: StackSlot,
     pub(crate) offset: i64,
@@ -72,7 +72,7 @@ impl Cell {
 }
 
 /// What one instruction does to one promotable cell.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub(crate) enum Touch {
     /// Nothing this pass rewrites.
     #[default]
@@ -149,21 +149,20 @@ fn escapes(
             if opcode == Opcode::TryCall || opcode == Opcode::TryCallIndirect {
                 every = true;
             }
-            if let Some(slot) = func.dfg.insts[inst].stack_slot() {
-                if opcode != Opcode::StackAddr {
-                    escaped[slot] = true;
-                }
+            if let Some(slot) = func.dfg.insts[inst].stack_slot()
+                && opcode != Opcode::StackAddr
+            {
+                escaped[slot] = true;
             }
             match opcode {
                 Opcode::StackAddr => {}
                 Opcode::Load => {}
                 Opcode::Store => {
-                    if let Some((stored, _)) = store_operands(func, inst) {
-                        if let Address::Slot(slot, _) =
+                    if let Some((stored, _)) = store_operands(func, inst)
+                        && let Address::Slot(slot, _) =
                             addresses[func.dfg.resolve_aliases(stored)]
-                        {
-                            escaped[slot] = true;
-                        }
+                    {
+                        escaped[slot] = true;
                     }
                 }
                 _ => {

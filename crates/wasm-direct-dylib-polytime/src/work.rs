@@ -12,6 +12,7 @@ use wasm_direct_core::{
         abi::{GuestFutureLayout, GuestPoll},
         handle::GuestWorkHandle,
     },
+    error::bail,
     result::Result,
 };
 
@@ -35,51 +36,55 @@ pub(crate) struct JitModule {
     module: RawWorkModule<UnsupportedPortableHost>,
 }
 
-/// Creates a new [`JitModule`] from exact loaded bytes.
-///
-/// Which lane a guest retires on is the combination `polytime` is
-/// named with, so an engine that is refused its lane at build time never
-/// reaches here and nothing is re-selected per module.
-///
-/// What the shape passes decide is the one thing about a module a caller does
-/// decide, and it is taken here rather than defaulted deeper down: the module
-/// carries the backend every one of its works is entered through, so a policy
-/// that arrived after the decode would arrive after the body it was about.
-#[cfg(feature = "runtime-interpreter")]
-#[inline]
-pub(super) fn load(
-    bytes: &[u8],
-    shape: ::polytime_backend_jit::analysis::ShapeOptions,
-) -> Result<JitModule> {
-    let module = map_result(RawWorkModule::decode_shaped(bytes, shape))?;
-
-    #[cfg(feature = "tracing")]
-    ::tracing::debug!(
-        "Decoded a Polytime module: {} bytes, works={:?}, imports={:?}",
-        bytes.len(),
-        super::collect(module.ids()),
-        module.imports(),
-    );
-    Ok(JitModule { module })
+cfg_select! {
+    feature = "runtime-interpreter" => {
+        /// Creates a new [`JitModule`] from exact loaded bytes.
+        ///
+        /// Which lane a guest retires on is the combination `polytime` is
+        /// named with, so an engine stopped at its lane at build time never
+        /// reaches here and every module keeps the lane it was built with.
+        ///
+        /// What the shape passes decide is the one thing about a module a
+        /// caller decides, and it is taken here rather than defaulted deeper
+        /// down: the module carries the backend every one of its works is
+        /// entered through, so a policy that arrived after the decode would
+        /// arrive after the body it was about.
+        #[inline]
+        pub(super) fn load(
+            bytes: &[u8],
+            shape: ::polytime_backend_jit::analysis::ShapeOptions,
+        ) -> Result<JitModule> {
+            let module =
+                map_result(RawWorkModule::decode_shaped(bytes, shape))?;
+            Ok(self::decoded(bytes, module))
+        }
+    },
+    _ => {
+        /// Creates a new [`JitModule`] from exact loaded bytes.
+        ///
+        /// The build with no switch loop shapes every body as the decode
+        /// leaves it, so this path takes the bytes alone.
+        #[inline]
+        pub(super) fn load(bytes: &[u8]) -> Result<JitModule> {
+            let module = map_result(RawWorkModule::decode(bytes))?;
+            Ok(self::decoded(bytes, module))
+        }
+    },
 }
 
-/// Creates a new [`JitModule`] from exact loaded bytes.
-///
-/// The build with no switch loop, which shapes no body on this path: what a
-/// pass would decide is decided by nothing here, so nothing is taken.
-#[cfg(not(feature = "runtime-interpreter"))]
+/// Wraps one decoded module and records what it publishes.
 #[inline]
-pub(super) fn load(bytes: &[u8]) -> Result<JitModule> {
-    let module = map_result(RawWorkModule::decode(bytes))?;
-
-    #[cfg(feature = "tracing")]
-    ::tracing::debug!(
+fn decoded(
+    bytes: &[u8],
+    module: RawWorkModule<UnsupportedPortableHost>,
+) -> JitModule {
+    ::wasm_direct_core::tracing::debug!(
         "Decoded a Polytime module: {} bytes, works={:?}, imports={:?}",
         bytes.len(),
         super::collect(module.ids()),
         module.imports(),
     );
-    Ok(JitModule { module })
+    JitModule { module }
 }
 
 impl JitModule {
@@ -106,13 +111,15 @@ impl JitModule {
     /// Creates a new [`JitTemplate`] with its own host provider.
     #[inline]
     pub(crate) fn get(&self, id: u32) -> Result<JitTemplate> {
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!("Solving a Polytime placement: id={id:#010x}");
+        ::wasm_direct_core::tracing::debug!(
+            "Solving a Polytime placement: id={id:#010x}"
+        );
 
         let template = self.template(id)?;
 
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!("Resolved a Polytime work: {id:#010x}");
+        ::wasm_direct_core::tracing::debug!(
+            "Resolved a Polytime work: {id:#010x}"
+        );
         Ok(JitTemplate { template })
     }
 }
@@ -127,7 +134,7 @@ impl JitTemplate {
     /// reserved. The AOT lane retains these bytes beside its native symbol.
     pub(crate) fn manifest_bytes(&self) -> Result<&[u8]> {
         let Some(s) = self.template.manifest_str() else {
-            refuse!(InvalidData, "PolyASM work publishes no manifest")
+            bail!(InvalidData, "PolyASM work publishes no manifest")
         };
         Ok(s.to_bytes())
     }
@@ -135,39 +142,34 @@ impl JitTemplate {
     /// Reads the work's published manifest without instantiating it.
     ///
     /// A module publishes one work per offloadable graph unit, so a caller
-    /// looking for one of them has to read every manifest. Allocating a fixed
-    /// memory for each candidate only to discard it is a cost the reader does
-    /// not owe, and the manifest is a property of the work, not of a work
-    /// instance.
+    /// looking for one of them reads every manifest. The manifest is a
+    /// property of the work itself, so the read skips the fixed memory an
+    /// instance takes.
     pub(crate) fn manifest<T>(&self) -> Result<T>
     where
         T: ::serde::de::DeserializeOwned,
     {
         match ::serde_json::from_slice(self.manifest_bytes()?) {
             Ok(value) => Ok(value),
-            Err(error) => refuse!(InvalidData, "invalid manifest: {error}"),
+            Err(error) => bail!(InvalidData, "invalid manifest: {error}"),
         }
     }
 
     /// Answers the namespace and the name this work is entered under.
     ///
-    /// A work's numeric identity is a hash of the two and cannot be read back,
-    /// so the name is read off one of the records the lifecycle points at: the
-    /// compiler names those after the work, and the linker keeps a body's name
-    /// beside its bytes. It is the same reading the object writer does when it
-    /// publishes a symbol for a work, which is what makes a name asked of a
-    /// container and the same name asked of the shared object beside it name
-    /// one work and not two.
+    /// A work's numeric identity is a one-way hash of the two, so the name is
+    /// read off one of the records the lifecycle points at: the compiler names
+    /// those after the work, and the linker keeps a body's name beside its
+    /// bytes. The object writer reads the same name when it publishes a symbol
+    /// for a work, so a name asked of a container and the same name asked of
+    /// the shared object beside it name one work.
     ///
-    /// The manifest is not read here and cannot be. A work publishes there
-    /// whatever its guest declared — a route pattern, for the works a gateway
-    /// serves — and a declaration is not a symbol.
+    /// The manifest holds whatever its guest declared (a route pattern, for
+    /// the works a gateway serves), so the name comes from the record alone.
     ///
     /// A work whose record carries no such name, or leaves either half of it
-    /// empty, answers nothing. That is a work no name selects rather than a
-    /// container that cannot be read: a module publishes one work per
-    /// offloadable graph unit and a caller asking for a name is asking which
-    /// of them, not whether all of them are named.
+    /// empty, answers `None`: a work no name selects, in a container that
+    /// still reads whole.
     #[must_use]
     pub(crate) fn named(
         &self,
@@ -187,8 +189,9 @@ impl JitTemplate {
         match self.template.instantiate() {
             Ok(work) => Ok(JitWork(work)),
             Err(error) => {
-                #[cfg(feature = "tracing")]
-                ::tracing::error!("Polytime refused a placement: {error}");
+                ::wasm_direct_core::tracing::error!(
+                    "Polytime stopped a placement: {error}"
+                );
                 map_result(Err(error))
             }
         }
@@ -222,11 +225,12 @@ impl JitWork {
     /// Reports the exact failure behind a trapped poll, then forwards it.
     #[inline]
     fn report(&self, poll: GuestPoll) -> GuestPoll {
-        #[cfg(feature = "tracing")]
         if poll == GuestPoll::Trap
             && let Some(error) = self.0.trap()
         {
-            ::tracing::error!("Polytime trapped a guest work: {error}");
+            ::wasm_direct_core::tracing::error!(
+                "Polytime trapped a guest work: {error}"
+            );
         }
         poll
     }

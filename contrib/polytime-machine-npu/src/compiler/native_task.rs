@@ -3,19 +3,26 @@
 use polytime_machine_host::{file::Region, raw::Aarch64Image};
 
 use crate::compiler::{
-    device::{TensorSlot, NativeDeviceTask},
-    isa::{Label, Condition, RngdAssembler, Width},
+    device::{NativeDeviceTask, TensorSlot},
+    isa::{Condition, Label, RngdAssembler, Width},
     native_codegen::NativeCallable,
+};
+use crate::consts::compiler::native_task::{
+    PROBE_COUNTERS, PROBE_IPC, SAVED_CONTEXT_BYTES, SCM_STACK_FLOOR,
 };
 
 /// One word of the portable function's invocation structure.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum InvocationValue {
     Immediate(u64),
-    /// Translate an stage tensor address into the function's linear address space.
+    /// Translate an stage tensor address into the function's linear address
+    /// space.
     TensorAddress(TensorSlot),
     /// Read a scalar value from a loader-supplied tensor.
-    TensorValue { source: TensorSlot, width: Width },
+    TensorValue {
+        source: TensorSlot,
+        width: Width,
+    },
 }
 
 /// Memory supplied by the stage loader for one callable invocation.
@@ -67,22 +74,19 @@ pub struct ArgumentsEntry {
     pub registers: Option<Vec<(u8, usize)>>,
 }
 
-const SAVED_CONTEXT_BYTES: u16 = 112;
-/// Lowest SCM byte of the serving firmware's Normal WB task window, which
-/// ends at the incoming task stack 0x360000.
-const SCM_STACK_FLOOR: u64 = 0x31_4000;
-
 /// Wrap one source-selected callable in the stage launch and return sequences.
-pub fn emit_callable(callable: &NativeCallable, layout: &NativeTaskLayout)
-    -> Result<NativeDeviceTask, String>
-{
+pub fn emit_callable(
+    callable: &NativeCallable,
+    layout: &NativeTaskLayout,
+) -> Result<NativeDeviceTask, String> {
     emit_image(&callable.image, layout)
 }
 
 /// Combine a position-independent native image with its loader bindings.
-pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
-    -> Result<NativeDeviceTask, String>
-{
+pub fn emit_image(
+    image: &Aarch64Image,
+    layout: &NativeTaskLayout,
+) -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let copy_entry = a.label();
     let entry = a.label();
@@ -243,18 +247,27 @@ pub fn emit_image(image: &Aarch64Image, layout: &NativeTaskLayout)
         word[..bytes.len()].copy_from_slice(bytes);
         a.emit_word(u32::from_le_bytes(word));
     }
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 /// Task of a stage's second cluster: `body` runs with X20 = the linear
 /// memory base (`linear_memory`'s X0 table slot) on the firmware's incoming
 /// SCM stack, FPCR round-to-nearest, and its X0 status ends the task. The
 /// body's static stack stays inside the Normal WB task window.
-pub fn emit_worker(body: &NativeDeviceTask, linear_memory: TensorSlot, stack_bytes: usize)
-    -> Result<NativeDeviceTask, String>
-{
-    if stack_bytes as u64 + u64::from(SAVED_CONTEXT_BYTES) + 4096 > 0x36_0000 - SCM_STACK_FLOOR {
-        return Err(format!("cluster worker stack {stack_bytes} bytes exceeds the SCM task window"));
+pub fn emit_worker(
+    body: &NativeDeviceTask,
+    linear_memory: TensorSlot,
+    stack_bytes: usize,
+) -> Result<NativeDeviceTask, String> {
+    if stack_bytes as u64 + u64::from(SAVED_CONTEXT_BYTES) + 4096
+        > 0x36_0000 - SCM_STACK_FLOOR
+    {
+        return Err(format!(
+            "cluster worker stack {stack_bytes} bytes exceeds the SCM task window"
+        ));
     }
     let mut a = RngdAssembler::new();
     let entry = a.label();
@@ -279,12 +292,17 @@ pub fn emit_worker(body: &NativeDeviceTask, linear_memory: TensorSlot, stack_byt
     a.mov_imm64(1, 0)?;
     a.mov_imm64(2, 0)?;
     a.branch_firmware(crate::target::YIELD)?;
-    while a.word_count() % 64 != 0 { a.emit_word(0xd503_201f); }
+    while a.word_count() % 64 != 0 {
+        a.emit_word(0xd503_201f);
+    }
     a.bind(entry)?;
     for word in body.bytes.chunks(4) {
         a.emit_word(u32::from_le_bytes([word[0], word[1], word[2], word[3]]));
     }
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 /// The argument entry over the invocation words at X4 (their SCM copy) with
@@ -292,10 +310,15 @@ pub fn emit_worker(body: &NativeDeviceTask, linear_memory: TensorSlot, stack_byt
 /// takes its image's address, each field's word goes into its parent at its
 /// offset, and the argument registers take their words, or register 0 the
 /// word array's address. Uses X2, X3, X9 and X10.
-fn emit_arguments_entry(a: &mut RngdAssembler, entry: &ArgumentsEntry, layout: &NativeTaskLayout)
-    -> Result<(), String>
-{
-    let word = |index: usize| u32::try_from(index * 8).map_err(|_| String::from("invocation word offset"));
+fn emit_arguments_entry(
+    a: &mut RngdAssembler,
+    entry: &ArgumentsEntry,
+    layout: &NativeTaskLayout,
+) -> Result<(), String> {
+    let word = |index: usize| {
+        u32::try_from(index * 8)
+            .map_err(|_| String::from("invocation word offset"))
+    };
     for &(index, image) in &entry.structs {
         a.mov_imm64(3, image)?;
         a.store(Width::Dword, 3, 4, word(index)?)?;
@@ -307,7 +330,10 @@ fn emit_arguments_entry(a: &mut RngdAssembler, entry: &ArgumentsEntry, layout: &
     }
     for &(index, parent, offset, bytes) in &entry.fields {
         let width = match bytes {
-            1 => Width::Byte, 2 => Width::Half, 4 => Width::Word, 8 => Width::Dword,
+            1 => Width::Byte,
+            2 => Width::Half,
+            4 => Width::Word,
+            8 => Width::Dword,
             other => return Err(format!("argument field of {other} bytes")),
         };
         a.load(Width::Dword, 3, 4, word(index)?)?;
@@ -322,17 +348,26 @@ fn emit_arguments_entry(a: &mut RngdAssembler, entry: &ArgumentsEntry, layout: &
             a.sub_reg64(3, 4, 1)?;
             a.store(Width::Dword, 3, 0, Region::Integer.offset() as u32)?;
         }
-        Some(registers) => for &(register, index) in registers {
-            a.load(Width::Dword, 3, 4, word(index)?)?;
-            a.store(Width::Dword, 3, 0, Region::Integer.offset() as u32 + u32::from(register) * 8)?;
-        },
+        Some(registers) => {
+            for &(register, index) in registers {
+                a.load(Width::Dword, 3, 4, word(index)?)?;
+                a.store(
+                    Width::Dword,
+                    3,
+                    0,
+                    Region::Integer.offset() as u32 + u32::from(register) * 8,
+                )?;
+            }
+        }
     }
     Ok(())
 }
 
-fn tensor_address(a: &mut RngdAssembler, register: u8, tensor: TensorSlot)
-    -> Result<(), String>
-{
+fn tensor_address(
+    a: &mut RngdAssembler,
+    register: u8,
+    tensor: TensorSlot,
+) -> Result<(), String> {
     a.stage_hbm_slot(register, 19, tensor.table_slot, 9)?;
     a.mov_imm64(9, tensor.offset)?;
     a.add_reg64(register, register, 9)
@@ -341,22 +376,30 @@ fn tensor_address(a: &mut RngdAssembler, register: u8, tensor: TensorSlot)
 /// Add one call and X9 ticks to the `{count, ticks}` pair at X10, then write
 /// the line back for the host's IPC-window reader. Uses X11 and X12.
 fn emit_tick_accumulate(a: &mut RngdAssembler) -> Result<(), String> {
-    for word in tick_accumulate_words() { a.emit_word(word); }
+    for word in tick_accumulate_words() {
+        a.emit_word(word);
+    }
     Ok(())
 }
 
 fn tick_accumulate_words() -> [u32; 5] {
-    [0xa940_314b, // ldp x11, x12, [x10]
-     0x9100_056b, // add x11, x11, #1
-     0x8b09_018c, // add x12, x12, x9
-     0xa900_314b, // stp x11, x12, [x10]
-     0xd50b_7e2a] // dc civac, x10
+    [
+        0xa940_314b, // ldp x11, x12, [x10]
+        0x9100_056b, // add x11, x11, #1
+        0x8b09_018c, // add x12, x12, x9
+        0xa900_314b, // stp x11, x12, [x10]
+        0xd50b_7e2a,
+    ] // dc civac, x10
 }
 
 /// Prefix the bulk-copy service with CNTVCT timing into the `{count, ticks}`
-/// pair at `address`. The service contract holds: X9..X11 return as the
+/// pair at `address`. The service convention holds: X9..X11 return as the
 /// routine leaves them and every other register keeps its value.
-pub fn profiled_service(text: &[u8], alignment: usize, address: u64) -> Vec<u8> {
+pub fn profiled_service(
+    text: &[u8],
+    alignment: usize,
+    address: u64,
+) -> Vec<u8> {
     let mut words = vec![
         0xa9bc_7bfd_u32, // stp x29, x30, [sp, #-64]!
         0xa901_37ec,     // stp x12, x13, [sp, #16]
@@ -366,15 +409,18 @@ pub fn profiled_service(text: &[u8], alignment: usize, address: u64) -> Vec<u8> 
     ];
     let call = words.len();
     words.extend([
-        0,               // bl body
-        0xf940_1bed,     // ldr x13, [sp, #48]
-        0xd53b_e04c,     // mrs x12, cntvct_el0
-        0xcb0d_018c,     // sub x12, x12, x13
+        0,           // bl body
+        0xf940_1bed, // ldr x13, [sp, #48]
+        0xd53b_e04c, // mrs x12, cntvct_el0
+        0xcb0d_018c, // sub x12, x12, x13
     ]);
     for shift in [0_u32, 16, 32, 48] {
         let part = ((address >> shift) & 0xffff) as u32;
-        words.push(if shift == 0 { 0xd280_000d | (part << 5) }
-            else { 0xf280_000d | ((shift / 16) << 21) | (part << 5) });
+        words.push(if shift == 0 {
+            0xd280_000d | (part << 5)
+        } else {
+            0xf280_000d | ((shift / 16) << 21) | (part << 5)
+        });
     }
     words.extend([
         0xa940_3dae, // ldp x14, x15, [x13]
@@ -389,9 +435,15 @@ pub fn profiled_service(text: &[u8], alignment: usize, address: u64) -> Vec<u8> 
     ]);
     let unit = alignment.max(4);
     let prefix = (words.len() * 4).next_multiple_of(unit);
-    words[call] = 0x9400_0000 | (((prefix - 4 * call) / 4) as u32 & 0x03ff_ffff);
-    let mut bytes = words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>();
-    while bytes.len() < prefix { bytes.extend(0xd503_201f_u32.to_le_bytes()); }
+    words[call] =
+        0x9400_0000 | (((prefix - 4 * call) / 4) as u32 & 0x03ff_ffff);
+    let mut bytes = words
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect::<Vec<_>>();
+    while bytes.len() < prefix {
+        bytes.extend(0xd503_201f_u32.to_le_bytes());
+    }
     bytes.extend_from_slice(text);
     bytes
 }
@@ -406,24 +458,33 @@ pub fn profiled_body(text: &[u8], alignment: usize, address: u64) -> Vec<u8> {
     ];
     let call = words.len();
     words.extend([
-        0,               // bl body
-        0xf940_0bea,     // ldr x10, [sp, #16]
-        0xd53b_e049,     // mrs x9, cntvct_el0
-        0xcb0a_0129,     // sub x9, x9, x10
+        0,           // bl body
+        0xf940_0bea, // ldr x10, [sp, #16]
+        0xd53b_e049, // mrs x9, cntvct_el0
+        0xcb0a_0129, // sub x9, x9, x10
     ]);
     for shift in [0_u32, 16, 32, 48] {
         let part = ((address >> shift) & 0xffff) as u32;
-        words.push(if shift == 0 { 0xd280_000a | (part << 5) }
-            else { 0xf280_000a | ((shift / 16) << 21) | (part << 5) });
+        words.push(if shift == 0 {
+            0xd280_000a | (part << 5)
+        } else {
+            0xf280_000a | ((shift / 16) << 21) | (part << 5)
+        });
     }
     words.extend(tick_accumulate_words());
     words.push(0xa8c2_7bfd); // ldp x29, x30, [sp], #32
     words.push(0xd65f_03c0); // ret
     let unit = alignment.max(4);
     let prefix = (words.len() * 4).next_multiple_of(unit);
-    words[call] = 0x9400_0000 | (((prefix - 4 * call) / 4) as u32 & 0x03ff_ffff);
-    let mut bytes = words.iter().flat_map(|word| word.to_le_bytes()).collect::<Vec<_>>();
-    while bytes.len() < prefix { bytes.extend(0xd503_201f_u32.to_le_bytes()); }
+    words[call] =
+        0x9400_0000 | (((prefix - 4 * call) / 4) as u32 & 0x03ff_ffff);
+    let mut bytes = words
+        .iter()
+        .flat_map(|word| word.to_le_bytes())
+        .collect::<Vec<_>>();
+    while bytes.len() < prefix {
+        bytes.extend(0xd503_201f_u32.to_le_bytes());
+    }
     bytes.extend_from_slice(text);
     bytes
 }
@@ -431,9 +492,11 @@ pub fn profiled_body(text: &[u8], alignment: usize, address: u64) -> Vec<u8> {
 /// Time the bulk-copy routine and data-cache maintenance: probe pairs 8..12
 /// hold an 8 KiB and a 32 KiB HBM→SCM copy, an 8 KiB SCM→HBM copy, and
 /// `DC CIVAC` / `DC IVAC` over 8 KiB of SCM.
-fn emit_copy_probe(a: &mut RngdAssembler, layout: &NativeTaskLayout, copy_entry: Label)
-    -> Result<(), String>
-{
+fn emit_copy_probe(
+    a: &mut RngdAssembler,
+    layout: &NativeTaskLayout,
+    copy_entry: Label,
+) -> Result<(), String> {
     a.mov_sp(13)?;
     a.mov_imm64(10, 0x1_0000)?;
     a.sub_reg64(13, 13, 10)?;
@@ -444,8 +507,11 @@ fn emit_copy_probe(a: &mut RngdAssembler, layout: &NativeTaskLayout, copy_entry:
     a.stage_hbm_slot(15, 19, layout.native_stack.table_slot, 9)?;
     a.add_imm64(15, 15, 255)?;
     a.align_down_256(15, 15)?;
-    for (index, (destination, source, bytes)) in [(13_u8, 14_u8, 8192_u64), (13, 14, 32768),
-        (15, 13, 8192)].into_iter().enumerate() {
+    for (index, (destination, source, bytes)) in
+        [(13_u8, 14_u8, 8192_u64), (13, 14, 32768), (15, 13, 8192)]
+            .into_iter()
+            .enumerate()
+    {
         a.emit_word(0xd503_3f9f); // dsb sy
         a.emit_word(0xd503_3fdf); // isb
         a.emit_word(0xd53b_e050); // mrs x16, cntvct_el0
@@ -483,21 +549,19 @@ fn emit_copy_probe(a: &mut RngdAssembler, layout: &NativeTaskLayout, copy_entry:
     Ok(())
 }
 
-/// Counters of the memory probe: one `{count, ticks}` pair per access kind.
-const PROBE_COUNTERS: u64 = 0x40_f800;
-/// Scratch of the probe's IPC-window accesses (queue 60).
-const PROBE_IPC: u64 = 0x40_f000;
-
 /// Time 256 accesses of each kind: HBM x/q/q-pair loads, HBM x and q-pair
 /// stores, SCM x loads, IPC-window x loads and stores. HBM loads read the
 /// linear memory, HBM stores and SCM loads use the native stack areas.
-fn emit_memory_probe(a: &mut RngdAssembler, layout: &NativeTaskLayout) -> Result<(), String> {
+fn emit_memory_probe(
+    a: &mut RngdAssembler,
+    layout: &NativeTaskLayout,
+) -> Result<(), String> {
     // X13 source base for each probe; X14 counter.
     let probes: [(&str, u32, u32); 8] = [
-        ("hbm", 0xf840_85a9, 8), // ldr x9, [x13], #8
-        ("hbm", 0x3cc1_05a0, 16), // ldr q0, [x13], #16
-        ("hbm", 0xacc1_05a0, 32), // ldp q0, q1, [x13], #32
-        ("hbm-stack", 0xf800_85a9, 8), // str x9, [x13], #8
+        ("hbm", 0xf840_85a9, 8),        // ldr x9, [x13], #8
+        ("hbm", 0x3cc1_05a0, 16),       // ldr q0, [x13], #16
+        ("hbm", 0xacc1_05a0, 32),       // ldp q0, q1, [x13], #32
+        ("hbm-stack", 0xf800_85a9, 8),  // str x9, [x13], #8
         ("hbm-stack", 0xac81_05a0, 32), // stp q0, q1, [x13], #32
         ("scm", 0xf840_85a9, 8),
         ("ipc", 0xf940_01a9, 0), // ldr x9, [x13]
@@ -506,14 +570,21 @@ fn emit_memory_probe(a: &mut RngdAssembler, layout: &NativeTaskLayout) -> Result
     for (index, (region, word, _)) in probes.into_iter().enumerate() {
         match region {
             "hbm" => tensor_address(a, 13, layout.linear_memory)?,
-            "hbm-stack" => a.stage_hbm_slot(13, 19, layout.native_stack.table_slot, 9)?,
-            "scm" => { a.mov_sp(13)?; a.sub_imm64(13, 13, 4080)?; }
+            "hbm-stack" => {
+                a.stage_hbm_slot(13, 19, layout.native_stack.table_slot, 9)?
+            }
+            "scm" => {
+                a.mov_sp(13)?;
+                a.sub_imm64(13, 13, 4080)?;
+            }
             _ => a.mov_imm64(13, PROBE_IPC)?,
         }
         a.emit_word(0xd503_3f9f); // dsb sy
         a.emit_word(0xd503_3fdf); // isb
         a.emit_word(0xd53b_e04e); // mrs x14, cntvct_el0
-        for _ in 0..256 { a.emit_word(word); }
+        for _ in 0..256 {
+            a.emit_word(word);
+        }
         a.emit_word(0xd503_3f9f); // dsb sy
         a.emit_word(0xd503_3fdf); // isb
         a.emit_word(0xd53b_e049); // mrs x9, cntvct_el0

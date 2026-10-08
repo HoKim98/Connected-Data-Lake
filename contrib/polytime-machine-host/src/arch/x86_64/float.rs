@@ -5,10 +5,9 @@
 //! branch needs no reconciliation. Calls publish and reload the whole bank.
 
 use super::*;
+pub(super) use crate::consts::arch::x86_64::float::CAPACITY;
 
-pub(super) const CAPACITY: usize = 12;
-
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct FloatSeat {
     memory: Memory,
     register: Vector,
@@ -195,7 +194,7 @@ impl Assembler<'_> {
         &mut self,
         named: Residence<'_>,
     ) -> Result<()> {
-        if matches!(self.residency, Residency::Refused) {
+        if matches!(self.residency, Residency::Unseated) {
             return Ok(());
         }
         for offer in named.seats.iter().take(CAPACITY) {

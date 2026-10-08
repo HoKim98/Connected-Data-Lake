@@ -151,7 +151,7 @@ struct PdmaScatterIo {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct PdmaScatterDesc {
     src: u64,
     dst: u64,

@@ -2,15 +2,14 @@
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
+mod consts;
+
 use wasm_direct_core::{export, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
-/// The media type of [`BODY`].
-const CONTENT_TYPE: &str = "application/json";
+use crate::consts::{BODY, CONTENT_TYPE};
 
-/// The record every request receives.
-const BODY: &[u8] = br#"{"name":"Alice","age":42}"#;
-
+/// Answers every request with [`BODY`].
 #[offload(route = r"^/?$", method = "GET", arch = "CPU", protocol = "L7/http")]
 pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
     let mut response = handle.ok().await?;

@@ -25,7 +25,11 @@ use wasm_direct_core::{
 #[cfg(feature = "dylib-polytime")]
 use wasm_direct_dylib_polytime as polytime;
 
-use crate::{guest::dispatch, watcher::validate_filename};
+use crate::{
+    consts::bench::{ASKED, DEFAULT_FEATURES, DEFAULT_PACKAGE, DROP},
+    guest::dispatch,
+    watcher::module_type,
+};
 
 /// Drops the kernel's page, dentry and inode caches before one measurement.
 ///
@@ -33,16 +37,10 @@ use crate::{guest::dispatch, watcher::validate_filename};
 /// the privilege owes nothing to another program: the file is one byte wide
 /// and writing it is the whole of the operation.
 ///
-/// A process that does not hold it reaches the same file through `sudo`,
-/// which is executed directly. No shell stands between: the pipeline this
-/// replaces spelled `bash -c "echo 3 | sudo tee ..."`, which put a shell, a
-/// builtin and a pipe in front of one write, and answered a quoting mistake
-/// inside that string as an ordinary non-zero status the caller read as a
-/// kernel refusal.
+/// A process without it reaches the same file through `sudo`, executed
+/// directly, so one write runs with zero shells, builtins and pipes in front
+/// of it.
 fn cleanup() -> Result<()> {
-    const DROP: &str = "/proc/sys/vm/drop_caches";
-    const ASKED: &[u8] = b"3\n";
-
     if ::std::fs::write(DROP, ASKED).is_ok() {
         return Ok(());
     }
@@ -68,13 +66,6 @@ fn cleanup() -> Result<()> {
     // done
     Ok(())
 }
-
-/// The guest package measured when a request names neither a path nor a
-/// package.
-const DEFAULT_PACKAGE: &str = "polyasm-bench-guest";
-
-/// The features [`DEFAULT_PACKAGE`] is built with as a native library.
-const DEFAULT_FEATURES: &str = "unwind";
 
 #[derive(Debug, Parser)]
 #[group(skip)]
@@ -258,16 +249,16 @@ struct EngineSet {
 impl EngineSet {
     /// Registers one work as a benchmark, or leaves it unmeasured.
     ///
-    /// A work that refuses answers a value, and a refusal that reached
+    /// A work that fails answers an error value, and an error that reached
     /// `unwrap` inside the measured closure took the whole process with it:
-    /// one scenario's refusal left every scenario after it unmeasured, so a
-    /// run that could have reported seven numbers reported none. Asking the
-    /// work once before the benchmark is registered is what keeps a refusal
-    /// to the one row it belongs to.
+    /// one scenario's error left every scenario after it unmeasured, so a run
+    /// that could have reported seven numbers reported none. Asking the work
+    /// once before the benchmark is registered keeps an error to the one row
+    /// it belongs to.
     ///
-    /// The probe is a call and not a guess, so a work that answers here is a
-    /// work the measurement can drive. The `unwrap` inside the closure stays:
-    /// a work that answered once and then refuses mid-measurement is an
+    /// The probe is a call, so a work that answers here is a work the
+    /// measurement can drive. The `unwrap` inside the closure stays:
+    /// a work that answered once and then fails mid-measurement is an
     /// anomaly, and swallowing it would time a failure path as though it were
     /// the work. A row that is missing says more than a row that is wrong.
     fn bench_with<T: GuestWorkHandle>(
@@ -281,8 +272,7 @@ impl EngineSet {
         // cleanup
         let cleaned = cleanup();
         if cleaned.is_err() {
-            #[cfg(feature = "tracing")]
-            ::tracing::warn!(
+            ::wasm_direct_core::tracing::warn!(
                 "{id}::{namespace}::{name} is left unmeasured because the \
                  run before it could not be cleaned up: {cleaned:?}"
             );
@@ -293,8 +283,9 @@ impl EngineSet {
         if self.oneshot {
             let ran = self.rt.block_on(async { instance().await });
             if ran.is_err() {
-                #[cfg(feature = "tracing")]
-                ::tracing::warn!("{id}::{namespace}::{name} refuses: {ran:?}");
+                ::wasm_direct_core::tracing::warn!(
+                    "{id}::{namespace}::{name} fails: {ran:?}"
+                );
             }
             return;
         }
@@ -302,10 +293,9 @@ impl EngineSet {
         // probe
         let probed = self.rt.block_on(async { instance().await });
         if probed.is_err() {
-            #[cfg(feature = "tracing")]
-            ::tracing::warn!(
+            ::wasm_direct_core::tracing::warn!(
                 "{id}::{namespace}::{name} is left unmeasured because the \
-                 work refuses: {probed:?}"
+                 work fails: {probed:?}"
             );
             return;
         }
@@ -345,10 +335,8 @@ impl EngineSet {
 
     /// Returns whether one symbol survives the declared filters.
     ///
-    /// One reading of the two patterns, so a lane cannot be stricter or looser
-    /// than the lane it is compared against. Four engines wrote this out four
-    /// times, and four copies of a filter are four chances for a comparison to
-    /// measure two different selections and report them side by side.
+    /// One reading of the two patterns, so every lane selects exactly what the
+    /// lane it is compared against selects.
     #[inline]
     fn accepts(&self, namespace: &str, name: &str) -> bool {
         !self
@@ -363,20 +351,21 @@ impl EngineSet {
     /// A native guest and nothing else. No container is looked for beside the
     /// object and no guest memory is reserved from one, because a native guest
     /// addresses none: an object that does is an emitted PolyASM image, which
-    /// belongs to the lane that emits it and is refused by
-    /// [`crate::guest::open_native`] rather than entered here against a
-    /// mapping this lane never made.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    /// belongs to the lane that emits it and stops at
+    /// [`crate::guest::open_native`], so this lane enters only mappings it
+    /// made.
+    #[::wasm_direct_core::tracing::instrument(
         name = "bench_native",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(filename = ?filename),
         err(Display),
-    ))]
+    )]
     fn bench_native(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
         // load
         //
-        // SAFETY: the library is one this caller named, and what it may
-        // refuse to open is answered before it is mapped.
+        // SAFETY: the library is one this caller named, and the open answers
+        // an error for an object outside this process's reach before it is
+        // mapped.
         let module = unsafe { crate::guest::open_native(&filename) }?;
 
         // get symbols
@@ -390,8 +379,8 @@ impl EngineSet {
 
             // get a template
             let Symbol { namespace, name } = symbol.clone();
-            // SAFETY: the module was opened through the door that refuses a
-            // library this process cannot resolve, and a work symbol of a
+            // SAFETY: the module was opened through the door that admits only a
+            // library this process resolves, and a work symbol of a
             // native guest carries the work ABI this binary's bindings write.
             let template =
                 unsafe { module.get(namespace.clone(), name.clone()) }?;
@@ -409,22 +398,16 @@ impl EngineSet {
     /// Benchmarks every selected work of one PolyASM container.
     ///
     /// The lane the container is entered on is declared, carried by
-    /// [`polytime::PolytimeLane`] and read off it here. Before this,
-    /// the arm this replaces named the container's own file with its extension
-    /// replaced and handed *that* to the native lane, so a benchmark of a
-    /// `.poly` measured whatever shared object happened to lie beside it: an
-    /// image from an older revision, from another engine's flags, or from a
-    /// build that never ran at all. The engine this file held was never read.
+    /// [`polytime::PolytimeLane`] and read off it here.
     ///
     /// The image, where one is emitted, is written when the container is
     /// opened and by this process. So what a row reports is a guest this run
     /// compiled under the flags this run was given.
     ///
-    /// A row is named after the container this command was handed, which is
-    /// what every other lane of this file does with what it was handed. The
-    /// image is this run's own output and stands in a directory the lane
-    /// removes, so a row carrying its name would name a file no reader finds
-    /// and would say nothing about which container was measured.
+    /// A row is named after the container this command was handed, as every
+    /// other lane of this file names its rows. The image is this run's own
+    /// output in a directory the lane removes, so the container's name is the
+    /// one a reader finds.
     ///
     /// Which lane retired the work is written after the profile, because one
     /// container measured on both lanes answers two rows that agree on every
@@ -434,12 +417,12 @@ impl EngineSet {
     /// what criterion measures is a guest that is already compiled, loaded and
     /// instantiated, the same starting state the Wasmtime side is given.
     #[cfg(feature = "dylib-polytime")]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "bench_polytime",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(filename = ?filename),
         err(Display),
-    ))]
+    )]
     fn bench_polytime(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
         // load
         let module = self.polytime.open(&filename)?;
@@ -470,10 +453,9 @@ impl EngineSet {
 
     /// Benchmarks one `.wasm` module on the runtime a caller named.
     ///
-    /// Which runtime claims the module is declared and never inferred, for the
-    /// reason every lane of this file is declared: a run that answered a
-    /// module on whichever engine happened to accept it would report one
-    /// engine's time under another engine's name.
+    /// Which runtime claims the module is declared, as every lane of this file
+    /// is declared, so each row reports one engine's time under that engine's
+    /// own name.
     fn bench_wasm(
         &mut self,
         filename: ::std::path::PathBuf,
@@ -503,12 +485,12 @@ impl EngineSet {
     }
 
     #[cfg(feature = "dylib-wasm-wasmer")]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "bench_wasm_wasmer",
-        level = tracing::Level::INFO,
-        skip(self, backend),
+        level = Level::INFO,
+        fields(filename = ?filename),
         err(Display),
-    ))]
+    )]
     fn bench_wasm_wasmer(
         &mut self,
         filename: ::std::path::PathBuf,
@@ -546,19 +528,19 @@ impl EngineSet {
 
     /// Benchmarks every selected work of one Wasmtime module.
     ///
-    /// `precompiled` names which loader is used and is never inferred here.
+    /// `precompiled` names which loader is used, as the caller declares it.
     /// The load, the template and the instantiation all happen before
-    /// `bench_with`, so a criterion sample never contains a compilation
-    /// either way; what a `.wasm` adds is one whole-module Cranelift compile
-    /// inside the process, which a profiler wrapped around the process does
-    /// see even though the reported per-iteration times do not.
+    /// `bench_with`, so every criterion sample holds the work alone; what a
+    /// `.wasm` adds is one whole-module Cranelift compile inside the process,
+    /// which a profiler wrapped around the process sees beside the reported
+    /// per-iteration times.
     #[cfg(feature = "dylib-wasm-wasmtime")]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "bench_wasm_wasmtime",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(filename = ?filename, precompiled = ?precompiled),
         err(Display),
-    ))]
+    )]
     fn bench_wasm_wasmtime(
         &mut self,
         filename: ::std::path::PathBuf,
@@ -566,8 +548,7 @@ impl EngineSet {
     ) -> Result<()> {
         type Arch = u32;
 
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
+        ::wasm_direct_core::tracing::debug!(
             "Loading a Wasmtime module: precompiled={precompiled}"
         );
 
@@ -705,27 +686,23 @@ impl Builder {
         //
         // A request that names neither a path nor a package measures the
         // PolyASM benchmark guest as a native library, the same build the
-        // native lane of `polyasm-bench-runner` measures.
-        let (package, features) = match (files.is_empty(), package.is_empty())
-        {
+        // native lane of `wasm-direct-example-polyasm-bench` measures.
+        let (package, features) = match (files.is_empty(), package.is_empty()) {
             (true, true) => (
                 vec![DEFAULT_PACKAGE.into()],
                 features.or_else(|| Some(DEFAULT_FEATURES.into())),
             ),
             _ => (package, features),
         };
-        let mut temp = None;
-        if files.is_empty() {
-            temp = crate::guest::Build {
-                artifact_dir: None,
-                features: features.as_deref(),
-                package: &package,
-                profile: &profile,
-                target: &target,
-                toolchain: toolchain.as_deref(),
-            }
-            .run(&mut files)?
+        let temp = crate::guest::Build {
+            artifact_dir: None,
+            features: features.as_deref(),
+            package: &package,
+            profile: &profile,
+            target: &target,
+            toolchain: toolchain.as_deref(),
         }
+        .compile(&mut files)?;
 
         #[cfg(feature = "machine-targets")]
         if machine.selected() {
@@ -737,7 +714,8 @@ impl Builder {
             {
                 bail!(
                     InvalidInput,
-                    "machine benchmarks use --machine-record and its register ABI"
+                    "machine benchmarks use --machine-record and its register \
+                     ABI"
                 )
             }
             let result = machine.bench(crate::machine::Benchmarking {
@@ -777,7 +755,7 @@ impl Builder {
                 engine.bench_wasm_wasmtime(filename, true)?;
                 continue;
             }
-            let Some(ty) = validate_filename(&filename) else {
+            let Some(ty) = module_type(&filename) else {
                 bail!(InvalidData, "unsupported path: {}", filename.display())
             };
             dispatch!(

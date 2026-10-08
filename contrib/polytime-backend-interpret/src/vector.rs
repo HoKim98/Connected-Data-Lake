@@ -1,7 +1,7 @@
 //! The steps that name the third register file.
 //!
 //! PolyASM names three register files. This is the third one's steps, and a
-//! refusal by name stands in place of every one of them wherever it is
+//! stop by name stands in place of every one of them wherever it is
 //! absent: a judge that never reaches an operation is green about it whatever
 //! it does, which is the shape four wrong answers in this crate hid behind.
 //!
@@ -9,7 +9,7 @@
 //!
 //! Fifty-four, and the registry says which. A vector row whose operand schema
 //! the registry leaves unsettled carries no statement of its operands at all,
-//! and a decoder refuses one before a walk sees it, so those are outside this
+//! and a decoder stops one before a walk sees it, so those are outside this
 //! module. Thirty-six of the rest are twelve operations at each of three
 //! widths; thirteen are the vector file's own move and the twelve rows that
 //! carry one lane between a vector register and a scalar file; five are
@@ -18,7 +18,7 @@
 //! list.
 //!
 //! Those five were declared rows this walk answered absent for, which is a
-//! decoder refusal by another road: the registry carried their operands, their
+//! decoder stop by another road: the registry carried their operands, their
 //! banks and their schema, three machines wrote them, and asking this
 //! interpreter what one computes stopped the run. The census in
 //! `tests/vector.rs` is what said so — no fixture could, because a fixture is
@@ -32,7 +32,7 @@
 //! way, which is on the order of a hundred and twenty-eight memory steps
 //! where an extraction and an insertion are one step each. The rows carried
 //! an operand schema and a bank list the whole time; what was missing was a
-//! walk, and a walk that refuses is green about every answer it never gave.
+//! walk, and a walk that stops is green about every answer it never gave.
 //!
 //! # Where each answer comes from
 //!
@@ -44,7 +44,7 @@
 //! whose order byte carries its high bit, and the shuffle counts its lanes
 //! across the two sources it names and zeroes an index reaching past both.
 //!
-//! The two that a wider register would change are refused at the wider two
+//! The two that a wider register would change are stopped at the wider two
 //! widths. A shuffle's lane order is a hundred and twenty-eight bits whatever
 //! the register is, so above that width it names a fraction of the lanes and
 //! nothing says what the rest hold; a swizzle over a wider register is one
@@ -58,7 +58,7 @@
 //! read off the access its own family's load declares, and the file's width
 //! is the environment's, carried beside its bytes by
 //! [`::polytime_core::environment::Vectors`]. A step
-//! naming a register wider than the file carries is refused rather than
+//! naming a register wider than the file carries is stopped rather than
 //! served the low half of one, because a machine that answered half a
 //! register and called it whole would pass every test that never looked at
 //! the high half.
@@ -72,7 +72,6 @@ use ::polyasm_format::{
     bank::Bank,
     executable::{Opcode, OperandLayout},
     packed::packed,
-    register::Register,
 };
 use ::polytime_backend_jit::analysis::{Bodies, steps::Step};
 use ::polytime_core::{Result, environment::Environment};
@@ -196,8 +195,8 @@ impl Shape {
 /// three numbers this walk works in are the registry's and are never written
 /// again here. An opcode outside the settled thirty-six answers nothing, and
 /// nothing is the statement "this opcode names no vector step" and never a
-/// refusal: a vector row with an unsettled operand schema meets the decoder's
-/// refusal first and reaches no walk at all.
+/// stop: a vector row with an unsettled operand schema meets the decoder's
+/// stop first and reaches no walk at all.
 pub fn named(opcode: Opcode) -> Option<Shape> {
     if let Some(operation) = lanewise(opcode) {
         return Some(Shape {
@@ -357,7 +356,7 @@ fn crossed(opcode: Opcode) -> Option<usize> {
 /// # Why the count is asked here and not left to the slice
 ///
 /// An index past the count runs off the register, so the borrow that reads
-/// the lane's bytes would answer nothing for it anyway, and the two refusals
+/// the lane's bytes would answer nothing for it anyway, and the two stops
 /// look interchangeable. They are not, and a judge that could not tell them
 /// apart was green for a bound that had been widened: the image naming a lane
 /// its own row does not have is `InvalidData`, and a register the state lent
@@ -522,7 +521,7 @@ fn widened(lane: &[u8], signed: Option<bool>) -> Option<u64> {
 /// sixteen bytes of one lane index each, so this is what the order can name
 /// and never what the register holds. The two agree at one width and part at
 /// the other two, where the order leaves most lanes unnamed and the step is
-/// refused by name for exactly that.
+/// stopped by name for exactly that.
 fn ordered_lanes() -> usize {
     size_of::<u128>()
 }
@@ -797,7 +796,7 @@ where
     Ok(held(environment, shape, opcode)?.width().get())
 }
 
-/// Refuses a lane order naming fewer lanes than the register holds.
+/// Stops a lane order naming fewer lanes than the register holds.
 ///
 /// The swizzle and the shuffle are the two steps whose answer a wider
 /// register changes, and nothing in this tree writes down what either means
@@ -951,7 +950,7 @@ where
     Ok(())
 }
 
-/// Answers the vector register one slot names, refusing a slot naming another
+/// Answers the vector register one slot names, stopping a slot naming another
 /// file.
 fn vectorial(step: &Step, slot: usize) -> Result<u8> {
     let Some(register) = step.regs.get(slot) else {
@@ -974,11 +973,11 @@ fn vectorial(step: &Step, slot: usize) -> Result<u8> {
     Ok(named.number())
 }
 
-/// Answers the vector file, refusing where it is absent or a different width.
+/// Answers the vector file, stopping where it is absent or a different width.
 ///
-/// Two separate refusals and deliberately so. An environment carrying no
-/// vector file at all is refused by name, and one whose registers are a
-/// different width from the step's is refused for the width: serving the low
+/// Two separate stops and deliberately so. An environment carrying no
+/// vector file at all is stopped by name, and one whose registers are a
+/// different width from the step's is stopped for the width: serving the low
 /// half of a wider step out of a narrower file would answer half a register
 /// and call it whole.
 fn held<'a, E>(

@@ -14,11 +14,10 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::thrift::{self, BINARY, Cursor, I32, I64, LIST, Reader, STRUCT, Value, Writer};
-
-const MAGIC: &[u8; 4] = b"PAR1";
-const BYTE_ARRAY: i32 = 6;
-const INT64: i32 = 2;
+use crate::consts::parquet::{BYTE_ARRAY, INT64, MAGIC};
+use crate::thrift::{
+    self, BINARY, Cursor, I32, I64, LIST, Reader, STRUCT, Value, Writer,
+};
 
 #[derive(Clone, Copy)]
 pub(crate) enum Kind {
@@ -50,7 +49,8 @@ pub(crate) struct Packed {
 impl Packed {
     pub(crate) fn push(&mut self, text: &[u8]) {
         self.bytes.extend_from_slice(text);
-        self.ends.push(u32::try_from(self.bytes.len()).unwrap_or(u32::MAX));
+        self.ends
+            .push(u32::try_from(self.bytes.len()).unwrap_or(u32::MAX));
     }
 
     /// Makes room for `texts` more texts of `bytes` bytes in all.
@@ -69,13 +69,16 @@ impl Packed {
     pub(crate) fn append(&mut self, other: &mut Self) {
         let base = u32::try_from(self.bytes.len()).unwrap_or(u32::MAX);
         self.bytes.append(&mut other.bytes);
-        self.ends.extend(other.ends.drain(..).map(|end| end.saturating_add(base)));
+        self.ends
+            .extend(other.ends.drain(..).map(|end| end.saturating_add(base)));
     }
 
     fn texts(&self) -> impl Iterator<Item = &[u8]> {
         let mut start = 0usize;
         self.ends.iter().map(move |end| {
-            let end = usize::try_from(*end).unwrap_or(usize::MAX).min(self.bytes.len());
+            let end = usize::try_from(*end)
+                .unwrap_or(usize::MAX)
+                .min(self.bytes.len());
             let text = &self.bytes[start.min(end)..end];
             start = end;
             text
@@ -170,7 +173,11 @@ fn logical(writer: &mut Writer, kind: Kind) {
 }
 
 /// Encodes the columns as one Parquet file.
-pub(crate) fn encode(schema: &[(&str, Kind)], columns: &[Column<'_>], rows: usize) -> Vec<u8> {
+pub(crate) fn encode(
+    schema: &[(&str, Kind)],
+    columns: &[Column<'_>],
+    rows: usize,
+) -> Vec<u8> {
     let mut output = MAGIC.to_vec();
     let mut chunks = Vec::new();
     for column in columns {
@@ -236,7 +243,11 @@ pub(crate) fn encode(schema: &[(&str, Kind)], columns: &[Column<'_>], rows: usiz
     footer.binary(6, b"wasm-direct-fs");
     let footer = footer.finish();
     output.extend_from_slice(&footer);
-    output.extend_from_slice(&u32::try_from(footer.len()).unwrap_or(u32::MAX).to_le_bytes());
+    output.extend_from_slice(
+        &u32::try_from(footer.len())
+            .unwrap_or(u32::MAX)
+            .to_le_bytes(),
+    );
     output.extend_from_slice(MAGIC);
     output
 }
@@ -245,14 +256,23 @@ fn index(value: i64) -> Result<usize> {
     usize::try_from(value).map_err(|_| ErrorKind::InvalidData.into())
 }
 
-fn plain(bytes: &[u8], physical: i64, count: usize, column: &mut Column<'_>) -> Result<()> {
+fn plain(
+    bytes: &[u8],
+    physical: i64,
+    count: usize,
+    column: &mut Column<'_>,
+) -> Result<()> {
     let mut at = 0usize;
     for _ in 0..count {
         match (physical, &mut *column) {
             (6, Column::Blobs(values)) => {
-                let length = bytes.get(at..at + 4).ok_or(ErrorKind::UnexpectedEof)?;
-                let length = u32::from_le_bytes([length[0], length[1], length[2], length[3]]);
-                let length = usize::try_from(length).map_err(|_| ErrorKind::InvalidData)?;
+                let length =
+                    bytes.get(at..at + 4).ok_or(ErrorKind::UnexpectedEof)?;
+                let length = u32::from_le_bytes([
+                    length[0], length[1], length[2], length[3],
+                ]);
+                let length = usize::try_from(length)
+                    .map_err(|_| ErrorKind::InvalidData)?;
                 let value = bytes
                     .get(at + 4..at + 4 + length)
                     .ok_or(ErrorKind::UnexpectedEof)?;
@@ -260,7 +280,8 @@ fn plain(bytes: &[u8], physical: i64, count: usize, column: &mut Column<'_>) -> 
                 at += 4 + length;
             }
             (2, Column::Integer(values)) => {
-                let value = bytes.get(at..at + 8).ok_or(ErrorKind::UnexpectedEof)?;
+                let value =
+                    bytes.get(at..at + 8).ok_or(ErrorKind::UnexpectedEof)?;
                 let mut word = [0u8; 8];
                 word.copy_from_slice(value);
                 values.push(i64::from_le_bytes(word));
@@ -310,7 +331,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(String, Column<'static>)>> {
         let Value::Struct(group) = group else {
             bail!(InvalidData, "parquet row group");
         };
-        for (chunk, (_, column)) in thrift::list(group, 1)?.iter().zip(columns.iter_mut()) {
+        for (chunk, (_, column)) in
+            thrift::list(group, 1)?.iter().zip(columns.iter_mut())
+        {
             let Value::Struct(chunk) = chunk else {
                 bail!(InvalidData, "parquet column chunk");
             };
@@ -326,7 +349,9 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(String, Column<'static>)>> {
                 let page = reader.structure()?;
                 let body = reader.at;
                 let size = index(thrift::int(&page, 3)?)?;
-                let data = bytes.get(body..body + size).ok_or(ErrorKind::UnexpectedEof)?;
+                let data = bytes
+                    .get(body..body + size)
+                    .ok_or(ErrorKind::UnexpectedEof)?;
                 let (count, data) = match thrift::int(&page, 1)? {
                     0 => {
                         let header = thrift::structure(&page, 5)?;
@@ -337,14 +362,17 @@ pub(crate) fn decode(bytes: &[u8]) -> Result<Vec<(String, Column<'static>)>> {
                     }
                     3 => {
                         let header = thrift::structure(&page, 8)?;
-                        if thrift::int(header, 2)? != 0 || thrift::int(header, 4)? != 0 {
+                        if thrift::int(header, 2)? != 0
+                            || thrift::int(header, 4)? != 0
+                        {
                             bail!(Unsupported, "parquet page encoding");
                         }
                         let levels = index(thrift::int(header, 5)?)?
                             + index(thrift::int(header, 6)?)?;
                         (
                             index(thrift::int(header, 1)?)?,
-                            data.get(levels..).ok_or(ErrorKind::UnexpectedEof)?,
+                            data.get(levels..)
+                                .ok_or(ErrorKind::UnexpectedEof)?,
                         )
                     }
                     _ => bail!(Unsupported, "parquet page type"),
@@ -391,8 +419,12 @@ fn page(bytes: &[u8], at: usize) -> Result<Page> {
                 while let Some((id, kind)) = cursor.field()? {
                     match (second, id, kind) {
                         (_, 1, I32) => page.values = index(cursor.int()?)?,
-                        (false, 2, I32) | (true, 4, I32) => page.encoding = cursor.int()?,
-                        (true, 5 | 6, I32) => page.levels += index(cursor.int()?)?,
+                        (false, 2, I32) | (true, 4, I32) => {
+                            page.encoding = cursor.int()?
+                        }
+                        (true, 5 | 6, I32) => {
+                            page.levels += index(cursor.int()?)?
+                        }
                         _ => cursor.skip(kind)?,
                     }
                 }
@@ -419,13 +451,18 @@ pub(crate) enum Plain<'a> {
 /// header of each column in schema order from byte 4, its one PLAIN value
 /// right behind it, the footer right behind the last page and `PAR1` at the
 /// end. `None` for any other layout, which [`decode`] reads.
-pub(crate) fn row<'a, const N: usize>(bytes: &'a [u8], schema: &[(&str, Kind); N]) -> Option<([Plain<'a>; N], usize)> {
+pub(crate) fn row<'a, const N: usize>(
+    bytes: &'a [u8],
+    schema: &[(&str, Kind); N],
+) -> Option<([Plain<'a>; N], usize)> {
     let length = bytes.len();
     if length < 12 || bytes[..4] != *MAGIC || bytes[length - 4..] != *MAGIC {
         return None;
     }
-    let footer = u32::from_le_bytes(bytes[length - 8..length - 4].try_into().ok()?);
-    let end = length.checked_sub(usize::try_from(footer).ok()?.checked_add(8)?)?;
+    let footer =
+        u32::from_le_bytes(bytes[length - 8..length - 4].try_into().ok()?);
+    let end =
+        length.checked_sub(usize::try_from(footer).ok()?.checked_add(8)?)?;
     let mut cells = [Plain::Integer(0); N];
     let mut at = 4;
     let mut count = 0;
@@ -443,19 +480,23 @@ pub(crate) fn row<'a, const N: usize>(bytes: &'a [u8], schema: &[(&str, Kind); N
         *cell = match kind {
             Kind::Text | Kind::Binary => {
                 let (head, text) = value.split_first_chunk::<4>()?;
-                if usize::try_from(u32::from_le_bytes(*head)).ok()? != text.len() {
+                if usize::try_from(u32::from_le_bytes(*head)).ok()?
+                    != text.len()
+                {
                     return None;
                 }
                 Plain::Text(text)
             }
-            Kind::Integer | Kind::Millis | Kind::Micros => Plain::Integer(i64::from_le_bytes(value.try_into().ok()?)),
+            Kind::Integer | Kind::Millis | Kind::Micros => {
+                Plain::Integer(i64::from_le_bytes(value.try_into().ok()?))
+            }
         };
     }
     (at == end).then_some((cells, count))
 }
 
 /// The physical type of one column.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Physical {
     Int32,
     Int64,
@@ -577,7 +618,10 @@ fn element<'a>(cursor: &mut Cursor<'a>) -> Result<Element<'a>> {
 }
 
 /// The column chunks of one row group as `(offset, length, values)`.
-fn chunks(cursor: &mut Cursor<'_>, spans: &mut Vec<(u64, u64, u64)>) -> Result<()> {
+fn chunks(
+    cursor: &mut Cursor<'_>,
+    spans: &mut Vec<(u64, u64, u64)>,
+) -> Result<()> {
     cursor.enter()?;
     while let Some((id, kind)) = cursor.field()? {
         if (id, kind) != (1, LIST) {
@@ -590,7 +634,10 @@ fn chunks(cursor: &mut Cursor<'_>, spans: &mut Vec<(u64, u64, u64)>) -> Result<(
             cursor.enter()?;
             while let Some((id, kind)) = cursor.field()? {
                 match (id, kind) {
-                    (1, BINARY) => bail!(Unsupported, "parquet column chunk in another file"),
+                    (1, BINARY) => bail!(
+                        Unsupported,
+                        "parquet column chunk in another file"
+                    ),
                     (3, STRUCT) => {
                         cursor.enter()?;
                         while let Some((id, kind)) = cursor.field()? {
@@ -601,9 +648,16 @@ fn chunks(cursor: &mut Cursor<'_>, spans: &mut Vec<(u64, u64, u64)>) -> Result<(
                                     }
                                 }
                                 (5, I64) => values = number(cursor.int()?)?,
-                                (7, I64) => length = Some(number(cursor.int()?)?),
-                                (9, I64) => offset = Some(number(cursor.int()?)?),
-                                (11, I64) => bail!(Unsupported, "parquet dictionary page"),
+                                (7, I64) => {
+                                    length = Some(number(cursor.int()?)?)
+                                }
+                                (9, I64) => {
+                                    offset = Some(number(cursor.int()?)?)
+                                }
+                                (11, I64) => bail!(
+                                    Unsupported,
+                                    "parquet dictionary page"
+                                ),
                                 _ => cursor.skip(kind)?,
                             }
                         }
@@ -612,7 +666,9 @@ fn chunks(cursor: &mut Cursor<'_>, spans: &mut Vec<(u64, u64, u64)>) -> Result<(
                 }
             }
             match (offset, length) {
-                (Some(offset), Some(length)) => spans.push((offset, length, values)),
+                (Some(offset), Some(length)) => {
+                    spans.push((offset, length, values))
+                }
                 _ => bail!(InvalidData, "parquet column chunk span"),
             }
         }
@@ -646,7 +702,8 @@ pub(crate) fn extents(tail: &[u8], size: u64) -> Result<Extents> {
             length: needed,
         });
     }
-    let start = length - usize::try_from(needed).map_err(|_| ErrorKind::InvalidData)?;
+    let start =
+        length - usize::try_from(needed).map_err(|_| ErrorKind::InvalidData)?;
     let mut cursor = Cursor::new(&tail[..length - 8], start);
     let mut columns = Vec::new();
     let mut spans = Vec::new();
@@ -670,11 +727,13 @@ pub(crate) fn extents(tail: &[u8], size: u64) -> Result<Extents> {
                         .physical
                         .and_then(Physical::of)
                         .ok_or(ErrorKind::Unsupported)?;
-                    let scale = element.scale.or(element.decimal).unwrap_or_default();
+                    let scale =
+                        element.scale.or(element.decimal).unwrap_or_default();
                     columns.push(ColumnExtent {
                         name: String::from_utf8(element.name.to_vec())?,
                         physical,
-                        scale: i32::try_from(scale).map_err(|_| ErrorKind::InvalidData)?,
+                        scale: i32::try_from(scale)
+                            .map_err(|_| ErrorKind::InvalidData)?,
                         rows: 0,
                         offset: 0,
                         length: 0,
@@ -699,7 +758,9 @@ pub(crate) fn extents(tail: &[u8], size: u64) -> Result<Extents> {
             bail!(InvalidData, "parquet column chunk count");
         }
         for (column, (offset, length, rows)) in columns.iter_mut().zip(spans) {
-            if offset < 4 || offset.checked_add(length).is_none_or(|end| end > limit) {
+            if offset < 4
+                || offset.checked_add(length).is_none_or(|end| end > limit)
+            {
                 bail!(InvalidData, "parquet column chunk span");
             }
             column.offset = offset;
@@ -715,7 +776,11 @@ pub(crate) fn extents(tail: &[u8], size: u64) -> Result<Extents> {
 /// follow one another inside the chunk; with one page the range is its
 /// body, and with several the values of each later page move up behind
 /// those before it.
-pub(crate) fn values(chunk: &mut [u8], physical: Physical, rows: u64) -> Result<Range<usize>> {
+pub(crate) fn values(
+    chunk: &mut [u8],
+    physical: Physical,
+    rows: u64,
+) -> Result<Range<usize>> {
     let rows = usize::try_from(rows).map_err(|_| ErrorKind::InvalidData)?;
     let mut packed: Option<Range<usize>> = None;
     let mut taken = 0usize;
@@ -736,7 +801,11 @@ pub(crate) fn values(chunk: &mut [u8], physical: Physical, rows: u64) -> Result<
         if page.encoding != 0 {
             bail!(Unsupported, "parquet page encoding");
         }
-        let start = page.body.checked_add(page.levels).filter(|start| *start <= end).ok_or(ErrorKind::InvalidData)?;
+        let start = page
+            .body
+            .checked_add(page.levels)
+            .filter(|start| *start <= end)
+            .ok_or(ErrorKind::InvalidData)?;
         let stop = match physical.width() {
             Some(width) => page
                 .values

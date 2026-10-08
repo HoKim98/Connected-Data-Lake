@@ -1,10 +1,10 @@
 [package]
-name = "connectable-connected-experiment"
-version = "0.1.0"
-edition = "2024"
-publish = false
+name = "wasm-direct-example-connectable-connected-experiment"
 description = "Placement-crossover experiment for the Connectable-to-Connected handoff"
+edition = "2024"
 license = "GPL-3.0-or-later WITH Classpath-exception-2.0"
+publish = false
+version = "0.1.0"
 
 # Keep this experiment independent from the parent workspace.  In particular,
 # building it cannot resolve the parent's remote or patched dependencies.
@@ -17,6 +17,5 @@ default = []
 std = []
 
 [dependencies]
-example-runner = { workspace = true }
 clap = { workspace = true, features = ["derive", "env", "std"] }
-
+wasm-direct-example-base = { workspace = true }

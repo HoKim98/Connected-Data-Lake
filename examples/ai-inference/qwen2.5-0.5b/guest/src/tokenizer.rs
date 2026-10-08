@@ -1,233 +1,142 @@
-//! Byte-level BPE for the published Qwen2.5-0.5B-Instruct tokenizer.
-//!
-//! `tokenizer.json` defines 151,643 ordinary token IDs,
-//! 151,387 ordered merge pairs, 22 added tokens, and the Unicode split
-//! expression. This reader validates those contracts before exposing an
-//! encoder. The caller retains this owner across requests, and the decoder
-//! borrows its token pieces by ID.
+//! Compact byte BPE bound to the published Qwen tokenizer JSON digest.
 
+use crate::consts::tokenizer::{
+    COMPACT_BYTES, COMPACT_FILE, INITIAL, JSON_SHA, MERGES, ORDINARY, PIECES,
+    POOL, RANKS, SPECIALS, SPLIT,
+};
 use alloc::{
-    collections::BTreeMap,
     string::{String, ToString},
-    vec,
     vec::Vec,
 };
-use core::{fmt, marker::PhantomData};
-
 use regex::Regex;
-use serde::{
-    Deserialize,
-    de::{Error as _, MapAccess, Visitor},
-};
 use wasm_direct_core::{
-    error::Error,
     fs::{File, FileOptions},
     path::Path,
 };
 
-const TOKENIZER_FILE: &str = "tokenizer.json";
-const MAX_TOKENIZER_BYTES: u64 = 32 << 20;
-const ORDINARY_TOKENS: usize = 151_643;
-const MERGES: usize = 151_387;
-const SPECIALS: [&str; 22] = [
-    "<|endoftext|>", "<|im_start|>", "<|im_end|>",
-    "<|object_ref_start|>", "<|object_ref_end|>",
-    "<|box_start|>", "<|box_end|>", "<|quad_start|>", "<|quad_end|>",
-    "<|vision_start|>", "<|vision_end|>", "<|vision_pad|>",
-    "<|image_pad|>", "<|video_pad|>", "<tool_call>", "</tool_call>",
-    "<|fim_prefix|>", "<|fim_middle|>", "<|fim_suffix|>",
-    "<|fim_pad|>", "<|repo_name|>", "<|file_sep|>",
-];
-
-/// The published Unicode split expression. Its penultimate alternative uses
-/// a negative lookahead; `regex` uses finite automata, so the encoder handles
-/// that one whitespace boundary explicitly after matching the other branches.
-const PUBLISHED_SPLIT: &str = r"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+";
-
 #[derive(Debug)]
 pub enum TokenizerError {
-    Io(Error),
-    Capacity,
-    Format,
+    CompactOpen,
+    CompactSize,
+    CompactRead,
+    CompactClose,
+    CompactFormat,
 }
 
-impl From<Error> for TokenizerError {
-    fn from(value: Error) -> Self {
-        Self::Io(value)
+impl TokenizerError {
+    pub const fn message(&self) -> &'static str {
+        match self {
+            Self::CompactOpen => "QWEN compact BPE open failed",
+            Self::CompactSize => "QWEN compact BPE size differed",
+            Self::CompactRead => "QWEN compact BPE read failed",
+            Self::CompactClose => "QWEN compact BPE close failed",
+            Self::CompactFormat => "QWEN compact BPE framing differed",
+        }
     }
 }
 
-/// Owned official vocabulary and merge ranks.
 pub struct OfficialTokenizer {
-    vocab: BTreeMap<String, usize>,
-    pieces: Vec<String>,
-    merges: BTreeMap<(String, String), usize>,
+    bytes: Vec<u8>,
     split: Regex,
-    alphabet: [char; 256],
-    reverse: BTreeMap<char, u8>,
+}
+
+fn number(bytes: &[u8], offset: usize) -> Option<usize> {
+    let value = u32::from_le_bytes(
+        bytes.get(offset..offset.checked_add(4)?)?.try_into().ok()?,
+    );
+    usize::try_from(value).ok()
 }
 
 impl OfficialTokenizer {
-    /// Ordinary and added IDs defined by the published tokenizer.
     pub const fn token_count() -> usize {
-        ORDINARY_TOKENS + SPECIALS.len()
+        ORDINARY + SPECIALS.len()
     }
 
-    /// Loads the published JSON through bounded guest file access.
+    pub const fn is_stop(token: usize) -> bool {
+        token == 151_645
+    }
+
     pub async fn load(directory: &Path) -> Result<Self, TokenizerError> {
-        let path = directory.to_path_buf().join(TOKENIZER_FILE);
-        let file =
-            File::open(&path, FileOptions::default().read_only()).await?;
-        let result = async {
-            if file.metadata.size > MAX_TOKENIZER_BYTES {
-                return Err(TokenizerError::Capacity);
+        let compact_path = directory.to_path_buf().join(COMPACT_FILE);
+        let compact_file =
+            File::open(&compact_path, FileOptions::default().read_only())
+                .await
+                .map_err(|_| TokenizerError::CompactOpen)?;
+        let compact_result = async {
+            if compact_file.metadata.size != COMPACT_BYTES {
+                return Err(TokenizerError::CompactSize);
             }
-            let bytes = file.read().await?;
-            if u64::try_from(bytes.len()).ok() != Some(file.metadata.size) {
-                return Err(TokenizerError::Format);
+            let bytes = compact_file
+                .read()
+                .await
+                .map_err(|_| TokenizerError::CompactRead)?;
+            if u64::try_from(bytes.len()) != Ok(COMPACT_BYTES) {
+                return Err(TokenizerError::CompactRead);
             }
-            Self::from_bytes(&bytes)
+            Self::from_compact(bytes)
         }
         .await;
-        file.close().await?;
-        result
+        compact_file
+            .close()
+            .await
+            .map_err(|_| TokenizerError::CompactClose)?;
+        compact_result
     }
 
-    /// Validates all algorithm fields and builds the published BPE tables.
-    pub fn from_bytes(bytes: &[u8]) -> Result<Self, TokenizerError> {
-        if bytes.len() as u64 > MAX_TOKENIZER_BYTES {
-            return Err(TokenizerError::Capacity);
-        }
-        let parsed: TokenizerFile = serde_json::from_slice(bytes)
-            .map_err(|_| TokenizerError::Format)?;
-        if parsed.version != "1.0"
-            || parsed.truncation.is_some()
-            || parsed.padding.is_some()
-            || parsed.normalizer.is_some()
-            || parsed.pre_tokenizer.kind != "Sequence"
-            || parsed.pre_tokenizer.pretokenizers.len() != 2
-            || parsed.pre_tokenizer.pretokenizers[0].kind != "Split"
-            || parsed.pre_tokenizer.pretokenizers[0].behavior.as_deref()
-                != Some("Isolated")
-            || parsed.pre_tokenizer.pretokenizers[0].invert != Some(false)
-            || parsed.pre_tokenizer.pretokenizers[0]
-                .pattern
-                .as_ref()
-                .map(|pattern| pattern.regex.as_str())
-                != Some(PUBLISHED_SPLIT)
-            || parsed.pre_tokenizer.pretokenizers[1].kind != "ByteLevel"
-            || parsed.pre_tokenizer.pretokenizers[1].add_prefix_space
-                != Some(false)
-            || parsed.pre_tokenizer.pretokenizers[1].trim_offsets != Some(true)
-            || parsed.pre_tokenizer.pretokenizers[1].use_regex != Some(false)
-            || !parsed.decoder.matches_byte_level(true, true, true)
-            || !parsed.post_processor.matches_byte_level(false, false, false)
-            || parsed.model.kind != "BPE"
-            || parsed.model.dropout.is_some()
-            || parsed.model.unk_token.is_some()
-            || parsed.model.continuing_subword_prefix.as_deref() != Some("")
-            || parsed.model.end_of_word_suffix.as_deref() != Some("")
-            || parsed.model.fuse_unk
-            || parsed.model.byte_fallback
-            || parsed.model.ignore_merges
-            || parsed.model.vocab.0.len() != ORDINARY_TOKENS
-            || parsed.model.merges.len() != MERGES
-            || parsed.added_tokens.len() != SPECIALS.len()
+    fn from_compact(bytes: Vec<u8>) -> Result<Self, TokenizerError> {
+        if bytes.get(..8) != Some(b"QBPE0001".as_slice())
+            || bytes.get(8..40) != Some(JSON_SHA.as_slice())
+            || number(&bytes, 40) != Some(ORDINARY)
+            || number(&bytes, 44) != Some(MERGES)
+            || number(&bytes, 48).and_then(|size| POOL.checked_add(size))
+                != Some(bytes.len())
         {
-            return Err(TokenizerError::Format);
+            return Err(TokenizerError::CompactFormat);
         }
-        let split_pattern = PUBLISHED_SPLIT.replace(r"\s+(?!\S)|\s+", r"\s+");
         let split =
-            Regex::new(&split_pattern).map_err(|_| TokenizerError::Format)?;
-        let mut pieces = vec![String::new(); ORDINARY_TOKENS];
-        let mut seen = vec![false; ORDINARY_TOKENS];
-        for (piece, id) in &parsed.model.vocab.0 {
-            if piece.is_empty() || *id >= ORDINARY_TOKENS || seen[*id] {
-                return Err(TokenizerError::Format);
-            }
-            seen[*id] = true;
-            pieces[*id] = piece.clone();
-        }
-        if seen.iter().any(|seen| !seen) {
-            return Err(TokenizerError::Format);
-        }
-        let mut merges = BTreeMap::new();
-        for (rank, [left, right]) in parsed.model.merges.into_iter().enumerate()
-        {
-            if !parsed.model.vocab.0.contains_key(&left)
-                || !parsed.model.vocab.0.contains_key(&right)
-                || !parsed.model.vocab.0.contains_key(&(left.clone() + &right))
-                || merges.insert((left, right), rank).is_some()
-            {
-                return Err(TokenizerError::Format);
-            }
-        }
-        let mut added = parsed.added_tokens;
-        added.sort_by_key(|token| token.id);
-        for (index, token) in added.iter().enumerate() {
-            if token.id != ORDINARY_TOKENS + index
-                || token.content != SPECIALS[index]
-                || token.special != (index < 14)
-                || token.single_word
-                || token.lstrip
-                || token.rstrip
-                || token.normalized
-            {
-                return Err(TokenizerError::Format);
-            }
-        }
-        let mut alphabet = ['\0'; 256];
-        let mut reverse = BTreeMap::new();
-        let mut missing = 0_u32;
-        for byte in 0..256_usize {
-            let direct = (33..=126).contains(&byte)
-                || (161..=172).contains(&byte)
-                || (174..=255).contains(&byte);
-            let codepoint = if direct {
-                byte as u32
-            } else {
-                let value = 256 + missing;
-                missing += 1;
-                value
-            };
-            let character =
-                char::from_u32(codepoint).ok_or(TokenizerError::Format)?;
-            alphabet[byte] = character;
-            if reverse.insert(character, byte as u8).is_some() {
-                return Err(TokenizerError::Format);
-            }
-        }
-        if missing != 68 {
-            return Err(TokenizerError::Format);
-        }
-        if pieces.iter().any(|piece| {
-            piece
-                .chars()
-                .any(|character| !reverse.contains_key(&character))
-        }) {
-            return Err(TokenizerError::Format);
-        }
-        Ok(Self {
-            vocab: parsed.model.vocab.0,
-            pieces,
-            merges,
-            split,
-            alphabet,
-            reverse,
-        })
+            Regex::new(SPLIT).map_err(|_| TokenizerError::CompactFormat)?;
+        Ok(Self { bytes, split })
     }
 
-    /// Encodes exact added tokens, Unicode splits, byte-level mapping, and BPE.
+    fn initial(&self, byte: u8) -> Option<usize> {
+        let token = number(&self.bytes, INITIAL + usize::from(byte) * 4)?;
+        (token < ORDINARY).then_some(token)
+    }
+
+    fn merge(&self, left: usize, right: usize) -> Option<(usize, usize)> {
+        let mut low = 0;
+        let mut high = MERGES;
+        while low < high {
+            let mid = low + (high - low) / 2;
+            let offset = RANKS + mid * 16;
+            let candidate = (
+                number(&self.bytes, offset)?,
+                number(&self.bytes, offset + 4)?,
+            );
+            match candidate.cmp(&(left, right)) {
+                core::cmp::Ordering::Less => low = mid + 1,
+                core::cmp::Ordering::Greater => high = mid,
+                core::cmp::Ordering::Equal => {
+                    return Some((
+                        number(&self.bytes, offset + 8)?,
+                        number(&self.bytes, offset + 12)?,
+                    ));
+                }
+            }
+        }
+        None
+    }
+
     pub fn encode(&self, text: &str) -> Option<Vec<usize>> {
         let mut tokens = Vec::new();
         let mut at = 0;
         while at < text.len() {
-            if let Some((id, special)) = SPECIALS
+            if let Some((index, special)) = SPECIALS
                 .iter()
                 .enumerate()
                 .find(|(_, special)| text[at..].starts_with(**special))
             {
-                tokens.push(ORDINARY_TOKENS + id);
+                tokens.push(ORDINARY + index);
                 at += special.len();
                 continue;
             }
@@ -253,9 +162,6 @@ impl OfficialTokenizer {
             }
             let mut end = matched.end();
             let piece = &text[at..end];
-            // The published `\s+(?!\S)` backtracks one whitespace code point
-            // before following text; the final `\s+` branch takes any
-            // remainder at the next scan position.
             if piece.chars().count() > 1
                 && piece.chars().all(char::is_whitespace)
                 && !piece.contains(['\r', '\n'])
@@ -274,54 +180,49 @@ impl OfficialTokenizer {
     }
 
     fn encode_piece(&self, piece: &str, tokens: &mut Vec<usize>) -> Option<()> {
-        let mut mapped = String::new();
+        let mut symbols = Vec::with_capacity(piece.len());
         for byte in piece.bytes() {
-            mapped.push(self.alphabet[byte as usize]);
+            symbols.push(self.initial(byte)?);
         }
-        let mut symbols: Vec<String> =
-            mapped.chars().map(|ch| ch.to_string()).collect();
         while symbols.len() > 1 {
-            let mut best: Option<(usize, usize)> = None;
+            let mut best: Option<(usize, usize, usize)> = None;
             for index in 0..symbols.len() - 1 {
-                let rank = self
-                    .merges
-                    .get(&(symbols[index].clone(), symbols[index + 1].clone()));
-                if let Some(&rank) = rank {
-                    if best.is_none_or(|(_, held_rank)| rank < held_rank) {
-                        best = Some((index, rank));
-                    }
+                if let Some((result, rank)) =
+                    self.merge(symbols[index], symbols[index + 1])
+                    && best.is_none_or(|(_, _, held_rank)| rank < held_rank)
+                {
+                    best = Some((index, result, rank));
                 }
             }
-            let Some((index, _)) = best else { break };
-            let right = symbols.remove(index + 1);
-            symbols[index].push_str(&right);
+            let Some((index, result, _)) = best else {
+                break;
+            };
+            symbols[index] = result;
+            symbols.remove(index + 1);
         }
-        for symbol in symbols {
-            tokens.push(*self.vocab.get(&symbol)?);
-        }
+        tokens.extend(symbols);
         Some(())
     }
 
-    /// Returns the bytes represented by one ordinary or added token.
     pub fn piece_bytes(&self, token: usize) -> Option<Vec<u8>> {
-        if let Some(piece) = self.pieces.get(token) {
-            let mut bytes = Vec::new();
-            for character in piece.chars() {
-                bytes.push(*self.reverse.get(&character)?);
-            }
-            return Some(bytes);
+        if token < ORDINARY {
+            let descriptor = PIECES + token * 8;
+            let start = number(&self.bytes, descriptor)?;
+            let len = number(&self.bytes, descriptor + 4)?;
+            return Some(
+                self.bytes
+                    .get(
+                        POOL.checked_add(start)?
+                            ..POOL.checked_add(start)?.checked_add(len)?,
+                    )?
+                    .to_vec(),
+            );
         }
         SPECIALS
-            .get(token.checked_sub(ORDINARY_TOKENS)?)
+            .get(token.checked_sub(ORDINARY)?)
             .map(|special| special.as_bytes().to_vec())
     }
 
-    /// The published completion-ending token.
-    pub const fn is_stop(token: usize) -> bool {
-        token == 151_645
-    }
-
-    /// Decodes ordinary generated tokens with byte-level UTF-8 reassembly.
     pub fn deltas(&self, tokens: &[usize]) -> Option<Vec<String>> {
         let mut deltas = Vec::with_capacity(tokens.len());
         let mut held = Vec::new();
@@ -336,186 +237,8 @@ impl OfficialTokenizer {
             held.drain(..taken);
         }
         if !held.is_empty() {
-            let trailing = String::from_utf8_lossy(&held);
-            deltas.last_mut()?.push_str(&trailing);
+            deltas.last_mut()?.push_str(&String::from_utf8_lossy(&held));
         }
         Some(deltas)
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct TokenizerFile {
-    version: String,
-    truncation: Option<serde_json::Value>,
-    padding: Option<serde_json::Value>,
-    added_tokens: Vec<AddedToken>,
-    normalizer: Option<serde_json::Value>,
-    pre_tokenizer: PreTokenizer,
-    post_processor: ByteLevel,
-    decoder: ByteLevel,
-    model: BpeModel,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct AddedToken {
-    id: usize,
-    content: String,
-    single_word: bool,
-    lstrip: bool,
-    rstrip: bool,
-    normalized: bool,
-    special: bool,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreTokenizer {
-    #[serde(rename = "type")]
-    kind: String,
-    pretokenizers: Vec<PreTokenizerPart>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct PreTokenizerPart {
-    #[serde(rename = "type")]
-    kind: String,
-    pattern: Option<RegexPattern>,
-    behavior: Option<String>,
-    invert: Option<bool>,
-    add_prefix_space: Option<bool>,
-    trim_offsets: Option<bool>,
-    use_regex: Option<bool>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RegexPattern {
-    #[serde(rename = "Regex")]
-    regex: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ByteLevel {
-    #[serde(rename = "type")]
-    kind: String,
-    add_prefix_space: bool,
-    trim_offsets: bool,
-    use_regex: bool,
-}
-
-impl ByteLevel {
-    fn matches_byte_level(
-        &self,
-        prefix: bool,
-        trim: bool,
-        regex: bool,
-    ) -> bool {
-        self.kind == "ByteLevel"
-            && self.add_prefix_space == prefix
-            && self.trim_offsets == trim
-            && self.use_regex == regex
-    }
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct BpeModel {
-    #[serde(rename = "type")]
-    kind: String,
-    dropout: Option<f32>,
-    unk_token: Option<String>,
-    continuing_subword_prefix: Option<String>,
-    end_of_word_suffix: Option<String>,
-    fuse_unk: bool,
-    byte_fallback: bool,
-    ignore_merges: bool,
-    vocab: UniqueMap<usize>,
-    merges: Vec<[String; 2]>,
-}
-
-struct UniqueMap<T>(BTreeMap<String, T>);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for UniqueMap<T> {
-    fn deserialize<D: serde::Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Self, D::Error> {
-        struct UniqueVisitor<T>(PhantomData<T>);
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for UniqueVisitor<T> {
-            type Value = UniqueMap<T>;
-
-            fn expecting(
-                &self,
-                formatter: &mut fmt::Formatter<'_>,
-            ) -> fmt::Result {
-                formatter.write_str("an object with unique keys")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Self::Value, A::Error> {
-                let mut values = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry::<String, T>()? {
-                    if values.contains_key(&key) {
-                        return Err(A::Error::custom("duplicate key"));
-                    }
-                    values.insert(key, value);
-                }
-                Ok(UniqueMap(values))
-            }
-        }
-        deserializer.deserialize_map(UniqueVisitor(PhantomData))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate std;
-
-    use super::*;
-
-    /// Reference IDs come from the released tokenizer.json loaded by
-    /// Hugging Face tokenizers 0.23.2 with add_special_tokens=false.
-    #[test]
-    fn published_byte_bpe_matches_independent_reference_ids() {
-        let Ok(directory) = std::env::var("QWEN_CHECKPOINT_DIR") else {
-            return;
-        };
-        let bytes = std::fs::read(
-            std::path::Path::new(&directory).join(TOKENIZER_FILE),
-        )
-        .unwrap();
-        let tokenizer = OfficialTokenizer::from_bytes(&bytes).unwrap();
-        for (text, expected) in [
-            ("Hello, world!", vec![9707, 11, 1879, 0]),
-            ("  Hello  world", vec![220, 21927, 220, 1879]),
-            ("Hello\nworld", vec![9707, 198, 14615]),
-            (
-                "한글과 English 123",
-                vec![23573, 83291, 53680, 6364, 220, 16, 17, 18],
-            ),
-            ("你好，世界", vec![108386, 3837, 99489]),
-            ("naïve café", vec![3376, 37572, 586, 51950]),
-            ("   x", vec![256, 856]),
-            ("\t  word", vec![3677, 3409]),
-            (
-                "<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n",
-                vec![151644, 872, 198, 9707, 151645, 198, 151644, 77091, 198],
-            ),
-            ("a😊b", vec![64, 144236, 65]),
-        ] {
-            assert_eq!(tokenizer.encode(text), Some(expected), "{text:?}");
-        }
-        assert!(OfficialTokenizer::is_stop(151_645));
-    }
-
-    #[test]
-    fn duplicate_vocabulary_keys_are_rejected() {
-        let json = br#"{"x":1,"x":2}"#;
-        assert!(serde_json::from_slice::<UniqueMap<usize>>(json).is_err());
     }
 }

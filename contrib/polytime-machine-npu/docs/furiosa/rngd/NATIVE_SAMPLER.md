@@ -18,10 +18,10 @@ The b7 BF16 sampling view has 2-byte elements. `0x273daf0` processes that view, 
 
 ## Installed engine dispatch
 
-| Engine | Primary native extension | Greedy caller and selected row |
-|---|---|---|
-| SDK3 | `/mnt/build/venvs/furiosa-llm-2026.3.0/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so` | `0x282c89f→0x27f4c90`; `0x27f4cb9..cfd` selects row `-1` |
-| b7 | `/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so` | `0x2d21685→0x288a9b0→0x288aa60→0x2a0f220→0x2a0f42c→0x2c5b7c0` |
+| Engine | Primary native extension                                                                                                  | Greedy caller and selected row                                |
+| ------ | ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| SDK3   | `/mnt/build/venvs/furiosa-llm-2026.3.0/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so`   | `0x282c89f→0x27f4c90`; `0x27f4cb9..cfd` selects row `-1`      |
+| b7     | `/mnt/build/venvs/furiosa-llm-2026.4.0b7/lib/python3.12/site-packages/furiosa/llm_native.cpython-312-x86_64-linux-gnu.so` | `0x2d21685→0x288a9b0→0x288aa60→0x2a0f220→0x2a0f42c→0x2c5b7c0` |
 
 SDK3 reads the sampling temperature at params `+0x144` in `0x27f4d87`; a value below its FP32 `1e-5` scalar selects `0x27f4dec→0x28d1c50→0x27634d0→0x2c3f7b0`. The scalar backend reads each 2-byte vocabulary element, forms a signed order key, and returns the first strict maximum at `0x2c3f90b..912`. The chosen index reaches the request token array at `0x282c8ed`. Positive-temperature control reaches `0x290e1a0` and `0x28630e0` from `0x27f4e60/0x27f4e8f`.
 

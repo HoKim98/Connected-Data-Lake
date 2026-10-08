@@ -36,7 +36,7 @@ impl SyscallBuffer<'_> {
 }
 
 /// A validated eDMA/ePipe request using guest-memory byte offsets.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SyscallRequest {
     /// `(endpoint, remote_offset, memory_offset, length) -> transferred`.
     Edma {
@@ -256,7 +256,7 @@ where
 }
 
 /// A syscall provider that rejects all host operations.
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct UnsupportedHost;
 
 impl Host for UnsupportedHost {

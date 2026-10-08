@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -21,27 +21,23 @@ workspace = true
 
 [features]
 default = []
-serde = ["dep:serde"]
-# `std` gates no item: `whisper-rs` and `string-combiner` both require the
-# standard library unconditionally, so this host runtime cannot drop it.  The
-# feature exists so no consumer reaches a `std` suite through this crate.
-std = []
-
-# common H/W acceleration
+# Proprietary hardware acceleration.
+cuda = ["whisper-rs/cuda"]
+# Common hardware acceleration.
 openblas = ["whisper-rs/openblas"]
+serde = ["dep:serde"]
+# `std` gates no item: `whisper-rs` requires the standard library
+# unconditionally, so this host runtime keeps it. The feature exists so a
+# consumer reaches no `std` suite through this crate.
+std = []
+# Routes whisper's logs into `tracing`.
+tracing = ["whisper-rs/tracing_backend"]
+# Common hardware acceleration.
 vulkan = ["whisper-rs/vulkan"]
 
-# propriority H/W acceleration
-cuda = ["whisper-rs/cuda"]
-
-# Tracing
-tracing = ["whisper-rs/tracing_backend"]
-
 [dependencies]
-whisper-rs = { workspace = true }
-
-string-combiner = { workspace = true, features = ["rayon"] }
 serde = { workspace = true, optional = true, features = ["derive", "std"] }
+whisper-rs = { workspace = true }
 
 [dev-dependencies]
 clap = { workspace = true, features = [

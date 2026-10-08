@@ -15,7 +15,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::lift::ir::{Bin, Element, Mem, Un};
 
-use crate::schedule::{normal::{make, mentions, operands}, read::{Action, Combiner, Ex, Read, X}};
+use crate::schedule::{
+    normal::{make, mentions, operands},
+    read::{Action, Combiner, Ex, Read, X},
+};
 
 /// An address affine in loop counters: `base + offset + Σ stride·counter`.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -39,7 +42,7 @@ pub struct Access {
 }
 
 /// The element type a loaded value takes inside an expression.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Scalar {
     /// A 16-bit load widened into the high half of an FP32 word.
     Bf16,
@@ -82,7 +85,7 @@ pub enum Class {
 
 /// One loop of a domain.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Dim {
+pub(crate) struct Dim {
     pub looped: u32,
     /// Iterations: a constant, or an expression of the record's inputs.
     pub trip: Option<X>,
@@ -116,40 +119,65 @@ pub struct Transfer {
 }
 
 fn signed(value: u128, wide: bool) -> i64 {
-    if wide { value as u64 as i64 } else { value as u32 as i32 as i64 }
+    if wide {
+        value as u64 as i64
+    } else {
+        value as u32 as i32 as i64
+    }
 }
 
 /// `value` as an affine form over loop counters, or `None` where a counter
 /// enters it non-linearly.
 pub fn affine(read: &mut Read, value: X) -> Option<Affine> {
-    let counters = |read: &Read, value: X| mentions(read, value, &|node| matches!(node, Ex::Counter(_)));
+    let counters = |read: &Read, value: X| {
+        mentions(read, value, &|node| matches!(node, Ex::Counter(_)))
+    };
     if !counters(read, value) {
         if let Ex::Const(constant) = *read.node(value) {
-            return Some(Affine { base: None, offset: signed(constant, true), strides: BTreeMap::new() });
+            return Some(Affine {
+                base: None,
+                offset: signed(constant, true),
+                strides: BTreeMap::new(),
+            });
         }
-        return Some(Affine { base: Some(value), offset: 0, strides: BTreeMap::new() });
+        return Some(Affine {
+            base: Some(value),
+            offset: 0,
+            strides: BTreeMap::new(),
+        });
     }
-    let combine = |read: &mut Read, a: Affine, b: Affine, sign: i64| -> Affine {
-        let mut strides = a.strides;
-        for (looped, stride) in b.strides { *strides.entry(looped).or_default() += sign * stride; }
-        strides.retain(|_, stride| *stride != 0);
-        let base = match (a.base, b.base) {
-            (Some(x), Some(y)) => {
-                let op = if sign > 0 { Bin::Add64 } else { Bin::Sub64 };
-                Some(make(read, Ex::Bin(op, x, y)))
+    let combine =
+        |read: &mut Read, a: Affine, b: Affine, sign: i64| -> Affine {
+            let mut strides = a.strides;
+            for (looped, stride) in b.strides {
+                *strides.entry(looped).or_default() += sign * stride;
             }
-            (Some(x), None) => Some(x),
-            (None, Some(y)) if sign > 0 => Some(y),
-            (None, Some(y)) => {
-                let zero = read.intern(Ex::Const(0));
-                Some(make(read, Ex::Bin(Bin::Sub64, zero, y)))
+            strides.retain(|_, stride| *stride != 0);
+            let base = match (a.base, b.base) {
+                (Some(x), Some(y)) => {
+                    let op = if sign > 0 { Bin::Add64 } else { Bin::Sub64 };
+                    Some(make(read, Ex::Bin(op, x, y)))
+                }
+                (Some(x), None) => Some(x),
+                (None, Some(y)) if sign > 0 => Some(y),
+                (None, Some(y)) => {
+                    let zero = read.intern(Ex::Const(0));
+                    Some(make(read, Ex::Bin(Bin::Sub64, zero, y)))
+                }
+                (None, None) => None,
+            };
+            Affine {
+                base,
+                offset: a.offset + sign * b.offset,
+                strides,
             }
-            (None, None) => None,
         };
-        Affine { base, offset: a.offset + sign * b.offset, strides }
-    };
     match read.node(value).clone() {
-        Ex::Counter(looped) => Some(Affine { base: None, offset: 0, strides: BTreeMap::from([(looped, 1)]) }),
+        Ex::Counter(looped) => Some(Affine {
+            base: None,
+            offset: 0,
+            strides: BTreeMap::from([(looped, 1)]),
+        }),
         Ex::Un(Un::Zext32, a) => affine(read, a),
         Ex::Bin(Bin::Add32 | Bin::Add64, a, b) => {
             let (a, b) = (affine(read, a)?, affine(read, b)?);
@@ -161,26 +189,52 @@ pub fn affine(read: &mut Read, value: X) -> Option<Affine> {
         }
         // `x | c` of an `x` whose low bits are clear past `c` adds `c`.
         Ex::Bin(Bin::Or32 | Bin::Or64, a, b) => {
-            let (inner, constant) = match (read.node(a).clone(), read.node(b).clone()) {
-                (_, Ex::Const(constant)) => (a, constant),
-                (Ex::Const(constant), _) => (b, constant),
-                _ => return None,
-            };
+            let (inner, constant) =
+                match (read.node(a).clone(), read.node(b).clone()) {
+                    (_, Ex::Const(constant)) => (a, constant),
+                    (Ex::Const(constant), _) => (b, constant),
+                    _ => return None,
+                };
             let inner = affine(read, inner)?;
-            if inner.base.is_some() { return None; }
-            let low = inner.strides.values().chain([&inner.offset]).filter(|value| **value != 0)
-                .map(|value| value.trailing_zeros()).min().unwrap_or(64);
-            if (constant as u64) >> low.min(63) != 0 { return None; }
-            Some(Affine { base: None, offset: inner.offset + constant as i64, strides: inner.strides })
+            if inner.base.is_some() {
+                return None;
+            }
+            let low = inner
+                .strides
+                .values()
+                .chain([&inner.offset])
+                .filter(|value| **value != 0)
+                .map(|value| value.trailing_zeros())
+                .min()
+                .unwrap_or(64);
+            if (constant as u64) >> low.min(63) != 0 {
+                return None;
+            }
+            Some(Affine {
+                base: None,
+                offset: inner.offset + constant as i64,
+                strides: inner.strides,
+            })
         }
-        Ex::Bin(op @ (Bin::Mul32 | Bin::Mul64 | Bin::Shl32 | Bin::Shl64), a, b) => {
-            let (scaled, factor) = match (read.node(a).clone(), read.node(b).clone()) {
-                (_, Ex::Const(constant)) => (a, constant),
-                (Ex::Const(constant), _) if matches!(op, Bin::Mul32 | Bin::Mul64) => (b, constant),
-                _ => return None,
-            };
+        Ex::Bin(
+            op @ (Bin::Mul32 | Bin::Mul64 | Bin::Shl32 | Bin::Shl64),
+            a,
+            b,
+        ) => {
+            let (scaled, factor) =
+                match (read.node(a).clone(), read.node(b).clone()) {
+                    (_, Ex::Const(constant)) => (a, constant),
+                    (Ex::Const(constant), _)
+                        if matches!(op, Bin::Mul32 | Bin::Mul64) =>
+                    {
+                        (b, constant)
+                    }
+                    _ => return None,
+                };
             let factor = match op {
-                Bin::Shl32 | Bin::Shl64 => 1_i64.checked_shl(u32::try_from(factor).ok()?)?,
+                Bin::Shl32 | Bin::Shl64 => {
+                    1_i64.checked_shl(u32::try_from(factor).ok()?)?
+                }
                 _ => signed(factor, matches!(op, Bin::Mul64)),
             };
             let inner = affine(read, scaled)?;
@@ -191,8 +245,15 @@ pub fn affine(read: &mut Read, value: X) -> Option<Affine> {
                 }
                 None => None,
             };
-            Some(Affine { base, offset: inner.offset * factor,
-                strides: inner.strides.into_iter().map(|(looped, stride)| (looped, stride * factor)).collect() })
+            Some(Affine {
+                base,
+                offset: inner.offset * factor,
+                strides: inner
+                    .strides
+                    .into_iter()
+                    .map(|(looped, stride)| (looped, stride * factor))
+                    .collect(),
+            })
         }
         _ => None,
     }
@@ -204,9 +265,13 @@ fn loads(read: &Read, value: X) -> Vec<(Mem, X)> {
     let mut stack = vec![value];
     let mut seen = BTreeSet::new();
     while let Some(at) = stack.pop() {
-        if !seen.insert(at) { continue; }
+        if !seen.insert(at) {
+            continue;
+        }
         let node = read.node(at);
-        if let Ex::Load(mem, address) = node { found.push((*mem, *address)); }
+        if let Ex::Load(mem, address) = node {
+            found.push((*mem, *address));
+        }
         stack.extend(operands(node));
     }
     found
@@ -214,7 +279,11 @@ fn loads(read: &Read, value: X) -> Vec<(Mem, X)> {
 
 fn access(read: &mut Read, mem: Mem, address: X) -> Access {
     let affine = affine(read, address);
-    Access { mem, affine, address }
+    Access {
+        mem,
+        affine,
+        address,
+    }
 }
 
 /// Whether an address reads a loaded value through a loop counter.
@@ -222,11 +291,18 @@ fn indirect(read: &Read, address: X) -> bool {
     let mut stack = vec![address];
     let mut seen = BTreeSet::new();
     while let Some(at) = stack.pop() {
-        if !seen.insert(at) { continue; }
+        if !seen.insert(at) {
+            continue;
+        }
         let node = read.node(at);
         if let Ex::Load(_, inner) = node
-            && mentions(read, *inner, &|node| matches!(node, Ex::Counter(_))) { return true; }
-        if !matches!(node, Ex::Load(..)) { stack.extend(operands(node)); }
+            && mentions(read, *inner, &|node| matches!(node, Ex::Counter(_)))
+        {
+            return true;
+        }
+        if !matches!(node, Ex::Load(..)) {
+            stack.extend(operands(node));
+        }
     }
     false
 }
@@ -236,14 +312,25 @@ fn factor(read: &mut Read, value: X) -> Option<Factor> {
     match read.node(value).clone() {
         Ex::Un(Un::Zext32, inner) => factor(read, inner),
         // A BF16 element: a 16-bit load shifted into the high half.
-        Ex::Bin(Bin::Shl32 | Bin::Shl64, inner, shift) if matches!(read.node(shift), Ex::Const(16)) => {
-            let inner = match read.node(inner).clone() { Ex::Un(Un::Zext16 | Un::Zext32, x) => x, _ => inner };
+        Ex::Bin(Bin::Shl32 | Bin::Shl64, inner, shift)
+            if matches!(read.node(shift), Ex::Const(16)) =>
+        {
+            let inner = match read.node(inner).clone() {
+                Ex::Un(Un::Zext16 | Un::Zext32, x) => x,
+                _ => inner,
+            };
             match read.node(inner).clone() {
-                Ex::Load(mem, address) if mem.bytes == 2 => Some(Factor { access: access(read, mem, address), scalar: Scalar::Bf16 }),
+                Ex::Load(mem, address) if mem.bytes == 2 => Some(Factor {
+                    access: access(read, mem, address),
+                    scalar: Scalar::Bf16,
+                }),
                 _ => None,
             }
         }
-        Ex::Load(mem, address) if mem.bytes == 4 => Some(Factor { access: access(read, mem, address), scalar: Scalar::F32 }),
+        Ex::Load(mem, address) if mem.bytes == 4 => Some(Factor {
+            access: access(read, mem, address),
+            scalar: Scalar::F32,
+        }),
         _ => None,
     }
 }
@@ -253,14 +340,34 @@ fn products(read: &mut Read, value: X) -> Option<Products> {
     let mut stack = vec![value];
     let mut seen = BTreeSet::new();
     while let Some(at) = stack.pop() {
-        if !seen.insert(at) { continue; }
+        if !seen.insert(at) {
+            continue;
+        }
         let node = read.node(at).clone();
-        if let Ex::Reduce { looped, combiner: Combiner::Op(Bin::FAdd32), init, value: product } = node
+        if let Ex::Reduce {
+            looped,
+            combiner: Combiner::Op(Bin::FAdd32),
+            init,
+            value: product,
+        } = node
             && let Ex::Bin(Bin::FMul32, a, b) = *read.node(product)
-            && let (Some(left), Some(right)) = (factor(read, a), factor(read, b)) {
-            let reads = |factor: &Factor| factor.access.affine.as_ref().is_some_and(|affine| affine.strides.contains_key(&looped));
+            && let (Some(left), Some(right)) =
+                (factor(read, a), factor(read, b))
+        {
+            let reads =
+                |factor: &Factor| {
+                    factor.access.affine.as_ref().is_some_and(|affine| {
+                        affine.strides.contains_key(&looped)
+                    })
+                };
             if reads(&left) && reads(&right) {
-                return Some(Products { reduce: at, looped, init, left, right });
+                return Some(Products {
+                    reduce: at,
+                    looped,
+                    init,
+                    left,
+                    right,
+                });
             }
         }
         stack.extend(operands(&node));
@@ -269,7 +376,13 @@ fn products(read: &mut Read, value: X) -> Option<Products> {
 }
 
 fn domain(read: &Read, scope: &[u32]) -> Vec<Dim> {
-    scope.iter().map(|&looped| Dim { looped, trip: read.looped(looped).and_then(|read| read.trip) }).collect()
+    scope
+        .iter()
+        .map(|&looped| Dim {
+            looped,
+            trip: read.looped(looped).and_then(|read| read.trip),
+        })
+        .collect()
 }
 
 /// Every operation and transfer of `read`.
@@ -278,40 +391,107 @@ pub fn ops(read: &mut Read) -> (Vec<Op>, Vec<Transfer>) {
     let actions = read.actions.clone();
     for action in actions {
         match action.action {
-            Action::Store { mem, address, value } => {
-                if matches!(read.node(action.when), Ex::Const(0)) { continue; }
+            Action::Store {
+                mem,
+                address,
+                value,
+            } => {
+                if matches!(read.node(action.when), Ex::Const(0)) {
+                    continue;
+                }
                 // Outside every loop, a store is an operation where its value
                 // computes on floats or folds; the others keep records' own
                 // words (lengths, pointers, capacities).
-                if action.scope.is_empty() && !mentions(read, value, &|node| matches!(node, Ex::Reduce { .. }
-                    | Ex::Bin(Bin::FAdd32 | Bin::FAdd64 | Bin::FSub32 | Bin::FSub64 | Bin::FMul32 | Bin::FMul64
-                        | Bin::FDiv32 | Bin::FDiv64 | Bin::FMax32 | Bin::FMin32, ..)
-                    | Ex::Un(Un::FSqrt32 | Un::FSqrt64 | Un::FExp32 | Un::Elementary(_) | Un::F32FromF64 | Un::F64FromF32, _))) {
+                if action.scope.is_empty()
+                    && !mentions(read, value, &|node| {
+                        matches!(
+                            node,
+                            Ex::Reduce { .. }
+                                | Ex::Bin(
+                                    Bin::FAdd32
+                                        | Bin::FAdd64
+                                        | Bin::FSub32
+                                        | Bin::FSub64
+                                        | Bin::FMul32
+                                        | Bin::FMul64
+                                        | Bin::FDiv32
+                                        | Bin::FDiv64
+                                        | Bin::FMax32
+                                        | Bin::FMin32,
+                                    ..
+                                )
+                                | Ex::Un(
+                                    Un::FSqrt32
+                                        | Un::FSqrt64
+                                        | Un::FExp32
+                                        | Un::Elementary(_)
+                                        | Un::F32FromF64
+                                        | Un::F64FromF32,
+                                    _
+                                )
+                        )
+                    })
+                {
                     continue;
                 }
                 let target = access(read, mem, address);
                 let loaded = loads(read, value);
-                let loads: Vec<Access> = loaded.into_iter().map(|(mem, address)| access(read, mem, address)).collect();
-                let class = if indirect(read, address) || (target.affine.is_none() && mentions(read, address, &|node| matches!(node, Ex::Load(..)))) {
+                let loads: Vec<Access> = loaded
+                    .into_iter()
+                    .map(|(mem, address)| access(read, mem, address))
+                    .collect();
+                let class = if indirect(read, address)
+                    || (target.affine.is_none()
+                        && mentions(read, address, &|node| {
+                            matches!(node, Ex::Load(..))
+                        })) {
                     Class::Scatter
-                } else if loads.iter().any(|load| indirect(read, load.address)) {
+                } else if loads.iter().any(|load| indirect(read, load.address))
+                {
                     Class::Gather
                 } else if let Some(products) = products(read, value) {
                     Class::Products(products)
-                } else if mentions(read, value, &|node| matches!(node, Ex::Reduce { .. })) {
+                } else if mentions(read, value, &|node| {
+                    matches!(node, Ex::Reduce { .. })
+                }) {
                     Class::Reduction
                 } else {
                     Class::Map
                 };
-                ops.push(Op { record: read.record, at: action.at, domain: domain(read, &action.scope), when: action.when,
-                    target, value, loads, class });
+                ops.push(Op {
+                    record: read.record,
+                    at: action.at,
+                    domain: domain(read, &action.scope),
+                    when: action.when,
+                    target,
+                    value,
+                    loads,
+                    class,
+                });
             }
-            Action::Copy { destination, source, bytes, .. } =>
-                transfers.push(Transfer { record: read.record, at: action.at, domain: domain(read, &action.scope),
-                    destination, source: Some(source), bytes }),
-            Action::Fill { destination, bytes, .. } =>
-                transfers.push(Transfer { record: read.record, at: action.at, domain: domain(read, &action.scope),
-                    destination, source: None, bytes }),
+            Action::Copy {
+                destination,
+                source,
+                bytes,
+                ..
+            } => transfers.push(Transfer {
+                record: read.record,
+                at: action.at,
+                domain: domain(read, &action.scope),
+                destination,
+                source: Some(source),
+                bytes,
+            }),
+            Action::Fill {
+                destination, bytes, ..
+            } => transfers.push(Transfer {
+                record: read.record,
+                at: action.at,
+                domain: domain(read, &action.scope),
+                destination,
+                source: None,
+                bytes,
+            }),
             _ => {}
         }
     }
@@ -331,4 +511,6 @@ impl Class {
 }
 
 /// Whether `element` is a float load.
-pub fn float(mem: Mem) -> bool { mem.element == Element::Float }
+pub fn float(mem: Mem) -> bool {
+    mem.element == Element::Float
+}

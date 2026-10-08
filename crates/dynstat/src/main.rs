@@ -17,7 +17,8 @@ use sysinfo::{
 };
 use wasm_direct_core::primitive::UnsignedPrimitive;
 
-#[derive(Debug, Parser, Serialize)]
+/// The `numactl` options the command runs under.
+#[derive(Debug, Serialize, Parser)]
 #[group(skip)]
 struct NumaArgs {
     #[arg(env = "BENCH_NUMA_ALL", short = 'a', long = "all", global = true)]
@@ -95,6 +96,7 @@ struct NumaArgs {
 }
 
 impl NumaArgs {
+    /// Builds the `numactl` command these options describe.
     fn build(&self) -> Command {
         let &Self {
             all,
@@ -142,7 +144,8 @@ impl NumaArgs {
     }
 }
 
-#[derive(Debug, Parser, Serialize)]
+/// Where and how often the statistics land.
+#[derive(Debug, Serialize, Parser)]
 #[group(skip)]
 struct StatArgs {
     #[arg(
@@ -171,7 +174,8 @@ struct StatArgs {
     output_dir: Option<PathBuf>,
 }
 
-#[derive(Debug, Parser, Serialize)]
+/// The command line of `dynstat`.
+#[derive(Debug, Serialize, Parser)]
 #[command(about, author, long_about = None, version)]
 struct Args {
     #[arg(last = true)]
@@ -191,6 +195,7 @@ struct Args {
     use_status_code: bool,
 }
 
+/// The first record: the arguments and the start time.
 #[derive(Serialize)]
 struct Metadata {
     #[serde(flatten)]
@@ -198,18 +203,21 @@ struct Metadata {
     started_at: Zoned,
 }
 
+/// The last record: the completion time and the exit status.
 #[derive(Serialize)]
 struct Finalize {
     completed_at: Zoned,
     status_code: i32,
 }
 
+/// The sink every record goes to.
 enum StatWriter {
     File(fs::File),
     Stderr(io::Stderr),
 }
 
 impl StatWriter {
+    /// Opens `stat.jsons` under `output_dir`, or stderr without one.
     fn new(output_dir: Option<&Path>) -> Self {
         match output_dir {
             Some(path) => Self::File(
@@ -230,25 +238,6 @@ impl io::Write for StatWriter {
         }
     }
 
-    // #[inline]
-    // fn write_vectored(
-    //     &mut self,
-    //     bufs: &[io::IoSlice<'_>],
-    // ) -> io::Result<usize> {
-    //     match self {
-    //         Self::File(writer) => writer.write_vectored(bufs),
-    //         Self::Stderr(writer) => writer.write_vectored(bufs),
-    //     }
-    // }
-
-    // #[inline]
-    // fn is_write_vectored(&self) -> bool {
-    //     match self {
-    //         Self::File(writer) => writer.is_write_vectored(),
-    //         Self::Stderr(writer) => writer.is_write_vectored(),
-    //     }
-    // }
-
     #[inline]
     fn flush(&mut self) -> io::Result<()> {
         match self {
@@ -265,17 +254,6 @@ impl io::Write for StatWriter {
         }
     }
 
-    // #[inline]
-    // fn write_all_vectored(
-    //     &mut self,
-    //     mut bufs: &mut [io::IoSlice<'_>],
-    // ) -> io::Result<()> {
-    //     match self {
-    //         Self::File(writer) => writer.write_all_vectored(bufs),
-    //         Self::Stderr(writer) => writer.write_all_vectored(bufs),
-    //     }
-    // }
-
     #[inline]
     fn write_fmt(&mut self, args: fmt::Arguments<'_>) -> io::Result<()> {
         match self {
@@ -285,6 +263,7 @@ impl io::Write for StatWriter {
     }
 }
 
+/// Writes `value` as one JSON line.
 fn write<T, W>(mut writer: W, value: &T)
 where
     T: Serialize,
@@ -366,10 +345,6 @@ fn main() {
     let flags = signal::SaFlags::empty();
     let mask = signal::SigSet::empty();
     let sigaction = signal::SigAction::new(handler, flags, mask);
-    unsafe {
-        signal::sigaction(signal::Signal::SIGINT, &sigaction)
-            .expect("sigaction failed");
-    }
 
     // Start passing signals
     for signal in signal::Signal::iterator() {
@@ -381,10 +356,12 @@ fn main() {
         }
 
         // Register
-        unsafe {
-            if let Err(errno) = signal::sigaction(signal, &sigaction) {
-                eprintln!("Could not set handler for {signal:?}: {errno}");
-            }
+        // SAFETY: `handle_signal` only reads an atomic and sends a signal,
+        // both of which are async-signal-safe.
+        if let Err(errno) = unsafe { signal::sigaction(signal, &sigaction) } {
+            ::wasm_direct_core::tracing::warn!(
+                "{signal:?} keeps its default handler: {errno}"
+            );
         }
     }
 

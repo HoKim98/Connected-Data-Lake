@@ -140,7 +140,8 @@ impl Linux {
         {
             bail!(
                 InvalidInput,
-                "--machine-interface requires xdp and a positive --machine-hold-ms"
+                "--machine-interface requires xdp and a positive \
+                 --machine-hold-ms"
             )
         }
         if self.machine_hold_ms != 0 && self.machine_interface.is_none() {
@@ -207,8 +208,7 @@ impl Linux {
             }
             timings.push(f64::from(result.duration_ns));
             packet.save(&result.bytes)?;
-            #[cfg(feature = "tracing")]
-            tracing::info!(
+            ::wasm_direct_core::tracing::info!(
                 r0 = result.return_value,
                 kernel_ns = result.duration_ns,
                 "Linux BPF program completed"

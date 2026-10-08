@@ -39,7 +39,14 @@ where
 {
     pub(crate) fn new(queue: I, width: usize) -> Self {
         let width = width.max(1);
-        Self { queue, width, drained: false, flight: Vec::with_capacity(width), window: VecDeque::new(), next: 0 }
+        Self {
+            queue,
+            width,
+            drained: false,
+            flight: Vec::with_capacity(width),
+            window: VecDeque::new(),
+            next: 0,
+        }
     }
 }
 
@@ -53,13 +60,19 @@ where
 {
     type Item = <I::Item as Future>::Output;
 
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+    fn poll_next(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
         loop {
             while !this.drained && this.window.len() < this.width {
                 match this.queue.next() {
                     Some(future) => {
-                        this.flight.push((this.next + this.window.len(), Box::pin(future)));
+                        this.flight.push((
+                            this.next + this.window.len(),
+                            Box::pin(future),
+                        ));
                         this.window.push_back(None);
                     }
                     None => this.drained = true,

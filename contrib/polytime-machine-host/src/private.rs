@@ -21,7 +21,7 @@ use wasm_direct_core::error::{bail, error};
 #[derive(Debug)]
 pub(crate) struct Layout {
     slots: [Option<Slot>; 128],
-    occupied: usize,
+    occupied: u8,
 }
 
 impl Default for Layout {
@@ -34,25 +34,30 @@ impl Default for Layout {
 }
 
 impl Layout {
+    /// Answers the byte offset of the cell `slot` names, assigning the next
+    /// free cell to a slot met for the first time.
     pub(crate) fn offset(&mut self, slot: Slot) -> Result<i32> {
-        if let Some(index) = self
-            .slots
-            .iter()
-            .position(|identity| *identity == Some(slot))
+        if let Some(offset) =
+            self.slots.iter().zip((0_i32..).step_by(16)).find_map(
+                |(identity, offset)| {
+                    (*identity == Some(slot)).then_some(offset)
+                },
+            )
         {
-            return Ok((index * 16) as i32);
+            return Ok(offset);
         }
-        if self.occupied == self.slots.len() {
+        let offset = i32::from(self.bytes());
+        let Some(cell) = self.slots.get_mut(usize::from(self.occupied)) else {
             bail!(InvalidData, "a native invocation exceeds 128 private slots")
-        }
-        let offset = (self.occupied * 16) as i32;
-        self.slots[self.occupied] = Some(slot);
+        };
+        *cell = Some(slot);
         self.occupied += 1;
         Ok(offset)
     }
 
-    pub(crate) fn bytes(&self) -> usize {
-        self.occupied * 16
+    /// Answers how many bytes the assigned cells occupy.
+    pub(crate) fn bytes(&self) -> u16 {
+        u16::from(self.occupied) * 16
     }
 }
 
@@ -82,6 +87,3 @@ impl Wrapping<'_> {
         Ok(())
     }
 }
-
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) mod tests;

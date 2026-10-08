@@ -2,12 +2,12 @@
 //!
 //! Emission stays with the machine that owns the instruction set. This crate
 //! owns the process boundary: Linux user emulation, complete system boot,
-//! deadlines, captured output and child cleanup. It never substitutes for a
-//! machine's emitter, a plugin, or a guard.
+//! deadlines, captured output and child cleanup. Emitters, plugins and guards
+//! stay with the crates that own them.
 //!
-//! The Linux launcher uses `core`, `alloc` and `wasm-direct-core` alone. No
-//! `std` feature is needed to run a guest. Other hosts can construct commands
-//! and hand them to their own process transport.
+//! The Linux launcher uses `core`, `alloc` and `wasm-direct-core` alone, so a
+//! guest runs without the `std` feature. Other hosts construct commands and
+//! hand them to their own process transport.
 
 #![no_std]
 

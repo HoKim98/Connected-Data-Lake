@@ -10,13 +10,13 @@ use crate::p_mobj::PMobjState;
 use crate::d_player::PlayerId;
 use crate::g_game::exit_level;
 use crate::i_system::error;
-use crate::m_fixed::fixed_mul;
 use crate::m_fixed::Fixed;
+use crate::m_fixed::fixed_mul;
 use crate::m_random::p_random;
-use crate::p_doors::do_door;
 use crate::p_doors::VldoorE;
-use crate::p_floor::do_floor;
+use crate::p_doors::do_door;
 use crate::p_floor::FloorE;
+use crate::p_floor::do_floor;
 use crate::p_inter::damage_mobj;
 use crate::p_map::aim_line_attack;
 use crate::p_map::check_position;
@@ -29,11 +29,11 @@ use crate::p_maputl::block_things_iterator;
 use crate::p_maputl::line_opening;
 use crate::p_maputl::set_thing_position;
 use crate::p_maputl::unset_thing_position;
+use crate::p_mobj::MobjId;
+use crate::p_mobj::MobjType;
 use crate::p_mobj::remove_mobj;
 use crate::p_mobj::set_mobj_state;
 use crate::p_mobj::spawn_missile;
-use crate::p_mobj::MobjId;
-use crate::p_mobj::MobjType;
 
 use crate::p_mobj::spawn_mobj;
 
@@ -47,22 +47,25 @@ use crate::p_switch::use_special_line;
 use crate::p_tick::mobj_thinker_ids;
 
 use crate::r_main::point_to_angle2;
-use crate::s_sound::s_start_sound;
 use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
+use crate::tables::Angle;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
-use crate::tables::Angle;
 
 use crate::game_state::GameState;
 use crate::m_fixed::FRACUNIT;
-use crate::p_mobj::StateNum;
 use crate::p_mobj::FLOATSPEED;
+use crate::p_mobj::StateNum;
 use crate::p_pspr::re_fire;
 
+pub use crate::consts::p_enemy::{
+    FATSPREAD, MELEERANGE, MISSILERANGE, SKULLSPEED, TRACEANGLE,
+};
+use crate::tables::ANG90;
 use crate::tables::ANG180;
 use crate::tables::ANG270;
-use crate::tables::ANG90;
 
 #[derive(Default)]
 pub struct PEnemyState {
@@ -77,7 +80,7 @@ pub struct PEnemyState {
     pub easy: i32,
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum DirType {
     East,
     Northeast,
@@ -103,8 +106,6 @@ fn dirtype_from_movedir(movedir: i32) -> DirType {
         n => panic!("P_NewChaseDir: invalid movedir {n}"),
     }
 }
-pub const MELEERANGE: Fixed = Fixed::from_int(64);
-pub const MISSILERANGE: Fixed = Fixed::from_int(32 * 64);
 pub static OPPOSITE: [DirType; 9] = [
     DirType::West,
     DirType::Southwest,
@@ -126,7 +127,8 @@ pub static DIAGS: [DirType; 4] = [
 fn live_target(p_mobj: &PMobjState, mobj: MobjId) -> Option<MobjId> {
     p_mobj.mo(mobj).target.filter(|&id| p_mobj.is_live(id))
 }
-/// The mobj's tracer (the thing it follows), unless that has since been removed.
+/// The mobj's tracer (the thing it follows), unless that has since been
+/// removed.
 fn live_tracer(p_mobj: &PMobjState, mobj: MobjId) -> Option<MobjId> {
     p_mobj.mo(mobj).tracer.filter(|&id| p_mobj.is_live(id))
 }
@@ -146,17 +148,26 @@ pub fn recursive_sound(state: &mut GameState, sec: SectorId, soundblocks: i32) {
         let check = state.world.p_setup.sector_mut(sec).lines[i];
         let checkv = state.world.p_setup.line(check);
         if checkv.flags.contains(LineFlags::TWOSIDED) {
-            line_opening(&mut state.world.p_maputl, &mut state.world.p_setup, check);
+            line_opening(
+                &mut state.world.p_maputl,
+                &mut state.world.p_setup,
+                check,
+            );
             if state.world.p_maputl.openrange > Fixed::ZERO {
-                let other =
-                    if state.world.p_setup.sides[checkv.front_side().0 as usize].sector == sec {
-                        state.world.p_setup.sides[checkv.sidenum[1]
-                            .expect("two-sided line without a back side")
-                            .0 as usize]
-                            .sector
-                    } else {
-                        state.world.p_setup.sides[checkv.front_side().0 as usize].sector
-                    };
+                let other = if state.world.p_setup.sides
+                    [checkv.front_side().0 as usize]
+                    .sector
+                    == sec
+                {
+                    state.world.p_setup.sides[checkv.sidenum[1]
+                        .expect("two-sided line without a back side")
+                        .0
+                        as usize]
+                        .sector
+                } else {
+                    state.world.p_setup.sides[checkv.front_side().0 as usize]
+                        .sector
+                };
                 if checkv.flags.contains(LineFlags::SOUNDBLOCK) {
                     if soundblocks == 0 {
                         recursive_sound(state, other, 1);
@@ -172,7 +183,8 @@ pub fn noise_alert(state: &mut GameState, target: MobjId, emmiter: MobjId) {
     state.world.p_enemy.soundtarget = Some(target);
     state.world.p_setup.validcount += 1;
     let emmiter_subsector = state.world.p_mobj.mo(emmiter).subsector;
-    let sec = state.world.p_setup.subsectors[emmiter_subsector.0 as usize].sector;
+    let sec =
+        state.world.p_setup.subsectors[emmiter_subsector.0 as usize].sector;
     recursive_sound(state, sec, 0);
 }
 pub fn check_melee_range(state: &mut GameState, actor: MobjId) -> bool {
@@ -194,7 +206,10 @@ pub fn check_melee_range(state: &mut GameState, actor: MobjId) -> bool {
         (a.x, a.y)
     };
     let dist = aprox_distance(pl_x - actor_x, pl_y - actor_y);
-    if dist >= MELEERANGE - 20 * FRACUNIT + state.assets.info.mobjinfo_mut(pl_type).radius {
+    if dist
+        >= MELEERANGE - 20 * FRACUNIT
+            + state.assets.info.mobjinfo_mut(pl_type).radius
+    {
         return false;
     }
     if !check_sight(state, actor, pl) {
@@ -236,12 +251,15 @@ pub fn check_missile_range(state: &mut GameState, actor: MobjId) -> bool {
         let t = state.world.p_mobj.mo(target);
         (t.x, t.y)
     };
-    let mut dist: Fixed = aprox_distance(actor_x - target_x, actor_y - target_y) - 64 * FRACUNIT;
+    let mut dist: Fixed =
+        aprox_distance(actor_x - target_x, actor_y - target_y) - 64 * FRACUNIT;
     if state.assets.info.mobjinfo_mut(actor_type).meleestate == StateNum::Null {
         dist -= 128 * FRACUNIT;
     }
     dist >>= 16;
-    if actor_type as u32 == (MobjType::Vile as i32).cast_unsigned() && dist > Fixed(14 * 64) {
+    if actor_type as u32 == (MobjType::Vile as i32).cast_unsigned()
+        && dist > Fixed(14 * 64)
+    {
         return false;
     }
     if actor_type as u32 == (MobjType::Undead as i32).cast_unsigned() {
@@ -259,7 +277,9 @@ pub fn check_missile_range(state: &mut GameState, actor: MobjId) -> bool {
     if dist > Fixed(200) {
         dist = Fixed(200);
     }
-    if actor_type as u32 == (MobjType::Cyborg as i32).cast_unsigned() && dist > Fixed(160) {
+    if actor_type as u32 == (MobjType::Cyborg as i32).cast_unsigned()
+        && dist > Fixed(160)
+    {
         dist = Fixed(160);
     }
     if p_random(&mut state.world.m_random) < dist.to_bits() {
@@ -335,7 +355,8 @@ pub fn p_move(state: &mut GameState, actor: MobjId) -> bool {
         let mut good: bool = false;
         while state.world.p_map.numspechit > 0 {
             state.world.p_map.numspechit -= 1;
-            let ld: LineId = state.world.p_map.spechit[state.world.p_map.numspechit.idx()];
+            let ld: LineId =
+                state.world.p_map.spechit[state.world.p_map.numspechit.idx()];
             if use_special_line(state, actor, ld, 0) {
                 good = true;
             }
@@ -349,7 +370,8 @@ pub fn p_move(state: &mut GameState, actor: MobjId) -> bool {
         .flags
         .contains(MobjFlags::FLOAT)
     {
-        state.world.p_mobj.mo_mut(actor).z = state.world.p_mobj.mo(actor).floorz;
+        state.world.p_mobj.mo_mut(actor).z =
+            state.world.p_mobj.mo(actor).floorz;
     }
     true
 }
@@ -357,7 +379,8 @@ pub fn try_walk(state: &mut GameState, actor: MobjId) -> bool {
     if !p_move(state, actor) {
         return false;
     }
-    state.world.p_mobj.mo_mut(actor).movecount = p_random(&mut state.world.m_random) & 15;
+    state.world.p_mobj.mo_mut(actor).movecount =
+        p_random(&mut state.world.m_random) & 15;
     true
 }
 pub fn new_chase_dir(state: &mut GameState, actor: MobjId) {
@@ -366,10 +389,13 @@ pub fn new_chase_dir(state: &mut GameState, actor: MobjId) {
     let Some(target) = live_target(&state.world.p_mobj, actor) else {
         error("P_NewChaseDir: called with no target");
     };
-    let olddir: DirType = dirtype_from_movedir(state.world.p_mobj.mo(actor).movedir);
+    let olddir: DirType =
+        dirtype_from_movedir(state.world.p_mobj.mo(actor).movedir);
     let turnaround: DirType = OPPOSITE[olddir as usize];
-    let deltax: Fixed = state.world.p_mobj.mo(target).x - state.world.p_mobj.mo(actor).x;
-    let deltay: Fixed = state.world.p_mobj.mo(target).y - state.world.p_mobj.mo(actor).y;
+    let deltax: Fixed =
+        state.world.p_mobj.mo(target).x - state.world.p_mobj.mo(actor).x;
+    let deltay: Fixed =
+        state.world.p_mobj.mo(target).y - state.world.p_mobj.mo(actor).y;
     if deltax > 10 * FRACUNIT {
         d[1] = DirType::East;
     } else if deltax < -10 * FRACUNIT {
@@ -385,14 +411,18 @@ pub fn new_chase_dir(state: &mut GameState, actor: MobjId) {
         d[2] = DirType::Nodir;
     }
     if d[1] != DirType::Nodir && d[2] != DirType::Nodir {
-        state.world.p_mobj.mo_mut(actor).movedir = DIAGS
-            [((i32::from(deltay < Fixed::ZERO) << 1) + i32::from(deltax > Fixed::ZERO)).idx()]
-            as i32;
-        if state.world.p_mobj.mo(actor).movedir != turnaround as i32 && try_walk(state, actor) {
+        state.world.p_mobj.mo_mut(actor).movedir =
+            DIAGS[((i32::from(deltay < Fixed::ZERO) << 1)
+                + i32::from(deltax > Fixed::ZERO))
+            .idx()] as i32;
+        if state.world.p_mobj.mo(actor).movedir != turnaround as i32
+            && try_walk(state, actor)
+        {
             return;
         }
     }
-    if p_random(&mut state.world.m_random) > 200 || deltay.abs() > deltax.abs() {
+    if p_random(&mut state.world.m_random) > 200 || deltay.abs() > deltax.abs()
+    {
         d.swap(1, 2);
     }
     if d[1] == turnaround {
@@ -446,7 +476,11 @@ pub fn new_chase_dir(state: &mut GameState, actor: MobjId) {
     }
     state.world.p_mobj.mo_mut(actor).movedir = DirType::Nodir as i32;
 }
-pub fn look_for_players(state: &mut GameState, actor: MobjId, allaround: bool) -> bool {
+pub fn look_for_players(
+    state: &mut GameState,
+    actor: MobjId,
+    allaround: bool,
+) -> bool {
     let mut c: i32 = 0;
     let stop = state.world.p_mobj.mo(actor).lastlook.previous_wrapping();
     loop {
@@ -460,30 +494,32 @@ pub fn look_for_players(state: &mut GameState, actor: MobjId, allaround: bool) -
                 let player = &state.game.g_game.players[lastlook];
                 (player.health, player.mo)
             };
-            if let Some(player_mo) = player_mo.filter(|_| health > 0) {
-                if check_sight(state, actor, player_mo) {
-                    let mut skip = false;
-                    if !allaround {
-                        let (actor_x, actor_y, actor_angle) = {
-                            let a = state.world.p_mobj.mo(actor);
-                            (a.x, a.y, a.angle)
-                        };
-                        let (pmo_x, pmo_y) = {
-                            let p = state.world.p_mobj.mo(player_mo);
-                            (p.x, p.y)
-                        };
-                        let an = point_to_angle2(actor_x, actor_y, pmo_x, pmo_y) - actor_angle;
-                        if an > ANG90 && an < ANG270 {
-                            let dist = aprox_distance(pmo_x - actor_x, pmo_y - actor_y);
-                            if dist > MELEERANGE {
-                                skip = true;
-                            }
+            if let Some(player_mo) = player_mo.filter(|_| health > 0)
+                && check_sight(state, actor, player_mo)
+            {
+                let mut skip = false;
+                if !allaround {
+                    let (actor_x, actor_y, actor_angle) = {
+                        let a = state.world.p_mobj.mo(actor);
+                        (a.x, a.y, a.angle)
+                    };
+                    let (pmo_x, pmo_y) = {
+                        let p = state.world.p_mobj.mo(player_mo);
+                        (p.x, p.y)
+                    };
+                    let an = point_to_angle2(actor_x, actor_y, pmo_x, pmo_y)
+                        - actor_angle;
+                    if an > ANG90 && an < ANG270 {
+                        let dist =
+                            aprox_distance(pmo_x - actor_x, pmo_y - actor_y);
+                        if dist > MELEERANGE {
+                            skip = true;
                         }
                     }
-                    if !skip {
-                        state.world.p_mobj.mo_mut(actor).target = Some(player_mo);
-                        return true;
-                    }
+                }
+                if !skip {
+                    state.world.p_mobj.mo_mut(actor).target = Some(player_mo);
+                    return true;
                 }
             }
         }
@@ -511,7 +547,8 @@ pub fn look(state: &mut GameState, actor: MobjId) {
         .world
         .p_setup
         .sector_mut(
-            state.world.p_setup.subsectors[state.world.p_mobj.mo(actor).subsector.0 as usize]
+            state.world.p_setup.subsectors
+                [state.world.p_mobj.mo(actor).subsector.0 as usize]
                 .sector,
         )
         .soundtarget
@@ -557,12 +594,15 @@ pub fn look(state: &mut GameState, actor: MobjId) {
                     [(p_random(&mut state.world.m_random) % 3).idx()]
             }
             SfxName::Bgsit1 | SfxName::Bgsit2 => {
-                [SfxName::Bgsit1, SfxName::Bgsit2][(p_random(&mut state.world.m_random) % 2).idx()]
+                [SfxName::Bgsit1, SfxName::Bgsit2]
+                    [(p_random(&mut state.world.m_random) % 2).idx()]
             }
             other => other,
         };
-        if state.world.p_mobj.mo(actor).kind as u32 == (MobjType::Spider as i32).cast_unsigned()
-            || state.world.p_mobj.mo(actor).kind as u32 == (MobjType::Cyborg as i32).cast_unsigned()
+        if state.world.p_mobj.mo(actor).kind as u32
+            == (MobjType::Spider as i32).cast_unsigned()
+            || state.world.p_mobj.mo(actor).kind as u32
+                == (MobjType::Cyborg as i32).cast_unsigned()
         {
             s_start_sound(state, SoundOrigin::None, sound);
         } else {
@@ -582,7 +622,9 @@ fn turn_to_movedir(state: &mut GameState, actor: MobjId) {
         state.world.p_mobj.mo_mut(actor).angle =
             Angle(state.world.p_mobj.mo(actor).angle.to_bits() & (7 << 29));
         let delta: i32 = (state.world.p_mobj.mo(actor).angle
-            - Angle((state.world.p_mobj.mo(actor).movedir << 29).cast_unsigned()))
+            - Angle(
+                (state.world.p_mobj.mo(actor).movedir << 29).cast_unsigned(),
+            ))
         .to_signed();
         if delta > 0 {
             state.world.p_mobj.mo_mut(actor).angle =
@@ -594,7 +636,8 @@ fn turn_to_movedir(state: &mut GameState, actor: MobjId) {
     }
 }
 
-/// Whether the chasing monster spends this tick on a melee or missile attack (or on the pause after one).
+/// Whether the chasing monster spends this tick on a melee or missile attack
+/// (or on the pause after one).
 fn chase_attack(state: &mut GameState, actor: MobjId) -> bool {
     if state
         .world
@@ -604,7 +647,9 @@ fn chase_attack(state: &mut GameState, actor: MobjId) -> bool {
         .contains(MobjFlags::JUSTATTACKED)
     {
         state.world.p_mobj.mo_mut(actor).flags &= !MobjFlags::JUSTATTACKED;
-        if state.game.g_game.gameskill != SkillType::Nightmare && !state.game.d_main.fastparm {
+        if state.game.g_game.gameskill != SkillType::Nightmare
+            && !state.game.d_main.fastparm
+        {
             new_chase_dir(state, actor);
         }
         return true;
@@ -613,7 +658,9 @@ fn chase_attack(state: &mut GameState, actor: MobjId) -> bool {
         .assets
         .info
         .mobjinfo_mut(state.world.p_mobj.mo(actor).kind);
-    if actor_info.meleestate != StateNum::Null && check_melee_range(state, actor) {
+    if actor_info.meleestate != StateNum::Null
+        && check_melee_range(state, actor)
+    {
         let attacksound = state
             .assets
             .info
@@ -659,7 +706,8 @@ pub fn chase(state: &mut GameState, actor: MobjId) {
     }
     let target = live_target(&state.world.p_mobj, actor);
     if state.world.p_mobj.mo(actor).threshold != 0 {
-        if target.is_none_or(|target| state.world.p_mobj.mo(target).health <= 0) {
+        if target.is_none_or(|target| state.world.p_mobj.mo(target).health <= 0)
+        {
             state.world.p_mobj.mo_mut(actor).threshold = 0;
         } else {
             state.world.p_mobj.mo_mut(actor).threshold -= 1;
@@ -704,7 +752,9 @@ pub fn chase(state: &mut GameState, actor: MobjId) {
         .info
         .mobjinfo_mut(state.world.p_mobj.mo(actor).kind)
         .activesound;
-    if activesound != SfxName::SfxNone && p_random(&mut state.world.m_random) < 3 {
+    if activesound != SfxName::SfxNone
+        && p_random(&mut state.world.m_random) < 3
+    {
         s_start_sound(state, SoundOrigin::Mobj(actor), activesound);
     }
 }
@@ -726,11 +776,14 @@ pub fn face_target(state: &mut GameState, actor: MobjId) {
         .flags
         .contains(MobjFlags::SHADOW)
     {
-        state.world.p_mobj.mo_mut(actor).angle = state.world.p_mobj.mo(actor).angle
-            + Angle(
-                ((p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) << 21)
-                    .cast_unsigned(),
-            );
+        state.world.p_mobj.mo_mut(actor).angle =
+            state.world.p_mobj.mo(actor).angle
+                + Angle(
+                    ((p_random(&mut state.world.m_random)
+                        - p_random(&mut state.world.m_random))
+                        << 21)
+                        .cast_unsigned(),
+                );
     }
 }
 pub fn pos_attack(state: &mut GameState, actor: MobjId) {
@@ -746,7 +799,9 @@ pub fn pos_attack(state: &mut GameState, actor: MobjId) {
         MISSILERANGE,
     );
     s_start_sound(state, SoundOrigin::Mobj(actor), SfxName::Pistol);
-    angle += (p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) << 20;
+    angle += (p_random(&mut state.world.m_random)
+        - p_random(&mut state.world.m_random))
+        << 20;
     let damage: i32 = (p_random(&mut state.world.m_random) % 5 + 1) * 3;
     line_attack(
         state,
@@ -772,7 +827,9 @@ pub fn spos_attack(state: &mut GameState, actor: MobjId) {
     );
     for _ in 0..3 {
         let angle: i32 = bangle.wrapping_add(
-            (p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) << 20,
+            (p_random(&mut state.world.m_random)
+                - p_random(&mut state.world.m_random))
+                << 20,
         );
         let damage: i32 = (p_random(&mut state.world.m_random) % 5 + 1) * 3;
         line_attack(
@@ -799,7 +856,9 @@ pub fn cpos_attack(state: &mut GameState, actor: MobjId) {
         MISSILERANGE,
     );
     let angle: i32 = bangle.wrapping_add(
-        (p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) << 20,
+        (p_random(&mut state.world.m_random)
+            - p_random(&mut state.world.m_random))
+            << 20,
     );
     let damage: i32 = (p_random(&mut state.world.m_random) % 5 + 1) * 3;
     line_attack(
@@ -922,7 +981,6 @@ pub fn skel_missile(state: &mut GameState, actor: MobjId) {
     state.world.p_mobj.mo_mut(mo).y += momy;
     state.world.p_mobj.mo_mut(mo).tracer = state.world.p_mobj.mo(actor).target;
 }
-pub const TRACEANGLE: Angle = Angle(0x0c00_0000);
 pub fn a_tracer(state: &mut GameState, actor: MobjId) {
     if state.game.d_loop.gametic & 3 != 0 {
         return;
@@ -941,7 +999,8 @@ pub fn a_tracer(state: &mut GameState, actor: MobjId) {
         MobjType::Smoke,
     );
     state.world.p_mobj.mo_mut(th).momz = FRACUNIT;
-    state.world.p_mobj.mo_mut(th).tics -= p_random(&mut state.world.m_random) & 3;
+    state.world.p_mobj.mo_mut(th).tics -=
+        p_random(&mut state.world.m_random) & 3;
     if state.world.p_mobj.mo(th).tics < 1 {
         state.world.p_mobj.mo_mut(th).tics = 1;
     }
@@ -1005,7 +1064,9 @@ pub fn a_tracer(state: &mut GameState, actor: MobjId) {
         dist = Fixed(1);
     }
     let slope: Fixed = Fixed(
-        (state.world.p_mobj.mo(dest).z + 40 * FRACUNIT - state.world.p_mobj.mo(actor).z) / dist,
+        (state.world.p_mobj.mo(dest).z + 40 * FRACUNIT
+            - state.world.p_mobj.mo(actor).z)
+            / dist,
     );
     if slope < state.world.p_mobj.mo(actor).momz {
         state.world.p_mobj.mo_mut(actor).momz -= FRACUNIT / 8;
@@ -1061,8 +1122,10 @@ pub fn vile_check(state: &mut GameState, thing_id: MobjId) -> bool {
         .mobjinfo_mut(state.world.p_mobj.mo(thing).kind)
         .radius
         + state.assets.info.mobjinfo[MobjType::Vile as usize].radius;
-    if (state.world.p_mobj.mo(thing).x - state.world.p_enemy.viletryx).abs() > maxdist
-        || (state.world.p_mobj.mo(thing).y - state.world.p_enemy.viletryy).abs() > maxdist
+    if (state.world.p_mobj.mo(thing).x - state.world.p_enemy.viletryx).abs()
+        > maxdist
+        || (state.world.p_mobj.mo(thing).y - state.world.p_enemy.viletryy).abs()
+            > maxdist
     {
         return true;
     }
@@ -1099,16 +1162,20 @@ pub fn vile_chase(state: &mut GameState, id: MobjId) {
                 .mobjinfo_mut(state.world.p_mobj.mo(actor).kind)
                 .speed)
                 * YSPEED[state.world.p_mobj.mo(actor).movedir.idx()];
-        let xl: i32 =
-            (state.world.p_enemy.viletryx - state.world.p_setup.bmaporgx - 32 * FRACUNIT * 2)
-                .to_block();
-        let xh: i32 = (state.world.p_enemy.viletryx - state.world.p_setup.bmaporgx
+        let xl: i32 = (state.world.p_enemy.viletryx
+            - state.world.p_setup.bmaporgx
+            - 32 * FRACUNIT * 2)
+            .to_block();
+        let xh: i32 = (state.world.p_enemy.viletryx
+            - state.world.p_setup.bmaporgx
             + 32 * FRACUNIT * 2)
             .to_block();
-        let yl: i32 =
-            (state.world.p_enemy.viletryy - state.world.p_setup.bmaporgy - 32 * FRACUNIT * 2)
-                .to_block();
-        let yh: i32 = (state.world.p_enemy.viletryy - state.world.p_setup.bmaporgy
+        let yl: i32 = (state.world.p_enemy.viletryy
+            - state.world.p_setup.bmaporgy
+            - 32 * FRACUNIT * 2)
+            .to_block();
+        let yh: i32 = (state.world.p_enemy.viletryy
+            - state.world.p_setup.bmaporgy
             + 32 * FRACUNIT * 2)
             .to_block();
         state.world.p_enemy.vileobj = Some(actor);
@@ -1121,12 +1188,18 @@ pub fn vile_chase(state: &mut GameState, id: MobjId) {
                         .corpsehit
                         .expect("vile_check stops the scan only after choosing a corpse");
                     let corpsehit = corpsehit_id;
-                    let temp: Option<MobjId> = state.world.p_mobj.mo(actor).target;
-                    state.world.p_mobj.mo_mut(actor).target = Some(corpsehit_id);
+                    let temp: Option<MobjId> =
+                        state.world.p_mobj.mo(actor).target;
+                    state.world.p_mobj.mo_mut(actor).target =
+                        Some(corpsehit_id);
                     face_target(state, actor);
                     state.world.p_mobj.mo_mut(actor).target = temp;
                     set_mobj_state(state, actor, StateNum::VileHeal1);
-                    s_start_sound(state, SoundOrigin::Mobj(corpsehit_id), SfxName::Slop);
+                    s_start_sound(
+                        state,
+                        SoundOrigin::Mobj(corpsehit_id),
+                        SfxName::Slop,
+                    );
                     let info = state
                         .assets
                         .info
@@ -1172,13 +1245,21 @@ pub fn a_fire(state: &mut GameState, actor: MobjId) {
         return;
     }
     let an: usize = state.world.p_mobj.mo(dest).angle.fine();
-    unset_thing_position(&mut state.world.p_mobj, &mut state.world.p_setup, actor);
-    state.world.p_mobj.mo_mut(actor).x =
-        state.world.p_mobj.mo(dest).x + fixed_mul(24 * FRACUNIT, fine_cosine(an));
+    unset_thing_position(
+        &mut state.world.p_mobj,
+        &mut state.world.p_setup,
+        actor,
+    );
+    state.world.p_mobj.mo_mut(actor).x = state.world.p_mobj.mo(dest).x
+        + fixed_mul(24 * FRACUNIT, fine_cosine(an));
     state.world.p_mobj.mo_mut(actor).y =
         state.world.p_mobj.mo(dest).y + fixed_mul(24 * FRACUNIT, fine_sine(an));
     state.world.p_mobj.mo_mut(actor).z = state.world.p_mobj.mo(dest).z;
-    set_thing_position(&mut state.world.p_mobj, &mut state.world.p_setup, actor);
+    set_thing_position(
+        &mut state.world.p_mobj,
+        &mut state.world.p_setup,
+        actor,
+    );
 }
 pub fn vile_target(state: &mut GameState, actor: MobjId) {
     let Some(target) = live_target(&state.world.p_mobj, actor) else {
@@ -1217,20 +1298,20 @@ pub fn vile_attack(state: &mut GameState, actor: MobjId) {
     let Some(fire) = live_tracer(&state.world.p_mobj, actor) else {
         return;
     };
-    state.world.p_mobj.mo_mut(fire).x =
-        state.world.p_mobj.mo(target).x - fixed_mul(24 * FRACUNIT, fine_cosine(an));
-    state.world.p_mobj.mo_mut(fire).y =
-        state.world.p_mobj.mo(target).y - fixed_mul(24 * FRACUNIT, fine_sine(an));
+    state.world.p_mobj.mo_mut(fire).x = state.world.p_mobj.mo(target).x
+        - fixed_mul(24 * FRACUNIT, fine_cosine(an));
+    state.world.p_mobj.mo_mut(fire).y = state.world.p_mobj.mo(target).y
+        - fixed_mul(24 * FRACUNIT, fine_sine(an));
     p_radius_attack(state, fire, Some(actor), 70);
 }
-pub const FATSPREAD: Angle = Angle(ANG90.to_bits() / 8);
 pub fn fat_raise(state: &mut GameState, actor: MobjId) {
     face_target(state, actor);
     s_start_sound(state, SoundOrigin::Mobj(actor), SfxName::Manatk);
 }
 pub fn fat_attack1(state: &mut GameState, actor: MobjId) {
     face_target(state, actor);
-    state.world.p_mobj.mo_mut(actor).angle = state.world.p_mobj.mo(actor).angle + FATSPREAD;
+    state.world.p_mobj.mo_mut(actor).angle =
+        state.world.p_mobj.mo(actor).angle + FATSPREAD;
     let target_subst = state
         .world
         .p_mobj
@@ -1241,7 +1322,8 @@ pub fn fat_attack1(state: &mut GameState, actor: MobjId) {
     let target: MobjId = target_id;
     spawn_missile(state, actor, target, MobjType::Fatshot);
     let mo: MobjId = spawn_missile(state, actor, target, MobjType::Fatshot);
-    state.world.p_mobj.mo_mut(mo).angle = state.world.p_mobj.mo(mo).angle + FATSPREAD;
+    state.world.p_mobj.mo_mut(mo).angle =
+        state.world.p_mobj.mo(mo).angle + FATSPREAD;
     let an: usize = state.world.p_mobj.mo(mo).angle.fine();
     state.world.p_mobj.mo_mut(mo).momx = fixed_mul(
         Fixed(
@@ -1266,7 +1348,8 @@ pub fn fat_attack1(state: &mut GameState, actor: MobjId) {
 }
 pub fn fat_attack2(state: &mut GameState, actor: MobjId) {
     face_target(state, actor);
-    state.world.p_mobj.mo_mut(actor).angle = state.world.p_mobj.mo(actor).angle - FATSPREAD;
+    state.world.p_mobj.mo_mut(actor).angle =
+        state.world.p_mobj.mo(actor).angle - FATSPREAD;
     let target_subst = state
         .world
         .p_mobj
@@ -1277,7 +1360,8 @@ pub fn fat_attack2(state: &mut GameState, actor: MobjId) {
     let target: MobjId = target_id;
     spawn_missile(state, actor, target, MobjType::Fatshot);
     let mo: MobjId = spawn_missile(state, actor, target, MobjType::Fatshot);
-    state.world.p_mobj.mo_mut(mo).angle = state.world.p_mobj.mo(mo).angle - FATSPREAD * 2;
+    state.world.p_mobj.mo_mut(mo).angle =
+        state.world.p_mobj.mo(mo).angle - FATSPREAD * 2;
     let an: usize = state.world.p_mobj.mo(mo).angle.fine();
     state.world.p_mobj.mo_mut(mo).momx = fixed_mul(
         Fixed(
@@ -1311,7 +1395,8 @@ pub fn fat_attack3(state: &mut GameState, actor: MobjId) {
     let target_id = subst_null_mobj(&mut state.world.p_mobj, target_subst);
     let target: MobjId = target_id;
     let mut mo: MobjId = spawn_missile(state, actor, target, MobjType::Fatshot);
-    state.world.p_mobj.mo_mut(mo).angle = state.world.p_mobj.mo(mo).angle - FATSPREAD / 2;
+    state.world.p_mobj.mo_mut(mo).angle =
+        state.world.p_mobj.mo(mo).angle - FATSPREAD / 2;
     let mut an: i32 = state.world.p_mobj.mo(mo).angle.fine() as i32;
     state.world.p_mobj.mo_mut(mo).momx = fixed_mul(
         Fixed(
@@ -1334,7 +1419,8 @@ pub fn fat_attack3(state: &mut GameState, actor: MobjId) {
         fine_sine(an.idx()),
     );
     mo = spawn_missile(state, actor, target, MobjType::Fatshot);
-    state.world.p_mobj.mo_mut(mo).angle = state.world.p_mobj.mo(mo).angle + FATSPREAD / 2;
+    state.world.p_mobj.mo_mut(mo).angle =
+        state.world.p_mobj.mo(mo).angle + FATSPREAD / 2;
     an = state.world.p_mobj.mo(mo).angle.fine() as i32;
     state.world.p_mobj.mo_mut(mo).momx = fixed_mul(
         Fixed(
@@ -1357,7 +1443,6 @@ pub fn fat_attack3(state: &mut GameState, actor: MobjId) {
         fine_sine(an.idx()),
     );
 }
-pub const SKULLSPEED: Fixed = Fixed::from_int(20);
 pub fn skull_attack(state: &mut GameState, actor: MobjId) {
     let dest: MobjId = match state
         .world
@@ -1378,8 +1463,10 @@ pub fn skull_attack(state: &mut GameState, actor: MobjId) {
     s_start_sound(state, SoundOrigin::Mobj(actor), attacksound);
     face_target(state, actor);
     let an: usize = state.world.p_mobj.mo(actor).angle.fine();
-    state.world.p_mobj.mo_mut(actor).momx = fixed_mul(SKULLSPEED, fine_cosine(an));
-    state.world.p_mobj.mo_mut(actor).momy = fixed_mul(SKULLSPEED, fine_sine(an));
+    state.world.p_mobj.mo_mut(actor).momx =
+        fixed_mul(SKULLSPEED, fine_cosine(an));
+    state.world.p_mobj.mo_mut(actor).momy =
+        fixed_mul(SKULLSPEED, fine_sine(an));
     let mut dist: Fixed = aprox_distance(
         state.world.p_mobj.mo(dest).x - state.world.p_mobj.mo(actor).x,
         state.world.p_mobj.mo(dest).y - state.world.p_mobj.mo(actor).y,
@@ -1389,7 +1476,8 @@ pub fn skull_attack(state: &mut GameState, actor: MobjId) {
         dist = Fixed(1);
     }
     state.world.p_mobj.mo_mut(actor).momz = Fixed(
-        (state.world.p_mobj.mo(dest).z + (state.world.p_mobj.mo(dest).height >> 1)
+        (state.world.p_mobj.mo(dest).z
+            + (state.world.p_mobj.mo(dest).height >> 1)
             - state.world.p_mobj.mo(actor).z)
             / dist,
     );
@@ -1399,7 +1487,8 @@ pub fn pain_shoot_skull(state: &mut GameState, actor: MobjId, angle: Angle) {
     count += mobj_thinker_ids(&state.world.p_mobj, &state.world.p_tick)
         .into_iter()
         .filter(|&m| {
-            state.world.p_mobj.mo(m).kind as u32 == (MobjType::Skull as i32).cast_unsigned()
+            state.world.p_mobj.mo(m).kind as u32
+                == (MobjType::Skull as i32).cast_unsigned()
         })
         .count() as i32;
     if count > 20 {
@@ -1417,8 +1506,10 @@ pub fn pain_shoot_skull(state: &mut GameState, actor: MobjId, angle: Angle) {
                 / 2)
             .to_bits(),
         );
-    let x: Fixed = state.world.p_mobj.mo(actor).x + fixed_mul(prestep, fine_cosine(an));
-    let y: Fixed = state.world.p_mobj.mo(actor).y + fixed_mul(prestep, fine_sine(an));
+    let x: Fixed =
+        state.world.p_mobj.mo(actor).x + fixed_mul(prestep, fine_cosine(an));
+    let y: Fixed =
+        state.world.p_mobj.mo(actor).y + fixed_mul(prestep, fine_sine(an));
     let z: Fixed = state.world.p_mobj.mo(actor).z + 8 * FRACUNIT;
     let newmobj: MobjId = spawn_mobj(state, x, y, z, MobjType::Skull);
     let (new_x, new_y) = {
@@ -1429,7 +1520,8 @@ pub fn pain_shoot_skull(state: &mut GameState, actor: MobjId, angle: Angle) {
         damage_mobj(state, newmobj, Some(actor), Some(actor), 10000);
         return;
     }
-    state.world.p_mobj.mo_mut(newmobj).target = state.world.p_mobj.mo(actor).target;
+    state.world.p_mobj.mo_mut(newmobj).target =
+        state.world.p_mobj.mo(actor).target;
     skull_attack(state, newmobj);
 }
 pub fn pain_attack(state: &mut GameState, actor: MobjId) {
@@ -1457,13 +1549,14 @@ pub fn scream(state: &mut GameState, actor: MobjId) {
             [SfxName::Podth1, SfxName::Podth2, SfxName::Podth3]
                 [(p_random(&mut state.world.m_random) % 3).idx()]
         }
-        SfxName::Bgdth1 | SfxName::Bgdth2 => {
-            [SfxName::Bgdth1, SfxName::Bgdth2][(p_random(&mut state.world.m_random) % 2).idx()]
-        }
+        SfxName::Bgdth1 | SfxName::Bgdth2 => [SfxName::Bgdth1, SfxName::Bgdth2]
+            [(p_random(&mut state.world.m_random) % 2).idx()],
         other => other,
     };
-    if state.world.p_mobj.mo(actor).kind as u32 == (MobjType::Spider as i32).cast_unsigned()
-        || state.world.p_mobj.mo(actor).kind as u32 == (MobjType::Cyborg as i32).cast_unsigned()
+    if state.world.p_mobj.mo(actor).kind as u32
+        == (MobjType::Spider as i32).cast_unsigned()
+        || state.world.p_mobj.mo(actor).kind as u32
+            == (MobjType::Cyborg as i32).cast_unsigned()
     {
         s_start_sound(state, SoundOrigin::None, sound);
     } else {
@@ -1496,16 +1589,35 @@ pub fn explode(state: &mut GameState, id: MobjId) {
         .filter(|&id| state.world.p_mobj.is_live(id));
     p_radius_attack(state, thingy, target, 128);
 }
-fn check_boss_end(doomstat: &DoomstatState, g_game: &GGameState, motype: MobjType) -> bool {
+fn check_boss_end(
+    doomstat: &DoomstatState,
+    g_game: &GGameState,
+    motype: MobjType,
+) -> bool {
     if doomstat.gameversion.is_ultimate_or_higher() {
         match g_game.gameepisode {
-            1 => g_game.gamemap == 8 && motype as u32 == (MobjType::Bruiser as i32).cast_unsigned(),
-            2 => g_game.gamemap == 8 && motype as u32 == (MobjType::Cyborg as i32).cast_unsigned(),
-            3 => g_game.gamemap == 8 && motype as u32 == (MobjType::Spider as i32).cast_unsigned(),
+            1 => {
+                g_game.gamemap == 8
+                    && motype as u32
+                        == (MobjType::Bruiser as i32).cast_unsigned()
+            }
+            2 => {
+                g_game.gamemap == 8
+                    && motype as u32
+                        == (MobjType::Cyborg as i32).cast_unsigned()
+            }
+            3 => {
+                g_game.gamemap == 8
+                    && motype as u32
+                        == (MobjType::Spider as i32).cast_unsigned()
+            }
             4 => {
-                g_game.gamemap == 6 && motype as u32 == (MobjType::Cyborg as i32).cast_unsigned()
+                g_game.gamemap == 6
+                    && motype as u32
+                        == (MobjType::Cyborg as i32).cast_unsigned()
                     || g_game.gamemap == 8
-                        && motype as u32 == (MobjType::Spider as i32).cast_unsigned()
+                        && motype as u32
+                            == (MobjType::Spider as i32).cast_unsigned()
             }
             _ => g_game.gamemap == 8,
         }
@@ -1513,7 +1625,9 @@ fn check_boss_end(doomstat: &DoomstatState, g_game: &GGameState, motype: MobjTyp
         if g_game.gamemap != 8 {
             return false;
         }
-        if motype as u32 == (MobjType::Bruiser as i32).cast_unsigned() && g_game.gameepisode != 1 {
+        if motype as u32 == (MobjType::Bruiser as i32).cast_unsigned()
+            && g_game.gameepisode != 1
+        {
             return false;
         }
         true
@@ -1524,8 +1638,10 @@ pub fn boss_death(state: &mut GameState, mo: MobjId) {
         if state.game.g_game.gamemap != 7 {
             return;
         }
-        if state.world.p_mobj.mo(mo).kind as u32 != (MobjType::Fatso as i32).cast_unsigned()
-            && state.world.p_mobj.mo(mo).kind as u32 != (MobjType::Baby as i32).cast_unsigned()
+        if state.world.p_mobj.mo(mo).kind as u32
+            != (MobjType::Fatso as i32).cast_unsigned()
+            && state.world.p_mobj.mo(mo).kind as u32
+                != (MobjType::Baby as i32).cast_unsigned()
         {
             return;
         }
@@ -1536,8 +1652,10 @@ pub fn boss_death(state: &mut GameState, mo: MobjId) {
     ) {
         return;
     }
-    let anyone_alive = PlayerId::all()
-        .any(|p| state.game.g_game.playeringame[p] && state.game.g_game.players[p].health > 0);
+    let anyone_alive = PlayerId::all().any(|p| {
+        state.game.g_game.playeringame[p]
+            && state.game.g_game.players[p].health > 0
+    });
     if !anyone_alive {
         return;
     }
@@ -1552,12 +1670,16 @@ pub fn boss_death(state: &mut GameState, mo: MobjId) {
     }
     if state.game.doomstat.gamemode == GameMode::Commercial {
         if state.game.g_game.gamemap == 7 {
-            if state.world.p_mobj.mo(mo).kind as u32 == (MobjType::Fatso as i32).cast_unsigned() {
+            if state.world.p_mobj.mo(mo).kind as u32
+                == (MobjType::Fatso as i32).cast_unsigned()
+            {
                 let junk = state.world.p_setup.junk_line(666_i16);
                 do_floor(state, junk, FloorE::LowerFloorToLowest);
                 return;
             }
-            if state.world.p_mobj.mo(mo).kind as u32 == (MobjType::Baby as i32).cast_unsigned() {
+            if state.world.p_mobj.mo(mo).kind as u32
+                == (MobjType::Baby as i32).cast_unsigned()
+            {
                 let junk = state.world.p_setup.junk_line(667_i16);
                 do_floor(state, junk, FloorE::RaiseToTexture);
                 return;
@@ -1626,7 +1748,9 @@ pub fn brain_awake(state: &mut GameState, _id: MobjId) {
     state.world.p_enemy.numbraintargets = 0;
     state.world.p_enemy.braintargeton = 0;
     for m in mobj_thinker_ids(&state.world.p_mobj, &state.world.p_tick) {
-        if state.world.p_mobj.mo(m).kind as u32 == (MobjType::Bosstarget as i32).cast_unsigned() {
+        if state.world.p_mobj.mo(m).kind as u32
+            == (MobjType::Bosstarget as i32).cast_unsigned()
+        {
             let n = state.world.p_enemy.numbraintargets.idx();
             state.world.p_enemy.braintargets[n] = Some(m);
             state.world.p_enemy.numbraintargets += 1;
@@ -1648,9 +1772,11 @@ pub fn brain_scream(state: &mut GameState, mo: MobjId) {
         let y: Fixed = state.world.p_mobj.mo(mo).y - 320 * FRACUNIT;
         let z = Fixed(128) + p_random(&mut state.world.m_random) * 2 * FRACUNIT;
         let th: MobjId = spawn_mobj(state, x, y, z, MobjType::Rocket);
-        state.world.p_mobj.mo_mut(th).momz = Fixed(p_random(&mut state.world.m_random) * 512);
+        state.world.p_mobj.mo_mut(th).momz =
+            Fixed(p_random(&mut state.world.m_random) * 512);
         set_mobj_state(state, th, StateNum::Brainexplode1);
-        state.world.p_mobj.mo_mut(th).tics -= p_random(&mut state.world.m_random) & 7;
+        state.world.p_mobj.mo_mut(th).tics -=
+            p_random(&mut state.world.m_random) & 7;
         if state.world.p_mobj.mo(th).tics < 1 {
             state.world.p_mobj.mo_mut(th).tics = 1;
         }
@@ -1659,13 +1785,19 @@ pub fn brain_scream(state: &mut GameState, mo: MobjId) {
 }
 pub fn brain_explode(state: &mut GameState, mo: MobjId) {
     let x: Fixed = state.world.p_mobj.mo(mo).x
-        + Fixed((p_random(&mut state.world.m_random) - p_random(&mut state.world.m_random)) * 2048);
+        + Fixed(
+            (p_random(&mut state.world.m_random)
+                - p_random(&mut state.world.m_random))
+                * 2048,
+        );
     let y: Fixed = state.world.p_mobj.mo(mo).y;
     let z = Fixed(128) + p_random(&mut state.world.m_random) * 2 * FRACUNIT;
     let th: MobjId = spawn_mobj(state, x, y, z, MobjType::Rocket);
-    state.world.p_mobj.mo_mut(th).momz = Fixed(p_random(&mut state.world.m_random) * 512);
+    state.world.p_mobj.mo_mut(th).momz =
+        Fixed(p_random(&mut state.world.m_random) * 512);
     set_mobj_state(state, th, StateNum::Brainexplode1);
-    state.world.p_mobj.mo_mut(th).tics -= p_random(&mut state.world.m_random) & 7;
+    state.world.p_mobj.mo_mut(th).tics -=
+        p_random(&mut state.world.m_random) & 7;
     if state.world.p_mobj.mo(th).tics < 1 {
         state.world.p_mobj.mo_mut(th).tics = 1;
     }
@@ -1675,31 +1807,34 @@ pub fn brain_die(state: &mut GameState, _id: MobjId) {
 }
 pub fn brain_spit(state: &mut GameState, mo: MobjId) {
     state.world.p_enemy.easy ^= 1;
-    if state.game.g_game.gameskill <= SkillType::Easy && state.world.p_enemy.easy == 0 {
+    if state.game.g_game.gameskill <= SkillType::Easy
+        && state.world.p_enemy.easy == 0
+    {
         return;
     }
-    let targ_id = state.world.p_enemy.braintargets[state.world.p_enemy.braintargeton.idx()]
-        .expect("the first numbraintargets slots are filled");
+    let targ_id = state.world.p_enemy.braintargets
+        [state.world.p_enemy.braintargeton.idx()]
+    .expect("the first numbraintargets slots are filled");
     let targ: MobjId = targ_id;
-    state.world.p_enemy.braintargeton =
-        (state.world.p_enemy.braintargeton + 1) % state.world.p_enemy.numbraintargets;
+    state.world.p_enemy.braintargeton = (state.world.p_enemy.braintargeton + 1)
+        % state.world.p_enemy.numbraintargets;
     let newmobj: MobjId = spawn_missile(state, mo, targ, MobjType::Spawnshot);
     state.world.p_mobj.mo_mut(newmobj).target = Some(targ);
-    state.world.p_mobj.mo_mut(newmobj).reactiontime = (state.world.p_mobj.mo(targ).y
-        - state.world.p_mobj.mo(mo).y)
-        / state.world.p_mobj.mo(newmobj).momy
-        / state
-            .assets
-            .info
-            .state_mut(
-                state
-                    .world
-                    .p_mobj
-                    .mo(newmobj)
-                    .state
-                    .expect("a spawned mobj has a state"),
-            )
-            .tics;
+    state.world.p_mobj.mo_mut(newmobj).reactiontime =
+        (state.world.p_mobj.mo(targ).y - state.world.p_mobj.mo(mo).y)
+            / state.world.p_mobj.mo(newmobj).momy
+            / state
+                .assets
+                .info
+                .state_mut(
+                    state
+                        .world
+                        .p_mobj
+                        .mo(newmobj)
+                        .state
+                        .expect("a spawned mobj has a state"),
+                )
+                .tics;
     s_start_sound(state, SoundOrigin::None, SfxName::Bospit);
 }
 pub fn spawn_sound(state: &mut GameState, mo: MobjId) {

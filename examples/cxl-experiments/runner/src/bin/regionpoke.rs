@@ -46,7 +46,8 @@ fn map_shared(path: &str, offset: u64, len: usize) -> (*mut u8, usize, usize) {
 }
 
 fn main() {
-    let args: Vec<String> = example_runner::arguments().into_iter().collect();
+    let args: Vec<String> =
+        wasm_direct_example_base::arguments().into_iter().collect();
     if args.len() == 5 && args[1] == "--zero" {
         let len: usize = args[2].parse().expect("length must be a byte count");
         let offset: u64 = args[4].parse().expect("offset must be a byte count");

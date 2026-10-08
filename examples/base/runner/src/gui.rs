@@ -1,52 +1,64 @@
 //! Compile the example guest and present it in a native Polyverse window.
-use clap::Parser;
+
 use std::{
     io,
     num::{NonZeroU32, NonZeroU64},
     process::Command,
 };
 
+use clap::Parser;
+
+/// Command-line arguments of a Polyverse window runner.
 #[derive(Parser)]
 #[command(about = "Build the PolyASM guest and open its Polytime GUI")]
 pub struct Gui {
+    /// PolyASM toolchain that compiles the guest.
     #[arg(
         long,
         env = "POLYASM_EXAMPLE_TOOLCHAIN",
         default_value = "polyasm-stage1-llvm"
     )]
     toolchain: String,
+    /// Code generator of the toolchain.
     #[arg(long, env = "POLYASM_EXAMPLE_BACKEND", default_value = "llvm", value_parser = ["llvm", "cranelift"])]
     backend: String,
+    /// Window width in pixels.
     #[arg(long, env = "EXAMPLE_GUI_WIDTH", default_value = "960")]
     pub width: NonZeroU32,
+    /// Window height in pixels.
     #[arg(long, env = "EXAMPLE_GUI_HEIGHT", default_value = "540")]
     pub height: NonZeroU32,
     /// Close after a number of presented frames; otherwise stay open.
     #[arg(long, env = "EXAMPLE_GUI_FRAMES")]
     pub frames: Option<NonZeroU64>,
+    /// Presents through the software fallback adapter.
     #[arg(long, env = "EXAMPLE_GUI_SOFTWARE")]
     pub software: bool,
 }
 
+/// Compiles the guest named `name` and prepares the `wasm-direct` command
+/// that runs `action` on it.
 fn command(name: &str, args: &Gui, action: &str) -> io::Result<Command> {
     let output = crate::work_dir(&format!("polyverse-{name}"))?;
     crate::build(
         "examples/polyasm-examples/runner/Cargo.toml",
-        &["--bin", "polyasm-examples"],
+        &["--bin", "wasm-direct-example-polyasm-examples"],
     )?;
-    let status = Command::new(crate::target().join("release/polyasm-examples"))
-        .current_dir(crate::repository())
-        .arg(name)
-        .arg("--output")
-        .arg(&output)
-        .arg("--build-dir")
-        .arg(
-            crate::target()
-                .join("gui-compiler")
-                .join(format!("{}-{}", args.toolchain, args.backend)),
-        )
-        .args(["--backend", &args.backend, "--toolchain", &args.toolchain])
-        .status()?;
+    let status = Command::new(
+        crate::target().join("release/wasm-direct-example-polyasm-examples"),
+    )
+    .current_dir(crate::repository())
+    .arg(name)
+    .arg("--output")
+    .arg(&output)
+    .arg("--build-dir")
+    .arg(
+        crate::target()
+            .join("gui-compiler")
+            .join(format!("{}-{}", args.toolchain, args.backend)),
+    )
+    .args(["--backend", &args.backend, "--toolchain", &args.toolchain])
+    .status()?;
     if !status.success() {
         return Err(io::Error::other("GUI guest compilation failed"));
     }
@@ -54,7 +66,8 @@ fn command(name: &str, args: &Gui, action: &str) -> io::Result<Command> {
         "crates/wasm-direct/Cargo.toml",
         &["--no-default-features", "--features", "polyverse"],
     )?;
-    let artifact = output.join(format!("polyverse_{name}_example.poly"));
+    let artifact =
+        output.join(format!("wasm_direct_example_polyverse_{name}_guest.poly"));
     let bytes = std::fs::read(&artifact)?;
     let opened = polytime_core::portable::container::decode(&bytes)
         .map_err(|e| io::Error::other(format!("invalid GUI artifact: {e}")))?;
@@ -112,6 +125,7 @@ fn command(name: &str, args: &Gui, action: &str) -> io::Result<Command> {
     Ok(command)
 }
 
+/// Compiles the guest named `name` and presents it in a native window.
 pub fn run(name: &str) -> io::Result<()> {
     let mut command = command(name, &Gui::parse(), "run")?;
     if !command.status()?.success() {

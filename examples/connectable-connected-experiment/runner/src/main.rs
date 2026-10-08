@@ -30,9 +30,9 @@ fn main() {
 }
 
 fn run() -> AppResult<()> {
-    let mut arguments = example_runner::arguments();
+    let mut arguments = wasm_direct_example_base::arguments();
     if arguments.len() == 1 {
-        let root = example_runner::work_dir("connectable-connected")
+        let root = wasm_direct_example_base::work_dir("connectable-connected")
             .map_err(|e| e.to_string())?;
         let input = root.join("input.log");
         let fixture = Options::parse(
@@ -3012,10 +3012,11 @@ fn write_environment(
         trials.iter().all(|trial| trial.fingerprint_consistent)
     )
     .map_err(|e| e.to_string())?;
-    writeln!(writer, "os={}", example_runner::OS).map_err(|e| e.to_string())?;
-    writeln!(writer, "arch={}", example_runner::ARCH)
+    writeln!(writer, "os={}", wasm_direct_example_base::OS)
         .map_err(|e| e.to_string())?;
-    writeln!(writer, "family={}", example_runner::FAMILY)
+    writeln!(writer, "arch={}", wasm_direct_example_base::ARCH)
+        .map_err(|e| e.to_string())?;
+    writeln!(writer, "family={}", wasm_direct_example_base::FAMILY)
         .map_err(|e| e.to_string())?;
     writeln!(
         writer,

@@ -16,24 +16,29 @@ use wasm_direct_core::{
     path::PathBuf,
 };
 
-use crate::fault::{Result, bail};
-use crate::{attr, config::Config};
-
-/// `flock` operation: exclusive.
-const LOCK_EX: i32 = 2;
-/// `flock` operation: answer at once instead of waiting.
-const LOCK_NB: i32 = 4;
-/// The owner file of a mkdir-protocol lock that names none.
-pub const OWNER_FILE: &str = "owner";
+pub use crate::consts::lock::OWNER_FILE;
+use crate::{
+    attr,
+    config::Config,
+    consts::lock::{LOCK_EX, LOCK_NB},
+    fault::{Result, bail},
+};
 
 /// A held lock; [`Held::release`] drops it.
 #[derive(Debug)]
 pub enum Held {
-    Flock { path: String, fd: OwnedFd },
-    Mkdir { path: String },
+    Flock {
+        path: String,
+        fd: OwnedFd,
+    },
+    Mkdir {
+        path: String,
+    },
     /// A mkdir-protocol lock this owner already holds outside the ledger;
     /// its outer holder gives it back.
-    Owned { path: String },
+    Owned {
+        path: String,
+    },
 }
 
 impl Held {

@@ -8,11 +8,11 @@ The same source builds for `polyasm32-unknown-unknown` and for the host (`std`).
 
 `<state>/kube`, with `state` from `/etc/polylogy/config.json` (`/run/polylogy` by default):
 
-| File | Content |
-|---|---|
-| `lock` | `flock` exclusive for writes, `LOCK_SH` for reads |
+| File            | Content                                                                |
+| --------------- | ---------------------------------------------------------------------- |
+| `lock`          | `flock` exclusive for writes, `LOCK_SH` for reads                      |
 | `snapshot.json` | `{"seq": S, "objects": {"<plural.group>/<namespace>/<name>": object}}` |
-| `journal.jsonl` | `{"base": S}`, then one `{"seq", "type", "key", "object"}` per change |
+| `journal.jsonl` | `{"base": S}`, then one `{"seq", "type", "key", "object"}` per change  |
 
 The journal sequence is every object's `resourceVersion` and every list's version.
 A journal past `kube.compactRecords` records or `kube.compactBytes` bytes folds into the snapshot and keeps its last `kube.keepRecords` records for watchers.
@@ -33,12 +33,12 @@ A journal past `kube.compactRecords` records or `kube.compactBytes` bytes folds 
 
 core/v1, apps/v1, batch/v1, storage.k8s.io/v1, coordination.k8s.io/v1, discovery.k8s.io/v1, node.k8s.io/v1, scheduling.k8s.io/v1, apiextensions.k8s.io/v1, and polylogy.io/v1:
 
-| Kind | Scope | Content |
-|---|---|---|
-| `Topology` | cluster, named after the node | `status.graph`: the node's `polylogy_graph::Graph` with availability; `status.calibration`; `status.accelerators`: free and total per class |
-| `AcceleratorClass` | cluster | `spec`: one `polylogy_graph::AcceleratorClass`; `spec.name` is the resource name nodes advertise |
-| `DeviceLease` | namespaced, owned by its pod | `spec`: `nodeName`, `pod`, `class`, `resource`, `request`, `limit`, `count`, `mode`, `devices` in ring order, `score`; `status.phase` from the node agent |
-| `NetworkScope` | cluster | the SNMP seeds, communities and scopes of the probe |
+| Kind               | Scope                         | Content                                                                                                                                                   |
+| ------------------ | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Topology`         | cluster, named after the node | `status.graph`: the node's `polylogy_graph::Graph` with availability; `status.calibration`; `status.accelerators`: free and total per class               |
+| `AcceleratorClass` | cluster                       | `spec`: one `polylogy_graph::AcceleratorClass`; `spec.name` is the resource name nodes advertise                                                          |
+| `DeviceLease`      | namespaced, owned by its pod  | `spec`: `nodeName`, `pod`, `class`, `resource`, `request`, `limit`, `count`, `mode`, `devices` in ring order, `score`; `status.phase` from the node agent |
+| `NetworkScope`     | cluster                       | the SNMP seeds, communities and scopes of the probe                                                                                                       |
 
 A CustomResourceDefinition registers its served versions at once, with its short names, categories, status and scale subresources and printer columns.
 A fresh store holds the namespaces `default`, `kube-system`, `kube-public` and `kube-node-lease`, the RuntimeClasses `polylogy-work`, `polylogy-oci` and `polylogy-vfio`, and the default StorageClass `polylogy-local` of the local provisioner.
@@ -66,12 +66,12 @@ Among nodes the larger grant wins, then the faster modelled step, then the node 
 The binding writes `spec.nodeName`, one DeviceLease per class and the pod annotation `polylogy.io/grants` (`{resource: {lease, count, devices}}`).
 Pod annotations set the demand:
 
-| Annotation | Field of `polylogy_graph::Demand` |
-|---|---|
-| `polylogy.io/footprint-bytes` | `footprint_bytes` |
-| `polylogy.io/counts` | `counts` (`3,4`) |
-| `polylogy.io/workload` | `workload` (JSON) |
-| `polylogy.io/translated` | `translated` |
+| Annotation                    | Field of `polylogy_graph::Demand` |
+| ----------------------------- | --------------------------------- |
+| `polylogy.io/footprint-bytes` | `footprint_bytes`                 |
+| `polylogy.io/counts`          | `counts` (`3,4`)                  |
+| `polylogy.io/workload`        | `workload` (JSON)                 |
+| `polylogy.io/translated`      | `translated`                      |
 
 `runtimeClassName: polylogy-vfio` leases in `vfio` mode, every other pod in `host` mode.
 

@@ -24,13 +24,14 @@ fn option<T: std::str::FromStr>(k: &str, d: T) -> Result<T, E>
 where
     T::Err: std::error::Error + Send + Sync + 'static,
 {
-    Ok(match example_runner::setting(k) {
+    Ok(match wasm_direct_example_base::setting(k) {
         Ok(v) => v.parse()?,
         Err(_) => d,
     })
 }
 pub fn run() -> Result<(), E> {
-    let root = PathBuf::from(example_runner::setting("ONLINE_OUTPUT")?);
+    let root =
+        PathBuf::from(wasm_direct_example_base::setting("ONLINE_OUTPUT")?);
     fs::create_dir(&root)?;
     let result = execute(&root);
     fs::write(
@@ -48,8 +49,8 @@ fn execute(root: &std::path::Path) -> Result<(), E> {
     if n < 100 || queries < 2 || n > 200_000 || queries > 1000 {
         return Err(bad("fixture bounds").into());
     }
-    let strategy = example_runner::setting("ONLINE_POLICY")?;
-    let scenario = example_runner::setting("ONLINE_SCENARIO")?;
+    let strategy = wasm_direct_example_base::setting("ONLINE_POLICY")?;
+    let scenario = wasm_direct_example_base::setting("ONLINE_SCENARIO")?;
     if !["pull", "offload", "sync", "myopic", "credit"]
         .contains(&strategy.as_str())
     {

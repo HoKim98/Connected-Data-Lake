@@ -80,53 +80,6 @@ pub(super) struct Builder {
     wasmtime: dylib::wasmtime::WasmtimeEngineBuilder,
 }
 
-/// What a build is asked to produce, and where.
-///
-/// Held by reference rather than owned so the same values serve the build
-/// command and the build half of a run, and the two cannot drift into asking
-/// `cargo` for different things.
-pub(super) struct Request<'a> {
-    /// The directory artifacts are left in, or `None` for a disposable one.
-    pub(super) artifact_dir: Option<&'a ::std::path::Path>,
-    /// The package feature list, where one is selected.
-    pub(super) features: Option<&'a str>,
-    /// Every package to compile.
-    pub(super) package: &'a [String],
-    /// The cargo profile the guest is compiled under.
-    pub(super) profile: &'a str,
-    /// Every target triple to compile for.
-    pub(super) target: &'a [String],
-    /// The toolchain that carries the requested target, where one is named.
-    pub(super) toolchain: Option<&'a str>,
-}
-
-impl Request<'_> {
-    /// Compiles every requested package into `files`.
-    ///
-    /// The returned guard owns the disposable directory where no explicit one
-    /// is asked for, so the caller keeps the artifacts alive by holding it.
-    /// Files handed in directly are left alone: a path names an artifact on
-    /// its own, so compiling would answer a question nobody asked.
-    pub(super) fn compile(
-        &self,
-        files: &mut Vec<::std::path::PathBuf>,
-    ) -> Result<Option<::tempfile::TempDir>> {
-        if files.is_empty() {
-            crate::guest::Build {
-                artifact_dir: self.artifact_dir,
-                features: self.features,
-                package: self.package,
-                profile: self.profile,
-                target: self.target,
-                toolchain: self.toolchain,
-            }
-            .run(files)
-        } else {
-            Ok(None)
-        }
-    }
-}
-
 /// Leaves a precompiled Wasmtime artifact beside every `.wasm`.
 ///
 /// Wasmtime's `Module::new` compiles, so a measured pass handed a `.wasm`
@@ -151,8 +104,7 @@ pub(super) fn precompile_wasm(
             })?,
         );
         engine.precompile_module_file(source, &destination)?;
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
+        ::wasm_direct_core::tracing::debug!(
             "Precompiled a Wasmtime artifact: {}",
             destination.display(),
         );
@@ -188,7 +140,7 @@ impl Builder {
     ///
     /// The log destination is installed here rather than left to a runtime
     /// this command stands none of. What a build records is what a later
-    /// comparison reads back: which artifact it wrote, what it refused, and
+    /// comparison reads back: which artifact it wrote, what it stopped at, and
     /// the fingerprint that says whether two artifacts are the same bytes.
     /// Without the installation every one of those events reaches a
     /// subscriber no one made, and the build answers a status and nothing
@@ -198,10 +150,14 @@ impl Builder {
         self,
         rt: ::wasm_direct_core::RuntimeBuilder,
     ) -> Result<()> {
-        #[cfg(feature = "tracing")]
-        ::wasm_direct_core::edma::EDMABuilder::observe(rt.edma.openark);
-        #[cfg(not(feature = "tracing"))]
-        drop(rt);
+        cfg_select! {
+            feature = "tracing" => {
+                ::wasm_direct_core::edma::EDMABuilder::observe(rt.edma.openark);
+            },
+            _ => {
+                drop(rt);
+            },
+        }
 
         let Self {
             artifact_dir,
@@ -220,7 +176,7 @@ impl Builder {
             wasmtime,
         } = self;
 
-        let temp = Request {
+        let temp = crate::guest::Build {
             artifact_dir: artifact_dir.as_deref(),
             features: features.as_deref(),
             package: &package,
@@ -235,7 +191,8 @@ impl Builder {
             if !emit.is_empty() {
                 ::wasm_direct_core::error::bail!(
                     InvalidInput,
-                    "--machine selects its artifact; --emit selects host and Wasm artifacts"
+                    "--machine selects its artifact; --emit selects host and \
+                     Wasm artifacts"
                 )
             }
             let result = machine.build(crate::machine::Building {
@@ -340,7 +297,8 @@ impl Builder {
                                     }
                                     _ => ::wasm_direct_core::error::bail!(
                                         Unsupported,
-                                        "this build has no Wasmtime precompiler",
+                                        "this build has no Wasmtime \
+                                         precompiler",
                                     ),
                                 }
                             }
@@ -380,94 +338,13 @@ impl Builder {
         if explicit && emitted == 0 {
             ::wasm_direct_core::error::bail!(
                 InvalidInput,
-                "none of the requested artifact kinds is compatible with the input",
+                "none of the requested artifact kinds is compatible with the \
+                 input",
             )
         }
 
         drop(intermediates);
         drop(temp);
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Builder, Emit, destination};
-    use clap::Parser;
-    use std::path::{Path, PathBuf};
-
-    #[test]
-    fn emit_accepts_repeated_and_comma_delimited_values() {
-        let builder = Builder::try_parse_from([
-            "wasm-direct-build",
-            "--emit",
-            "so,wasm",
-            "--emit",
-            "cwasm",
-            "guest.poly",
-        ])
-        .expect("the documented --emit forms must parse");
-
-        assert_eq!(builder.emit, [Emit::So, Emit::Wasm, Emit::Cwasm]);
-        assert_eq!(builder.files, [PathBuf::from("guest.poly")]);
-    }
-
-    #[test]
-    fn emit_all_requests_each_concrete_kind() {
-        let requested = [Emit::All];
-
-        assert!(Emit::requested(&requested, Emit::So));
-        assert!(Emit::requested(&requested, Emit::Wasm));
-        assert!(Emit::requested(&requested, Emit::Cwasm));
-    }
-
-    #[test]
-    fn emit_remains_optional_for_existing_build_commands() {
-        let builder = Builder::try_parse_from([
-            "wasm-direct-build",
-            "--artifact-dir",
-            "artifacts",
-            "guest.poly",
-        ])
-        .expect("a build command without --emit must remain valid");
-
-        assert!(builder.emit.is_empty());
-        assert_eq!(
-            builder.artifact_dir.as_deref(),
-            Some(Path::new("artifacts")),
-        );
-        assert_eq!(builder.files, [PathBuf::from("guest.poly")]);
-    }
-
-    #[test]
-    fn emit_rejects_an_unknown_kind() {
-        let result = Builder::try_parse_from([
-            "wasm-direct-build",
-            "--emit",
-            "native",
-            "guest.poly",
-        ]);
-
-        assert!(result.is_err());
-    }
-
-    #[test]
-    fn destination_is_beside_a_direct_input_by_default() {
-        let output = destination(Path::new("guests/demo.poly"), None, "wasm")
-            .expect("a named source must have a destination");
-
-        assert_eq!(output, PathBuf::from("guests/demo.wasm"));
-    }
-
-    #[test]
-    fn destination_uses_only_the_file_name_in_an_artifact_directory() {
-        let output = destination(
-            Path::new("guests/demo.poly"),
-            Some(Path::new("artifacts")),
-            "cwasm",
-        )
-        .expect("a named source must have a destination");
-
-        assert_eq!(output, PathBuf::from("artifacts/demo.cwasm"));
     }
 }

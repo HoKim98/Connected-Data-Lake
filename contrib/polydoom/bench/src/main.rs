@@ -23,21 +23,25 @@
 //! clock. The loop body touches memory alone: console text moves into a
 //! memory log, and the frame file and the console file follow the loop.
 
-use std::{io::Write, path::PathBuf, time::Instant};
+mod consts;
+
+use std::{io::Write, path::PathBuf, process::ExitCode, time::Instant};
 
 use polydoom_engine::GameState;
 use polydoom_pure::{
+    W1_TICS,
     args::Launch,
     mailbox::{Mailbox, OFF_FRAME_SEQ, STATUS_RUNNING},
     memfs,
     platform::GuestPlatform,
     protocol::FRAME_BYTES,
 };
+use wasm_direct_core::tracing::error;
 
-const W1_ARGS: &str = "-iwad doom1.wad -warp 1 1 -skill 3";
-const W2_ARGS: &str = "-iwad doom1.wad -timedemo demo1";
+use self::consts::{DEFAULT_OUT, DEFAULT_WAD, W1_ARGS, W2_ARGS};
 
 /// Moves the console text into the memory log.
+#[inline]
 fn drain(mailbox: *mut Mailbox, log: &mut Vec<u8>) {
     unsafe {
         if (*mailbox).console_len != 0 {
@@ -47,6 +51,9 @@ fn drain(mailbox: *mut Mailbox, log: &mut Vec<u8>) {
     }
 }
 
+/// Moves every console byte into the memory log, including text still
+/// waiting in the platform.
+#[inline]
 fn drain_all(mailbox: *mut Mailbox, state: &mut GameState, log: &mut Vec<u8>) {
     loop {
         drain(mailbox, log);
@@ -58,27 +65,29 @@ fn drain_all(mailbox: *mut Mailbox, state: &mut GameState, log: &mut Vec<u8>) {
     }
 }
 
+/// A duration in milliseconds.
+#[inline]
 fn ms(duration: std::time::Duration) -> f64 {
     duration.as_secs_f64() * 1000.0
 }
 
-fn main() {
+fn main() -> ExitCode {
     let mut argv = std::env::args().skip(1);
     let workload = argv.next().unwrap_or_else(|| String::from("w1"));
-    let mut wad_path = PathBuf::from("/mnt/build/polydoom/wad/doom1.wad");
-    let mut out = PathBuf::from("/mnt/build/polydoom/scratch/bench/native");
-    let mut tics: u32 = 2100;
+    let mut wad_path = PathBuf::from(DEFAULT_WAD);
+    let mut out = PathBuf::from(DEFAULT_OUT);
+    let mut tics: u32 = W1_TICS;
     let mut rep: u32 = 0;
     while let Some(flag) = argv.next() {
         let value = argv.next().unwrap_or_default();
         match flag.as_str() {
             "--wad" => wad_path = PathBuf::from(value),
             "--out" => out = PathBuf::from(value),
-            "--tics" => tics = value.parse().unwrap_or(2100),
+            "--tics" => tics = value.parse().unwrap_or(W1_TICS),
             "--rep" => rep = value.parse().unwrap_or(0),
             other => {
-                eprintln!("polydoom-bench: unknown option {other}");
-                std::process::exit(2);
+                error!("polydoom-bench: unknown option {other}");
+                return ExitCode::from(2);
             }
         }
     }
@@ -86,8 +95,8 @@ fn main() {
         "w1" => (W1_ARGS, false),
         "w2" => (W2_ARGS, true),
         other => {
-            eprintln!("polydoom-bench: workload {other}: w1 or w2");
-            std::process::exit(2);
+            error!("polydoom-bench: workload {other}: w1 or w2");
+            return ExitCode::from(2);
         }
     };
 
@@ -115,18 +124,19 @@ fn main() {
     let origin = Instant::now();
     unsafe { (*mailbox).clock_ms = 0 };
     // SAFETY: the mailbox stays alive, and in place, for the whole process.
-    let state = match unsafe { polydoom_pure::boot(mailbox, text.as_bytes(), wad) } {
-        Ok(state) => state,
-        Err(code) => {
-            let mut console = Vec::new();
-            drain(mailbox, &mut console);
-            eprintln!(
-                "polydoom-bench: boot failed ({code}): {}",
-                String::from_utf8_lossy(&console)
-            );
-            std::process::exit(1);
-        }
-    };
+    let state =
+        match unsafe { polydoom_pure::boot(mailbox, text.as_bytes(), wad) } {
+            Ok(state) => state,
+            Err(code) => {
+                let mut console = Vec::new();
+                drain(mailbox, &mut console);
+                error!(
+                    "polydoom-bench: boot failed ({code}): {}",
+                    String::from_utf8_lossy(&console)
+                );
+                return ExitCode::FAILURE;
+            }
+        };
     let boot_ms = ms(origin.elapsed());
     drain_all(mailbox, state, &mut log);
     let first_gametic = unsafe { (*mailbox).gametic };
@@ -186,10 +196,13 @@ fn main() {
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(
         stdout,
-        "{key} rep={rep} wad_read_ms={wad_read_ms:.3} boot_ms={boot_ms:.3} loop_ms={loop_ms:.3} steps={steps} \
-         first_gametic={first_gametic} gametic={gametic} tics={tics_run} ms_per_tic={:.4} tics_per_s={:.2} \
-         frame_seq={seq} frame_tic={frame_tic} status={status} timedemo=[{timed_line}]",
+        "{key} rep={rep} wad_read_ms={wad_read_ms:.3} boot_ms={boot_ms:.3} \
+         loop_ms={loop_ms:.3} steps={steps} first_gametic={first_gametic} \
+         gametic={gametic} tics={tics_run} ms_per_tic={:.4} \
+         tics_per_s={:.2} frame_seq={seq} frame_tic={frame_tic} \
+         status={status} timedemo=[{timed_line}]",
         loop_ms / f64::from(tics_run.max(1)),
         f64::from(tics_run) * 1000.0 / loop_ms,
     );
+    ExitCode::SUCCESS
 }

@@ -3,10 +3,11 @@
 
 use alloc::{format, string::String};
 
+pub(crate) use crate::consts::clock::ALPHABET;
 use wasm_direct_core::{builtins, result::Result};
 
 /// One instant in Unix milliseconds.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Instant(pub i64);
 
 impl Instant {
@@ -138,7 +139,6 @@ pub async fn uid() -> Result<String> {
 /// A random suffix of `len` characters from the alphabet Kubernetes uses for
 /// `generateName` (consonants and digits free of look-alikes).
 pub async fn suffix(len: usize) -> Result<String> {
-    const ALPHABET: &[u8] = b"bcdfghjklmnpqrstvwxz2456789";
     let mut bytes = [0u8; 16];
     builtins::clock::fill_random(&mut bytes).await?;
     let mut text = String::with_capacity(len);

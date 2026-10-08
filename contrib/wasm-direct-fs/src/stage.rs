@@ -14,10 +14,8 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::stage::BARRIER;
 use crate::{layout, side::Ordered};
-
-/// The most fsyncs one barrier keeps in flight.
-const BARRIER: usize = 64;
 
 /// The stem of file `index` of kind `kind` (`o` for an object, `r` for a
 /// row) in the batch of `token`.
@@ -26,7 +24,7 @@ pub(crate) fn stem(token: &str, kind: char, index: usize) -> String {
 }
 
 /// What a staged file does with its descriptor once its bytes stand.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub(crate) enum Hold {
     /// Keeps it open for the barrier of its batch.
     Open,
@@ -59,12 +57,21 @@ impl Staged {
             }
             opened => opened?,
         };
-        Ok(Self { path, fd: Some(fd.into_raw_fd()), synced: false })
+        Ok(Self {
+            path,
+            fd: Some(fd.into_raw_fd()),
+            synced: false,
+        })
     }
 
     /// Creates a staged file holding `bytes` and treats its descriptor as
     /// `hold` says.
-    pub(crate) async fn write(directory: &str, stem: &str, bytes: &[u8], hold: Hold) -> Result<Self> {
+    pub(crate) async fn write(
+        directory: &str,
+        stem: &str,
+        bytes: &[u8],
+        hold: Hold,
+    ) -> Result<Self> {
         let mut staged = Self::create(directory, stem).await?;
         let written = async {
             staged.write_at(0, bytes).await?;
@@ -88,16 +95,22 @@ impl Staged {
     }
 
     /// Writes all of `bytes` at `offset`.
-    pub(crate) async fn write_at(&self, offset: u64, bytes: &[u8]) -> Result<()> {
+    pub(crate) async fn write_at(
+        &self,
+        offset: u64,
+        bytes: &[u8],
+    ) -> Result<()> {
         let Some(fd) = self.fd else {
             bail!(InvalidInput, "staged file closed");
         };
         let mut rest = bytes;
         let mut position = offset;
         while !rest.is_empty() {
-            let at = i64::try_from(position).map_err(|_| ErrorKind::InvalidInput)?;
+            let at =
+                i64::try_from(position).map_err(|_| ErrorKind::InvalidInput)?;
             let count = u64::try_from(rest.len()).unwrap_or(u64::MAX);
-            let written = builtins::pipe::pwrite(rest, fd, at, count, false).await?;
+            let written =
+                builtins::pipe::pwrite(rest, fd, at, count, false).await?;
             let Some(next) = usize::try_from(written)
                 .ok()
                 .filter(|written| *written > 0)
@@ -124,7 +137,9 @@ impl Staged {
         match self.fd {
             _ if self.synced => Ok(()),
             Some(fd) => builtins::fs::fsync(fd).await,
-            None => bail!(InvalidInput, "staged file closed before its barrier"),
+            None => {
+                bail!(InvalidInput, "staged file closed before its barrier")
+            }
         }
     }
 
@@ -150,7 +165,12 @@ impl Staged {
         let moving = async {
             match layout::relocate(&self.path, destination).await {
                 Err(error) if layout::missing(&error) => {
-                    layout::mkdir(destination.rsplit_once('/').map_or(destination, |(parent, _)| parent)).await?;
+                    layout::mkdir(
+                        destination
+                            .rsplit_once('/')
+                            .map_or(destination, |(parent, _)| parent),
+                    )
+                    .await?;
                     layout::relocate(&self.path, destination).await
                 }
                 moved => moved,
@@ -172,14 +192,21 @@ pub(crate) async fn settle<'a, I>(files: I) -> Result<()>
 where
     I: Iterator<Item = &'a Staged> + Unpin,
 {
-    let outcomes: Vec<Result<()>> =
-        Ordered::new(files.filter(|staged| !staged.synced).map(Staged::sync), BARRIER).collect().await;
+    let outcomes: Vec<Result<()>> = Ordered::new(
+        files.filter(|staged| !staged.synced).map(Staged::sync),
+        BARRIER,
+    )
+    .collect()
+    .await;
     outcomes.into_iter().collect()
 }
 
 /// Awaits `futures` side by side, at most `width` at once, and answers
 /// every output in order.
-pub(crate) async fn side<I>(futures: I, width: usize) -> Vec<<I::Item as core::future::Future>::Output>
+pub(crate) async fn side<I>(
+    futures: I,
+    width: usize,
+) -> Vec<<I::Item as core::future::Future>::Output>
 where
     I: Iterator + Unpin,
     I::Item: core::future::Future,

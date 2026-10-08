@@ -7,24 +7,9 @@ use gst::{
     glib::{self, types::StaticType},
 };
 
-mod metadata {
-    use wasm_direct_transcriber_rt::asr::AutomaticSpeechRecognitionOptions;
+use crate::consts::asrfilter::metadata;
 
-    pub const CLASS: &str = "Audio/Text/Filter";
-    pub const CLASS_NAME: &str = "GstAsrFilter";
-    pub const LONG_NAME: &str = "Transcriber";
-
-    pub const AUTHORS: &str = env!("CARGO_PKG_AUTHORS");
-    pub const DESCRIPTION: &str = env!("CARGO_PKG_DESCRIPTION");
-    pub const NAME: &str = "asrfilter";
-
-    // Fixed values
-    pub(super) const CHANNEL: u32 = 1;
-    pub(super) const SAMPLE_RATE: u64 =
-        AutomaticSpeechRecognitionOptions::default_sample_rate();
-}
-
-// The public Rust wrapper type for our element
+// The public Rust wrapper type of this element.
 glib::wrapper! {
     struct Plugin(ObjectSubclass<self::imp::Plugin>)
     @extends

@@ -27,9 +27,9 @@ def flatten_json_dict(
     else:
         data = json.loads(data)
 
-    # Validate the input
+    # Check the input
     if not isinstance(data, MutableMapping):
-        raise ValueError('Not a dict')
+        raise ValueError('expected a dict')
 
     # Flatten
     for k, v in data.items():
@@ -81,7 +81,7 @@ def flatten_jsons_dict(
     elif isinstance(data, str):
         lines = data.splitlines()
     else:
-        raise ValueError('Not a list')
+        raise ValueError('expected a list')
 
     # Flatten
     for index, line in enumerate(lines):

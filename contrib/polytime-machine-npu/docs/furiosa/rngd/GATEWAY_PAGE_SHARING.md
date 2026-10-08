@@ -8,11 +8,11 @@ guest allocator는 장치가 기록하는 buffer와 host가 읽고 쓰는 buffer
 
 ## Qwen guest의 공유 page와 배치 규칙
 
-| 공유 위치 | 장치 기록 | host 접근 | 배치 규칙 |
-|---|---|---|---|
-| 층별 KV cache 할당 경계 | 이웃 cache 머리 행 | 해제 시 dlmalloc 경계 tag | `StageState::caches`가 24층 key, 이어서 24층 value를 `Vec<u16>` 한 할당에 둔다 |
-| cache 꼬리와 logits 머리 | decode 제자리 행 | 선택·보고 순회 | `StageState::new`가 logits와 보고 상태(`Bf16Table::allocated`: heap, 목록, 표시, 지수 순)를 cache 앞에 할당한다 |
-| prefill step buffer 사이 | prefill 출력 | 행 수가 바뀌면 해제 | `rows`가 step buffer의 행 수를 보관하고 다른 행 수에서 buffer를 교체한다 |
+| 공유 위치                | 장치 기록          | host 접근                 | 배치 규칙                                                                                                       |
+| ------------------------ | ------------------ | ------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| 층별 KV cache 할당 경계  | 이웃 cache 머리 행 | 해제 시 dlmalloc 경계 tag | `StageState::caches`가 24층 key, 이어서 24층 value를 `Vec<u16>` 한 할당에 둔다                                  |
+| cache 꼬리와 logits 머리 | decode 제자리 행   | 선택·보고 순회            | `StageState::new`가 logits와 보고 상태(`Bf16Table::allocated`: heap, 목록, 표시, 지수 순)를 cache 앞에 할당한다 |
+| prefill step buffer 사이 | prefill 출력       | 행 수가 바뀌면 해제       | `rows`가 step buffer의 행 수를 보관하고 다른 행 수에서 buffer를 교체한다                                        |
 
 ## 정책과 속성
 

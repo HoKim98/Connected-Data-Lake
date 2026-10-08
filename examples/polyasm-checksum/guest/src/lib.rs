@@ -4,6 +4,7 @@
 
 use wasm_direct_core as _;
 
+/// Sums every byte of the buffer, wrapping at 64 bits.
 #[inline(always)]
 pub fn checksum(bytes: &[u8]) -> u64 {
     bytes
@@ -17,8 +18,9 @@ pub fn polyasm_entry(bytes: &[u8]) -> u64 {
     checksum(bytes)
 }
 
+/// Requires the byte loop to compile for Wasm on every path.
 #[cfg(target_abi = "polyasm")]
-pub fn prove_checksum() {
+pub fn require_checksum() {
     use polyasm::property::{Wasm, arch, require_always};
     require_always::<Wasm, arch::Wasm32, _>(checksum);
 }

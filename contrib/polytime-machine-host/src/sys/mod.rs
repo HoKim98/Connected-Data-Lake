@@ -30,6 +30,13 @@
 //! architecture selects *within* the system's table, and the table is the
 //! system's.
 
-::polyasm_format::polyasm_supported_host! { all()
-    pub mod linux;
-}
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "riscv64",
+        target_arch = "x86_64",
+    ),
+))]
+pub mod linux;

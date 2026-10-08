@@ -5,7 +5,7 @@ pub const ENTRY: &CStr = c"polytime_entry";
 pub const ONE: u32 = 1;
 pub const ZERO: u32 = 0;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub enum Stage {
     Initialize,
     Device,

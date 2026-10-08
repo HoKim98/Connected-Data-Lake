@@ -60,14 +60,18 @@ impl From<Output> for ProcessOutput {
 }
 
 impl ExternalCommand {
-    /// Executes this exact argv and refuses every unexpected child status.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    /// Executes this exact argv and answers every unexpected child status
+    /// with [`Error::ChildFailed`].
+    #[::wasm_direct_core::tracing::instrument(
         name = "device_command_run",
-        level = "info",
-        skip(self),
-        fields(tool = ?tool, executable = ?self.executable),
+        level = Level::INFO,
+        fields(
+            executable = ?self.executable,
+            expected = ?expected,
+            tool = ?tool,
+        ),
         err(Debug),
-    ))]
+    )]
     pub fn run(
         &self,
         tool: Tool,

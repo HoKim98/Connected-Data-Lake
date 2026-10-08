@@ -10,9 +10,7 @@ use ::wasm_direct_core::{
     primitive::{BigPrimitive, ShortPrimitive, SignedPrimitive},
 };
 
-use crate::Result;
-
-const SECTION_LIMIT: usize = 32;
+use crate::{Result, consts::SECTION_LIMIT};
 
 /// A name in the host's explicitly selected eBPF helper namespace.
 pub struct HelperSymbol<'a> {
@@ -44,7 +42,7 @@ pub struct Elf<'a> {
     pub data: &'a [DataSymbol<'a>],
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Copy, Clone, Default)]
 struct Section<'a> {
     name: usize,
     kind: u32,
@@ -62,7 +60,7 @@ impl Section<'_> {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Symbol {
     name: usize,
     kind: u8,
@@ -94,7 +92,7 @@ impl Symbol {
 }
 
 /// Moving the entry function first preserves every other instruction's order.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Entry {
     first: usize,
     words: usize,

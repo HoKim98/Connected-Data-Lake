@@ -4,8 +4,10 @@
 #![cfg_attr(target_abi = "polyasm", feature(core_intrinsics))]
 
 use core::sync::atomic::{AtomicU64, Ordering};
+
 use wasm_direct_core as _;
 
+/// Increments the counter and answers its previous value.
 #[inline(always)]
 pub fn increment(counter: &AtomicU64) -> u64 {
     counter.fetch_add(1, Ordering::SeqCst)
@@ -26,8 +28,9 @@ pub fn polyasm_entry(counter: &AtomicU64) -> u64 {
     }
 }
 
+/// Requires the counter to compile for an FPGA on every path.
 #[cfg(target_abi = "polyasm")]
-pub fn prove_increment() {
+pub fn require_increment() {
     use polyasm::property::{Verilog, arch, require_always};
     require_always::<Verilog, arch::Fpga, _>(increment);
 }

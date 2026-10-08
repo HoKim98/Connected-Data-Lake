@@ -1,3 +1,4 @@
+pub use crate::consts::r_bsp::NF_SUBSECTOR;
 use crate::game_state::GameState;
 use crate::i_system::error;
 use crate::index::ToIndex;
@@ -11,15 +12,15 @@ use crate::p_setup::SideId;
 use crate::p_setup::SubsectorId;
 use crate::r_defs::DrawSeg;
 use crate::r_draw::RDrawState;
+use crate::r_main::RMainState;
 use crate::r_main::point_on_side;
 use crate::r_main::point_to_angle;
-use crate::r_main::RMainState;
 use crate::r_plane::find_plane;
 use crate::r_segs::store_wall_range;
 use crate::r_things::add_sprites;
-use crate::tables::Angle;
-use crate::tables::ANG180;
 use crate::tables::ANG90;
+use crate::tables::ANG180;
+use crate::tables::Angle;
 
 pub struct RBspState {
     pub curline: SegId,
@@ -62,12 +63,11 @@ impl Default for RBspState {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct ClipRange {
     pub first: i32,
     pub last: i32,
 }
-pub const NF_SUBSECTOR: i32 = 0x8000;
 pub fn clear_draw_segs(r_bsp: &mut RBspState) {
     r_bsp.ds_p = 0;
 }
@@ -82,7 +82,8 @@ pub fn clip_solid_wall_segment(state: &mut GameState, first: i32, last: i32) {
             let mut next = state.render.r_bsp.newend;
             state.render.r_bsp.newend += 1;
             while next != start {
-                state.render.r_bsp.solidsegs[next] = state.render.r_bsp.solidsegs[next - 1];
+                state.render.r_bsp.solidsegs[next] =
+                    state.render.r_bsp.solidsegs[next - 1];
                 next -= 1;
             }
             state.render.r_bsp.solidsegs[next].first = first;
@@ -110,7 +111,8 @@ pub fn clip_solid_wall_segment(state: &mut GameState, first: i32, last: i32) {
         if last > state.render.r_bsp.solidsegs[next].last {
             continue;
         }
-        state.render.r_bsp.solidsegs[start].last = state.render.r_bsp.solidsegs[next].last;
+        state.render.r_bsp.solidsegs[start].last =
+            state.render.r_bsp.solidsegs[next].last;
         break false;
     };
     if reached_end_of_gap {
@@ -124,7 +126,8 @@ pub fn clip_solid_wall_segment(state: &mut GameState, first: i32, last: i32) {
     while next != state.render.r_bsp.newend {
         next += 1;
         start += 1;
-        state.render.r_bsp.solidsegs[start] = state.render.r_bsp.solidsegs[next];
+        state.render.r_bsp.solidsegs[start] =
+            state.render.r_bsp.solidsegs[next];
     }
     state.render.r_bsp.newend = start + 1;
 }
@@ -165,13 +168,21 @@ pub fn clear_clip_segs(r_bsp: &mut RBspState, r_draw: &RDrawState) {
     r_bsp.solidsegs[1].last = 0x7fffffff;
     r_bsp.newend = 2;
 }
-/// The screen columns `x1..x2` that the seg covers, or `None` when it faces away, lies outside the
-/// view or is too thin to show. Sets `rw_angle1` (the angle to the seg's first vertex).
-fn seg_screen_columns(state: &mut GameState, line: SegId) -> Option<(i32, i32)> {
-    let line_v1 = state.world.p_setup.vertexes[state.world.p_setup.seg(line).v1.0 as usize];
-    let line_v2 = state.world.p_setup.vertexes[state.world.p_setup.seg(line).v2.0 as usize];
-    let mut angle1: Angle = point_to_angle(&state.render.r_main, line_v1.x, line_v1.y);
-    let mut angle2: Angle = point_to_angle(&state.render.r_main, line_v2.x, line_v2.y);
+/// The screen columns `x1..x2` that the seg covers, or `None` when it faces
+/// away, lies outside the view or is too thin to show. Sets `rw_angle1` (the
+/// angle to the seg's first vertex).
+fn seg_screen_columns(
+    state: &mut GameState,
+    line: SegId,
+) -> Option<(i32, i32)> {
+    let line_v1 = state.world.p_setup.vertexes
+        [state.world.p_setup.seg(line).v1.0 as usize];
+    let line_v2 = state.world.p_setup.vertexes
+        [state.world.p_setup.seg(line).v2.0 as usize];
+    let mut angle1: Angle =
+        point_to_angle(&state.render.r_main, line_v1.x, line_v1.y);
+    let mut angle2: Angle =
+        point_to_angle(&state.render.r_main, line_v2.x, line_v2.y);
     let span: Angle = angle1 - angle2;
     if span >= ANG180 {
         return None;
@@ -205,8 +216,8 @@ fn seg_screen_columns(state: &mut GameState, line: SegId) -> Option<(i32, i32)> 
     Some((x1, x2))
 }
 
-/// Whether the two sectors around a two-sided seg look the same from the front, so that
-/// (with no middle texture on the side) the seg draws nothing.
+/// Whether the two sectors around a two-sided seg look the same from the front,
+/// so that (with no middle texture on the side) the seg draws nothing.
 fn seg_is_invisible(state: &GameState, line: SegId) -> bool {
     let p_setup = &state.world.p_setup;
     let (front, back) = (
@@ -221,15 +232,16 @@ fn seg_is_invisible(state: &GameState, line: SegId) -> bool {
         && p_setup.side(p_setup.seg(line).sidedef).midtexture == 0
 }
 
-/// Whether the back sector's opening is closed: its ceiling at or below the front floor, or its
-/// floor at or above the front ceiling.
+/// Whether the back sector's opening is closed: its ceiling at or below the
+/// front floor, or its floor at or above the front ceiling.
 fn seg_opening_is_closed(state: &GameState) -> bool {
     let p_setup = &state.world.p_setup;
     let (front, back) = (
         p_setup.sector(state.render.r_bsp.front()),
         p_setup.sector(state.render.r_bsp.back()),
     );
-    back.ceilingheight <= front.floorheight || back.floorheight >= front.ceilingheight
+    back.ceilingheight <= front.floorheight
+        || back.floorheight >= front.ceilingheight
 }
 
 pub fn add_line(state: &mut GameState, line: SegId) {
@@ -258,7 +270,11 @@ pub static CHECKCOORD: [[i32; 4]; 12] = [
     [2, 1, 3, 0],
     [0; 4],
 ];
-pub fn check_bbox(r_bsp: &RBspState, r_main: &RMainState, bspcoord: BBox) -> bool {
+pub fn check_bbox(
+    r_bsp: &RBspState,
+    r_main: &RMainState,
+    bspcoord: BBox,
+) -> bool {
     let boxx: i32 = if r_main.viewx <= bspcoord[BoxIndex::Left] {
         0
     } else if r_main.viewx < bspcoord[BoxIndex::Right] {
@@ -315,7 +331,8 @@ pub fn check_bbox(r_bsp: &RBspState, r_main: &RMainState, bspcoord: BBox) -> boo
     while r_bsp.solidsegs[start].last < sx2 {
         start += 1;
     }
-    if sx1 >= r_bsp.solidsegs[start].first && sx2 <= r_bsp.solidsegs[start].last {
+    if sx1 >= r_bsp.solidsegs[start].first && sx2 <= r_bsp.solidsegs[start].last
+    {
         return false;
     }
     true
@@ -355,7 +372,9 @@ pub fn r_subsector(state: &mut GameState, num: i32) {
     } else {
         state.render.r_plane.floorplane = None;
     }
-    if ceilingheight > state.render.r_main.viewz || ceilingpic == state.render.r_sky.skyflatnum {
+    if ceilingheight > state.render.r_main.viewz
+        || ceilingpic == state.render.r_sky.skyflatnum
+    {
         state.render.r_plane.ceilingplane = Some(find_plane(
             &mut state.render.r_plane,
             &state.render.r_sky,
@@ -382,7 +401,11 @@ pub fn render_bspnode(state: &mut GameState, bspnum: i32) {
         return;
     }
     let bsp = state.world.p_setup.nodes[bspnum.idx()];
-    let side: i32 = point_on_side(state.render.r_main.viewx, state.render.r_main.viewy, &bsp);
+    let side: i32 = point_on_side(
+        state.render.r_main.viewx,
+        state.render.r_main.viewy,
+        &bsp,
+    );
     render_bspnode(state, i32::from(bsp.children[side.idx()]));
     if check_bbox(
         &state.render.r_bsp,
@@ -394,7 +417,8 @@ pub fn render_bspnode(state: &mut GameState, bspnum: i32) {
 }
 
 impl RBspState {
-    /// The sector in front of the line being processed (always set while walls are drawn).
+    /// The sector in front of the line being processed (always set while walls
+    /// are drawn).
     pub fn front(&self) -> SectorId {
         self.frontsector.expect("no current front sector")
     }

@@ -1,5 +1,11 @@
+//! The log filtering pipeline: `grep` and `interpolate` between a source
+//! and a sink.
+#![expect(
+    incomplete_features,
+    reason = "`generic_const_exprs` carries the compiler's unfinished mark; \
+the element arrays of the epipe builtins use it"
+)]
 #![feature(generic_const_exprs)]
-#![allow(incomplete_features)]
 #![feature(more_qualified_paths)]
 #![feature(str_from_raw_parts)]
 #![feature(type_alias_impl_trait)]
@@ -72,6 +78,8 @@ pub async fn pipe(
     src.map_ok(|_| ()).try_collect().await
 }
 
+/// Executes a log filtering pipeline whose pattern the guest passes as a
+/// pointer and a length.
 #[::wasm_direct_core::export(namespace = "scenario", name = "log-filter")]
 async fn pipe_export(
     src: RawFd,
@@ -85,6 +93,7 @@ async fn pipe_export(
     pipe(src, dst, chunk_size, pattern).await
 }
 
+/// Filters `Cargo.toml` for `wasm-direct` into `/dev/null`.
 #[::wasm_direct_core::export(namespace = "scenario", name = "log-filter-bench")]
 async fn pipe_bench() -> Result<()> {
     // filesrc path={path}

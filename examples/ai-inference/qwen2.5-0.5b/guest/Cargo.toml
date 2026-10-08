@@ -1,8 +1,21 @@
 [package]
-name = "qwen2-5-0-5b-guest"
-version = "0.1.0"
-edition = "2024"
-license = "MIT"
+name = "wasm-direct-example-ai-inference-qwen2-5-0-5b-guest"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+homepage = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
@@ -10,12 +23,13 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 export = []
+std = ["wasm-direct-core/std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-regex = { version = "1.12.4", default-features = false, features = ["unicode"] }
+regex = { workspace = true, features = ["unicode"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }
 wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-fs", "macros"] }
 wasm-direct-http = { workspace = true, features = ["macros"] }
-wasm-direct-service-ai-inference-protocol = { path = "../../../../services/ai-inference/protocol" }
+wasm-direct-service-ai-inference-protocol = { workspace = true }

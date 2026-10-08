@@ -1,5 +1,10 @@
+pub use crate::consts::s_sound::{
+    NORM_SEP, S_ATTENUATOR, S_CLIPPING_DIST, S_CLOSE_DIST, S_STEREO_SWING,
+};
 use crate::d_mode::GameMode;
 use crate::game_state::GameState;
+use crate::i_sound::ISoundState;
+use crate::i_sound::SndDevice;
 use crate::i_sound::get_sfx_lump_num;
 use crate::i_sound::i_set_music_volume;
 use crate::i_sound::i_start_sound;
@@ -14,24 +19,22 @@ use crate::i_sound::stop_song;
 use crate::i_sound::un_register_song;
 use crate::i_sound::update_sound;
 use crate::i_sound::update_sound_params;
-use crate::i_sound::ISoundState;
-use crate::i_sound::SndDevice;
 use crate::i_system::at_exit;
 use crate::i_system::error;
 use crate::index::ToIndex;
-use crate::m_fixed::fixed_mul;
 use crate::m_fixed::Fixed;
+use crate::m_fixed::fixed_mul;
 use crate::p_mobj::MobjId;
 use crate::p_setup::SectorId;
 use crate::platform::DoomPlatform;
 use crate::r_main::point_to_angle2;
+use crate::sounds::NUMSFX;
 use crate::sounds::SfxId;
 use crate::sounds::SfxName;
 use crate::sounds::SoundsState;
-use crate::sounds::NUMSFX;
 use crate::sounds::{MusicName, NUMMUSIC};
-use crate::tables::fine_sine;
 use crate::tables::Angle;
+use crate::tables::fine_sine;
 use crate::w_wad::get_num_for_name;
 use crate::w_wad::lump_bytes;
 use crate::w_wad::lump_length;
@@ -67,7 +70,7 @@ impl Default for SSoundState {
 /// shares the `{thinker, x, y, z}` prefix of Mobj by construction) --
 /// callers rely on that layout pun to pass a sector's position as if it
 /// were a thing. This enum replaces the pun with an explicit tag.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SoundOrigin {
     None,
     Mobj(MobjId),
@@ -91,17 +94,12 @@ impl SoundOrigin {
         }
     }
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Channel {
     pub sfxinfo: Option<SfxId>,
     pub origin: SoundOrigin,
     pub handle: i32,
 }
-pub const S_CLIPPING_DIST: Fixed = Fixed::from_int(1200);
-pub const S_CLOSE_DIST: Fixed = Fixed::from_int(200);
-pub const S_ATTENUATOR: i32 = S_CLIPPING_DIST.to_int() - S_CLOSE_DIST.to_int();
-pub const S_STEREO_SWING: Fixed = Fixed::from_int(96);
-pub const NORM_SEP: i32 = 128;
 pub fn s_init(state: &mut GameState, sfx_volume_0: i32, music_volume_0: i32) {
     set_sfx_volume(&mut state.audio.s_sound, sfx_volume_0);
     s_set_music_volume(
@@ -222,7 +220,9 @@ fn get_channel(
             let channel_sfx = s_sound.channels[cnum.idx()]
                 .sfxinfo
                 .expect("every channel is in use when none is free");
-            if sounds.sfx_mut(channel_sfx).priority >= sounds.s_sfx[sfxinfo.0 as usize].priority {
+            if sounds.sfx_mut(channel_sfx).priority
+                >= sounds.s_sfx[sfxinfo.0 as usize].priority
+            {
                 break;
             }
             cnum += 1;
@@ -253,11 +253,13 @@ fn adjust_sound_params(
     };
     let adx = (listener_x - source_x).abs();
     let ady = (listener_y - source_y).abs();
-    let mut approx_dist = adx + ady - ((if adx < ady { adx } else { ady }) >> 1);
+    let mut approx_dist =
+        adx + ady - ((if adx < ady { adx } else { ady }) >> 1);
     if state.game.g_game.gamemap != 8 && approx_dist > S_CLIPPING_DIST {
         return None;
     }
-    let mut angle: Angle = point_to_angle2(listener_x, listener_y, source_x, source_y);
+    let mut angle: Angle =
+        point_to_angle2(listener_x, listener_y, source_x, source_y);
     if angle > listener_angle {
         angle -= listener_angle;
     } else {
@@ -272,14 +274,21 @@ fn adjust_sound_params(
         if approx_dist > S_CLIPPING_DIST {
             approx_dist = S_CLIPPING_DIST;
         }
-        15 + (state.audio.s_sound.snd_sfx_volume - 15) * (S_CLIPPING_DIST - approx_dist).to_int()
+        15 + (state.audio.s_sound.snd_sfx_volume - 15)
+            * (S_CLIPPING_DIST - approx_dist).to_int()
             / S_ATTENUATOR
     } else {
-        state.audio.s_sound.snd_sfx_volume * (S_CLIPPING_DIST - approx_dist).to_int() / S_ATTENUATOR
+        state.audio.s_sound.snd_sfx_volume
+            * (S_CLIPPING_DIST - approx_dist).to_int()
+            / S_ATTENUATOR
     };
     (vol > 0).then_some((vol, sep))
 }
-pub fn s_start_sound(state: &mut GameState, origin: SoundOrigin, sfx_id: SfxName) {
+pub fn s_start_sound(
+    state: &mut GameState,
+    origin: SoundOrigin,
+    sfx_id: SfxName,
+) {
     let mut volume = state.audio.s_sound.snd_sfx_volume;
     if sfx_id == SfxName::SfxNone {
         error("Bad sfx #: 0");
@@ -294,15 +303,20 @@ pub fn s_start_sound(state: &mut GameState, origin: SoundOrigin, sfx_id: SfxName
             volume = state.audio.s_sound.snd_sfx_volume;
         }
     }
-    // The listener is only required when origin != None, matching the vanilla invariant that
-    // a non-null sound origin implies the console player's mobj already exists.
-    let listener_mo_id = state.game.g_game.players[state.game.g_game.consoleplayer].mo;
-    let positional_listener = (origin != SoundOrigin::None)
-        .then(|| listener_mo_id.expect("a positional sound needs the console player's mobj"));
-    let sep: i32 = if let Some(listener) =
-        positional_listener.filter(|&listener| origin != SoundOrigin::Mobj(listener))
+    // The listener is only required when origin != None, matching the vanilla
+    // invariant that a non-null sound origin implies the console player's
+    // mobj already exists.
+    let listener_mo_id =
+        state.game.g_game.players[state.game.g_game.consoleplayer].mo;
+    let positional_listener = (origin != SoundOrigin::None).then(|| {
+        listener_mo_id
+            .expect("a positional sound needs the console player's mobj")
+    });
+    let sep: i32 = if let Some(listener) = positional_listener
+        .filter(|&listener| origin != SoundOrigin::Mobj(listener))
     {
-        let Some((adjusted_volume, adjusted_sep)) = adjust_sound_params(state, listener, origin)
+        let Some((adjusted_volume, adjusted_sep)) =
+            adjust_sound_params(state, listener, origin)
         else {
             return;
         };
@@ -410,8 +424,8 @@ pub fn update_sounds(state: &mut GameState, listener: Option<MobjId>) {
         }
         let positional_listener = (c.origin != SoundOrigin::None)
             .then(|| listener.expect("positional sound needs a listener"));
-        if let Some(listener) =
-            positional_listener.filter(|&listener| SoundOrigin::Mobj(listener) != c.origin)
+        if let Some(listener) = positional_listener
+            .filter(|&listener| SoundOrigin::Mobj(listener) != c.origin)
         {
             match adjust_sound_params(state, listener, c.origin) {
                 None => stop_channel(
@@ -421,13 +435,22 @@ pub fn update_sounds(state: &mut GameState, listener: Option<MobjId>) {
                     cnum,
                 ),
                 Some((volume, sep)) => {
-                    update_sound_params(&mut state.audio.i_sound, c.handle, volume, sep);
+                    update_sound_params(
+                        &mut state.audio.i_sound,
+                        c.handle,
+                        volume,
+                        sep,
+                    );
                 }
             }
         }
     }
 }
-pub fn s_set_music_volume(i_sound: &mut ISoundState, platform: &mut dyn DoomPlatform, volume: i32) {
+pub fn s_set_music_volume(
+    i_sound: &mut ISoundState,
+    platform: &mut dyn DoomPlatform,
+    volume: i32,
+) {
     if !(0..=127).contains(&volume) {
         error(&format!("Attempt to set music volume at {volume}"));
     }

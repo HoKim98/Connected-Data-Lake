@@ -6,6 +6,7 @@ use wasm_direct_core::math::{
     weights::{Encoding, Weights},
 };
 
+/// Encoded tensor bytes with their checked shape.
 #[derive(Debug)]
 pub struct Payload<'a, const RANK: usize, E> {
     dimensions: [usize; RANK],
@@ -13,6 +14,7 @@ pub struct Payload<'a, const RANK: usize, E> {
 }
 
 impl<'a, const RANK: usize, E: Encoding> Payload<'a, RANK, E> {
+    /// Pairs encoded bytes with a shape whose scalar count matches them.
     pub fn new(
         bytes: &'a [u8],
         dimensions: [usize; RANK],
@@ -35,10 +37,12 @@ impl<'a, const RANK: usize, E: Encoding> Payload<'a, RANK, E> {
         })
     }
 
+    /// The row-major shape.
     pub fn dimensions(&self) -> &[usize; RANK] {
         &self.dimensions
     }
 
+    /// The encoded weights.
     pub fn weights(&self) -> &Weights<'a, E> {
         &self.weights
     }
@@ -52,8 +56,7 @@ impl<'a, const RANK: usize, E: Encoding> Payload<'a, RANK, E> {
         if output.len() != self.weights.len() {
             return None;
         }
-        #[cfg(feature = "tracing-debug")]
-        ::tracing::debug!(
+        ::wasm_direct_core::tracing::debug!(
             rank = RANK,
             elements = output.len(),
             "decoding tensor payload"

@@ -2,7 +2,7 @@
 //!
 //! The process initializes the guest register banks and linear memory, enters
 //! the selected record, and exits with the low byte of integer register R0.
-//! Guest host-service imports require a service runtime and are refused here.
+//! Guest host-service imports require a service runtime and stop here.
 
 pub(crate) mod packet;
 pub(crate) mod window;
@@ -23,10 +23,13 @@ use polytime_core::{
     Result,
     capability::Capabilities,
     machine::Machine,
-    plugin::{Guard, Refused},
+    plugin::{Guard, Stopped},
     portable::{container, link},
 };
-use wasm_direct_core::error::{bail, error};
+use wasm_direct_core::{
+    error::{bail, error},
+    primitive::U64Primitive,
+};
 
 use crate::{
     NativeMachineInput, NativeMachineOptions, native::Pending, record::Waiting,
@@ -101,7 +104,7 @@ impl Build<'_> {
         {
             bail!(InvalidInput, "the CPU image has no entry record {entry}")
         }
-        if linked.data.len() as u64 > memory_bytes {
+        if linked.data.len().to_u64() > memory_bytes {
             bail!(InvalidData, "CPU image data does not fit declared memory")
         }
         // Preserve symbolic function ordinals from the original relocations.
@@ -141,16 +144,16 @@ impl Build<'_> {
                         .map(|function| function.record),
                     _ => bodies.callee(site),
                 };
-                if let Some(callee) = callee {
-                    if !records.contains(&callee) {
-                        records.push(callee);
-                    }
+                if let Some(callee) = callee
+                    && !records.contains(&callee)
+                {
+                    records.push(callee);
                 }
             }
         }
         // Standalone executables need an independently reserved guest stack
         // even when the container declares only data memory. Bound it
-        // by the sum of reachable frame reservations; the proof refuses
+        // by the sum of reachable frame reservations; the proof stops at
         // paths exceeding it.
         let stack_bottom =
             memory_bytes.checked_next_multiple_of(16).ok_or_else(|| {
@@ -175,7 +178,7 @@ impl Build<'_> {
         let stack_top = stack_bottom
             .checked_add(stack_bytes)
             .and_then(|n| n.checked_next_multiple_of(16))
-            .filter(|n| *n <= i64::MAX as u64)
+            .filter(|n| *n <= i64::MAX.cast_unsigned())
             .ok_or_else(|| {
                 error!(OutOfMemory, "guest stack address overflow")
             })?;
@@ -211,9 +214,6 @@ impl Build<'_> {
         }
     }
 }
-
-pub(crate) const STARTUP_BYTES: usize = 512;
-const PAGE: usize = 4096;
 
 pub(crate) struct Plan {
     pub(crate) bodies: Bodies,
@@ -257,7 +257,9 @@ impl Storage {
                     .iter()
                     .find(|body| body.record == *record)
             })
-            .try_fold(0usize, |sum, body| sum.checked_add(body.count as usize))
+            .try_fold(0usize, |sum, body| {
+                sum.checked_add(usize::try_from(body.count).ok()?)
+            })
             .ok_or_else(|| {
                 error!(OutOfMemory, "CPU instruction count overflowed")
             })?;
@@ -308,19 +310,19 @@ impl Guard for Required<'_> {
     }
 
     #[inline]
-    fn refuse(&self, refusal: Refused) -> Result<()> {
+    fn stopped(&self, stopped: Stopped) -> Result<()> {
         let opcode = self
             .bodies
             .steps()
             .iter()
-            .find(|step| step.pc == refusal.site.pc)
+            .find(|step| step.pc == stopped.site.pc)
             .map(|step| step.opcode);
         bail!(
             Unsupported,
-            "CPU refused record {} at PC {} ({opcode:?}): {:?}",
-            refusal.site.function,
-            refusal.site.pc,
-            refusal.refusal
+            "CPU stopped at record {} at PC {} ({opcode:?}): {:?}",
+            stopped.site.function,
+            stopped.site.pc,
+            stopped.stop
         )
     }
 }
@@ -359,4 +361,6 @@ pub(crate) fn lower<M: Machine>(lowering: Lowering<'_, M>) -> Result<()> {
     Ok(())
 }
 
+use crate::consts::executable::PAGE;
+pub(crate) use crate::consts::executable::STARTUP_BYTES;
 pub(crate) use crate::sys::linux::executable::{Layout, Packing, pack};

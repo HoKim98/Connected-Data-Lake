@@ -139,7 +139,7 @@ impl Options {
 
     pub(super) fn context<'a>(&self, bytes: &'a [u8]) -> Context<'a> {
         // The runtime resolves this opaque token through its borrowed context
-        // table; guest code never dereferences the host options object.
+        // table; the host options object stays in host hands alone.
         let token = self as *const Self as usize as u64;
         Context {
             identity: Identity { value: token },

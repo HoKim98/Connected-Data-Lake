@@ -30,7 +30,7 @@ use crate::{
     registry::Resource,
     select::Selector,
     status::ApiError,
-    table::{self, Include, Form},
+    table::{self, Form, Include},
 };
 
 /// One watch, ready to stream.
@@ -73,9 +73,13 @@ impl State {
         let resource = &self.watch.resource;
         let object = match self.watch.form {
             Form::Table => {
-                let version = json::text(object, &["metadata", "resourceVersion"]).to_owned();
+                let version =
+                    json::text(object, &["metadata", "resourceVersion"])
+                        .to_owned();
                 let mut presented = crate::api::present(resource, object);
-                if json::text(&presented, &["metadata", "resourceVersion"]).is_empty() {
+                if json::text(&presented, &["metadata", "resourceVersion"])
+                    .is_empty()
+                {
                     json::object_mut(&mut presented, &["metadata"])
                         .insert("resourceVersion".to_string(), json!(version));
                 }
@@ -94,20 +98,24 @@ impl State {
             Form::Metadata => table::partial(object),
             Form::Object => crate::api::present(resource, object),
         };
-        let mut bytes = json::bytes(&json!({ "type": change, "object": object }));
+        let mut bytes =
+            json::bytes(&json!({ "type": change, "object": object }));
         bytes.push(b'\n');
         bytes
     }
 
     fn matches(&self, object: &Value) -> bool {
-        self.watch.labels.matches_labels(object) && self.watch.fields.matches_fields(object)
+        self.watch.labels.matches_labels(object)
+            && self.watch.fields.matches_fields(object)
     }
 
     /// Reads the journal past the offset; answers the frames of the new
     /// records, or the 410 frame.
     async fn poll(&mut self, now: Instant) -> Result<Vec<u8>> {
         let journal = format!("{}/journal.jsonl", self.watch.store_dir);
-        let Some(file) = io::open(&journal, FileOptions::default().read_only()).await? else {
+        let Some(file) =
+            io::open(&journal, FileOptions::default().read_only()).await?
+        else {
             return Ok(Vec::new());
         };
         let head = {
@@ -136,7 +144,10 @@ impl State {
         let bytes = io::read_from(&file, self.offset).await;
         file.close().await?;
         let bytes = bytes?;
-        let complete = bytes.iter().rposition(|byte| *byte == b'\n').map_or(0, |end| end + 1);
+        let complete = bytes
+            .iter()
+            .rposition(|byte| *byte == b'\n')
+            .map_or(0, |end| end + 1);
         let records: Vec<(u64, Value)> = bytes[..complete]
             .split(|byte| *byte == b'\n')
             .filter(|line| !line.is_empty() && !line.starts_with(b"{\"base\""))
@@ -146,16 +157,19 @@ impl State {
         if fresh && !self.started {
             // the first read decides whether the journal still reaches back
             // to the requested version
-            let oldest = records
-                .first()
-                .map_or_else(|| base.unwrap_or(0), |(seq, _)| seq.saturating_sub(1));
-            if self.watch.since < oldest && self.watch.since < base.unwrap_or(0) {
+            let oldest = records.first().map_or_else(
+                || base.unwrap_or(0),
+                |(seq, _)| seq.saturating_sub(1),
+            );
+            if self.watch.since < oldest && self.watch.since < base.unwrap_or(0)
+            {
                 let status = ApiError::gone(format!(
                     "too old resource version: {} ({})",
                     self.watch.since, oldest
                 ))
                 .status();
-                let mut frame = json::bytes(&json!({ "type": "ERROR", "object": status }));
+                let mut frame =
+                    json::bytes(&json!({ "type": "ERROR", "object": status }));
                 frame.push(b'\n');
                 self.done = true;
                 return Ok(frame);
@@ -182,7 +196,9 @@ impl State {
         }
         self.started = true;
         self.base = base;
-        self.offset = self.offset.saturating_add(u64::try_from(complete).unwrap_or(0));
+        self.offset = self
+            .offset
+            .saturating_add(u64::try_from(complete).unwrap_or(0));
         Ok(out)
     }
 
@@ -250,7 +266,10 @@ impl State {
                 // and the write tells a closed connection apart
                 return Some(Ok(b"\n".to_vec()));
             }
-            if let Err(error) = builtins::time::sleep(Duration::from_millis(self.watch.poll_ms)).await {
+            if let Err(error) =
+                builtins::time::sleep(Duration::from_millis(self.watch.poll_ms))
+                    .await
+            {
                 return Some(Err(error));
             }
         }
@@ -259,13 +278,19 @@ impl State {
 
 /// The `base` of a journal header line.
 fn base_of(head: &[u8]) -> Option<u64> {
-    let end = head.iter().position(|byte| *byte == b'\n').unwrap_or(head.len());
+    let end = head
+        .iter()
+        .position(|byte| *byte == b'\n')
+        .unwrap_or(head.len());
     let value: Value = serde_json::from_slice(&head[..end]).ok()?;
     value.get("base")?.as_u64()
 }
 
 /// The frames of a watch.
-pub fn stream(watch: Watch, now: Instant) -> impl Stream<Item = Result<Vec<u8>>> {
+pub fn stream(
+    watch: Watch,
+    now: Instant,
+) -> impl Stream<Item = Result<Vec<u8>>> {
     let state = State {
         watch,
         offset: 0,
@@ -291,7 +316,12 @@ pub fn log_stream(log: crate::api::Log) -> impl Stream<Item = Result<Vec<u8>>> {
         done: bool,
     }
     let offsets = alloc::vec![0; log.files.len()];
-    let state = LogState { log, offsets, first: true, done: false };
+    let state = LogState {
+        log,
+        offsets,
+        first: true,
+        done: false,
+    };
     stream::unfold(state, |mut state| async move {
         if state.done {
             return None;
@@ -299,13 +329,16 @@ pub fn log_stream(log: crate::api::Log) -> impl Stream<Item = Result<Vec<u8>>> {
         loop {
             let mut out = Vec::new();
             for (index, path) in state.log.files.iter().enumerate() {
-                let Ok(Some(file)) = io::open(path, FileOptions::default().read_only()).await else {
+                let Ok(Some(file)) =
+                    io::open(path, FileOptions::default().read_only()).await
+                else {
                     continue;
                 };
                 let read = io::read_from(&file, state.offsets[index]).await;
                 let _ = file.close().await;
                 if let Ok(bytes) = read {
-                    state.offsets[index] += u64::try_from(bytes.len()).unwrap_or(0);
+                    state.offsets[index] +=
+                        u64::try_from(bytes.len()).unwrap_or(0);
                     out.extend(bytes);
                 }
             }
@@ -328,7 +361,10 @@ pub fn log_stream(log: crate::api::Log) -> impl Stream<Item = Result<Vec<u8>>> {
             if pod_gone(&state.log).await {
                 return None;
             }
-            if builtins::time::sleep(Duration::from_millis(state.log.poll_ms)).await.is_err() {
+            if builtins::time::sleep(Duration::from_millis(state.log.poll_ms))
+                .await
+                .is_err()
+            {
                 return None;
             }
         }
@@ -363,5 +399,9 @@ fn tail(text: &[u8], lines: usize) -> Vec<u8> {
             }
         }
     }
-    if lines == 0 { Vec::new() } else { text.to_vec() }
+    if lines == 0 {
+        Vec::new()
+    } else {
+        text.to_vec()
+    }
 }

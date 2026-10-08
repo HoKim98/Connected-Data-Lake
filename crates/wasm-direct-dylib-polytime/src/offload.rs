@@ -17,19 +17,35 @@
 //! differential run. When the first guest work that traced a bucket ends,
 //! the bucket plans and the profile land in `artifacts/stages` of the
 //! wasm-direct-fs root ([`cache`]), and a deployment thread derives the
-//! stages, compiles one device stage per callee and bucket, plans and deploys the
-//! stages over the polylogy namespace ([`deploy`]), loads the device stages once per
-//! plan group, runs every captured call on the device against its CPU result
-//! ([`admission`]) and then serves. A call outside the served buckets runs
-//! its CPU body.
+//! stages, compiles one device stage per callee and bucket, plans and deploys
+//! the stages over the polylogy namespace ([`deploy`]), loads the device stages
+//! once per plan group, runs every captured call on the device against its CPU
+//! result ([`admission`]) and then serves. A call outside the served buckets
+//! runs its CPU body.
 
 use alloc::{boxed::Box, format, string::String, vec, vec::Vec};
-use std::{collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex, OnceLock, RwLock, atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64,
-        AtomicUsize, Ordering}}};
-use polytime_machine_npu::compiler::{compile::PreparedOffloads,
-    trace::{Entry, FileBacking, FileRegion, FileTensor, Mask, ObservedBucket, Path as WordPath, PortKind,
-        Protocol, StagePlan, Tracer, bucket_key}};
+use polytime_machine_npu::{
+    compiler::{
+        compile::PreparedOffloads,
+        lower::rngd,
+        trace::{
+            Entry, FileBacking, FileRegion, FileTensor, Mask, ObservedBucket,
+            Path as WordPath, PortKind, Protocol, StagePlan, Tracer,
+            bucket_key,
+        },
+    },
+    runtime::resident::ResidentProgram,
+};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{
+        Arc, Mutex, OnceLock, RwLock,
+        atomic::{
+            AtomicBool, AtomicPtr, AtomicU8, AtomicU32, AtomicU64, AtomicUsize,
+            Ordering,
+        },
+    },
+};
 
 use crate::object::OffloadBinding;
 
@@ -38,69 +54,35 @@ mod admission;
 #[cfg(all(feature = "npu", target_os = "linux"))]
 mod backend;
 mod cache;
+mod classes;
 #[cfg(all(feature = "npu", target_os = "linux"))]
 mod deploy;
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod discover;
 #[cfg(all(feature = "npu", target_os = "linux"))]
 mod groups;
 #[cfg(all(feature = "npu", target_os = "linux"))]
 mod linear;
-#[cfg(all(feature = "npu", target_os = "linux"))]
-mod placement;
-mod classes;
-#[cfg(all(feature = "npu", target_os = "linux"))]
-mod discover;
 mod native;
 pub(crate) mod origin;
+#[cfg(all(feature = "npu", target_os = "linux"))]
+mod placement;
 mod profile;
 mod protect;
 pub(crate) mod reback;
 
-use protect::{Busy, CLOSED, OPEN, PAGE, PageTable, SEALED};
-
-/// Pages the fault handler opens for one runtime operation before
-/// `Execution::settle` closes them again; more fall back to every record page.
-const OPENED_SLOTS: usize = 64;
-
-/// Pages the guest touched beside device bytes whose record pieces ride
-/// along with every D2H.
-const HOT_PAGES: usize = 256;
-
-/// Stepped guest accesses the host-visibility trace reports.
+#[cfg(all(feature = "npu", target_os = "linux"))]
+use crate::consts::offload::RETAINED_SHOWN;
 #[cfg(feature = "tracing")]
-const TRACED_STEPS: u64 = 4000;
-
-/// Answered works the observation spans at most once a bucket exists.
-const OBSERVE_WORKS: usize = 8;
-
-/// Host-held inputs up to this size renew their watch at every call; wider
-/// ones keep the seal epoch of their sealed pages.
-const WATCH_RENEW_BYTES: u64 = 64 << 10;
-
-/// Fresh ports from this size on take whole guest pages of their own.
-const OWN_PAGES_BYTES: u64 = 64 << 10;
-
-/// Host-updated inputs from this size on compare the pages opened since
-/// their last call alone.
-const CHANGED_PAGES_BYTES: usize = 1 << 20;
-
-/// Bytes one guest access to device-held output bytes brings back at least:
-/// the aligned span around the access, within the dirty record.
-const GUEST_READ_SPAN: usize = 64 << 10;
-
-/// The deployment lifecycle of one image: PROFILING → OBSERVING → PLANNING
-/// → DEPLOYING → ADMITTING → SERVING, or CPU_ONLY from any of them. Calls
-/// run their CPU bodies in every phase but SERVING.
-const OBSERVING: u8 = 0;
-/// The plan groups are held and their stages load.
-const DEPLOYING: u8 = 1;
-const SERVING: u8 = 2;
-const CPU_ONLY: u8 = 3;
-/// The first warm-up work ranks the candidates before any is traced.
-const PROFILING: u8 = 4;
-/// Stages derive from the observed buckets and compile.
-const PLANNING: u8 = 5;
-/// Every captured call runs on the device against its CPU result.
-const ADMITTING: u8 = 6;
+use crate::consts::offload::TRACED_STEPS;
+use crate::consts::offload::{
+    ADMITTING, CHANGED_PAGES_BYTES, CPU_ONLY, DEPLOYING, FILE_PROBE_BYTES,
+    FILE_WORDS, GUEST_READ_SPAN, HOT_PAGES, OBSERVE_WORKS, OBSERVING,
+    OPENED_SLOTS, OUTCOME_REASON, OWN_PAGES_BYTES, PLANNING, PROFILING,
+    RETURN_SPAN, SCHEDULE_PES, SEAL_LOG, SERVING, SHARED_CAPTURE,
+    STABLE_INPUT_BYTES, WATCH_RENEW_BYTES,
+};
+use protect::{Busy, CLOSED, OPEN, PAGE, PageTable, SEALED};
 
 /// The name a phase record carries.
 fn phase_name(phase: u8) -> &'static str {
@@ -115,17 +97,6 @@ fn phase_name(phase: u8) -> &'static str {
         _ => "unknown",
     }
 }
-
-/// Refused roots discovery reports, the widest closures first.
-#[cfg(all(feature = "npu", target_os = "linux"))]
-const REFUSALS_SHOWN: usize = 16;
-
-/// Characters of a deployment refusal the stored outcome keeps.
-const OUTCOME_REASON: usize = 400;
-
-/// Words of the host file a call site fills: the argument registers of the
-/// register protocol, the array address of the words protocol.
-const FILE_WORDS: usize = polytime_machine_host::consts::HOST_CALL_WIDTH;
 
 /// Executions whose port callees observe warm-up: guest file reads name the
 /// files a deployment maps address words to, and matter to them alone.
@@ -142,7 +113,9 @@ struct FileReads {
     regions: BTreeMap<u64, FileRegion>,
 }
 
-static FILE_READS: Mutex<FileReads> = Mutex::new(FileReads { regions: BTreeMap::new() });
+static FILE_READS: Mutex<FileReads> = Mutex::new(FileReads {
+    regions: BTreeMap::new(),
+});
 
 /// Whether an execution holds device bytes behind guest pages.
 pub(crate) fn devices_active() -> bool {
@@ -155,51 +128,108 @@ pub(crate) fn devices_active() -> bool {
 /// thread: a port-class closure holds no host call.
 pub(crate) fn observe_host_call(id: polyasm_format::syscall::Id, args: &[u64]) {
     use polyasm_format::syscall::Id;
-    if OBSERVERS.load(Ordering::Acquire) == 0 { return; }
-    if profile::holds_open() { profile::leave_all(); }
-    if id != Id::PipePreadRaw { return; }
+    if OBSERVERS.load(Ordering::Acquire) == 0 {
+        return;
+    }
+    if profile::holds_open() {
+        profile::leave_all();
+    }
+    if id != Id::PipePreadRaw {
+        return;
+    }
     let (Some(&fd), Some(&offset), Some(&guest), Some(&bytes)) =
-        (args.get(1), args.get(2), args.get(3), args.get(4)) else { return };
-    if bytes == 0 { return; }
-    let Some(origin) = origin::source(fd as u32 as i32).and_then(|source| source.origin) else { return };
-    let Ok(mut reads) = FILE_READS.lock() else { return };
+        (args.get(1), args.get(2), args.get(3), args.get(4))
+    else {
+        return;
+    };
+    if bytes == 0 {
+        return;
+    }
+    let Some(origin) =
+        origin::source(fd as u32 as i32).and_then(|source| source.origin)
+    else {
+        return;
+    };
+    let Ok(mut reads) = FILE_READS.lock() else {
+        return;
+    };
     // Regions stay disjoint, so their ends ascend with their starts: the
     // overlapped ones are the last that start below `guest + bytes`.
-    let overlapped = reads.regions.range(..guest + bytes).rev()
-        .take_while(|(_, region)| region.guest + region.bytes > guest).map(|(&start, _)| start).collect::<Vec<_>>();
-    for start in overlapped { reads.regions.remove(&start); }
-    reads.regions.insert(guest, FileRegion { guest, bytes, origin: origin.at(offset) });
+    let overlapped = reads
+        .regions
+        .range(..guest + bytes)
+        .rev()
+        .take_while(|(_, region)| region.guest + region.bytes > guest)
+        .map(|(&start, _)| start)
+        .collect::<Vec<_>>();
+    for start in overlapped {
+        reads.regions.remove(&start);
+    }
+    reads.regions.insert(
+        guest,
+        FileRegion {
+            guest,
+            bytes,
+            origin: origin.at(offset),
+        },
+    );
 }
-
-/// Bytes the host-call gate brings back around one operation's result slot:
-/// every registered operation answers through a `Return` slot of at most one
-/// page (the widest, a directory entry, holds 256 name bytes).
-const RETURN_SPAN: u64 = 4096;
 
 /// Guest ranges `(offset, bytes)` one registered host operation reads or
 /// writes: its result slot and each buffer its arguments name. `None` for an
 /// operation whose ranges its arguments leave open.
-pub(crate) fn host_call_ranges(id: polyasm_format::syscall::Id, args: &[u64]) -> Option<Vec<(u64, u64)>> {
+pub(crate) fn host_call_ranges(
+    id: polyasm_format::syscall::Id,
+    args: &[u64],
+) -> Option<Vec<(u64, u64)>> {
     use polyasm_format::syscall::Id;
-    let span = |pointer: usize, bytes: usize| Some((*args.get(pointer)?, *args.get(bytes)?));
+    let span = |pointer: usize, bytes: usize| {
+        Some((*args.get(pointer)?, *args.get(bytes)?))
+    };
     let ret = (*args.first()?, RETURN_SPAN);
     Some(match id {
         Id::PipePreadRaw => vec![ret, span(3, 4)?],
         Id::PipePwriteRaw => vec![ret, span(1, 4)?],
         Id::PipeReadRaw | Id::SocketRecvRaw => vec![ret, span(2, 3)?],
         Id::PipeWriteRaw | Id::SocketSendRaw => vec![ret, span(1, 3)?],
-        Id::FilesystemOpenFileRaw | Id::FilesystemOpenFileWithStatxRaw | Id::FilesystemStatxRaw
-            | Id::FilesystemMkdirRaw | Id::FilesystemUnlinkRaw | Id::FilesystemRmdirRaw
-            | Id::FilesystemStreamListdirRaw | Id::ClockFillRandomRaw | Id::SocketConnectUnixRaw
-                => vec![ret, span(1, 2)?],
-        Id::FilesystemReadLinkRaw | Id::FilesystemRenameRaw => vec![ret, span(1, 2)?, span(3, 4)?],
-        Id::ProcessSpawnRaw => vec![ret, span(1, 2)?, span(3, 4)?, span(5, 6)?, span(7, 8)?, span(9, 10)?],
-        Id::PipeCopyPiped | Id::PipeClose | Id::PipeGetMaxPipeSize | Id::PipeGetPipeSize
-            | Id::SocketAcceptMultishotRaw | Id::SocketBindTcpRaw | Id::SocketConnectTcpRaw
-            | Id::SocketBindUdpRaw | Id::SocketConnectUdpRaw
-            | Id::SocketListen | Id::FilesystemFsync | Id::FilesystemFlock | Id::ClockWallClockNowRaw
-            | Id::TimeSleepRaw | Id::ProcessStatus | Id::ProcessWait | Id::ProcessTerminate
-            | Id::ProcessRelease => vec![ret],
+        Id::FilesystemOpenFileRaw
+        | Id::FilesystemOpenFileWithStatxRaw
+        | Id::FilesystemStatxRaw
+        | Id::FilesystemMkdirRaw
+        | Id::FilesystemUnlinkRaw
+        | Id::FilesystemRmdirRaw
+        | Id::FilesystemStreamListdirRaw
+        | Id::ClockFillRandomRaw
+        | Id::SocketConnectUnixRaw => vec![ret, span(1, 2)?],
+        Id::FilesystemReadLinkRaw | Id::FilesystemRenameRaw => {
+            vec![ret, span(1, 2)?, span(3, 4)?]
+        }
+        Id::ProcessSpawnRaw => vec![
+            ret,
+            span(1, 2)?,
+            span(3, 4)?,
+            span(5, 6)?,
+            span(7, 8)?,
+            span(9, 10)?,
+        ],
+        Id::PipeCopyPiped
+        | Id::PipeClose
+        | Id::PipeGetMaxPipeSize
+        | Id::PipeGetPipeSize
+        | Id::SocketAcceptMultishotRaw
+        | Id::SocketBindTcpRaw
+        | Id::SocketConnectTcpRaw
+        | Id::SocketBindUdpRaw
+        | Id::SocketConnectUdpRaw
+        | Id::SocketListen
+        | Id::FilesystemFsync
+        | Id::FilesystemFlock
+        | Id::ClockWallClockNowRaw
+        | Id::TimeSleepRaw
+        | Id::ProcessStatus
+        | Id::ProcessWait
+        | Id::ProcessTerminate
+        | Id::ProcessRelease => vec![ret],
         _ => return None,
     })
 }
@@ -209,43 +239,102 @@ pub(crate) fn host_call_ranges(id: polyasm_format::syscall::Id, args: &[u64]) ->
 /// pages in place, and the operation may finish after this call returns, so
 /// the pages stay open and free of device records until the guest answers
 /// its work. The rest stays on the device.
-pub(crate) fn gate_host_call(id: polyasm_format::syscall::Id, args: &[u64], memory: *mut u8)
-    -> Result<(), String>
-{
-    if DEVICES.load(Ordering::Acquire) == 0 { return Ok(()); }
+pub(crate) fn gate_host_call(
+    id: polyasm_format::syscall::Id,
+    args: &[u64],
+    memory: *mut u8,
+) -> Result<(), String> {
+    if DEVICES.load(Ordering::Acquire) == 0 {
+        return Ok(());
+    }
     #[cfg(all(feature = "npu", target_os = "linux"))]
     linear::note_host_call(id, args, memory);
     let mut ranges = None;
     for execution in protect::registered() {
-        if !execution.lazy || execution.guest_base.load(Ordering::Acquire) != memory as u64 { continue; }
-        let named = ranges.get_or_insert_with(|| host_call_ranges(id, args).map(|ranges| ranges.into_iter()
-            .filter(|&(_, bytes)| bytes != 0).map(|(offset, bytes)| {
-                let start = (memory as u64).wrapping_add(offset);
-                (start & !(PAGE - 1), start.saturating_add(bytes).saturating_add(PAGE - 1) & !(PAGE - 1))
-            }).collect::<Vec<_>>()));
-        let whole = (memory as u64, memory as u64 + execution.guest_bytes.load(Ordering::Acquire) as u64);
+        if !execution.lazy
+            || execution.guest_base.load(Ordering::Acquire) != memory as u64
         {
-            let mut shared = execution.host_ranges.lock().map_err(|_| "host range lock")?;
+            continue;
+        }
+        let named = ranges.get_or_insert_with(|| {
+            host_call_ranges(id, args).map(|ranges| {
+                ranges
+                    .into_iter()
+                    .filter(|&(_, bytes)| bytes != 0)
+                    .map(|(offset, bytes)| {
+                        let start = (memory as u64).wrapping_add(offset);
+                        (
+                            start & !(PAGE - 1),
+                            start
+                                .saturating_add(bytes)
+                                .saturating_add(PAGE - 1)
+                                & !(PAGE - 1),
+                        )
+                    })
+                    .collect::<Vec<_>>()
+            })
+        });
+        let whole = (
+            memory as u64,
+            memory as u64
+                + execution.guest_bytes.load(Ordering::Acquire) as u64,
+        );
+        {
+            let mut shared = execution
+                .host_ranges
+                .lock()
+                .map_err(|_| "host range lock")?;
             match named {
-                Some(named) => for &range in named.iter() { merge_range(&mut shared, range); },
+                Some(named) => {
+                    for &range in named.iter() {
+                        merge_range(&mut shared, range);
+                    }
+                }
                 None => merge_range(&mut shared, whole),
             }
         }
-        // The kernel may write these pages: sealed read-only inputs on them open.
+        // The kernel may write these pages: sealed read-only inputs on them
+        // open.
         match named {
-            Some(named) => for &range in named.iter() { execution.unseal(Some(range)); },
+            Some(named) => {
+                for &range in named.iter() {
+                    execution.unseal(Some(range));
+                }
+            }
             None => execution.unseal(None),
         }
-        let Some(deployed) = execution.deployed.get() else { continue };
+        let Some(deployed) = execution.deployed.get() else {
+            continue;
+        };
         let _busy = Busy::enter();
-        let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
-        if dirty.is_empty() { continue; }
-        let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+        let mut dirty = execution
+            .dirty
+            .lock()
+            .map_err(|_| "resident output state requires an available lock")?;
+        if dirty.is_empty() {
+            continue;
+        }
+        let mut resident = deployed
+            .resident
+            .lock()
+            .map_err(|_| "resident executor requires an available lock")?;
         match named {
-            Some(named) => for &(start, end) in named.iter() {
-                execution.materialize(&mut dirty, &mut **resident, start, (end - start) as usize)?;
-            },
-            None => execution.materialize(&mut dirty, &mut **resident, 0, usize::MAX)?,
+            Some(named) => {
+                for &(start, end) in named.iter() {
+                    execution.materialize(
+                        &mut dirty,
+                        &mut **resident,
+                        start,
+                        (end - start) as usize,
+                    )?;
+                }
+            }
+            None => execution.materialize(
+                &mut dirty,
+                &mut **resident,
+                0,
+                usize::MAX,
+            )?,
         }
         execution.settle(&mut dirty, &mut **resident)?;
     }
@@ -255,7 +344,9 @@ pub(crate) fn gate_host_call(id: polyasm_format::syscall::Id, args: &[u64], memo
 /// Insert `[start, end)` into sorted disjoint ranges, joining those it
 /// meets.
 fn merge_range(ranges: &mut Vec<(u64, u64)>, (mut start, mut end): (u64, u64)) {
-    if start >= end { return; }
+    if start >= end {
+        return;
+    }
     let first = ranges.partition_point(|&(_, stop)| stop < start);
     let mut last = first;
     while last < ranges.len() && ranges[last].0 <= end {
@@ -268,23 +359,37 @@ fn merge_range(ranges: &mut Vec<(u64, u64)>, (mut start, mut end): (u64, u64)) {
 
 /// Bind the candidate calls of one image: host-hinted callees a native
 /// kernel agrees with ([`native`]) and every device candidate the lift
-/// discovers; an image with a bound call answers a module. `linear` names the
-/// LLVM lane, whose call sites hand every argument register and the guest
-/// stack pointer (the linear call protocol).
-pub(crate) fn open(bytes: &[u8], lazy: bool, linear: bool)
-    -> Result<Option<OffloadModule>, String> {
+/// discovers; an image with a bound call answers a module. `linear` names a
+/// lane whose call sites hand every argument register and the guest stack
+/// pointer (the linear call protocol).
+pub(crate) fn open(
+    bytes: &[u8],
+    lazy: bool,
+    linear: bool,
+) -> Result<Option<OffloadModule>, String> {
     let image = polytime_machine_npu::compiler::decode_image(bytes)?;
     let native = native::open(bytes, &image);
-    let hinted = polytime_machine_npu::compiler::trace::carries_hint(&image, polyasm_format::ir::Architecture::Npu);
+    let hinted = polytime_machine_npu::compiler::trace::carries_hint(
+        &image,
+        polyasm_format::ir::Architecture::Npu,
+    );
     // A call site a native kernel serves stays with it.
-    let served = native.iter().flat_map(|native| native.bindings().iter()
-        .map(|binding| (binding.caller_record, binding.call_pc))).collect::<std::collections::BTreeSet<_>>();
+    let served = native
+        .iter()
+        .flat_map(|native| {
+            native
+                .bindings()
+                .iter()
+                .map(|binding| (binding.caller_record, binding.call_pc))
+        })
+        .collect::<std::collections::BTreeSet<_>>();
     let device = match open_device(bytes, image, lazy, linear, &served) {
         Ok(device) => device,
         Err(error) if native.is_some() || !hinted => {
-            #[cfg(feature = "tracing")]
-            ::tracing::warn!("Polytime device offload: {error}; candidate calls use their source bodies");
-            #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
+            ::wasm_direct_core::tracing::warn!(
+                "Polytime device offload: {error}; candidate calls use their \
+                 source bodies"
+            );
             None
         }
         Err(error) => return Err(error),
@@ -298,112 +403,228 @@ pub(crate) fn open(bytes: &[u8], lazy: bool, linear: bool)
             device.native = Some(native);
             Some(device)
         }
-        (None, Some(native)) => Some(OffloadModule { _contexts: Vec::new(), bindings: native.bindings().to_vec(),
-            execution: None, #[cfg(all(feature = "npu", target_os = "linux"))] linear: None, native: Some(native) }),
+        (None, Some(native)) => Some(OffloadModule {
+            _contexts: Vec::new(),
+            bindings: native.bindings().to_vec(),
+            execution: None,
+            #[cfg(all(feature = "npu", target_os = "linux"))]
+            linear: None,
+            native: Some(native),
+        }),
     })
 }
 
 #[cfg(not(all(feature = "npu", target_os = "linux")))]
-fn open_device(_bytes: &[u8], image: polytime::RuntimeImage, _lazy: bool, _linear: bool,
-    _served: &std::collections::BTreeSet<(u32, u32)>) -> Result<Option<OffloadModule>, String> {
-    if !polytime_machine_npu::compiler::trace::carries_hint(&image, polyasm_format::ir::Architecture::Npu) { return Ok(None); }
-    Err("resident NPU deployment requires Linux and the npu build feature".into())
+fn open_device(
+    _bytes: &[u8],
+    image: polytime::RuntimeImage,
+    _lazy: bool,
+    _linear: bool,
+    _served: &std::collections::BTreeSet<(u32, u32)>,
+) -> Result<Option<OffloadModule>, String> {
+    if !polytime_machine_npu::compiler::trace::carries_hint(
+        &image,
+        polyasm_format::ir::Architecture::Npu,
+    ) {
+        return Ok(None);
+    }
+    Err(
+        "resident NPU deployment requires Linux and the npu build feature"
+            .into(),
+    )
 }
 
 /// Bind the device candidates of one image.
 #[cfg(all(feature = "npu", target_os = "linux"))]
-fn open_device(bytes: &[u8], image: polytime::RuntimeImage, lazy: bool, linear: bool,
-    served: &std::collections::BTreeSet<(u32, u32)>) -> Result<Option<OffloadModule>, String> {
+fn open_device(
+    bytes: &[u8],
+    image: polytime::RuntimeImage,
+    lazy: bool,
+    linear: bool,
+    served: &std::collections::BTreeSet<(u32, u32)>,
+) -> Result<Option<OffloadModule>, String> {
     let started = std::time::Instant::now();
-    // The LLVM lane's call sites hand the argument registers and the stack
-    // pointer through the linear call protocol; the machine-host lane hands
-    // its whole register file.
+    // A lane with the linear call protocol hands the argument registers and
+    // the stack pointer; the machine-host lane hands its whole register file.
     let lane_registers = linear;
     // A bound call site keeps its callers' frames in guest memory: after a
     // deployment of this executable served zero buckets of the image, only
     // hinted calls bind.
-    let unserved = cache::read_outcome(bytes).filter(|outcome| outcome.get("served").and_then(serde_json::Value::as_u64)
-        == Some(0) && outcome.get("executable") == Some(&cache::executable()));
-    #[cfg(feature = "tracing")]
-    let rows = polytime_machine_npu::compiler::lower::rngd::rows::entries(&image, image.program().records());
-    #[cfg(feature = "tracing")]
-    ::tracing::info!("Polytime instruction rows {:?}; NPU placement hint {}",
-        polytime_machine_npu::compiler::lower::rngd::rows::kinds(&rows),
-        polytime_machine_npu::compiler::trace::carries_hint(&image, polyasm_format::ir::Architecture::Npu));
+    let unserved = cache::read_outcome(bytes).filter(|outcome| {
+        outcome.get("served").and_then(serde_json::Value::as_u64) == Some(0)
+            && outcome.get("executable") == Some(&cache::executable())
+    });
+    ::wasm_direct_core::tracing::info!(
+        "Polytime instruction rows {:?}; NPU placement hint {}",
+        rngd::rows::kinds(&rngd::rows::entries(
+            &image,
+            image.program().records(),
+        )),
+        polytime_machine_npu::compiler::trace::carries_hint(
+            &image,
+            polyasm_format::ir::Architecture::Npu
+        )
+    );
     let tracer = Tracer::new(&image)?;
     let stored = cache::read_profile(bytes);
-    let (inclusive, outer) = stored.as_ref().map(profile::stored).unwrap_or_default();
+    let (inclusive, outer) =
+        stored.as_ref().map(profile::stored).unwrap_or_default();
     let discovery = discover::discover(&image, &tracer, &inclusive, linear)?;
-    let discover::Discovery { candidates, work, closures, refused } = discovery;
-    #[cfg(feature = "tracing")]
-    ::tracing::warn!("Polytime discovery: {} candidates, {} roots whose closures repeat loops keep their CPU bodies, \
-        lifted in {:.1} s{}", candidates.len(), refused.len(), started.elapsed().as_secs_f64(),
-        if stored.is_some() { "; the stored warm-up profile ranks them" } else { "" });
-    for (record, reason) in refused.iter().take(REFUSALS_SHOWN) {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!("Polytime root {record} ({}) keeps its CPU body: {reason}", image.record_name(*record).unwrap_or(""));
-        #[cfg(not(feature = "tracing"))] crate::unsaid(&reason);
-        #[cfg(not(feature = "tracing"))] crate::unsaid(&record);
+    let discover::Discovery {
+        candidates,
+        work,
+        closures,
+        retained,
+    } = discovery;
+    ::wasm_direct_core::tracing::warn!(
+        "Polytime discovery: {} candidates, {} roots whose closures repeat \
+         loops keep their CPU bodies, lifted in {:.1} s{}",
+        candidates.len(),
+        retained.len(),
+        started.elapsed().as_secs_f64(),
+        if stored.is_some() {
+            "; the stored warm-up profile ranks them"
+        } else {
+            ""
+        }
+    );
+    for (record, reason) in retained.iter().take(RETAINED_SHOWN) {
+        ::wasm_direct_core::tracing::warn!(
+            "Polytime root {record} ({}) keeps its CPU body: {reason}",
+            image.record_name(*record).unwrap_or("")
+        );
     }
     // A stored profile binds the candidates it ranks and the hinted ones: a
     // bound call site costs its callers a resident entry on every call.
-    let ranked = |record: u32| inclusive.get(&record)
-        .is_some_and(|&nanos| nanos > 0 && nanos.saturating_mul(profile::share()) >= outer);
+    let ranked = |record: u32| {
+        inclusive.get(&record).is_some_and(|&nanos| {
+            nanos > 0 && nanos.saturating_mul(profile::share()) >= outer
+        })
+    };
     let mut held = Vec::new();
     let mut ports = Vec::new();
     for (ordinal, mut candidate) in candidates.into_iter().enumerate() {
-        candidate.sites.retain(|site| !served.contains(&(site.caller_record, site.call_pc)));
-        if candidate.sites.is_empty() { continue; }
-        if stored.is_some() && !candidate.hinted && !ranked(candidate.record) { continue; }
-        if unserved.is_some() && !candidate.hinted { continue; }
-        if candidate.class == polytime_machine_npu::compiler::trace::CalleeClass::Linear { held.push(candidate) }
-        else { ports.push((ordinal, candidate)) }
+        candidate.sites.retain(|site| {
+            !served.contains(&(site.caller_record, site.call_pc))
+        });
+        if candidate.sites.is_empty() {
+            continue;
+        }
+        if stored.is_some() && !candidate.hinted && !ranked(candidate.record) {
+            continue;
+        }
+        if unserved.is_some() && !candidate.hinted {
+            continue;
+        }
+        if candidate.class
+            == polytime_machine_npu::compiler::trace::CalleeClass::Linear
+        {
+            held.push(candidate)
+        } else {
+            ports.push((ordinal, candidate))
+        }
     }
     if let Some(outcome) = &unserved {
-        #[cfg(feature = "tracing")]
-        ::tracing::info!("Polytime discovery: the last deployment of this executable served zero buckets ({}); {} hinted \
-            candidates bind", outcome.get("reason").and_then(serde_json::Value::as_str).unwrap_or(""), ports.len());
-        #[cfg(not(feature = "tracing"))] crate::unsaid(&outcome);
+        ::wasm_direct_core::tracing::info!(
+            "Polytime discovery: the last deployment of this executable served \
+             zero buckets ({}); {} hinted candidates bind",
+            outcome
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(""),
+            ports.len()
+        );
     }
-    let linear = (linear && !held.is_empty()).then(|| linear::open(bytes, &image, &held)).transpose()?;
-    if ports.is_empty() && linear.is_none() { return Ok(None); }
-    let heap_end = polytime_core::geometry::stack_base_for(image.pointer_width())
-        .unwrap_or_else(|| image.memory_bytes());
+    let linear = (linear && !held.is_empty())
+        .then(|| linear::open(bytes, &image, &held))
+        .transpose()?;
+    if ports.is_empty() && linear.is_none() {
+        return Ok(None);
+    }
+    let heap_end =
+        polytime_core::geometry::stack_base_for(image.pointer_width())
+            .unwrap_or_else(|| image.memory_bytes());
     // Device bytes stay on the device behind closed guest pages; the fault
     // handler brings them back where the CPU touches them.
-    let lazy = lazy && !ports.is_empty() && protect::install().inspect_err(|error|
-        { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime host visibility: {error}; resident outputs come back after each call"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); }).is_ok();
-    let profile = profile::Profile::new(ports.iter().map(|(_, candidate)| candidate.record).collect());
+    let lazy = lazy
+        && !ports.is_empty()
+        && protect::install()
+            .inspect_err(|error| {
+                ::wasm_direct_core::tracing::warn!(
+                    "Polytime host visibility: {error}; resident outputs come \
+                     back after each call"
+                );
+            })
+            .is_ok();
+    let profile = profile::Profile::new(
+        ports
+            .iter()
+            .map(|(_, candidate)| candidate.record)
+            .collect(),
+    );
     // A hint selects its candidate at open, and so does a stored profile;
     // else the first warm-up work ranks the candidates.
     for (index, (_, candidate)) in ports.iter().enumerate() {
-        if candidate.hinted || ranked(candidate.record) { profile.selected[index].store(true, Ordering::Release); }
+        if candidate.hinted || ranked(candidate.record) {
+            profile.selected[index].store(true, Ordering::Release);
+        }
     }
     let selected = (0..ports.len()).any(|index| profile.selected(index));
     let observing = !ports.is_empty();
     let execution = Arc::new(Execution {
-        bytes: bytes.to_vec(), tracer: OnceLock::from(Ok(tracer)),
+        bytes: bytes.to_vec(),
+        tracer: OnceLock::from(Ok(tracer)),
         image: Arc::new(image),
-        phase: AtomicU8::new(if selected { OBSERVING } else { PROFILING }), observed: Mutex::new(Observed::default()),
-        deployed: OnceLock::new(), dirty: Mutex::new(Vec::new()), scratch: Mutex::new(BTreeMap::new()),
-        guest_base: AtomicU64::new(0), guest_bytes: AtomicUsize::new(0),
-        page_tables: Mutex::new(PageTables::default()), page_pointer: AtomicPtr::new(core::ptr::null_mut()),
-        page_count: AtomicUsize::new(0), table: AtomicPtr::new(core::ptr::null_mut()),
-        touched: Mutex::new(Vec::new()), opened: [const { AtomicUsize::new(0) }; OPENED_SLOTS],
-        opened_count: AtomicUsize::new(0), host_ranges: Mutex::new(Vec::new()), watched: Mutex::new(BTreeMap::new()),
-        hot: Mutex::new(Vec::new()), rides: Mutex::new(BTreeMap::new()),
-        seal_epoch: AtomicU64::new(0), read_outputs: Mutex::new(BTreeSet::new()), seal_log: SealLog::new(), calls: AtomicU64::new(0), answers: AtomicU64::new(0),
+        phase: AtomicU8::new(if selected { OBSERVING } else { PROFILING }),
+        observed: Mutex::new(Observed::default()),
+        deployed: OnceLock::new(),
+        dirty: Mutex::new(Vec::new()),
+        scratch: Mutex::new(BTreeMap::new()),
+        guest_base: AtomicU64::new(0),
+        guest_bytes: AtomicUsize::new(0),
+        page_tables: Mutex::new(PageTables::default()),
+        page_pointer: AtomicPtr::new(core::ptr::null_mut()),
+        page_count: AtomicUsize::new(0),
+        table: AtomicPtr::new(core::ptr::null_mut()),
+        touched: Mutex::new(Vec::new()),
+        opened: [const { AtomicUsize::new(0) }; OPENED_SLOTS],
+        opened_count: AtomicUsize::new(0),
+        host_ranges: Mutex::new(Vec::new()),
+        watched: Mutex::new(BTreeMap::new()),
+        hot: Mutex::new(Vec::new()),
+        rides: Mutex::new(BTreeMap::new()),
+        seal_epoch: AtomicU64::new(0),
+        read_outputs: Mutex::new(BTreeSet::new()),
+        seal_log: SealLog::new(),
+        calls: AtomicU64::new(0),
+        answers: AtomicU64::new(0),
         reported: Mutex::new([0; 7]),
-        heap_end, lazy, observing: AtomicBool::new(observing), profile,
-        closures: ports.iter().map(|(ordinal, _)| closures[*ordinal].clone()).collect(),
-        devices: AtomicBool::new(false), bound_at: started, phases: Mutex::new(Vec::new()),
-        served: AtomicU64::new(0), declined: AtomicU64::new(0), served_report: Mutex::new([0; 5]), covered_named: Mutex::new(BTreeSet::new()),
-        deploying: Mutex::new(None), leaving: AtomicBool::new(false),
+        heap_end,
+        lazy,
+        observing: AtomicBool::new(observing),
+        profile,
+        closures: ports
+            .iter()
+            .map(|(ordinal, _)| closures[*ordinal].clone())
+            .collect(),
+        devices: AtomicBool::new(false),
+        bound_at: started,
+        phases: Mutex::new(Vec::new()),
+        served: AtomicU64::new(0),
+        declined: AtomicU64::new(0),
+        served_report: Mutex::new([0; 5]),
+        covered_named: Mutex::new(BTreeSet::new()),
+        deploying: Mutex::new(None),
+        leaving: AtomicBool::new(false),
     });
     execution.record_phase();
     // A linear module runs over the guest block from its first call.
-    if linear.is_some() { execution.hold_devices(); }
-    if observing { OBSERVERS.fetch_add(1, Ordering::AcqRel); }
+    if linear.is_some() {
+        execution.hold_devices();
+    }
+    if observing {
+        OBSERVERS.fetch_add(1, Ordering::AcqRel);
+    }
     if lazy && !protect::register(Arc::as_ptr(&execution)) {
         return Err("every host visibility slot holds another image".into());
     }
@@ -411,117 +632,203 @@ fn open_device(bytes: &[u8], image: polytime::RuntimeImage, lazy: bool, linear: 
     let mut bindings = Vec::new();
     for (index, (ordinal, callee)) in ports.iter().enumerate() {
         for site in &callee.sites {
-            let context = Box::new(CallContext { execution: execution.clone(), callee: callee.record,
-                ordinal: index, protocol: callee.protocol, caller: site.caller_record });
+            let context = Box::new(CallContext {
+                execution: execution.clone(),
+                callee: callee.record,
+                ordinal: index,
+                protocol: callee.protocol,
+                caller: site.caller_record,
+            });
             bindings.push(OffloadBinding {
-                caller_record: site.caller_record, call_pc: site.call_pc,
+                caller_record: site.caller_record,
+                call_pc: site.call_pc,
                 callee_record: site.callee_record,
-                entry: if lane_registers { resident_register_call as *const () as usize as u64 }
-                    else { resident_call as *const () as usize as u64 },
+                entry: if lane_registers {
+                    resident_register_call as *const () as usize as u64
+                } else {
+                    resident_call as *const () as usize as u64
+                },
                 context: (&*context as *const CallContext) as usize as u64,
-                host_access_entry: if lazy { resident_host_access as *const () as usize as u64 } else { 0 },
-                host_access_pages: &execution.page_pointer as *const AtomicPtr<AtomicU32> as u64,
-                host_access_base: &execution.guest_base as *const AtomicU64 as u64,
-                host_access_page_count: &execution.page_count as *const AtomicUsize as u64,
+                host_access_entry: if lazy {
+                    resident_host_access as *const () as usize as u64
+                } else {
+                    0
+                },
+                host_access_pages: &execution.page_pointer
+                    as *const AtomicPtr<AtomicU32>
+                    as u64,
+                host_access_base: &execution.guest_base as *const AtomicU64
+                    as u64,
+                host_access_page_count: &execution.page_count
+                    as *const AtomicUsize
+                    as u64,
                 linear: lane_registers,
             });
             contexts.push(context);
         }
-        #[cfg(feature = "tracing")]
-        ::tracing::info!("Polytime candidate {} ({}) binds {} call sites: {} protocol, closure work {}{}{}",
-            callee.record, callee.entry, callee.sites.len(), callee.protocol.name(), work[*ordinal],
+        ::wasm_direct_core::tracing::info!(
+            "Polytime candidate {} ({}) binds {} call sites: {} protocol, \
+             closure work {}{}{}",
+            callee.record,
+            callee.entry,
+            callee.sites.len(),
+            callee.protocol.name(),
+            work[*ordinal],
             if callee.hinted { ", hinted" } else { "" },
-            if execution.profile.selected(index) { ", selected at open" } else { "" });
-        #[cfg(not(feature = "tracing"))] crate::unsaid(&ordinal);
-        #[cfg(not(feature = "tracing"))] crate::unsaid(&work);
+            if execution.profile.selected(index) {
+                ", selected at open"
+            } else {
+                ""
+            }
+        );
     }
     if !selected && observing {
-        #[cfg(feature = "tracing")]
-        ::tracing::info!("Polytime warm-up: the first answered work with candidate calls ranks the candidates");
+        ::wasm_direct_core::tracing::info!(
+            "Polytime warm-up: the first answered work with candidate calls \
+             ranks the candidates"
+        );
     }
     // Port bindings lead: the emitted access gates read the first binding.
     #[cfg(all(feature = "npu", target_os = "linux"))]
-    if let Some(linear) = &linear { bindings.extend_from_slice(linear.bindings()); }
-    Ok(Some(OffloadModule { _contexts: contexts, bindings, execution: Some(execution),
-        #[cfg(all(feature = "npu", target_os = "linux"))] linear, native: None }))
+    if let Some(linear) = &linear {
+        bindings.extend_from_slice(linear.bindings());
+    }
+    Ok(Some(OffloadModule {
+        _contexts: contexts,
+        bindings,
+        execution: Some(execution),
+        #[cfg(all(feature = "npu", target_os = "linux"))]
+        linear,
+        native: None,
+    }))
 }
 
 #[cfg(all(feature = "npu", target_os = "linux"))]
-impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProgram {
-    fn invoke_and_download(&mut self, stage: usize, inputs: &[InputTensor<'_>],
-        outputs: &mut [OutputTensor<'_>], targets: &mut [(usize, &mut [u8])],
-        ranges: &BTreeMap<usize, Vec<(u64, u64)>>) -> Result<(), String>
-    {
+impl ResidentExecution for ResidentProgram {
+    fn invoke_and_download(
+        &mut self,
+        stage: usize,
+        inputs: &[InputTensor<'_>],
+        outputs: &mut [OutputTensor<'_>],
+        targets: &mut [(usize, &mut [u8])],
+        ranges: &BTreeMap<usize, Vec<(u64, u64)>>,
+    ) -> Result<(), String> {
         let inputs = resident_inputs(inputs);
         let mut outputs = resident_outputs(outputs);
         self.execute_and_download(stage, &inputs, &mut outputs, targets, ranges)
     }
 
-    fn invoke(&mut self, stage: usize, inputs: &[InputTensor<'_>], outputs: &mut [OutputTensor<'_>])
-        -> Result<(), String>
-    {
+    fn invoke(
+        &mut self,
+        stage: usize,
+        inputs: &[InputTensor<'_>],
+        outputs: &mut [OutputTensor<'_>],
+    ) -> Result<(), String> {
         let inputs = resident_inputs(inputs);
         let mut outputs = resident_outputs(outputs);
         self.execute(stage, &inputs, &mut outputs)
     }
 
-    fn download_results(&mut self, stage: usize, outputs: &mut [OutputTensor<'_>],
-        targets: &mut [(usize, &mut [u8])]) -> Result<(), String>
-    {
+    fn download_results(
+        &mut self,
+        stage: usize,
+        outputs: &mut [OutputTensor<'_>],
+        targets: &mut [(usize, &mut [u8])],
+    ) -> Result<(), String> {
         let mut outputs = resident_outputs(outputs);
         self.download_results(stage, &mut outputs, targets)
     }
 
-    fn download_result_spans(&mut self, stage: usize, outputs: &mut [OutputTensor<'_>],
-        targets: &mut [(usize, &mut [u8])], ranges: &BTreeMap<usize, Vec<(u64, u64)>>)
-        -> Result<(), String>
-    {
+    fn download_result_spans(
+        &mut self,
+        stage: usize,
+        outputs: &mut [OutputTensor<'_>],
+        targets: &mut [(usize, &mut [u8])],
+        ranges: &BTreeMap<usize, Vec<(u64, u64)>>,
+    ) -> Result<(), String> {
         let mut outputs = resident_outputs(outputs);
         self.download_result_spans(stage, &mut outputs, targets, ranges)
     }
 
-    fn download_output_range(&mut self, stage: usize, output: &mut OutputTensor<'_>,
-        offset: u64, length: u64) -> Result<(), String>
-    {
+    fn download_output_range(
+        &mut self,
+        stage: usize,
+        output: &mut OutputTensor<'_>,
+        offset: u64,
+        length: u64,
+    ) -> Result<(), String> {
         use polytime_machine_npu::runtime::resident::OutputPort;
-        let mut output = OutputPort { ordinal: output.ordinal, identity: output.identity,
-            bytes: &mut *output.bytes };
+        let mut output = OutputPort {
+            ordinal: output.ordinal,
+            identity: output.identity,
+            bytes: &mut *output.bytes,
+        };
         self.download_output_range(stage, &mut output, offset, length)
     }
 
-    fn can_reuse_device_input(&self, stage: usize, port: usize, identity: u64, active_bytes: u64) -> bool {
+    fn can_reuse_device_input(
+        &self,
+        stage: usize,
+        port: usize,
+        identity: u64,
+        active_bytes: u64,
+    ) -> bool {
         self.can_reuse_device_input(stage, port, identity, active_bytes)
     }
 
     fn mark_whole_output(&mut self, stage: usize, port: usize) {
-        polytime_machine_npu::runtime::resident::ResidentProgram::mark_whole_output(self, stage, port)
+        ResidentProgram::mark_whole_output(self, stage, port)
     }
 
-    fn can_defer_output(&self, stage: usize, port: usize) -> bool { self.can_defer_output(stage, port) }
+    fn can_defer_output(&self, stage: usize, port: usize) -> bool {
+        self.can_defer_output(stage, port)
+    }
 
-    fn can_reuse_mutable_input(&self, stage: usize, port: usize, identity: u64) -> bool {
+    fn can_reuse_mutable_input(
+        &self,
+        stage: usize,
+        port: usize,
+        identity: u64,
+    ) -> bool {
         self.can_reuse_mutable_input(stage, port, identity)
     }
 
-    fn relayout_mutable_input(&mut self, stage: usize, port: usize, identity: u64) -> Result<bool, String> {
-        polytime_machine_npu::runtime::resident::ResidentProgram::relayout_mutable_input(self, stage, port, identity)
+    fn relayout_mutable_input(
+        &mut self,
+        stage: usize,
+        port: usize,
+        identity: u64,
+    ) -> Result<bool, String> {
+        ResidentProgram::relayout_mutable_input(self, stage, port, identity)
     }
 
     fn invalidate(&mut self, identity: u64) {
-        polytime_machine_npu::runtime::resident::ResidentProgram::invalidate(self, identity)
+        ResidentProgram::invalidate(self, identity)
     }
 
     fn retire(&mut self, identity: u64) {
-        polytime_machine_npu::runtime::resident::ResidentProgram::retire(self, identity)
+        ResidentProgram::retire(self, identity)
     }
 
-    fn input_layouts_agree(&self, stage: usize, port: usize, other_stage: usize, other_port: usize) -> bool {
+    fn input_layouts_agree(
+        &self,
+        stage: usize,
+        port: usize,
+        other_stage: usize,
+        other_port: usize,
+    ) -> bool {
         self.input_layouts_agree(stage, port, other_stage, other_port)
     }
 
-    fn download_input_range(&mut self, stage: usize, port: usize, identity: u64,
-        bytes: &mut [u8], offset: u64, length: u64) -> Result<(), String>
-    {
+    fn download_input_range(
+        &mut self,
+        stage: usize,
+        port: usize,
+        identity: u64,
+        bytes: &mut [u8],
+        offset: u64,
+        length: u64,
+    ) -> Result<(), String> {
         self.download_input_range(stage, port, identity, bytes, offset, length)
     }
 
@@ -533,7 +840,13 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
         self.holds_output(stage, port, identity)
     }
 
-    fn input_current(&self, stage: usize, port: usize, identity: u64, bytes: u64) -> bool {
+    fn input_current(
+        &self,
+        stage: usize,
+        port: usize,
+        identity: u64,
+        bytes: u64,
+    ) -> bool {
         self.input_current(stage, port, identity, bytes)
     }
 
@@ -542,54 +855,85 @@ impl ResidentExecution for polytime_machine_npu::runtime::resident::ResidentProg
     }
 
     fn input_unchanged(&self, stage: usize, port: usize) -> bool {
-        polytime_machine_npu::runtime::resident::ResidentProgram::input_unchanged(self, stage, port)
+        ResidentProgram::input_unchanged(self, stage, port)
     }
 
     fn download_pieces(&mut self, pieces: &[Piece]) -> Result<(), String> {
         use polytime_machine_npu::runtime::resident::HeldPiece;
-        let held = pieces.iter().map(|piece| HeldPiece { stage: piece.stage, port: piece.port,
-            identity: piece.identity, input: piece.input, bytes: piece.bytes, size: piece.size,
-            offset: piece.offset, length: piece.length, marker: core::marker::PhantomData }).collect::<Vec<_>>();
-        polytime_machine_npu::runtime::resident::ResidentProgram::download_pieces(self, &held)
+        let held = pieces
+            .iter()
+            .map(|piece| HeldPiece {
+                stage: piece.stage,
+                port: piece.port,
+                identity: piece.identity,
+                input: piece.input,
+                bytes: piece.bytes,
+                size: piece.size,
+                offset: piece.offset,
+                length: piece.length,
+                marker: core::marker::PhantomData,
+            })
+            .collect::<Vec<_>>();
+        ResidentProgram::download_pieces(self, &held)
     }
 
     fn release(&mut self, released: &dyn Fn(u64) -> bool) {
-        polytime_machine_npu::runtime::resident::ResidentProgram::release(self, released)
+        ResidentProgram::release(self, released)
     }
 
     fn flush(&mut self) -> Result<(), String> {
-        polytime_machine_npu::runtime::resident::ResidentProgram::flush(self)
+        ResidentProgram::flush(self)
     }
 
     fn moved(&self) -> (u64, u64) {
-        let moved = polytime_machine_npu::runtime::resident::ResidentProgram::moved(self);
+        let moved = ResidentProgram::moved(self);
         (moved.read_only, moved.other)
     }
 }
 
 #[cfg(all(feature = "npu", target_os = "linux"))]
-fn resident_inputs<'a>(inputs: &'a [InputTensor<'a>])
-    -> Vec<polytime_machine_npu::runtime::resident::InputPort<'a>>
-{
-    use polytime_machine_npu::runtime::resident::{InputPort, InputResidency as Residency};
-    inputs.iter().enumerate().map(|(ordinal, input)| InputPort {
-        ordinal, identity: input.identity, bytes: input.bytes,
-        zero_padded_prefix: input.zero_padded_prefix, unwritten: input.unwritten, changed: input.changed,
-        residency: match input.residency { InputResidency::HostUpdated => Residency::HostUpdated,
-            InputResidency::ReadOnly => Residency::ReadOnly, InputResidency::Mutable => Residency::Mutable,
-            InputResidency::DeviceResident => Residency::DeviceResident,
-            InputResidency::DeviceResidentMutable => Residency::DeviceResidentMutable },
-    }).collect()
+fn resident_inputs<'a>(
+    inputs: &'a [InputTensor<'a>],
+) -> Vec<polytime_machine_npu::runtime::resident::InputPort<'a>> {
+    use polytime_machine_npu::runtime::resident::{
+        InputPort, InputResidency as Residency,
+    };
+    inputs
+        .iter()
+        .enumerate()
+        .map(|(ordinal, input)| InputPort {
+            ordinal,
+            identity: input.identity,
+            bytes: input.bytes,
+            zero_padded_prefix: input.zero_padded_prefix,
+            unwritten: input.unwritten,
+            changed: input.changed,
+            residency: match input.residency {
+                InputResidency::HostUpdated => Residency::HostUpdated,
+                InputResidency::ReadOnly => Residency::ReadOnly,
+                InputResidency::Mutable => Residency::Mutable,
+                InputResidency::DeviceResident => Residency::DeviceResident,
+                InputResidency::DeviceResidentMutable => {
+                    Residency::DeviceResidentMutable
+                }
+            },
+        })
+        .collect()
 }
 
 #[cfg(all(feature = "npu", target_os = "linux"))]
-fn resident_outputs<'a>(outputs: &'a mut [OutputTensor<'_>])
-    -> Vec<polytime_machine_npu::runtime::resident::OutputPort<'a>>
-{
+fn resident_outputs<'a>(
+    outputs: &'a mut [OutputTensor<'_>],
+) -> Vec<polytime_machine_npu::runtime::resident::OutputPort<'a>> {
     use polytime_machine_npu::runtime::resident::OutputPort;
-    outputs.iter_mut().map(|output| OutputPort {
-        ordinal: output.ordinal, identity: output.identity, bytes: &mut *output.bytes,
-    }).collect()
+    outputs
+        .iter_mut()
+        .map(|output| OutputPort {
+            ordinal: output.ordinal,
+            identity: output.identity,
+            bytes: &mut *output.bytes,
+        })
+        .collect()
 }
 
 pub(crate) struct InputTensor<'a> {
@@ -606,10 +950,16 @@ pub(crate) struct InputTensor<'a> {
 }
 
 #[derive(Copy, Clone)]
-pub(crate) enum InputResidency { HostUpdated, ReadOnly, Mutable, DeviceResident, DeviceResidentMutable }
+pub(crate) enum InputResidency {
+    HostUpdated,
+    ReadOnly,
+    Mutable,
+    DeviceResident,
+    DeviceResidentMutable,
+}
 
 /// One device-held byte range of a tensor (`DirtyOutput`) to bring back.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) struct Piece {
     pub stage: usize,
     pub port: usize,
@@ -634,72 +984,169 @@ pub(crate) trait ResidentExecution: Send {
     /// cards picks the card of the call here, before any other question
     /// about it.
     fn place(&mut self, _stage: usize, _ports: &[(u64, u64, bool)]) {}
-    fn invoke_and_download(&mut self, stage: usize, inputs: &[InputTensor<'_>],
-        outputs: &mut [OutputTensor<'_>], targets: &mut [(usize, &mut [u8])],
-        ranges: &BTreeMap<usize, Vec<(u64, u64)>>) -> Result<(), String>
-    {
+    fn invoke_and_download(
+        &mut self,
+        stage: usize,
+        inputs: &[InputTensor<'_>],
+        outputs: &mut [OutputTensor<'_>],
+        targets: &mut [(usize, &mut [u8])],
+        ranges: &BTreeMap<usize, Vec<(u64, u64)>>,
+    ) -> Result<(), String> {
         self.invoke(stage, inputs, outputs)?;
         self.download_result_spans(stage, outputs, targets, ranges)
     }
-    fn invoke(&mut self, stage: usize, inputs: &[InputTensor<'_>],
-        outputs: &mut [OutputTensor<'_>]) -> Result<(), String>;
-    fn download_results(&mut self, stage: usize, outputs: &mut [OutputTensor<'_>],
-        targets: &mut [(usize, &mut [u8])]) -> Result<(), String>;
-    fn download_result_spans(&mut self, stage: usize, outputs: &mut [OutputTensor<'_>],
-        targets: &mut [(usize, &mut [u8])], _ranges: &BTreeMap<usize, Vec<(u64, u64)>>)
-        -> Result<(), String>
-    {
+    fn invoke(
+        &mut self,
+        stage: usize,
+        inputs: &[InputTensor<'_>],
+        outputs: &mut [OutputTensor<'_>],
+    ) -> Result<(), String>;
+    fn download_results(
+        &mut self,
+        stage: usize,
+        outputs: &mut [OutputTensor<'_>],
+        targets: &mut [(usize, &mut [u8])],
+    ) -> Result<(), String>;
+    fn download_result_spans(
+        &mut self,
+        stage: usize,
+        outputs: &mut [OutputTensor<'_>],
+        targets: &mut [(usize, &mut [u8])],
+        _ranges: &BTreeMap<usize, Vec<(u64, u64)>>,
+    ) -> Result<(), String> {
         self.download_results(stage, outputs, targets)
     }
-    fn download_output_range(&mut self, stage: usize, output: &mut OutputTensor<'_>,
-        offset: u64, length: u64) -> Result<(), String>;
-    fn can_reuse_device_input(&self, _stage: usize, _port: usize, _identity: u64,
-        _active_bytes: u64) -> bool { false }
+    fn download_output_range(
+        &mut self,
+        stage: usize,
+        output: &mut OutputTensor<'_>,
+        offset: u64,
+        length: u64,
+    ) -> Result<(), String>;
+    fn can_reuse_device_input(
+        &self,
+        _stage: usize,
+        _port: usize,
+        _identity: u64,
+        _active_bytes: u64,
+    ) -> bool {
+        false
+    }
     /// Stage `stage` writes every byte of output port `port`.
     fn mark_whole_output(&mut self, _stage: usize, _port: usize) {}
-    fn can_defer_output(&self, _stage: usize, _port: usize) -> bool { false }
-    fn can_reuse_mutable_input(&self, _stage: usize, _port: usize, _identity: u64) -> bool { false }
+    fn can_defer_output(&self, _stage: usize, _port: usize) -> bool {
+        false
+    }
+    fn can_reuse_mutable_input(
+        &self,
+        _stage: usize,
+        _port: usize,
+        _identity: u64,
+    ) -> bool {
+        false
+    }
     /// Move a mutable input's latest device rows into this stage's layout on
     /// the device; answers whether that layout holds them now.
-    fn relayout_mutable_input(&mut self, _stage: usize, _port: usize, _identity: u64) -> Result<bool, String> {
+    fn relayout_mutable_input(
+        &mut self,
+        _stage: usize,
+        _port: usize,
+        _identity: u64,
+    ) -> Result<bool, String> {
         Ok(false)
     }
     /// The device copy of `identity` stops matching the guest bytes.
     fn invalidate(&mut self, _identity: u64) {}
     /// The guest returns `identity`'s bytes: its device buffers join the
     /// spare ones.
-    fn retire(&mut self, identity: u64) { self.invalidate(identity) }
-    fn input_layouts_agree(&self, _stage: usize, _port: usize, _other_stage: usize,
-        _other_port: usize) -> bool { false }
-    fn download_input_range(&mut self, _stage: usize, _port: usize, _identity: u64,
-        _bytes: &mut [u8], _offset: u64, _length: u64) -> Result<(), String>
-    {
+    fn retire(&mut self, identity: u64) {
+        self.invalidate(identity)
+    }
+    fn input_layouts_agree(
+        &self,
+        _stage: usize,
+        _port: usize,
+        _other_stage: usize,
+        _other_port: usize,
+    ) -> bool {
+        false
+    }
+    fn download_input_range(
+        &mut self,
+        _stage: usize,
+        _port: usize,
+        _identity: u64,
+        _bytes: &mut [u8],
+        _offset: u64,
+        _length: u64,
+    ) -> Result<(), String> {
         Err("resident executor holds no mutable input rows".into())
     }
-    fn output_shares_input_block(&self, _stage: usize, _port: usize) -> bool { true }
-    fn holds_output(&self, _stage: usize, _port: usize, _identity: u64) -> bool { false }
+    fn output_shares_input_block(&self, _stage: usize, _port: usize) -> bool {
+        true
+    }
+    fn holds_output(
+        &self,
+        _stage: usize,
+        _port: usize,
+        _identity: u64,
+    ) -> bool {
+        false
+    }
     /// Whether a host-updated input's device copy holds the identity's
     /// latest generation, so an unchanged call uploads nothing.
-    fn input_current(&self, _stage: usize, _port: usize, _identity: u64, _bytes: u64) -> bool { false }
+    fn input_current(
+        &self,
+        _stage: usize,
+        _port: usize,
+        _identity: u64,
+        _bytes: u64,
+    ) -> bool {
+        false
+    }
     /// Whether an initialized device tensor of the port's layout holds the
     /// identity: a read-only input whose host bytes stay unwritten reads it
     /// in place.
-    fn holds_input(&self, _stage: usize, _port: usize, _identity: u64) -> bool { false }
+    fn holds_input(&self, _stage: usize, _port: usize, _identity: u64) -> bool {
+        false
+    }
     /// Whether the last call of `stage` met the port's host bytes equal to
     /// the call before's.
-    fn input_unchanged(&self, _stage: usize, _port: usize) -> bool { false }
+    fn input_unchanged(&self, _stage: usize, _port: usize) -> bool {
+        false
+    }
     /// Complete every device call the executor queued.
-    fn flush(&mut self) -> Result<(), String> { Ok(()) }
+    fn flush(&mut self) -> Result<(), String> {
+        Ok(())
+    }
     /// Bring several device-held pieces back, in one submission where the
     /// executor batches them.
     fn download_pieces(&mut self, pieces: &[Piece]) -> Result<(), String> {
         for piece in pieces {
-            let host = unsafe { std::slice::from_raw_parts_mut(piece.bytes, piece.size) };
+            let host = unsafe {
+                std::slice::from_raw_parts_mut(piece.bytes, piece.size)
+            };
             if piece.input {
-                self.download_input_range(piece.stage, piece.port, piece.identity, host, piece.offset, piece.length)?;
+                self.download_input_range(
+                    piece.stage,
+                    piece.port,
+                    piece.identity,
+                    host,
+                    piece.offset,
+                    piece.length,
+                )?;
             } else {
-                let mut span = OutputTensor { ordinal: piece.port, identity: piece.identity, bytes: host };
-                self.download_output_range(piece.stage, &mut span, piece.offset, piece.length)?;
+                let mut span = OutputTensor {
+                    ordinal: piece.port,
+                    identity: piece.identity,
+                    bytes: host,
+                };
+                self.download_output_range(
+                    piece.stage,
+                    &mut span,
+                    piece.offset,
+                    piece.length,
+                )?;
             }
         }
         Ok(())
@@ -708,7 +1155,9 @@ pub(crate) trait ResidentExecution: Send {
     fn release(&mut self, _released: &dyn Fn(u64) -> bool) {}
     /// Host-to-device bytes moved so far: read-only inputs (constants),
     /// then every other input.
-    fn moved(&self) -> (u64, u64) { (0, 0) }
+    fn moved(&self) -> (u64, u64) {
+        (0, 0)
+    }
 }
 
 /// The executor of a deployment that left: every device question answers
@@ -716,30 +1165,58 @@ pub(crate) trait ResidentExecution: Send {
 struct Withdrawn;
 
 impl ResidentExecution for Withdrawn {
-    fn invoke(&mut self, _stage: usize, _inputs: &[InputTensor<'_>], _outputs: &mut [OutputTensor<'_>])
-        -> Result<(), String> { Err("the deployment left its devices".into()) }
-    fn download_results(&mut self, _stage: usize, _outputs: &mut [OutputTensor<'_>],
-        _targets: &mut [(usize, &mut [u8])]) -> Result<(), String> { Err("the deployment left its devices".into()) }
-    fn download_output_range(&mut self, _stage: usize, _output: &mut OutputTensor<'_>, _offset: u64, _length: u64)
-        -> Result<(), String> { Err("the deployment left its devices".into()) }
+    fn invoke(
+        &mut self,
+        _stage: usize,
+        _inputs: &[InputTensor<'_>],
+        _outputs: &mut [OutputTensor<'_>],
+    ) -> Result<(), String> {
+        Err("the deployment left its devices".into())
+    }
+
+    fn download_results(
+        &mut self,
+        _stage: usize,
+        _outputs: &mut [OutputTensor<'_>],
+        _targets: &mut [(usize, &mut [u8])],
+    ) -> Result<(), String> {
+        Err("the deployment left its devices".into())
+    }
+
+    fn download_output_range(
+        &mut self,
+        _stage: usize,
+        _output: &mut OutputTensor<'_>,
+        _offset: u64,
+        _length: u64,
+    ) -> Result<(), String> {
+        Err("the deployment left its devices".into())
+    }
 }
 
 /// Captured input bytes by host range, from [`SHARED_CAPTURE`] bytes on:
 /// the buckets that read one unchanged range (the weights a prefill and a
 /// decode stage both read) hold one copy.
-static CAPTURES: Mutex<BTreeMap<(u64, usize), std::sync::Weak<Vec<u8>>>> = Mutex::new(BTreeMap::new());
-
-/// Inputs from this size on share their captured bytes.
-const SHARED_CAPTURE: usize = 1 << 20;
+static CAPTURES: Mutex<BTreeMap<(u64, usize), std::sync::Weak<Vec<u8>>>> =
+    Mutex::new(BTreeMap::new());
 
 /// The captured bytes of the input `bytes` at host address `host`: a copy
 /// an earlier capture holds when its bytes equal these, else a new copy.
 fn captured(host: u64, bytes: &[u8]) -> Arc<Vec<u8>> {
-    if bytes.len() < SHARED_CAPTURE { return Arc::new(bytes.to_vec()); }
-    let Ok(mut held) = CAPTURES.lock() else { return Arc::new(bytes.to_vec()) };
+    if bytes.len() < SHARED_CAPTURE {
+        return Arc::new(bytes.to_vec());
+    }
+    let Ok(mut held) = CAPTURES.lock() else {
+        return Arc::new(bytes.to_vec());
+    };
     held.retain(|_, copy| copy.strong_count() > 0);
-    if let Some(copy) = held.get(&(host, bytes.len())).and_then(std::sync::Weak::upgrade)
-        && copy.as_slice() == bytes { return copy; }
+    if let Some(copy) = held
+        .get(&(host, bytes.len()))
+        .and_then(std::sync::Weak::upgrade)
+        && copy.as_slice() == bytes
+    {
+        return copy;
+    }
     let copy = Arc::new(bytes.to_vec());
     held.insert((host, bytes.len()), Arc::downgrade(&copy));
     copy
@@ -781,8 +1258,12 @@ pub(super) struct Variant {
 
 impl Variant {
     fn of(trace: &polytime_machine_npu::compiler::trace::CallTrace) -> Self {
-        Self { protocol: trace.protocol, paths: trace.paths.clone(), values: trace.values(),
-            addresses: trace.addresses() }
+        Self {
+            protocol: trace.protocol,
+            paths: trace.paths.clone(),
+            values: trace.values(),
+            addresses: trace.addresses(),
+        }
     }
 }
 
@@ -794,12 +1275,16 @@ struct CalleeObserved {
     variants: Vec<Variant>,
     /// Buckets by [`variant_key`].
     buckets: BTreeMap<Vec<u64>, BucketObserved>,
-    refused: BTreeMap<Vec<u64>, String>,
+    retained: BTreeMap<Vec<u64>, String>,
 }
 
 /// Key of one bucket among a callee's variants: the variant's ordinal, then
 /// the values of its value words.
-pub(super) fn variant_key(variant: usize, words: &[u64], values: &Mask) -> Vec<u64> {
+pub(super) fn variant_key(
+    variant: usize,
+    words: &[u64],
+    values: &Mask,
+) -> Vec<u64> {
     let mut key = vec![variant as u64];
     key.extend(bucket_key(words, values));
     key
@@ -807,7 +1292,7 @@ pub(super) fn variant_key(variant: usize, words: &[u64], values: &Mask) -> Vec<u
 
 /// What one bound call enters with: the host file its call site filled and
 /// the guest stack pointer of the call.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(super) struct Arrival {
     pub file: *mut u64,
     pub stack: u64,
@@ -816,12 +1301,28 @@ pub(super) struct Arrival {
 impl Arrival {
     /// The argument registers, or the array address of a words-protocol call
     /// in the first.
-    fn registers(&self) -> &[u64] { unsafe { core::slice::from_raw_parts(self.file, FILE_WORDS) } }
+    fn registers(&self) -> &[u64] {
+        unsafe { core::slice::from_raw_parts(self.file, FILE_WORDS) }
+    }
 
     /// The words of this call along `paths`; `None` where a field lies
     /// outside guest memory.
-    fn words(&self, protocol: Protocol, paths: &[WordPath], memory: *const u8, capacity: usize) -> Option<Vec<u64>> {
-        unsafe { polytime_machine_npu::compiler::trace::resolve(paths, protocol, self.registers(), memory, capacity as u64) }
+    fn words(
+        &self,
+        protocol: Protocol,
+        paths: &[WordPath],
+        memory: *const u8,
+        capacity: usize,
+    ) -> Option<Vec<u64>> {
+        unsafe {
+            polytime_machine_npu::compiler::trace::resolve(
+                paths,
+                protocol,
+                self.registers(),
+                memory,
+                capacity as u64,
+            )
+        }
     }
 }
 
@@ -830,7 +1331,7 @@ impl Arrival {
 /// Where a fresh port's address lies as the call returns: at a guest
 /// offset, or at an offset inside another fresh port's buffer (its ordinal
 /// among the fresh ports).
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 enum FreshAt {
     Guest(u64),
     Inside(usize, u64),
@@ -984,19 +1485,45 @@ impl Execution {
         let seconds = self.bound_at.elapsed().as_secs_f64();
         let phases = match self.phases.lock() {
             Ok(mut phases) => {
-                if phases.last().is_none_or(|&(last, _)| last != phase) { phases.push((phase, seconds)); }
-                phases.iter().map(|&(phase, at)| serde_json::json!({"phase": phase_name(phase), "seconds": at}))
+                if phases.last().is_none_or(|&(last, _)| last != phase) {
+                    phases.push((phase, seconds));
+                }
+                phases
+                    .iter()
+                    .map(|&(phase, at)| {
+                        serde_json::json!({
+                            "phase": phase_name(phase),
+                            "seconds": at,
+                        })
+                    })
                     .collect::<Vec<_>>()
             }
             Err(_) => Vec::new(),
         };
-        let report = self.served_report.lock().map(|report| *report).unwrap_or_default();
-        #[cfg(feature = "tracing")]
-        ::tracing::info!("Polytime phase {} after {seconds:.1} s", phase_name(phase));
-        cache::store_phase(&self.bytes, &serde_json::json!({"executable": cache::executable(),
-            "phase": phase_name(phase), "phases": phases,
-            "served": {"answers": report[0], "device_calls": report[1], "cpu_calls": report[2],
-                "read_only_h2d_bytes": report[3], "other_h2d_bytes": report[4]}}));
+        let report = self
+            .served_report
+            .lock()
+            .map(|report| *report)
+            .unwrap_or_default();
+        ::wasm_direct_core::tracing::info!(
+            "Polytime phase {} after {seconds:.1} s",
+            phase_name(phase)
+        );
+        cache::store_phase(
+            &self.bytes,
+            &serde_json::json!({
+                "executable": cache::executable(),
+                "phase": phase_name(phase),
+                "phases": phases,
+                "served": {
+                    "answers": report[0],
+                    "device_calls": report[1],
+                    "cpu_calls": report[2],
+                    "read_only_h2d_bytes": report[3],
+                    "other_h2d_bytes": report[4],
+                },
+            }),
+        );
     }
 
     /// One answered work of the serving phase: its device calls, the bound
@@ -1004,41 +1531,66 @@ impl Execution {
     /// read-only (constant) and other inputs. The record follows at every
     /// power-of-two answer.
     fn report_served(&self, deployed: &Deployed) {
-        let moved = deployed.resident.lock().map(|resident| resident.moved()).unwrap_or_default();
-        let now = [0, self.served.load(Ordering::Acquire), self.declined.load(Ordering::Acquire), moved.0, moved.1];
-        let Ok(mut last) = self.served_report.lock() else { return };
+        let moved = deployed
+            .resident
+            .lock()
+            .map(|resident| resident.moved())
+            .unwrap_or_default();
+        let now = [
+            0,
+            self.served.load(Ordering::Acquire),
+            self.declined.load(Ordering::Acquire),
+            moved.0,
+            moved.1,
+        ];
+        let Ok(mut last) = self.served_report.lock() else {
+            return;
+        };
         let answers = last[0] + 1;
-        #[cfg(feature = "tracing")]
-        ::tracing::info!("Polytime served work {answers}: {} device calls, {} bound calls on their CPU bodies, \
-            {} B read-only and {} B other host-to-device", now[1] - last[1], now[2] - last[2], now[3] - last[3],
-            now[4] - last[4]);
+        ::wasm_direct_core::tracing::info!(
+            "Polytime served work {answers}: {} device calls, {} bound calls \
+             on their CPU bodies, {} B read-only and {} B other \
+             host-to-device",
+            now[1] - last[1],
+            now[2] - last[2],
+            now[3] - last[3],
+            now[4] - last[4]
+        );
         *last = [answers, now[1], now[2], now[3], now[4]];
         drop(last);
-        if answers.is_power_of_two() { self.record_phase(); }
+        if answers.is_power_of_two() {
+            self.record_phase();
+        }
     }
 
     /// Warm-up ends: guest file reads leave this execution's concern.
     fn stop_observing(&self) {
-        if self.observing.swap(false, Ordering::AcqRel) { OBSERVERS.fetch_sub(1, Ordering::AcqRel); }
+        if self.observing.swap(false, Ordering::AcqRel) {
+            OBSERVERS.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 
     /// From here on this execution may hold device bytes.
     fn hold_devices(&self) {
-        if !self.devices.swap(true, Ordering::AcqRel) { DEVICES.fetch_add(1, Ordering::AcqRel); }
+        if !self.devices.swap(true, Ordering::AcqRel) {
+            DEVICES.fetch_add(1, Ordering::AcqRel);
+        }
     }
 }
 
 impl Drop for Execution {
     fn drop(&mut self) {
         self.stop_observing();
-        if self.devices.load(Ordering::Acquire) { DEVICES.fetch_sub(1, Ordering::AcqRel); }
+        if self.devices.load(Ordering::Acquire) {
+            DEVICES.fetch_sub(1, Ordering::AcqRel);
+        }
         protect::unregister(self);
     }
 }
 
 /// Guest bytes a device call wrote and the guest has not read back yet: an
 /// output port, or rows of a mutable input the call wrote in place.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct DirtyOutput {
     stage: usize,
     port: usize,
@@ -1094,20 +1646,28 @@ pub(crate) struct OffloadModule {
 }
 
 impl OffloadModule {
-    pub fn bindings(&self) -> &[OffloadBinding] { &self.bindings }
-    #[cfg(feature = "tracing")]
-    pub fn call_count(&self) -> usize { self.bindings.len() }
+    pub fn bindings(&self) -> &[OffloadBinding] {
+        &self.bindings
+    }
 
     pub(crate) fn resident_phase(&self) -> crate::ResidentPhase {
-        let port = self.execution.as_ref().map(|execution| match execution.phase.load(Ordering::Acquire) {
-            SERVING => crate::ResidentPhase::Serving,
-            CPU_ONLY => crate::ResidentPhase::Cpu,
-            _ => crate::ResidentPhase::Warming,
-        }).unwrap_or(crate::ResidentPhase::Cpu);
+        let port = self
+            .execution
+            .as_ref()
+            .map(|execution| match execution.phase.load(Ordering::Acquire) {
+                SERVING => crate::ResidentPhase::Serving,
+                CPU_ONLY => crate::ResidentPhase::Cpu,
+                _ => crate::ResidentPhase::Warming,
+            })
+            .unwrap_or(crate::ResidentPhase::Cpu);
         #[cfg(all(feature = "npu", target_os = "linux"))]
         if let Some(linear) = &self.linear {
             let phase = linear.resident_phase();
-            if phase == crate::ResidentPhase::Serving || port == crate::ResidentPhase::Cpu { return phase; }
+            if phase == crate::ResidentPhase::Serving
+                || port == crate::ResidentPhase::Cpu
+            {
+                return phase;
+            }
         }
         port
     }
@@ -1117,102 +1677,208 @@ impl OffloadModule {
     /// the warm-up and starts the deployment.
     pub fn answered(&self) {
         #[cfg(all(feature = "npu", target_os = "linux"))]
-        if let Some(linear) = &self.linear { linear.answered(); }
-        let Some(execution) = &self.execution else { return };
-        if profile::holds_open() { profile::leave_all(); }
+        if let Some(linear) = &self.linear {
+            linear.answered();
+        }
+        let Some(execution) = &self.execution else {
+            return;
+        };
+        if profile::holds_open() {
+            profile::leave_all();
+        }
         // Host operations of the answered work have finished with its memory.
-        if let Ok(mut shared) = execution.host_ranges.lock() { shared.clear(); }
+        if let Ok(mut shared) = execution.host_ranges.lock() {
+            shared.clear();
+        }
         // Device calls the answered work queued finish before the next work.
         if let Some(deployed) = execution.deployed.get() {
             if let Ok(mut resident) = deployed.resident.lock() {
-                if let Err(error) = resident.flush() { { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime queued device calls: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); }; }
+                if let Err(error) = resident.flush() {
+                    ::wasm_direct_core::tracing::warn!(
+                        "Polytime queued device calls: {error}"
+                    );
+                }
             }
         }
         let answers = execution.answers.fetch_add(1, Ordering::Relaxed) + 1;
         if protect::tracing() && execution.deployed.get().is_some() {
             // Per answered work: device calls and their time, guest faults
             // and their time, single steps, protection changes.
-            let now = [execution.calls.load(Ordering::Relaxed), protect::CALL_NANOS.load(Ordering::Relaxed),
-                protect::FAULTS.load(Ordering::Relaxed), protect::FAULT_NANOS.load(Ordering::Relaxed),
-                protect::STEPS.load(Ordering::Relaxed), protect::PROTECTS.load(Ordering::Relaxed),
-                protect::INVOKE_NANOS.load(Ordering::Relaxed)];
+            let now = [
+                execution.calls.load(Ordering::Relaxed),
+                protect::CALL_NANOS.load(Ordering::Relaxed),
+                protect::FAULTS.load(Ordering::Relaxed),
+                protect::FAULT_NANOS.load(Ordering::Relaxed),
+                protect::STEPS.load(Ordering::Relaxed),
+                protect::PROTECTS.load(Ordering::Relaxed),
+                protect::INVOKE_NANOS.load(Ordering::Relaxed),
+            ];
             if let Ok(mut last) = execution.reported.lock() {
-                #[cfg(feature = "tracing")]
-                let delta = core::array::from_fn::<u64, 7, _>(|index| now[index] - last[index]);
+                let delta = core::array::from_fn::<u64, 7, _>(|index| {
+                    now[index] - last[index]
+                });
                 *last = now;
-                #[cfg(feature = "tracing")]
-                ::tracing::info!("Polytime answer {answers}: {} device calls in {:.3} ms ({:.3} ms in the resident \
-                    invocation), {} guest faults in {:.3} ms, \
-                    {} single steps, {} protection changes, by site {:?}, faults by path {:?}", delta[0],
-                    delta[1] as f64 / 1e6, delta[6] as f64 / 1e6, delta[2], delta[3] as f64 / 1e6, delta[4], delta[5],
-                    protect::SITES.iter().map(|site| site.swap(0, Ordering::Relaxed)).collect::<Vec<_>>(),
-                    protect::REASONS.iter().map(|reason| reason.swap(0, Ordering::Relaxed)).collect::<Vec<_>>());
+                ::wasm_direct_core::tracing::info!(
+                    "Polytime answer {answers}: {} device calls in {:.3} ms \
+                     ({:.3} ms in the resident invocation), {} guest faults \
+                     in {:.3} ms, {} single steps, {} protection changes, by \
+                     site {:?}, faults by path {:?}",
+                    delta[0],
+                    delta[1] as f64 / 1e6,
+                    delta[6] as f64 / 1e6,
+                    delta[2],
+                    delta[3] as f64 / 1e6,
+                    delta[4],
+                    delta[5],
+                    protect::SITES
+                        .iter()
+                        .map(|site| site.swap(0, Ordering::Relaxed))
+                        .collect::<Vec<_>>(),
+                    protect::REASONS
+                        .iter()
+                        .map(|reason| reason.swap(0, Ordering::Relaxed))
+                        .collect::<Vec<_>>()
+                );
             }
         }
         #[cfg(feature = "tracing")]
-        if protect::tracing() && execution.deployed.get().is_some() { execution.trace_hot(answers); }
+        if protect::tracing() && execution.deployed.get().is_some() {
+            execution.trace_hot(answers);
+        }
         // Hot pages belong to the answered work: the next work heats the
         // pages its own accesses touch beside device bytes.
-        if let Ok(mut hot) = execution.hot.lock() { hot.clear(); }
-        if execution.lazy && execution.deployed.get().is_some() && answers.is_power_of_two() {
-            #[cfg(feature = "tracing")]
-            ::tracing::info!("Polytime host visibility after {answers} answers: {} page faults ({} outside records, \
-                {} single steps), {} runtime page opens, {} protection changes", protect::FAULTS.load(Ordering::Relaxed),
-                protect::SHARED.load(Ordering::Relaxed), protect::STEPS.load(Ordering::Relaxed),
-                protect::OPENS.load(Ordering::Relaxed), protect::PROTECTS.load(Ordering::Relaxed));
+        if let Ok(mut hot) = execution.hot.lock() {
+            hot.clear();
+        }
+        if execution.lazy
+            && execution.deployed.get().is_some()
+            && answers.is_power_of_two()
+        {
+            ::wasm_direct_core::tracing::info!(
+                "Polytime host visibility after {answers} answers: {} page \
+                 faults ({} outside records, {} single steps), {} runtime \
+                 page opens, {} protection changes",
+                protect::FAULTS.load(Ordering::Relaxed),
+                protect::SHARED.load(Ordering::Relaxed),
+                protect::STEPS.load(Ordering::Relaxed),
+                protect::OPENS.load(Ordering::Relaxed),
+                protect::PROTECTS.load(Ordering::Relaxed)
+            );
         }
         match execution.phase.load(Ordering::Acquire) {
-            PROFILING => { execution.rank(); return; }
-            SERVING => if let Some(deployed) = execution.deployed.get() { execution.report_served(deployed); },
+            PROFILING => {
+                execution.rank();
+                return;
+            }
+            SERVING => {
+                if let Some(deployed) = execution.deployed.get() {
+                    execution.report_served(deployed);
+                }
+            }
             _ => {}
         }
-        let Ok(mut observed) = execution.observed.lock() else { return };
+        let Ok(mut observed) = execution.observed.lock() else {
+            return;
+        };
         // Observation ends with a work that traced no new bucket of a callee
         // computing operator rows, once any bucket exists, or after
         // OBSERVE_WORKS such works: a later work may enter a step the
         // first one left out (a prompt the guest prefills).
         let active = core::mem::take(&mut observed.active);
         let traced = core::mem::take(&mut observed.row_traces);
-        let any = observed.callees.values().any(|callee| !callee.buckets.is_empty());
-        if active && any { observed.works += 1; }
+        let any = observed
+            .callees
+            .values()
+            .any(|callee| !callee.buckets.is_empty());
+        if active && any {
+            observed.works += 1;
+        }
         // A selected candidate computing operator rows that the profiled
         // work entered, untraced and never met inside a covering call, keeps
         // the observation open: a later work may enter it.
-        let pending = (0..execution.profile.records.len()).filter(|&ordinal| execution.profile.selected(ordinal)
-            && execution.profile.calls[ordinal].load(Ordering::Acquire) > 0
-            && !observed.covered.contains(&ordinal)
-            && execution.closures.get(ordinal).is_some_and(|closure|
-                polytime_machine_npu::compiler::source::computes_rows(&execution.image, closure))
-            && observed.callees.get(&execution.profile.records[ordinal]).is_none_or(|callee|
-                callee.buckets.is_empty() && callee.failure.is_none() && callee.refused.is_empty()))
+        let pending = (0..execution.profile.records.len())
+            .filter(|&ordinal| {
+                execution.profile.selected(ordinal)
+                    && execution.profile.calls[ordinal].load(Ordering::Acquire)
+                        > 0
+                    && !observed.covered.contains(&ordinal)
+                    && execution.closures.get(ordinal).is_some_and(|closure| {
+                        polytime_machine_npu::compiler::source::computes_rows(
+                            &execution.image,
+                            closure,
+                        )
+                    })
+                    && observed
+                        .callees
+                        .get(&execution.profile.records[ordinal])
+                        .is_none_or(|callee| {
+                            callee.buckets.is_empty()
+                                && callee.failure.is_none()
+                                && callee.retained.is_empty()
+                        })
+            })
             .count();
-        let ended = active && any && ((traced == 0 && pending == 0) || observed.works >= OBSERVE_WORKS);
-        #[cfg(feature = "tracing")]
+        let ended = active
+            && any
+            && ((traced == 0 && pending == 0)
+                || observed.works >= OBSERVE_WORKS);
         let observed_works = observed.works;
         // The guest may reuse the bytes of the last traced call after it
         // answered; a capture still pending stays incomplete.
         observed.pending = None;
         drop(observed);
-        if ended && execution.phase.compare_exchange(OBSERVING, PLANNING, Ordering::AcqRel,
-            Ordering::Acquire).is_ok() {
+        if ended
+            && execution
+                .phase
+                .compare_exchange(
+                    OBSERVING,
+                    PLANNING,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                )
+                .is_ok()
+        {
             execution.record_phase();
             execution.stop_observing();
             execution.store_warm_up();
-            #[cfg(feature = "tracing")]
-            ::tracing::info!("Polytime warm-up ends after {} observed works, the last tracing no new stage that \
-                computes operator rows; the deployment starts", observed_works);
+            ::wasm_direct_core::tracing::info!(
+                "Polytime warm-up ends after {} observed works, the last \
+                 tracing no new stage that computes operator rows; the \
+                 deployment starts",
+                observed_works
+            );
             let deploying = execution.clone();
-            match std::thread::Builder::new().name("polytime-npu-deploy".into()).spawn(move || deploy(&deploying)) {
-                Ok(handle) => if let Ok(mut held) = execution.deploying.lock() { *held = Some(handle); },
-                Err(error) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime deployment thread: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
+            match std::thread::Builder::new()
+                .name("polytime-npu-deploy".into())
+                .spawn(move || deploy(&deploying))
+            {
+                Ok(handle) => {
+                    if let Ok(mut held) = execution.deploying.lock() {
+                        *held = Some(handle);
+                    }
+                }
+                Err(error) => {
+                    ::wasm_direct_core::tracing::warn!(
+                        "Polytime deployment thread: {error}"
+                    );
+                }
             }
             // A host that requests resident placement waits at the work
             // boundary, while the captured guest memory stays available.
-            if std::env::var_os("POLYTIME_NPU_WAIT").is_some_and(|value| value != "0") {
-                let handle = execution.deploying.lock().ok().and_then(|mut held| held.take());
-                if let Some(handle) = handle && handle.join().is_err() {
-                    #[cfg(feature = "tracing")]
-                    ::tracing::warn!("Polytime deployment worker panicked");
+            if std::env::var_os("POLYTIME_NPU_WAIT")
+                .is_some_and(|value| value != "0")
+            {
+                let handle = execution
+                    .deploying
+                    .lock()
+                    .ok()
+                    .and_then(|mut held| held.take());
+                if let Some(handle) = handle
+                    && handle.join().is_err()
+                {
+                    ::wasm_direct_core::tracing::warn!(
+                        "Polytime deployment worker panicked"
+                    );
                 }
             }
         }
@@ -1222,30 +1888,73 @@ impl OffloadModule {
     /// guest memory itself leaves: a deployment that reads the bytes the
     /// warm-up observed there stops at its next phase, and the memory waits
     /// for it.
-    pub fn release_guest_memory(&self, memory: *mut u8, capacity: usize, last: bool) -> Result<(), String> {
+    pub fn release_guest_memory(
+        &self,
+        memory: *mut u8,
+        capacity: usize,
+        last: bool,
+    ) -> Result<(), String> {
         #[cfg(all(feature = "npu", target_os = "linux"))]
-        if let Some(linear) = &self.linear { linear.release_guest_memory(); }
-        let Some(execution) = &self.execution else { return Ok(()) };
-        let observed = || execution.observed.lock().is_ok_and(|observed| observed.callees.values()
-            .flat_map(|callee| callee.buckets.values()).any(|bucket| bucket.guest == memory as usize));
+        if let Some(linear) = &self.linear {
+            linear.release_guest_memory();
+        }
+        let Some(execution) = &self.execution else {
+            return Ok(());
+        };
+        let observed = || {
+            execution.observed.lock().is_ok_and(|observed| {
+                observed
+                    .callees
+                    .values()
+                    .flat_map(|callee| callee.buckets.values())
+                    .any(|bucket| bucket.guest == memory as usize)
+            })
+        };
         if last && observed() {
             execution.leaving.store(true, Ordering::Release);
-            let handle = execution.deploying.lock().ok().and_then(|mut held| held.take());
+            let handle = execution
+                .deploying
+                .lock()
+                .ok()
+                .and_then(|mut held| held.take());
             if let Some(handle) = handle {
-                #[cfg(feature = "tracing")]
-                ::tracing::info!("Polytime deployment waits: the guest memory the warm-up observed leaves");
+                ::wasm_direct_core::tracing::info!(
+                    "Polytime deployment waits: the guest memory the warm-up \
+                     observed leaves"
+                );
                 let _ = handle.join();
             }
         }
-        if let Ok(mut observed) = execution.observed.lock() { observed.pending = None; }
-        if !execution.lazy { return Ok(()); }
-        if let Ok(mut shared) = execution.host_ranges.lock() { shared.clear(); }
-        let Some(deployed) = execution.deployed.get() else { return Ok(()) };
+        if let Ok(mut observed) = execution.observed.lock() {
+            observed.pending = None;
+        }
+        if !execution.lazy {
+            return Ok(());
+        }
+        if let Ok(mut shared) = execution.host_ranges.lock() {
+            shared.clear();
+        }
+        let Some(deployed) = execution.deployed.get() else {
+            return Ok(());
+        };
         let _busy = Busy::enter();
-        let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
-        if dirty.is_empty() { return Ok(()); }
-        let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
-        execution.materialize(&mut dirty, &mut **resident, memory as u64, capacity)?;
+        let mut dirty = execution
+            .dirty
+            .lock()
+            .map_err(|_| "resident output state requires an available lock")?;
+        if dirty.is_empty() {
+            return Ok(());
+        }
+        let mut resident = deployed
+            .resident
+            .lock()
+            .map_err(|_| "resident executor requires an available lock")?;
+        execution.materialize(
+            &mut dirty,
+            &mut **resident,
+            memory as u64,
+            capacity,
+        )?;
         execution.settle(&mut dirty, &mut **resident)
     }
 }
@@ -1254,77 +1963,143 @@ impl Execution {
     /// Whether the log names candidate `ordinal`'s covered arrival now: once
     /// per candidate.
     fn covered_once(&self, ordinal: usize) -> bool {
-        self.covered_named.lock().is_ok_and(|mut named| named.insert(ordinal))
+        self.covered_named
+            .lock()
+            .is_ok_and(|mut named| named.insert(ordinal))
     }
 
     fn tracer(&self) -> Result<&Tracer, String> {
-        self.tracer.get_or_init(|| Tracer::new(&self.image)).as_ref().map_err(Clone::clone)
+        self.tracer
+            .get_or_init(|| Tracer::new(&self.image))
+            .as_ref()
+            .map_err(Clone::clone)
     }
 
     fn name(&self, record: u32) -> String {
         self.image.record_name(record).unwrap_or("").into()
     }
 
-    fn profile_json(&self) -> serde_json::Value { self.profile.json(&|record| self.name(record)) }
+    fn profile_json(&self) -> serde_json::Value {
+        self.profile.json(&|record| self.name(record))
+    }
 
     /// The profiled work answered: the candidates whose inclusive time
     /// reaches [`profile::share`] of the outermost candidate time are
     /// selected, the profile lands in the fs root, and the next work traces.
     fn rank(&self) {
         let outer = self.profile.outer.load(Ordering::Acquire);
-        if outer == 0 { return; }
+        if outer == 0 {
+            return;
+        }
         let ranked = self.profile.ranking();
-        for &ordinal in &ranked { self.profile.selected[ordinal].store(true, Ordering::Release); }
+        for &ordinal in &ranked {
+            self.profile.selected[ordinal].store(true, Ordering::Release);
+        }
         cache::store_profile(&self.bytes, &self.profile_json());
-        #[cfg(feature = "tracing")]
-        let shown = ranked.iter().map(|&ordinal| format!("{} ({}, {} calls, {:.3} s)", self.profile.records[ordinal],
-            self.name(self.profile.records[ordinal]), self.profile.calls[ordinal].load(Ordering::Acquire),
-            self.profile.nanos[ordinal].load(Ordering::Acquire) as f64 / 1e9)).collect::<Vec<_>>();
         if ranked.is_empty() {
             self.enter(CPU_ONLY);
             self.stop_observing();
-            #[cfg(feature = "tracing")]
-            ::tracing::info!("Polytime warm-up profile: zero candidates reach 1/{} of {:.3} s of candidate time; \
-                candidate calls keep their CPU bodies", profile::share(), outer as f64 / 1e9);
+            ::wasm_direct_core::tracing::info!(
+                "Polytime warm-up profile: zero candidates reach 1/{} of {:.3} \
+                 s of candidate time; candidate calls keep their CPU bodies",
+                profile::share(),
+                outer as f64 / 1e9
+            );
             return;
         }
-        #[cfg(feature = "tracing")]
-        ::tracing::info!("Polytime warm-up profile: {} candidates reach 1/{} of {:.3} s of candidate time and trace \
-            from the next work: {}", ranked.len(), profile::share(), outer as f64 / 1e9, shown.join(", "));
+        ::wasm_direct_core::tracing::info!(
+            "Polytime warm-up profile: {} candidates reach 1/{} of {:.3} s of \
+             candidate time and trace from the next work: {}",
+            ranked.len(),
+            profile::share(),
+            outer as f64 / 1e9,
+            ranked
+                .iter()
+                .map(|&ordinal| {
+                    format!(
+                        "{} ({}, {} calls, {:.3} s)",
+                        self.profile.records[ordinal],
+                        self.name(self.profile.records[ordinal]),
+                        self.profile.calls[ordinal].load(Ordering::Acquire),
+                        self.profile.nanos[ordinal].load(Ordering::Acquire)
+                            as f64
+                            / 1e9
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         self.enter(OBSERVING);
     }
 
     /// The warm-up's bucket plans and its profile land in the fs root.
     fn store_warm_up(&self) {
         let rows = match self.observed.lock() {
-            Ok(observed) => observed.callees.iter().flat_map(|(&callee, observed)| observed.buckets.iter()
-                .map(move |(key, bucket)| (callee, observed, key, bucket))).map(|(callee, observed, key, bucket)| {
+            Ok(observed) => observed
+                .callees
+                .iter()
+                .flat_map(|(&callee, observed)| {
+                    observed.buckets.iter().map(move |(key, bucket)| {
+                        (callee, observed, key, bucket)
+                    })
+                })
+                .map(|(callee, observed, key, bucket)| {
                     let variant = &observed.variants[key[0] as usize];
-                    serde_json::json!({"callee": callee, "entry": self.name(callee), "key": key,
+                    serde_json::json!({
+                        "callee": callee,
+                        "entry": self.name(callee),
+                        "key": key,
                         "protocol": variant.protocol.name(),
-                        "paths": variant.paths.iter().map(WordPath::json).collect::<Vec<_>>(),
+                        "paths": variant
+                            .paths
+                            .iter()
+                            .map(WordPath::json)
+                            .collect::<Vec<_>>(),
                         "values": variant.values.iter().collect::<Vec<_>>(),
-                        "addresses": variant.addresses.iter().collect::<Vec<_>>(),
-                        "words": bucket.bucket.words, "steps": bucket.bucket.trace.steps,
-                        "evaluated": bucket.bucket.trace.evaluated, "capture": bucket.capture.complete,
-                        "stage": bucket.plan.stage})
-                }).collect::<Vec<_>>(),
+                        "addresses": variant
+                            .addresses
+                            .iter()
+                            .collect::<Vec<_>>(),
+                        "words": bucket.bucket.words,
+                        "steps": bucket.bucket.trace.steps,
+                        "evaluated": bucket.bucket.trace.evaluated,
+                        "capture": bucket.capture.complete,
+                        "stage": bucket.plan.stage,
+                    })
+                })
+                .collect::<Vec<_>>(),
             Err(_) => return,
         };
-        cache::store_warm_up(&self.bytes, &serde_json::json!({"buckets": rows}), &self.profile_json());
+        cache::store_warm_up(
+            &self.bytes,
+            &serde_json::json!({"buckets": rows}),
+            &self.profile_json(),
+        );
     }
 
     /// The bound call of candidate `ordinal` that arrived at `stack` returned:
     /// a capture it left pending takes the bytes the call left.
     fn complete_pending(&self, ordinal: usize, stack: u64) {
-        let Ok(mut observed) = self.observed.lock() else { return };
-        if !observed.pending.as_ref().is_some_and(|pending| pending.ordinal == ordinal && pending.stack == stack) {
+        let Ok(mut observed) = self.observed.lock() else {
+            return;
+        };
+        if !observed.pending.as_ref().is_some_and(|pending| {
+            pending.ordinal == ordinal && pending.stack == stack
+        }) {
             return;
         }
-        let Some(pending) = observed.pending.take() else { return };
-        let mut after = Vec::with_capacity(pending.ranges.len() + pending.fresh.len());
+        let Some(pending) = observed.pending.take() else {
+            return;
+        };
+        let mut after =
+            Vec::with_capacity(pending.ranges.len() + pending.fresh.len());
         for &(output, port, address, bytes) in &pending.ranges {
-            match guest_slice(pending.memory as *const u8, pending.capacity, address as i64, bytes) {
+            match guest_slice(
+                pending.memory as *const u8,
+                pending.capacity,
+                address as i64,
+                bytes,
+            ) {
                 Ok(held) => after.push((output, port, held.to_vec())),
                 Err(_) => return,
             }
@@ -1334,31 +2109,53 @@ impl Execution {
         // address is known.
         let mut addresses = vec![None::<u64>; pending.fresh.len()];
         for _ in 0..=pending.fresh.len() {
-            for (index, &(_, at, _, pointer)) in pending.fresh.iter().enumerate() {
-                if addresses[index].is_some() { continue; }
+            for (index, &(_, at, _, pointer)) in
+                pending.fresh.iter().enumerate()
+            {
+                if addresses[index].is_some() {
+                    continue;
+                }
                 let at = match at {
                     FreshAt::Guest(at) => at,
-                    FreshAt::Inside(container, offset) => match addresses.get(container).copied().flatten() {
-                        Some(base) => base.wrapping_add(offset),
-                        None => continue,
-                    },
+                    FreshAt::Inside(container, offset) => {
+                        match addresses.get(container).copied().flatten() {
+                            Some(base) => base.wrapping_add(offset),
+                            None => continue,
+                        }
+                    }
                 };
-                let Ok(word) = guest_slice(pending.memory as *const u8, pending.capacity, at as i64, pointer as u64)
-                    else { return };
+                let Ok(word) = guest_slice(
+                    pending.memory as *const u8,
+                    pending.capacity,
+                    at as i64,
+                    pointer as u64,
+                ) else {
+                    return;
+                };
                 let mut address = [0u8; 8];
                 address[..pointer].copy_from_slice(word);
                 addresses[index] = Some(u64::from_le_bytes(address));
             }
         }
-        for (&(port, _, bytes, _), address) in pending.fresh.iter().zip(&addresses) {
+        for (&(port, _, bytes, _), address) in
+            pending.fresh.iter().zip(&addresses)
+        {
             let Some(address) = address else { return };
-            match guest_slice(pending.memory as *const u8, pending.capacity, *address as i64, bytes) {
+            match guest_slice(
+                pending.memory as *const u8,
+                pending.capacity,
+                *address as i64,
+                bytes,
+            ) {
                 Ok(held) => after.push((true, port, held.to_vec())),
                 Err(_) => return,
             }
         }
-        if let Some(bucket) = observed.callees.get_mut(&pending.callee)
-            .and_then(|callee| callee.buckets.get_mut(&pending.key)) {
+        if let Some(bucket) = observed
+            .callees
+            .get_mut(&pending.callee)
+            .and_then(|callee| callee.buckets.get_mut(&pending.key))
+        {
             bucket.capture.after = after;
             bucket.capture.complete = true;
         }
@@ -1366,51 +2163,126 @@ impl Execution {
 
     /// The words of a live call along one variant's paths. Device-held bytes
     /// under an argument array word or a structure field come back first.
-    fn live_words(&self, deployed: &Deployed, variant: &Variant, arrival: Arrival, memory: *mut u8, capacity: usize)
-        -> Result<Option<Vec<u64>>, String>
-    {
+    fn live_words(
+        &self,
+        deployed: &Deployed,
+        variant: &Variant,
+        arrival: Arrival,
+        memory: *mut u8,
+        capacity: usize,
+    ) -> Result<Option<Vec<u64>>, String> {
         let words_at = arrival.registers()[0];
         for _ in 0..=variant.paths.len() {
-            let Some(words) = arrival.words(variant.protocol, &variant.paths, memory, capacity) else { return Ok(None) };
-            if !self.lazy { return Ok(Some(words)); }
-            let mut dirty = self.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
-            let held = polytime_machine_npu::compiler::trace::locations(&variant.paths, &words, words_at).into_iter().flatten()
-                .map(|(at, bytes)| (memory as u64 + at, u64::from(bytes)))
-                .filter(|&(at, bytes)| dirty.iter().any(|output|
-                    at < output.address.saturating_add(output.bytes as u64) && output.address < at + bytes))
-                .collect::<Vec<_>>();
-            if held.is_empty() { return Ok(Some(words)); }
-            let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
-            for (at, bytes) in held { self.materialize(&mut dirty, &mut **resident, at, bytes as usize)?; }
+            let Some(words) = arrival.words(
+                variant.protocol,
+                &variant.paths,
+                memory,
+                capacity,
+            ) else {
+                return Ok(None);
+            };
+            if !self.lazy {
+                return Ok(Some(words));
+            }
+            let mut dirty = self.dirty.lock().map_err(
+                |_| "resident output state requires an available lock",
+            )?;
+            let held = polytime_machine_npu::compiler::trace::locations(
+                &variant.paths,
+                &words,
+                words_at,
+            )
+            .into_iter()
+            .flatten()
+            .map(|(at, bytes)| (memory as u64 + at, u64::from(bytes)))
+            .filter(|&(at, bytes)| {
+                dirty.iter().any(|output| {
+                    at < output.address.saturating_add(output.bytes as u64)
+                        && output.address < at + bytes
+                })
+            })
+            .collect::<Vec<_>>();
+            if held.is_empty() {
+                return Ok(Some(words));
+            }
+            let mut resident = deployed
+                .resident
+                .lock()
+                .map_err(|_| "resident executor requires an available lock")?;
+            for (at, bytes) in held {
+                self.materialize(
+                    &mut dirty,
+                    &mut **resident,
+                    at,
+                    bytes as usize,
+                )?;
+            }
         }
         Err("argument words stay on the device".into())
     }
 
-    fn establish_guest_memory(&self, memory: *mut u8, capacity: usize) -> Result<(), String> {
+    fn establish_guest_memory(
+        &self,
+        memory: *mut u8,
+        capacity: usize,
+    ) -> Result<(), String> {
         if self.guest_base.load(Ordering::Acquire) == memory as u64
-            && self.guest_bytes.load(Ordering::Acquire) == capacity { return Ok(()); }
-        let mut tables = self.page_tables.lock().map_err(|_| "resident pages require an available lock")?;
+            && self.guest_bytes.load(Ordering::Acquire) == capacity
+        {
+            return Ok(());
+        }
+        let mut tables = self
+            .page_tables
+            .lock()
+            .map_err(|_| "resident pages require an available lock")?;
         if self.guest_base.load(Ordering::Acquire) == memory as u64
-            && self.guest_bytes.load(Ordering::Acquire) == capacity { return Ok(()); }
-        let mut dirty = self.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
+            && self.guest_bytes.load(Ordering::Acquire) == capacity
+        {
+            return Ok(());
+        }
+        let mut dirty = self
+            .dirty
+            .lock()
+            .map_err(|_| "resident output state requires an available lock")?;
         if !dirty.is_empty() {
-            let deployed = self.deployed.get().ok_or("resident outputs require a deployment")?;
-            let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+            let deployed = self
+                .deployed
+                .get()
+                .ok_or("resident outputs require a deployment")?;
+            let mut resident = deployed
+                .resident
+                .lock()
+                .map_err(|_| "resident executor requires an available lock")?;
             self.materialize(&mut dirty, &mut **resident, 0, usize::MAX)?;
             self.settle(&mut dirty, &mut **resident)?;
         }
         self.unseal(None);
-        if let Ok(mut hot) = self.hot.lock() { hot.clear(); }
-        let count = capacity.checked_add(PAGE as usize - 1).ok_or("guest page count")? / PAGE as usize;
-        if tables.active.as_ref().is_none_or(|active| active.len() < count) {
-            if let Some(active) = tables.active.take() { tables.retired.push(active); }
+        if let Ok(mut hot) = self.hot.lock() {
+            hot.clear();
+        }
+        let count = capacity
+            .checked_add(PAGE as usize - 1)
+            .ok_or("guest page count")?
+            / PAGE as usize;
+        if tables
+            .active
+            .as_ref()
+            .is_none_or(|active| active.len() < count)
+        {
+            if let Some(active) = tables.active.take() {
+                tables.retired.push(active);
+            }
             tables.active = Some(Box::new(PageTable::new(count)));
         }
         let table = tables.active.as_ref().ok_or("resident page map")?;
         self.guest_bytes.store(capacity, Ordering::Release);
         self.page_count.store(count, Ordering::Release);
-        self.table.store((&**table as *const PageTable).cast_mut(), Ordering::Release);
-        self.page_pointer.store(table.starts.as_ptr().cast_mut(), Ordering::Release);
+        self.table.store(
+            (&**table as *const PageTable).cast_mut(),
+            Ordering::Release,
+        );
+        self.page_pointer
+            .store(table.starts.as_ptr().cast_mut(), Ordering::Release);
         self.guest_base.store(memory as u64, Ordering::Release);
         Ok(())
     }
@@ -1420,28 +2292,47 @@ impl Execution {
     /// page table retires, so the next call establishes its own memory.
     fn leave_guest_memory(&self) {
         self.unseal(None);
-        if let Ok(mut hot) = self.hot.lock() { hot.clear(); }
-        if let Ok(mut ranges) = self.host_ranges.lock() { ranges.clear(); }
-        if let Ok(mut rides) = self.rides.lock() { rides.clear(); }
-        if let Ok(mut watched) = self.watched.lock() { watched.clear(); }
-        let Ok(mut tables) = self.page_tables.lock() else { return };
+        if let Ok(mut hot) = self.hot.lock() {
+            hot.clear();
+        }
+        if let Ok(mut ranges) = self.host_ranges.lock() {
+            ranges.clear();
+        }
+        if let Ok(mut rides) = self.rides.lock() {
+            rides.clear();
+        }
+        if let Ok(mut watched) = self.watched.lock() {
+            watched.clear();
+        }
+        let Ok(mut tables) = self.page_tables.lock() else {
+            return;
+        };
         self.guest_base.store(0, Ordering::Release);
         self.guest_bytes.store(0, Ordering::Release);
         self.page_count.store(0, Ordering::Release);
-        self.page_pointer.store(core::ptr::null_mut(), Ordering::Release);
+        self.page_pointer
+            .store(core::ptr::null_mut(), Ordering::Release);
         self.table.store(core::ptr::null_mut(), Ordering::Release);
-        if let Some(active) = tables.active.take() { tables.retired.push(active); }
+        if let Some(active) = tables.active.take() {
+            tables.retired.push(active);
+        }
     }
 
     /// A deployment that serves nothing leaves: its device groups close and
     /// every guest page it touched opens.
     fn withdraw(&self) {
         if let Some(deployed) = self.deployed.get() {
-            if let Ok(mut dirty) = self.dirty.lock() { dirty.clear(); }
-            if let Ok(mut resident) = deployed.resident.lock() { *resident = Box::new(Withdrawn); }
+            if let Ok(mut dirty) = self.dirty.lock() {
+                dirty.clear();
+            }
+            if let Ok(mut resident) = deployed.resident.lock() {
+                *resident = Box::new(Withdrawn);
+            }
         }
         self.leave_guest_memory();
-        if self.devices.swap(false, Ordering::AcqRel) { DEVICES.fetch_sub(1, Ordering::AcqRel); }
+        if self.devices.swap(false, Ordering::AcqRel) {
+            DEVICES.fetch_sub(1, Ordering::AcqRel);
+        }
     }
 
     fn table(&self) -> Option<&PageTable> {
@@ -1449,73 +2340,118 @@ impl Execution {
         (!table.is_null()).then(|| unsafe { &*table })
     }
 
-    /// Guest pages `[first, last)` of the host range `[address, address + bytes)`.
+    /// Guest pages `[first, last)` of the host range `[address, address +
+    /// bytes)`.
     fn pages_of(&self, address: u64, bytes: u64) -> Option<(usize, usize)> {
         let base = self.guest_base.load(Ordering::Acquire);
         let size = self.guest_bytes.load(Ordering::Acquire) as u64;
         let start = address.checked_sub(base)?;
         let end = start.checked_add(bytes)?.min(size);
-        (start < end).then(|| ((start / PAGE) as usize, ((end - 1) / PAGE + 1) as usize))
+        (start < end)
+            .then(|| ((start / PAGE) as usize, ((end - 1) / PAGE + 1) as usize))
     }
 
     fn change_pages(&self, output: DirtyOutput, add: bool) {
         let Some(table) = self.table() else { return };
-        let Some((first, last)) = self.pages_of(output.address, output.bytes as u64) else { return };
-        let change = |count: &AtomicU32| if add { count.fetch_add(1, Ordering::AcqRel); }
-            else { count.fetch_sub(1, Ordering::AcqRel); };
-        for page in first..last.min(table.len()) { change(&table.cover[page]); }
-        if let Some((origin, _)) = self.pages_of(output.port_base, 1) {
-            if let Some(count) = table.starts.get(origin) { change(count); }
+        let Some((first, last)) =
+            self.pages_of(output.address, output.bytes as u64)
+        else {
+            return;
+        };
+        let change = |count: &AtomicU32| {
+            if add {
+                count.fetch_add(1, Ordering::AcqRel);
+            } else {
+                count.fetch_sub(1, Ordering::AcqRel);
+            }
+        };
+        for page in first..last.min(table.len()) {
+            change(&table.cover[page]);
         }
-        if let Ok(mut touched) = self.touched.lock() { touched.push((first, last)); }
+        if let Some((origin, _)) = self.pages_of(output.port_base, 1) {
+            if let Some(count) = table.starts.get(origin) {
+                change(count);
+            }
+        }
+        if let Ok(mut touched) = self.touched.lock() {
+            touched.push((first, last));
+        }
     }
 
     /// Open the closed pages of `[first, last)` for the runtime's own access;
     /// the next settle closes those that still hold device bytes.
     fn open_pages(&self, first: usize, last: usize, site: usize) -> bool {
-        let Some(table) = self.table() else { return false };
+        let Some(table) = self.table() else {
+            return false;
+        };
         let mut opened = false;
         let base = self.guest_base.load(Ordering::Acquire);
         let last = last.min(table.len());
         let mut page = first;
         while page < last {
-            if table.state(page) == OPEN { page += 1; continue; }
+            if table.state(page) == OPEN {
+                page += 1;
+                continue;
+            }
             let start = page;
             let mut sealed = false;
-            while page < last && table.state(page) != OPEN { sealed |= table.state(page) == SEALED; page += 1; }
+            while page < last && table.state(page) != OPEN {
+                sealed |= table.state(page) == SEALED;
+                page += 1;
+            }
             // A sealed page that opens loses its seal: its inputs take the
             // write scan at their next call.
-            if sealed { self.lose_seal(start, page); }
+            if sealed {
+                self.lose_seal(start, page);
+            }
             if protect::protect(base, start, page - start, OPEN, site) {
                 table.set(start..page, OPEN);
                 table.stamp(start..page);
             }
             opened = true;
-            if let Ok(mut touched) = self.touched.lock() { touched.push((start, page)); }
+            if let Ok(mut touched) = self.touched.lock() {
+                touched.push((start, page));
+            }
         }
         opened
     }
 
     /// Open every closed page of the host range `[address, address + bytes)`.
     fn open_span(&self, address: u64, bytes: u64, site: usize) {
-        if let Some((first, last)) = self.pages_of(address, bytes) { self.open_pages(first, last, site); }
+        if let Some((first, last)) = self.pages_of(address, bytes) {
+            self.open_pages(first, last, site);
+        }
     }
 
     /// Open the first and last page of a host range whose inner pages hold
     /// no device record.
     fn open_edges(&self, address: u64, bytes: u64) -> bool {
-        let Some((first, last)) = self.pages_of(address, bytes) else { return false };
+        let Some((first, last)) = self.pages_of(address, bytes) else {
+            return false;
+        };
         let opened = self.open_pages(first, first + 1, protect::EDGE);
-        (last > first + 1 && self.open_pages(last - 1, last, protect::EDGE)) || opened
+        (last > first + 1 && self.open_pages(last - 1, last, protect::EDGE))
+            || opened
     }
 
     /// Close again every page the fault handler opened for a runtime
     /// operation that ended before its own settle.
     fn reclose(&self) -> Result<(), String> {
-        if self.opened_count.load(Ordering::Acquire) == 0 { return Ok(()); }
-        let deployed = self.deployed.get().ok_or("closed guest pages require a deployment")?;
-        let mut dirty = self.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
-        let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+        if self.opened_count.load(Ordering::Acquire) == 0 {
+            return Ok(());
+        }
+        let deployed = self
+            .deployed
+            .get()
+            .ok_or("closed guest pages require a deployment")?;
+        let mut dirty = self
+            .dirty
+            .lock()
+            .map_err(|_| "resident output state requires an available lock")?;
+        let mut resident = deployed
+            .resident
+            .lock()
+            .map_err(|_| "resident executor requires an available lock")?;
         self.settle(&mut dirty, &mut **resident)
     }
 
@@ -1527,9 +2463,18 @@ impl Execution {
         // download into the page) ends: the step's thread holds none of
         // them.
         let _records = self.dirty.lock();
-        if page < table.len() && table.covered(page) && table.state(page) == OPEN {
+        if page < table.len()
+            && table.covered(page)
+            && table.state(page) == OPEN
+        {
             table.set(page..page + 1, CLOSED);
-            if !protect::protect(self.guest_base.load(Ordering::Acquire), page, 1, CLOSED, protect::STEP) {
+            if !protect::protect(
+                self.guest_base.load(Ordering::Acquire),
+                page,
+                1,
+                CLOSED,
+                protect::STEP,
+            ) {
                 table.set(page..page + 1, OPEN);
             }
         }
@@ -1539,22 +2484,41 @@ impl Execution {
     /// previous call: every page stayed closed or sealed since then.
     fn unwritten(&self, address: u64, bytes: u64) -> bool {
         let epoch = self.seal_epoch.load(Ordering::Acquire);
-        let Ok(mut watched) = self.watched.lock() else { return false };
-        let Some(entry) = watched.get_mut(&address).filter(|entry| entry.bytes == bytes) else { return false };
+        let Ok(mut watched) = self.watched.lock() else {
+            return false;
+        };
+        let Some(entry) = watched
+            .get_mut(&address)
+            .filter(|entry| entry.bytes == bytes)
+        else {
+            return false;
+        };
         // Pages open at the watch read as written.
-        if !entry.open.is_empty() { return false; }
-        if entry.epoch == epoch { return true; }
-        let (Some(table), Some((first, last))) = (self.table(), self.pages_of(address, bytes)) else { return false };
+        if !entry.open.is_empty() {
+            return false;
+        }
+        if entry.epoch == epoch {
+            return true;
+        }
+        let (Some(table), Some((first, last))) =
+            (self.table(), self.pages_of(address, bytes))
+        else {
+            return false;
+        };
         // Every seal lost since the entry's epoch lies off its pages: the
         // pages stay sealed.
-        if entry.epoch != u64::MAX && switched_on("POLYTIME_SEAL_LOG")
-            && self.seal_log.clear_of(entry.epoch, epoch, first, last) {
+        if entry.epoch != u64::MAX
+            && switched_on("POLYTIME_SEAL_LOG")
+            && self.seal_log.clear_of(entry.epoch, epoch, first, last)
+        {
             entry.epoch = epoch;
             return true;
         }
         match table.kept(first..last.min(table.len()), entry.seq) {
             Some(sealed) => {
-                if sealed { entry.epoch = epoch; }
+                if sealed {
+                    entry.epoch = epoch;
+                }
                 true
             }
             None => false,
@@ -1563,15 +2527,29 @@ impl Execution {
 
     /// Byte ranges of the watched input at `address` whose pages opened since
     /// its previous call; `None` for an input outside the watch.
-    fn written_ranges(&self, address: u64, bytes: u64) -> Option<Vec<(u64, u64)>> {
-        let (seq, open) = self.watched.lock().ok()?.get(&address).filter(|entry| entry.bytes == bytes)
+    fn written_ranges(
+        &self,
+        address: u64,
+        bytes: u64,
+    ) -> Option<Vec<(u64, u64)>> {
+        let (seq, open) = self
+            .watched
+            .lock()
+            .ok()?
+            .get(&address)
+            .filter(|entry| entry.bytes == bytes)
             .map(|entry| (entry.seq, entry.open.clone()))?;
-        let (table, (first, last)) = (self.table()?, self.pages_of(address, bytes)?);
+        let (table, (first, last)) =
+            (self.table()?, self.pages_of(address, bytes)?);
         let base = self.guest_base.load(Ordering::Acquire);
         let mut ranges: Vec<(u64, u64)> = Vec::new();
         for page in first..last.min(table.len()) {
-            let held_open = open.iter().any(|&(start, end)| start <= page && page < end);
-            if !held_open && table.state(page) != OPEN && table.opened_at[page].load(Ordering::Acquire) <= seq {
+            let held_open =
+                open.iter().any(|&(start, end)| start <= page && page < end);
+            if !held_open
+                && table.state(page) != OPEN
+                && table.opened_at[page].load(Ordering::Acquire) <= seq
+            {
                 continue;
             }
             let start = (base + page as u64 * PAGE).saturating_sub(address);
@@ -1587,15 +2565,25 @@ impl Execution {
     /// Record a host-held input at the end of its call: watched while every
     /// page is closed or sealed.
     fn watch(&self, address: u64, bytes: u64, seq: u64) {
-        let (Some(table), Some((first, last))) = (self.table(), self.pages_of(address, bytes)) else { return };
-        let Ok(mut watched) = self.watched.lock() else { return };
+        let (Some(table), Some((first, last))) =
+            (self.table(), self.pages_of(address, bytes))
+        else {
+            return;
+        };
+        let Ok(mut watched) = self.watched.lock() else {
+            return;
+        };
         // An input with pages open still takes its watch, those pages
         // marked: its next call compares them and the pages opened since
         // `seq` alone (`written_ranges`).
         let last = last.min(table.len());
         let mut open: Vec<(usize, usize)> = Vec::new();
         for page in first..last {
-            if table.state(page) != OPEN && table.opened_at[page].load(Ordering::Acquire) <= seq { continue; }
+            if table.state(page) != OPEN
+                && table.opened_at[page].load(Ordering::Acquire) <= seq
+            {
+                continue;
+            }
             match open.last_mut() {
                 Some(range) if range.1 == page => range.1 = page + 1,
                 _ => open.push((page, page + 1)),
@@ -1605,27 +2593,56 @@ impl Execution {
             (true, Some(true)) => self.seal_epoch.load(Ordering::Acquire),
             _ => u64::MAX,
         };
-        watched.insert(address, Watched { bytes, seq, epoch, open });
+        watched.insert(
+            address,
+            Watched {
+                bytes,
+                seq,
+                epoch,
+                open,
+            },
+        );
     }
 
     /// The page table's open sequence now.
     fn open_mark(&self) -> u64 {
-        self.table().map_or(0, |table| table.open_seq.load(Ordering::Acquire))
+        self.table()
+            .map_or(0, |table| table.open_seq.load(Ordering::Acquire))
     }
 
     /// Seal the open pages of one read-only input that hold no device
     /// record; a write to them then faults once.
     fn seal(&self, address: u64, bytes: u64) {
-        let (Some(table), Some((first, last))) = (self.table(), self.pages_of(address, bytes)) else { return };
+        let (Some(table), Some((first, last))) =
+            (self.table(), self.pages_of(address, bytes))
+        else {
+            return;
+        };
         let base = self.guest_base.load(Ordering::Acquire);
         let last = last.min(table.len());
         let mut page = first;
         while page < last {
-            if table.state(page) != OPEN || table.covered(page) { page += 1; continue; }
+            if table.state(page) != OPEN || table.covered(page) {
+                page += 1;
+                continue;
+            }
             let start = page;
-            while page < last && table.state(page) == OPEN && !table.covered(page) { page += 1; }
+            while page < last
+                && table.state(page) == OPEN
+                && !table.covered(page)
+            {
+                page += 1;
+            }
             table.set(start..page, SEALED);
-            if !protect::protect(base, start, page - start, SEALED, protect::SEAL) { table.set(start..page, OPEN); }
+            if !protect::protect(
+                base,
+                start,
+                page - start,
+                SEALED,
+                protect::SEAL,
+            ) {
+                table.set(start..page, OPEN);
+            }
         }
     }
 
@@ -1634,26 +2651,52 @@ impl Execution {
     fn unseal(&self, range: Option<(u64, u64)>) {
         let Some(table) = self.table() else { return };
         let base = self.guest_base.load(Ordering::Acquire);
-        let Ok(mut watched) = self.watched.lock() else { return };
+        let Ok(mut watched) = self.watched.lock() else {
+            return;
+        };
         let mut opened = false;
         watched.retain(|&address, entry| {
-            let meets = range.is_none_or(|(start, end)| address < end && start < address.saturating_add(entry.bytes));
-            if !meets { return true; }
+            let meets = range.is_none_or(|(start, end)| {
+                address < end && start < address.saturating_add(entry.bytes)
+            });
+            if !meets {
+                return true;
+            }
             if let Some((first, last)) = self.pages_of(address, entry.bytes) {
                 let last = last.min(table.len());
                 let mut page = first;
                 while page < last {
-                    if table.state(page) != SEALED { page += 1; continue; }
+                    if table.state(page) != SEALED {
+                        page += 1;
+                        continue;
+                    }
                     let start = page;
-                    while page < last && table.state(page) == SEALED { page += 1; }
+                    while page < last && table.state(page) == SEALED {
+                        page += 1;
+                    }
                     opened = true;
-                    self.seal_log.record(self.seal_epoch.load(Ordering::Acquire) + 1, start, page);
-                    if protect::protect(base, start, page - start, OPEN, protect::SEAL) { table.set(start..page, OPEN); table.stamp(start..page); }
+                    self.seal_log.record(
+                        self.seal_epoch.load(Ordering::Acquire) + 1,
+                        start,
+                        page,
+                    );
+                    if protect::protect(
+                        base,
+                        start,
+                        page - start,
+                        OPEN,
+                        protect::SEAL,
+                    ) {
+                        table.set(start..page, OPEN);
+                        table.stamp(start..page);
+                    }
                 }
             }
             false
         });
-        if opened { self.seal_epoch.fetch_add(1, Ordering::AcqRel); }
+        if opened {
+            self.seal_epoch.fetch_add(1, Ordering::AcqRel);
+        }
     }
 
     /// Sealed pages `[first, last)` lose their seal: the epoch advances and
@@ -1666,8 +2709,14 @@ impl Execution {
     /// Close every touched page that holds device bytes and open every
     /// touched page that holds none. A page the kernel declines to close
     /// brings its device bytes back.
-    fn settle(&self, dirty: &mut Vec<DirtyOutput>, resident: &mut dyn ResidentExecution) -> Result<(), String> {
-        if !self.lazy { return Ok(()); }
+    fn settle(
+        &self,
+        dirty: &mut Vec<DirtyOutput>,
+        resident: &mut dyn ResidentExecution,
+    ) -> Result<(), String> {
+        if !self.lazy {
+            return Ok(());
+        }
         while let Some((address, bytes)) = self.resync(dirty) {
             self.materialize(dirty, resident, address, bytes)?;
         }
@@ -1687,16 +2736,24 @@ impl Execution {
         }
         if opened > OPENED_SLOTS {
             for record in dirty {
-                if let Some(pages) = self.pages_of(record.address, record.bytes as u64) { touched.push(pages); }
+                if let Some(pages) =
+                    self.pages_of(record.address, record.bytes as u64)
+                {
+                    touched.push(pages);
+                }
             }
         }
-        if touched.is_empty() { return None; }
+        if touched.is_empty() {
+            return None;
+        }
         touched.sort_unstable();
         let mut declined = None;
         let mut cursor = 0;
         for &(first, last) in touched.iter() {
             let (first, last) = (first.max(cursor), last.min(table.len()));
-            if first >= last { continue; }
+            if first >= last {
+                continue;
+            }
             cursor = last;
             // Pages that end open meet the guest: they carry a fresh stamp.
             let mut open_from = None;
@@ -1704,29 +2761,57 @@ impl Execution {
                 let open = page < last && !table.covered(page);
                 match (open, open_from) {
                     (true, None) => open_from = Some(page),
-                    (false, Some(start)) => { table.stamp(start..page); open_from = None; }
+                    (false, Some(start)) => {
+                        table.stamp(start..page);
+                        open_from = None;
+                    }
                     _ => {}
                 }
             }
             let mut page = first;
             while page < last {
                 let (want, have) = (table.covered(page), table.is_closed(page));
-                if want == have { page += 1; continue; }
+                if want == have {
+                    page += 1;
+                    continue;
+                }
                 let start = page;
                 let mut sealed = false;
-                while page < last && table.covered(page) == want && table.is_closed(page) == have {
+                while page < last
+                    && table.covered(page) == want
+                    && table.is_closed(page) == have
+                {
                     sealed |= table.state(page) == SEALED;
                     page += 1;
                 }
                 // A sealed page that closes loses its seal.
-                if sealed { self.lose_seal(start, page); }
+                if sealed {
+                    self.lose_seal(start, page);
+                }
                 if want {
                     table.set(start..page, CLOSED);
-                    if !protect::protect(base, start, page - start, CLOSED, protect::SETTLE_CLOSE) {
+                    if !protect::protect(
+                        base,
+                        start,
+                        page - start,
+                        CLOSED,
+                        protect::SETTLE_CLOSE,
+                    ) {
                         table.set(start..page, OPEN);
-                        if declined.is_none() { declined = Some((base + start as u64 * PAGE, (page - start) * PAGE as usize)); }
+                        if declined.is_none() {
+                            declined = Some((
+                                base + start as u64 * PAGE,
+                                (page - start) * PAGE as usize,
+                            ));
+                        }
                     }
-                } else if protect::protect(base, start, page - start, OPEN, protect::SETTLE_OPEN) {
+                } else if protect::protect(
+                    base,
+                    start,
+                    page - start,
+                    OPEN,
+                    protect::SETTLE_OPEN,
+                ) {
                     table.set(start..page, OPEN);
                 }
             }
@@ -1738,24 +2823,38 @@ impl Execution {
     /// One fault at host address `address`: the records on its page come
     /// back and the page opens. `None` for an address outside the closed
     /// pages of this execution.
-    fn resolve_fault(&self, address: u64, site: u64, context: *mut core::ffi::c_void) -> Option<protect::Fault> {
-        #[cfg(not(feature = "tracing"))] crate::unsaid(&site);
-        if !self.lazy { return None; }
+    fn resolve_fault(
+        &self,
+        address: u64,
+        site: u64,
+        context: *mut core::ffi::c_void,
+    ) -> Option<protect::Fault> {
+        if !self.lazy {
+            return None;
+        }
         let table = self.table()?;
         let (page, _) = self.pages_of(address, 1)?;
-        if page >= table.len() { return None; }
+        if page >= table.len() {
+            return None;
+        }
         let base = self.guest_base.load(Ordering::Acquire);
         match table.state(page) {
             CLOSED => protect::settled(),
             // Pages close in the table before the kernel and open in the
             // kernel before the table: an open page faulted while it was
             // closed, and the access runs again.
-            OPEN => return protect::reopened(address).then_some(protect::Fault::Resolved),
+            OPEN => {
+                return protect::reopened(address)
+                    .then_some(protect::Fault::Resolved);
+            }
             SEALED => {
                 // A write reaches a read-only input: the page opens and the
                 // inputs on it observe the write at their next call.
-                if !protect::protect(base, page, 1, OPEN, protect::FAULT) { return Some(protect::Fault::Failed); }
-                table.set(page..page + 1, OPEN); table.stamp(page..page + 1);
+                if !protect::protect(base, page, 1, OPEN, protect::FAULT) {
+                    return Some(protect::Fault::Failed);
+                }
+                table.set(page..page + 1, OPEN);
+                table.stamp(page..page + 1);
                 self.lose_seal(page, page + 1);
                 return Some(protect::Fault::Resolved);
             }
@@ -1763,88 +2862,161 @@ impl Execution {
         }
         if protect::busy() {
             // The runtime reads or writes host bytes it owns this call.
-            if !protect::protect(base, page, 1, OPEN, protect::FAULT) { return Some(protect::Fault::Failed); }
-            table.set(page..page + 1, OPEN); table.stamp(page..page + 1);
+            if !protect::protect(base, page, 1, OPEN, protect::FAULT) {
+                return Some(protect::Fault::Failed);
+            }
+            table.set(page..page + 1, OPEN);
+            table.stamp(page..page + 1);
             let slot = self.opened_count.fetch_add(1, Ordering::AcqRel);
-            if let Some(entry) = self.opened.get(slot) { entry.store(page, Ordering::Release); }
+            if let Some(entry) = self.opened.get(slot) {
+                entry.store(page, Ordering::Release);
+            }
             protect::OPENS.fetch_add(1, Ordering::Relaxed);
             return Some(protect::Fault::Resolved);
         }
         let _busy = Busy::enter();
         let started = protect::tracing().then(std::time::Instant::now);
         protect::FAULTS.fetch_add(1, Ordering::Relaxed);
-        let resolved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<bool, String> {
-            let deployed = self.deployed.get().ok_or("closed guest pages require a deployment")?;
-            let mut dirty = self.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
-            let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
-            let start = base + page as u64 * PAGE;
-            let on_page = dirty.iter().filter(|held| held.address < start + PAGE
-                && start < held.address.saturating_add(held.bytes as u64)).copied().collect::<Vec<_>>();
-            let inside = on_page.iter().any(|held| held.address <= address
-                && address < held.address.saturating_add(held.bytes as u64));
-            if !inside {
-                protect::SHARED.fetch_add(1, Ordering::Relaxed);
-                self.heat(page);
-            }
-            // An access that reaches no record byte runs as one step over the
-            // opened page; the page's device bytes stay on the device.
-            // A fault inside a page reports the access's first byte; at a
-            // page start the access may begin on the page before.
-            let width = unsafe { protect::access_width(context) };
-            let near = width.is_none_or(|width| {
-                let reach = if address % PAGE == 0 { address.saturating_sub(width - 1) } else { address };
-                on_page.iter().any(|held| held.address < address.saturating_add(width)
-                    && reach < held.address.saturating_add(held.bytes as u64))
-            });
-            let now = self.calls.load(Ordering::Relaxed) + 1;
-            let budget = !near && table.take_step(page, now);
-            let reason = if inside { 0 } else if near { 1 } else if !budget { 2 } else { 3 };
-            protect::REASONS[reason].fetch_add(1, Ordering::Relaxed);
-            if budget
-                && protect::protect(base, page, 1, OPEN, protect::STEP) {
-                table.set(page..page + 1, OPEN); table.stamp(page..page + 1);
-                if unsafe { protect::step(context, self, page) } {
-                    #[cfg(feature = "tracing")]
-                    if protect::tracing() { self.trace_step(page, address, site, &on_page); }
-                    return Ok(true);
+        let resolved = std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+            || -> Result<bool, String> {
+                let deployed = self
+                    .deployed
+                    .get()
+                    .ok_or("closed guest pages require a deployment")?;
+                let mut dirty = self.dirty.lock().map_err(
+                    |_| "resident output state requires an available lock",
+                )?;
+                let mut resident = deployed.resident.lock().map_err(
+                    |_| "resident executor requires an available lock",
+                )?;
+                let start = base + page as u64 * PAGE;
+                let on_page = dirty
+                    .iter()
+                    .filter(|held| {
+                        held.address < start + PAGE
+                            && start
+                                < held.address.saturating_add(held.bytes as u64)
+                    })
+                    .copied()
+                    .collect::<Vec<_>>();
+                let inside = on_page.iter().any(|held| {
+                    held.address <= address
+                        && address
+                            < held.address.saturating_add(held.bytes as u64)
+                });
+                if !inside {
+                    protect::SHARED.fetch_add(1, Ordering::Relaxed);
+                    self.heat(page);
                 }
-                table.set(page..page + 1, CLOSED);
-                if !protect::protect(base, page, 1, CLOSED, protect::STEP) { table.set(page..page + 1, OPEN); }
-            }
-            if protect::tracing() {
-                let count = protect::FAULTS.load(Ordering::Relaxed);
-                if count <= 600 {
-                    #[cfg(feature = "tracing")]
-                    ::tracing::info!("Polytime host visibility fault {count}: address {address:#x} instruction {site:#x} \
-                        inside {inside} page records {:?}", on_page.iter().map(|held| (held.port_base, held.address,
-                        held.bytes, held.stage, held.port, held.input)).collect::<Vec<_>>());
+                // An access that reaches no record byte runs as one step over
+                // the opened page; the page's device bytes stay
+                // on the device. A fault inside a page reports
+                // the access's first byte; at a page start the
+                // access may begin on the page before.
+                let width = unsafe { protect::access_width(context) };
+                let near = width.is_none_or(|width| {
+                    let reach = if address % PAGE == 0 {
+                        address.saturating_sub(width - 1)
+                    } else {
+                        address
+                    };
+                    on_page.iter().any(|held| {
+                        held.address < address.saturating_add(width)
+                            && reach
+                                < held.address.saturating_add(held.bytes as u64)
+                    })
+                });
+                let now = self.calls.load(Ordering::Relaxed) + 1;
+                let budget = !near && table.take_step(page, now);
+                let reason = if inside {
+                    0
+                } else if near {
+                    1
+                } else if !budget {
+                    2
+                } else {
+                    3
+                };
+                protect::REASONS[reason].fetch_add(1, Ordering::Relaxed);
+                if budget
+                    && protect::protect(base, page, 1, OPEN, protect::STEP)
+                {
+                    table.set(page..page + 1, OPEN);
+                    table.stamp(page..page + 1);
+                    if unsafe { protect::step(context, self, page) } {
+                        #[cfg(feature = "tracing")]
+                        if protect::tracing() {
+                            self.trace_step(page, address, site, &on_page);
+                        }
+                        return Ok(true);
+                    }
+                    table.set(page..page + 1, CLOSED);
+                    if !protect::protect(base, page, 1, CLOSED, protect::STEP) {
+                        table.set(page..page + 1, OPEN);
+                    }
                 }
-            }
-            // The guest reads an output this call left on the device: later
-            // calls of its stage bring that port back at once.
-            if inside && let Ok(mut read) = self.read_outputs.lock() {
-                for held in on_page.iter().filter(|held| !held.input && held.address <= address
-                    && address < held.address.saturating_add(held.bytes as u64)) {
-                    read.insert((held.stage, held.port));
+                if protect::tracing() {
+                    let count = protect::FAULTS.load(Ordering::Relaxed);
+                    if count <= 600 {
+                        ::wasm_direct_core::tracing::info!(
+                            "Polytime host visibility fault {count}: address \
+                             {address:#x} instruction {site:#x} inside \
+                             {inside} page records {:?}",
+                            on_page
+                                .iter()
+                                .map(|held| (
+                                    held.port_base,
+                                    held.address,
+                                    held.bytes,
+                                    held.stage,
+                                    held.port,
+                                    held.input
+                                ))
+                                .collect::<Vec<_>>()
+                        );
+                    }
                 }
-            }
-            self.materialize(&mut dirty, &mut **resident, start, PAGE as usize)?;
-            self.settle(&mut dirty, &mut **resident)?;
-            if table.is_closed(page) {
-                if !protect::protect(base, page, 1, OPEN, protect::FAULT) { return Err("the kernel keeps the page closed".into()); }
-                table.set(page..page + 1, OPEN); table.stamp(page..page + 1);
-            }
-            Ok(false)
-        }));
+                // The guest reads an output this call left on the device: later
+                // calls of its stage bring that port back at once.
+                if inside && let Ok(mut read) = self.read_outputs.lock() {
+                    for held in on_page.iter().filter(|held| {
+                        !held.input
+                            && held.address <= address
+                            && address
+                                < held.address.saturating_add(held.bytes as u64)
+                    }) {
+                        read.insert((held.stage, held.port));
+                    }
+                }
+                self.materialize(
+                    &mut dirty,
+                    &mut **resident,
+                    start,
+                    PAGE as usize,
+                )?;
+                self.settle(&mut dirty, &mut **resident)?;
+                if table.is_closed(page) {
+                    if !protect::protect(base, page, 1, OPEN, protect::FAULT) {
+                        return Err("the kernel keeps the page closed".into());
+                    }
+                    table.set(page..page + 1, OPEN);
+                    table.stamp(page..page + 1);
+                }
+                Ok(false)
+            },
+        ));
         if let Some(started) = started {
-            protect::FAULT_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            protect::FAULT_NANOS.fetch_add(
+                started.elapsed().as_nanos() as u64,
+                Ordering::Relaxed,
+            );
         }
         match resolved {
             Ok(Ok(_)) => Some(protect::Fault::Resolved),
             Ok(Err(error)) => {
-                #[cfg(feature = "tracing")]
-                ::tracing::warn!("Polytime host visibility fault at {address:#x}: {error}");
-                #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
+                ::wasm_direct_core::tracing::warn!(
+                    "Polytime host visibility fault at {address:#x}: {error}"
+                );
                 Some(protect::Fault::Failed)
             }
             Err(_) => Some(protect::Fault::Failed),
@@ -1854,9 +3026,13 @@ impl Execution {
     /// Device bytes the guest is about to write in full stay on the device
     /// unread: their dirty records go, and their tensors' host records stop
     /// standing for the device. Records the range covers in part come back.
-    fn overwrite(&self, dirty: &mut Vec<DirtyOutput>, resident: &mut dyn ResidentExecution,
-        address: u64, bytes: usize) -> Result<(), String>
-    {
+    fn overwrite(
+        &self,
+        dirty: &mut Vec<DirtyOutput>,
+        resident: &mut dyn ResidentExecution,
+        address: u64,
+        bytes: usize,
+    ) -> Result<(), String> {
         let end = address.saturating_add(bytes as u64);
         let mut index = 0;
         let mut replaced = Vec::new();
@@ -1867,14 +3043,20 @@ impl Execution {
                 self.change_pages(held, false);
                 dirty.swap_remove(index);
                 replaced.push(held.port_base);
-            } else { index += 1; }
+            } else {
+                index += 1;
+            }
         }
         replaced.sort_unstable();
         replaced.dedup();
         for identity in replaced {
             // The tensor's other device-held pieces come back while its
             // allocation still stands for them; then the allocation stops.
-            while let Some(piece) = dirty.iter().find(|held| held.port_base == identity).copied() {
+            while let Some(piece) = dirty
+                .iter()
+                .find(|held| held.port_base == identity)
+                .copied()
+            {
                 self.materialize(dirty, resident, piece.address, piece.bytes)?;
             }
             resident.invalidate(identity);
@@ -1886,25 +3068,37 @@ impl Execution {
     /// dead: the device records of the tensor that starts there, and every
     /// record `[address, address + bytes)` covers, drop in place, and those
     /// tensors' host records stop standing for the device.
-    fn release(&self, dirty: &mut Vec<DirtyOutput>, resident: &mut dyn ResidentExecution,
-        address: u64, bytes: usize) -> Result<(), String>
-    {
+    fn release(
+        &self,
+        dirty: &mut Vec<DirtyOutput>,
+        resident: &mut dyn ResidentExecution,
+        address: u64,
+        bytes: usize,
+    ) -> Result<(), String> {
         let end = address.saturating_add(bytes as u64);
         let mut index = 0;
         let mut released = Vec::new();
         while index < dirty.len() {
             let held = dirty[index];
             if held.port_base == address
-                || (address <= held.address && held.address.saturating_add(held.bytes as u64) <= end) {
+                || (address <= held.address
+                    && held.address.saturating_add(held.bytes as u64) <= end)
+            {
                 self.change_pages(held, false);
                 dirty.swap_remove(index);
                 released.push(held.port_base);
-            } else { index += 1; }
+            } else {
+                index += 1;
+            }
         }
         released.sort_unstable();
         released.dedup();
         for identity in released {
-            while let Some(piece) = dirty.iter().find(|held| held.port_base == identity).copied() {
+            while let Some(piece) = dirty
+                .iter()
+                .find(|held| held.port_base == identity)
+                .copied()
+            {
                 self.materialize(dirty, resident, piece.address, piece.bytes)?;
             }
             resident.retire(identity);
@@ -1917,53 +3111,88 @@ impl Execution {
     /// names every record. The record pieces on pages the guest touched
     /// beside device bytes ([`Execution::hot`]) ride along in the same
     /// submission, so those pages open before the guest reaches them again.
-    fn materialize(&self, dirty: &mut Vec<DirtyOutput>, resident: &mut dyn ResidentExecution,
-        address: u64, bytes: usize) -> Result<(), String>
-    {
-        if bytes == 0 || dirty.is_empty() { return Ok(()); }
+    fn materialize(
+        &self,
+        dirty: &mut Vec<DirtyOutput>,
+        resident: &mut dyn ResidentExecution,
+        address: u64,
+        bytes: usize,
+    ) -> Result<(), String> {
+        if bytes == 0 || dirty.is_empty() {
+            return Ok(());
+        }
         let whole = bytes == usize::MAX;
         let end = address.saturating_add(bytes as u64);
         let mut segments = Vec::new();
         for (index, output) in dirty.iter().enumerate() {
             let stop = output.address.saturating_add(output.bytes as u64);
-            if !whole && (address >= stop || output.address >= end) { continue; }
-            let (mut begin, mut finish) = if whole { (output.address, stop) }
-                else { (address.max(output.address), end.min(stop)) };
+            if !whole && (address >= stop || output.address >= end) {
+                continue;
+            }
+            let (mut begin, mut finish) = if whole {
+                (output.address, stop)
+            } else {
+                (address.max(output.address), end.min(stop))
+            };
             if !whole {
                 let row = output.row_bytes as u64;
-                let relative = begin.checked_sub(output.port_base).ok_or("resident row start")?;
+                let relative = begin
+                    .checked_sub(output.port_base)
+                    .ok_or("resident row start")?;
                 begin = output.port_base + (relative / row) * row;
-                let relative = finish.checked_sub(output.port_base).ok_or("resident row end")?;
+                let relative = finish
+                    .checked_sub(output.port_base)
+                    .ok_or("resident row end")?;
                 let remainder = relative % row;
-                if remainder != 0 { finish = finish.checked_add(row - remainder).ok_or("resident row extent")?; }
+                if remainder != 0 {
+                    finish = finish
+                        .checked_add(row - remainder)
+                        .ok_or("resident row extent")?;
+                }
                 begin = begin.max(output.address);
                 finish = finish.min(stop);
             }
             segments.push((index, begin, finish));
         }
-        if segments.is_empty() { return Ok(()); }
+        if segments.is_empty() {
+            return Ok(());
+        }
         if !whole {
             let base = self.guest_base.load(Ordering::Acquire);
-            let hot = self.hot.lock().map(|hot| hot.clone()).unwrap_or_default();
+            let hot =
+                self.hot.lock().map(|hot| hot.clone()).unwrap_or_default();
             let tracing = protect::tracing();
             for page in hot {
-                let (start, stop) = (base + page as u64 * PAGE, base + (page as u64 + 1) * PAGE);
+                let (start, stop) = (
+                    base + page as u64 * PAGE,
+                    base + (page as u64 + 1) * PAGE,
+                );
                 for (index, output) in dirty.iter().enumerate() {
-                    let (begin, finish) = (output.address.max(start),
-                        output.address.saturating_add(output.bytes as u64).min(stop));
+                    let (begin, finish) = (
+                        output.address.max(start),
+                        output
+                            .address
+                            .saturating_add(output.bytes as u64)
+                            .min(stop),
+                    );
                     if begin < finish {
                         segments.push((index, begin, finish));
-                        if tracing { self.note_ride(page, output, finish - begin); }
+                        if tracing {
+                            self.note_ride(page, output, finish - begin);
+                        }
                     }
                 }
             }
         }
         // One segment per record and contiguous range.
         segments.sort_unstable();
-        let mut merged: Vec<(usize, u64, u64)> = Vec::with_capacity(segments.len());
+        let mut merged: Vec<(usize, u64, u64)> =
+            Vec::with_capacity(segments.len());
         for (index, begin, finish) in segments {
             match merged.last_mut() {
-                Some(last) if last.0 == index && begin <= last.2 => last.2 = last.2.max(finish),
+                Some(last) if last.0 == index && begin <= last.2 => {
+                    last.2 = last.2.max(finish)
+                }
                 _ => merged.push((index, begin, finish)),
             }
         }
@@ -1973,10 +3202,18 @@ impl Execution {
             // The download writes these pages in place.
             self.open_span(begin, finish - begin, protect::MATERIALIZE);
             self.forget(begin, finish - begin);
-            pieces.push(Piece { stage: output.stage, port: output.port, identity: output.port_base,
-                input: output.input, bytes: output.port_base as *mut u8, size: output.port_bytes,
-                offset: begin.checked_sub(output.port_base).ok_or("resident output offset")?,
-                length: finish - begin });
+            pieces.push(Piece {
+                stage: output.stage,
+                port: output.port,
+                identity: output.port_base,
+                input: output.input,
+                bytes: output.port_base as *mut u8,
+                size: output.port_bytes,
+                offset: begin
+                    .checked_sub(output.port_base)
+                    .ok_or("resident output offset")?,
+                length: finish - begin,
+            });
         }
         resident.download_pieces(&pieces)?;
         // What each record keeps: its range less its segments.
@@ -1985,16 +3222,30 @@ impl Execution {
         while at > 0 {
             let index = merged[at - 1].0;
             let mut first = at - 1;
-            while first > 0 && merged[first - 1].0 == index { first -= 1; }
+            while first > 0 && merged[first - 1].0 == index {
+                first -= 1;
+            }
             let output = dirty.swap_remove(index);
             self.change_pages(output, false);
             let mut cursor = output.address;
             let stop = output.address.saturating_add(output.bytes as u64);
             for &(_, begin, finish) in &merged[first..at] {
-                if cursor < begin { kept.push(DirtyOutput { address: cursor, bytes: (begin - cursor) as usize, ..output }); }
+                if cursor < begin {
+                    kept.push(DirtyOutput {
+                        address: cursor,
+                        bytes: (begin - cursor) as usize,
+                        ..output
+                    });
+                }
                 cursor = cursor.max(finish);
             }
-            if cursor < stop { kept.push(DirtyOutput { address: cursor, bytes: (stop - cursor) as usize, ..output }); }
+            if cursor < stop {
+                kept.push(DirtyOutput {
+                    address: cursor,
+                    bytes: (stop - cursor) as usize,
+                    ..output
+                });
+            }
             at = first;
         }
         for piece in kept {
@@ -2009,7 +3260,9 @@ impl Execution {
     fn forget(&self, address: u64, bytes: u64) {
         let end = address.saturating_add(bytes);
         if let Ok(mut watched) = self.watched.lock() {
-            watched.retain(|&start, entry| end <= start || start.saturating_add(entry.bytes) <= address);
+            watched.retain(|&start, entry| {
+                end <= start || start.saturating_add(entry.bytes) <= address
+            });
         }
     }
 
@@ -2017,28 +3270,68 @@ impl Execution {
     /// (guest offsets, the faulting instruction's object and offset, the
     /// records on its page).
     #[cfg(feature = "tracing")]
-    fn trace_step(&self, page: usize, address: u64, site: u64, on_page: &[DirtyOutput]) {
+    fn trace_step(
+        &self,
+        page: usize,
+        address: u64,
+        site: u64,
+        on_page: &[DirtyOutput],
+    ) {
         let count = protect::STEPS.load(Ordering::Relaxed);
-        if count > TRACED_STEPS { return; }
+        if count > TRACED_STEPS {
+            return;
+        }
         let mut info = core::mem::MaybeUninit::<libc::Dl_info>::zeroed();
-        let name = |text: *const libc::c_char| if text.is_null() { String::new() }
-            else { unsafe { std::ffi::CStr::from_ptr(text) }.to_string_lossy().into_owned() };
-        let (object, offset, symbol) = if unsafe { libc::dladdr(site as *const core::ffi::c_void, info.as_mut_ptr()) } != 0 {
+        let name = |text: *const libc::c_char| {
+            if text.is_null() {
+                String::new()
+            } else {
+                unsafe { std::ffi::CStr::from_ptr(text) }
+                    .to_string_lossy()
+                    .into_owned()
+            }
+        };
+        let (object, offset, symbol) = if unsafe {
+            libc::dladdr(site as *const core::ffi::c_void, info.as_mut_ptr())
+        } != 0
+        {
             let info = unsafe { info.assume_init() };
-            (name(info.dli_fname), site.wrapping_sub(info.dli_fbase as u64), name(info.dli_sname))
-        } else { (String::new(), site, String::new()) };
+            (
+                name(info.dli_fname),
+                site.wrapping_sub(info.dli_fbase as u64),
+                name(info.dli_sname),
+            )
+        } else {
+            (String::new(), site, String::new())
+        };
         let base = self.guest_base.load(Ordering::Acquire);
-        ::tracing::info!("Polytime host visibility step {count}: answer {} call {} page {page} guest {:#x} \
-            instruction {object}+{offset:#x} {symbol} records {:?}", self.answers.load(Ordering::Relaxed),
-            self.calls.load(Ordering::Relaxed), address.wrapping_sub(base), on_page.iter().map(|held|
-                (held.port_base.wrapping_sub(base), held.address.wrapping_sub(base), held.bytes, held.stage,
-                    held.port, held.input)).collect::<Vec<_>>());
+        ::wasm_direct_core::tracing::info!(
+            "Polytime host visibility step {count}: answer {} call {} page \
+             {page} guest {:#x} instruction {object}+{offset:#x} {symbol} \
+             records {:?}",
+            self.answers.load(Ordering::Relaxed),
+            self.calls.load(Ordering::Relaxed),
+            address.wrapping_sub(base),
+            on_page
+                .iter()
+                .map(|held| (
+                    held.port_base.wrapping_sub(base),
+                    held.address.wrapping_sub(base),
+                    held.bytes,
+                    held.stage,
+                    held.port,
+                    held.input
+                ))
+                .collect::<Vec<_>>()
+        );
     }
 
     /// One record piece on hot `page` rides along with a D2H.
     fn note_ride(&self, page: usize, output: &DirtyOutput, bytes: u64) {
         if let Ok(mut rides) = self.rides.lock() {
-            let entry = rides.entry((page, output.stage, output.port, output.input)).or_insert((0, 0));
+            let entry = rides
+                .entry((page, output.stage, output.port, output.input))
+                .or_insert((0, 0));
             entry.0 += 1;
             entry.1 += bytes;
         }
@@ -2049,54 +3342,103 @@ impl Execution {
     #[cfg(feature = "tracing")]
     fn trace_hot(&self, answer: u64) {
         let hot = self.hot.lock().map(|hot| hot.clone()).unwrap_or_default();
-        let rides = self.rides.lock().map(|mut rides| core::mem::take(&mut *rides)).unwrap_or_default();
-        let (count, bytes) = rides.values().fold((0, 0), |(count, bytes), held| (count + held.0, bytes + held.1));
-        ::tracing::info!("Polytime hot pages after answer {answer}: {} pages {hot:?}; {count} riding pieces, {bytes} B; \
-            by (page, stage, port, input): {:?}", hot.len(), rides.iter().collect::<Vec<_>>());
+        let rides = self
+            .rides
+            .lock()
+            .map(|mut rides| core::mem::take(&mut *rides))
+            .unwrap_or_default();
+        let (count, bytes) =
+            rides.values().fold((0, 0), |(count, bytes), held| {
+                (count + held.0, bytes + held.1)
+            });
+        ::wasm_direct_core::tracing::info!(
+            "Polytime hot pages after answer {answer}: {} pages {hot:?}; \
+             {count} riding pieces, {bytes} B; by (page, stage, port, input): \
+             {:?}",
+            hot.len(),
+            rides.iter().collect::<Vec<_>>()
+        );
     }
 
     /// A guest access on `page` met device bytes beside the bytes it named.
     fn heat(&self, page: usize) {
         if let Ok(mut hot) = self.hot.lock() {
             if hot.binary_search(&page).is_err() {
-                if hot.len() >= HOT_PAGES { hot.remove(0); }
-                let position = hot.binary_search(&page).unwrap_or_else(|position| position);
+                if hot.len() >= HOT_PAGES {
+                    hot.remove(0);
+                }
+                let position = hot
+                    .binary_search(&page)
+                    .unwrap_or_else(|position| position);
                 hot.insert(position, page);
             }
         }
     }
 }
 
-unsafe extern "C" fn resident_host_access(context: *const CallContext,
-    address: u64, bytes: u64) -> u64
-{
+unsafe extern "C" fn resident_host_access(
+    context: *const CallContext,
+    address: u64,
+    bytes: u64,
+) -> u64 {
     let options = crate::global::machine_options();
-    if context.is_null() { return u64::from(options.status_trapped); }
+    if context.is_null() {
+        return u64::from(options.status_trapped);
+    }
     let execution = unsafe { &(*context).execution };
     // Device bytes exist only behind a deployment.
-    if execution.deployed.get().is_none() { return 0; }
+    if execution.deployed.get().is_none() {
+        return 0;
+    }
     let _busy = Busy::enter();
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
-        if dirty.is_empty() { return Ok::<(), String>(()); }
-        let deployed = execution.deployed.get().ok_or("resident outputs require a deployment")?;
-        let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
+        let mut dirty = execution
+            .dirty
+            .lock()
+            .map_err(|_| "resident output state requires an available lock")?;
+        if dirty.is_empty() {
+            return Ok::<(), String>(());
+        }
+        let deployed = execution
+            .deployed
+            .get()
+            .ok_or("resident outputs require a deployment")?;
+        let mut resident = deployed
+            .resident
+            .lock()
+            .map_err(|_| "resident executor requires an available lock")?;
         // Bit 63 marks a range the guest writes in full before reading it,
         // bit 62 a range the guest returns to its allocator, bit 61 the end
         // of a bulk copy or fill, bit 60 a bulk range that stays open for the
         // copy or fill that follows; u64::MAX names the whole guest memory.
-        let length = usize::try_from(bytes & ((1 << 60) - 1)).unwrap_or(usize::MAX);
+        let length =
+            usize::try_from(bytes & ((1 << 60) - 1)).unwrap_or(usize::MAX);
         let bulk = bytes != u64::MAX && bytes >> 60 & 1 == 1;
         if bytes == u64::MAX {
-            execution.materialize(&mut dirty, &mut **resident, 0, usize::MAX)?;
+            execution.materialize(
+                &mut dirty,
+                &mut **resident,
+                0,
+                usize::MAX,
+            )?;
         } else if bytes >> 61 & 1 == 1 {
         } else if bytes >> 63 == 1 {
-            execution.overwrite(&mut dirty, &mut **resident, address, length)?;
+            execution.overwrite(
+                &mut dirty,
+                &mut **resident,
+                address,
+                length,
+            )?;
             execution.forget(address, length as u64);
         } else if bytes >> 62 & 1 == 1 {
             execution.release(&mut dirty, &mut **resident, address, length)?;
         } else {
-            execution.materialize(&mut dirty, &mut **resident, address, length)?;
+            execution.materialize(
+                &mut dirty,
+                &mut **resident,
+                address,
+                length,
+            )?;
         }
         if bulk {
             // The copy or fill touches only this range, which holds no
@@ -2108,31 +3450,57 @@ unsafe extern "C" fn resident_host_access(context: *const CallContext,
     }));
     match result {
         Ok(Ok(())) => 0,
-        Ok(Err(error)) => { { #[cfg(feature = "tracing")] ::tracing::warn!("resident host access: {error}"); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); }; u64::from(options.status_trapped) },
+        Ok(Err(error)) => {
+            ::wasm_direct_core::tracing::warn!("resident host access: {error}");
+            u64::from(options.status_trapped)
+        }
         Err(_) => u64::from(options.status_trapped),
     }
 }
 
-fn read_words(memory: *const u8, capacity: usize, at: u64, count: usize) -> Result<Vec<u64>, String> {
-    let at = usize::try_from(at).map_err(|_| "argument array address exceeds host width")?;
-    if at >= capacity { return Err("argument array lies outside guest memory".into()); }
+fn read_words(
+    memory: *const u8,
+    capacity: usize,
+    at: u64,
+    count: usize,
+) -> Result<Vec<u64>, String> {
+    let at = usize::try_from(at)
+        .map_err(|_| "argument array address exceeds host width")?;
+    if at >= capacity {
+        return Err("argument array lies outside guest memory".into());
+    }
     let count = count.min((capacity - at) / 8);
-    Ok((0..count).map(|index| unsafe { memory.add(at + index * 8).cast::<u64>().read_unaligned() })
+    Ok((0..count)
+        .map(|index| unsafe {
+            memory.add(at + index * 8).cast::<u64>().read_unaligned()
+        })
         .collect())
 }
 
-fn guest_slice<'a>(memory: *const u8, capacity: usize, address: i64, bytes: u64) -> Result<&'a [u8], String> {
-    let start = usize::try_from(address).map_err(|_| "guest range starts below guest memory")?;
-    let bytes = usize::try_from(bytes).map_err(|_| "guest range exceeds host width")?;
+fn guest_slice<'a>(
+    memory: *const u8,
+    capacity: usize,
+    address: i64,
+    bytes: u64,
+) -> Result<&'a [u8], String> {
+    let start = usize::try_from(address)
+        .map_err(|_| "guest range starts below guest memory")?;
+    let bytes =
+        usize::try_from(bytes).map_err(|_| "guest range exceeds host width")?;
     if start.checked_add(bytes).is_none_or(|end| end > capacity) {
-        return Err(format!("guest range {address:#x}+{bytes} leaves guest memory"));
+        return Err(format!(
+            "guest range {address:#x}+{bytes} leaves guest memory"
+        ));
     }
     Ok(unsafe { std::slice::from_raw_parts(memory.add(start), bytes) })
 }
 
 /// Guest address of one port of a call: the lead word's value plus the
 /// port start.
-fn port_address(words: &[u64], port: &polytime_machine_npu::compiler::trace::PortPlan) -> i64 {
+fn port_address(
+    words: &[u64],
+    port: &polytime_machine_npu::compiler::trace::PortPlan,
+) -> i64 {
     words[port.words[0].0 as usize] as i64 + port.start
 }
 
@@ -2141,207 +3509,443 @@ fn port_address(words: &[u64], port: &polytime_machine_npu::compiler::trace::Por
 /// no complete capture yet; the capture completes when the call returns
 /// ([`Execution::complete_pending`]). Answers whether a plan of the call's
 /// bucket covers the call.
-fn observe(context: &CallContext, arrival: Arrival, memory: *mut u8, capacity: usize) -> Result<bool, String> {
+fn observe(
+    context: &CallContext,
+    arrival: Arrival,
+    memory: *mut u8,
+    capacity: usize,
+) -> Result<bool, String> {
     let execution = &context.execution;
-    let mut observed = execution.observed.lock().map_err(|_| "observation lock")?;
+    let mut observed =
+        execution.observed.lock().map_err(|_| "observation lock")?;
     observed.active = true;
     let sequence = observed.calls;
     observed.calls += 1;
-    let Observed { callees, constants, named, pending, row_traces, .. } = &mut *observed;
+    let Observed {
+        callees,
+        constants,
+        named,
+        pending,
+        row_traces,
+        ..
+    } = &mut *observed;
     let callee = callees.entry(context.callee).or_default();
-    if callee.failure.is_some() { return Ok(false); }
+    if callee.failure.is_some() {
+        return Ok(false);
+    }
     // A call whose values under one known variant equal a traced call's
     // follows that call's control flow, and so its variant.
-    let known = callee.variants.iter().enumerate().filter_map(|(ordinal, variant)|
-        arrival.words(variant.protocol, &variant.paths, memory, capacity)
-            .map(|words| (variant_key(ordinal, &words, &variant.values), words))).collect::<Vec<_>>();
-    if known.iter().any(|(key, _)| callee.refused.contains_key(key)) { return Ok(false); }
-    if let Some((bucket, words)) = known.iter().filter_map(|(key, words)| callee.buckets.get(key)
-        .map(|bucket| (bucket, words))).find(|(bucket, _)| bucket.capture.complete) {
-        note_constants(constants, named, &bucket.plan, words, memory as u64, sequence);
+    let known = callee
+        .variants
+        .iter()
+        .enumerate()
+        .filter_map(|(ordinal, variant)| {
+            arrival
+                .words(variant.protocol, &variant.paths, memory, capacity)
+                .map(|words| {
+                    (variant_key(ordinal, &words, &variant.values), words)
+                })
+        })
+        .collect::<Vec<_>>();
+    if known
+        .iter()
+        .any(|(key, _)| callee.retained.contains_key(key))
+    {
+        return Ok(false);
+    }
+    if let Some((bucket, words)) = known
+        .iter()
+        .filter_map(|(key, words)| {
+            callee.buckets.get(key).map(|bucket| (bucket, words))
+        })
+        .find(|(bucket, _)| bucket.capture.complete)
+    {
+        note_constants(
+            constants,
+            named,
+            &bucket.plan,
+            words,
+            memory as u64,
+            sequence,
+        );
         return Ok(true);
     }
-    let (key, words) = match known.iter().find(|(key, _)| callee.buckets.contains_key(key)).cloned() {
+    let (key, words) = match known
+        .iter()
+        .find(|(key, _)| callee.buckets.contains_key(key))
+        .cloned()
+    {
         Some(found) => found,
         None => {
-            #[cfg(feature = "tracing")]
             let started = std::time::Instant::now();
             let registers = arrival.registers();
             let array;
             let entry = match context.protocol {
                 Protocol::Words => {
-                    array = read_words(memory, capacity, registers[0], polytime_machine_npu::compiler::trace::MAX_WORDS)?;
-                    Entry { protocol: Protocol::Words, file: &array, words_at: registers[0], stack: 0 }
+                    array = read_words(
+                        memory,
+                        capacity,
+                        registers[0],
+                        polytime_machine_npu::compiler::trace::MAX_WORDS,
+                    )?;
+                    Entry {
+                        protocol: Protocol::Words,
+                        file: &array,
+                        words_at: registers[0],
+                        stack: 0,
+                    }
                 }
-                Protocol::Registers => Entry { protocol: Protocol::Registers, file: registers, words_at: 0,
-                    stack: arrival.stack },
+                Protocol::Registers => Entry {
+                    protocol: Protocol::Registers,
+                    file: registers,
+                    words_at: 0,
+                    stack: arrival.stack,
+                },
             };
             let traced = execution.tracer().and_then(|tracer| unsafe {
-                tracer.trace(context.callee, &entry, memory, capacity as u64) });
+                tracer.trace(context.callee, &entry, memory, capacity as u64)
+            });
             let trace = match traced {
                 Ok(trace) => trace,
                 Err(reason) => {
-                    #[cfg(feature = "tracing")]
-                    ::tracing::debug!("Polytime trace of callee {}: {reason}; this bucket keeps its CPU body",
-                        context.callee);
-                    if known.is_empty() { callee.failure = Some(reason); }
-                    else { for (key, _) in known { callee.refused.insert(key, reason.clone()); } }
+                    ::wasm_direct_core::tracing::debug!(
+                        "Polytime trace of callee {}: {reason}; this bucket \
+                         keeps its CPU body",
+                        context.callee
+                    );
+                    if known.is_empty() {
+                        callee.failure = Some(reason);
+                    } else {
+                        for (key, _) in known {
+                            callee.retained.insert(key, reason.clone());
+                        }
+                    }
                     return Ok(false);
                 }
             };
             let variant = Variant::of(&trace);
-            let ordinal = match callee.variants.iter().position(|held| *held == variant) {
+            let ordinal = match callee
+                .variants
+                .iter()
+                .position(|held| *held == variant)
+            {
                 Some(ordinal) => ordinal,
                 None => {
                     if !callee.variants.is_empty() {
-                        #[cfg(feature = "tracing")]
-                        ::tracing::info!("Polytime callee {} loads value words {:?} with address words {:?} over {} \
-                            words beside {} variants: its buckets keep one plan per variant", context.callee,
-                            variant.values.iter().collect::<Vec<_>>(), variant.addresses.iter().collect::<Vec<_>>(),
-                            variant.paths.len(), callee.variants.len());
+                        ::wasm_direct_core::tracing::info!(
+                            "Polytime callee {} loads value words {:?} with \
+                             address words {:?} over {} words beside {} \
+                             variants: its buckets keep one plan per variant",
+                            context.callee,
+                            variant.values.iter().collect::<Vec<_>>(),
+                            variant.addresses.iter().collect::<Vec<_>>(),
+                            variant.paths.len(),
+                            callee.variants.len()
+                        );
                     }
                     callee.variants.push(variant.clone());
                     callee.variants.len() - 1
                 }
             };
-            let words = arrival.words(variant.protocol, &variant.paths, memory, capacity)
+            let words = arrival
+                .words(variant.protocol, &variant.paths, memory, capacity)
                 .ok_or("the traced call's argument words leave guest memory")?;
             let key = variant_key(ordinal, &words, &variant.values);
             let files = file_backings(&words, &trace, memory, capacity);
-            let bucket = ObservedBucket { words: words.clone(), trace, files };
-            let plan = match StagePlan::derive(context.callee, core::slice::from_ref(&bucket))
-                .and_then(|mut plans| plans.pop().ok_or_else(|| String::from("bucket plan"))) {
+            let bucket = ObservedBucket {
+                words: words.clone(),
+                trace,
+                files,
+            };
+            let plan = match StagePlan::derive(
+                context.callee,
+                core::slice::from_ref(&bucket),
+            )
+            .and_then(|mut plans| {
+                plans.pop().ok_or_else(|| String::from("bucket plan"))
+            }) {
                 Ok(plan) => plan,
                 Err(reason) => {
-                    #[cfg(feature = "tracing")]
-                    ::tracing::info!("Polytime bucket {key:?} of callee {}: {reason}", context.callee);
-                    callee.refused.insert(key, reason);
+                    ::wasm_direct_core::tracing::info!(
+                        "Polytime bucket {key:?} of callee {}: {reason}",
+                        context.callee
+                    );
+                    callee.retained.insert(key, reason);
                     return Ok(false);
                 }
             };
             // A callee whose traced plan compiles to no command schedule keeps
             // its CPU body on every call, and the bound calls it makes stay
             // open to their own observation.
-            if let Err(reason) = polytime_machine_npu::compiler::lower::rngd::replay::schedulable(&plan.stage, SCHEDULE_PES) {
-                #[cfg(feature = "tracing")]
-                ::tracing::warn!("Polytime traced callee {} keeps its CPU body and leaves its bound calls to their \
-                    own observation: no command schedule: {reason}", context.callee);
+            if let Err(reason) =
+                rngd::replay::schedulable(&plan.stage, SCHEDULE_PES)
+            {
+                ::wasm_direct_core::tracing::warn!(
+                    "Polytime traced callee {} keeps its CPU body and leaves \
+                     its bound calls to their own observation: no command \
+                     schedule: {reason}",
+                    context.callee
+                );
                 callee.failure = Some(reason);
                 return Ok(false);
             }
-            #[cfg(feature = "tracing")]
-            ::tracing::info!("Polytime traced callee {} bucket {key:?}: {} protocol, {} words, {} address words, \
-                {} value words, {} inputs, {} outputs, {} fresh buffers, widths {:?}, {} steps ({} evaluated) in \
-                {:.2} s", context.callee, variant.protocol.name(), variant.paths.len(), bucket.trace.buffers.len(),
-                bucket.trace.values().count(), plan.inputs.len(), plan.outputs.len(), bucket.trace.fresh.len(),
-                bucket.trace.widths, bucket.trace.steps, bucket.trace.evaluated, started.elapsed().as_secs_f64());
-            if execution.closures.get(context.ordinal).is_some_and(|closure|
-                polytime_machine_npu::compiler::source::computes_rows(&execution.image, closure)) {
+            ::wasm_direct_core::tracing::info!(
+                "Polytime traced callee {} bucket {key:?}: {} protocol, {} \
+                 words, {} address words, {} value words, {} inputs, {} \
+                 outputs, {} fresh buffers, widths {:?}, {} steps ({} \
+                 evaluated) in {:.2} s",
+                context.callee,
+                variant.protocol.name(),
+                variant.paths.len(),
+                bucket.trace.buffers.len(),
+                bucket.trace.values().count(),
+                plan.inputs.len(),
+                plan.outputs.len(),
+                bucket.trace.fresh.len(),
+                bucket.trace.widths,
+                bucket.trace.steps,
+                bucket.trace.evaluated,
+                started.elapsed().as_secs_f64()
+            );
+            if execution
+                .closures
+                .get(context.ordinal)
+                .is_some_and(|closure| {
+                    polytime_machine_npu::compiler::source::computes_rows(
+                        &execution.image,
+                        closure,
+                    )
+                })
+            {
                 *row_traces += 1;
             }
-            callee.buckets.insert(key.clone(), BucketObserved { bucket, plan,
-                capture: Capture::default(), guest: memory as usize, sequence });
+            callee.buckets.insert(
+                key.clone(),
+                BucketObserved {
+                    bucket,
+                    plan,
+                    capture: Capture::default(),
+                    guest: memory as usize,
+                    sequence,
+                },
+            );
             (key, words)
         }
     };
     let bucket = callee.buckets.get_mut(&key).ok_or("observed bucket")?;
-    note_constants(constants, named, &bucket.plan, &words, memory as u64, sequence);
+    note_constants(
+        constants,
+        named,
+        &bucket.plan,
+        &words,
+        memory as u64,
+        sequence,
+    );
     let mut before = Vec::with_capacity(bucket.plan.inputs.len());
     for port in &bucket.plan.inputs {
         before.push(match port.kind {
             PortKind::Constant => None,
             _ => {
                 let address = port_address(&words, port);
-                Some(captured(memory as u64 + address as u64, guest_slice(memory, capacity, address, port.bytes)?))
+                Some(captured(
+                    memory as u64 + address as u64,
+                    guest_slice(memory, capacity, address, port.bytes)?,
+                ))
             }
         });
     }
     let mut ranges = Vec::new();
-    for (output, ports) in [(false, &bucket.plan.inputs), (true, &bucket.plan.outputs)] {
-        for (index, port) in ports.iter().enumerate().filter(|(_, port)| port.observable) {
-            ranges.push((output, index, port_address(&words, port) as u64, port.bytes));
+    for (output, ports) in
+        [(false, &bucket.plan.inputs), (true, &bucket.plan.outputs)]
+    {
+        for (index, port) in
+            ports.iter().enumerate().filter(|(_, port)| port.observable)
+        {
+            ranges.push((
+                output,
+                index,
+                port_address(&words, port) as u64,
+                port.bytes,
+            ));
         }
     }
-    let pointer = if execution.image.pointer_width() == polyasm_format::syscall::PointerWidth::Bits32 { 4 } else { 8 };
+    let pointer = if execution.image.pointer_width()
+        == polyasm_format::syscall::PointerWidth::Bits32
+    {
+        4
+    } else {
+        8
+    };
     let word_count = bucket.plan.word_count;
-    let fresh = bucket.plan.fresh.iter().enumerate().filter_map(|(ordinal, fresh)| {
-        let at = match (fresh.word as usize).checked_sub(word_count) {
-            Some(container) => FreshAt::Inside(container, fresh.offset as u64),
-            None => FreshAt::Guest(words.get(fresh.word as usize)?.wrapping_add(fresh.offset as u64)),
-        };
-        let bytes = bucket.bucket.trace.fresh.get(fresh.allocation)?.bytes;
-        Some((bucket.plan.outputs.len() + ordinal, at, bytes, pointer))
-    }).collect();
-    bucket.capture = Capture { before, after: Vec::new(), complete: false };
+    let fresh = bucket
+        .plan
+        .fresh
+        .iter()
+        .enumerate()
+        .filter_map(|(ordinal, fresh)| {
+            let at = match (fresh.word as usize).checked_sub(word_count) {
+                Some(container) => {
+                    FreshAt::Inside(container, fresh.offset as u64)
+                }
+                None => FreshAt::Guest(
+                    words
+                        .get(fresh.word as usize)?
+                        .wrapping_add(fresh.offset as u64),
+                ),
+            };
+            let bytes = bucket.bucket.trace.fresh.get(fresh.allocation)?.bytes;
+            Some((bucket.plan.outputs.len() + ordinal, at, bytes, pointer))
+        })
+        .collect();
+    bucket.capture = Capture {
+        before,
+        after: Vec::new(),
+        complete: false,
+    };
     bucket.guest = memory as usize;
-    *pending = Some(Pending { callee: context.callee, key, ranges, fresh, ordinal: context.ordinal,
-        stack: arrival.stack, memory: memory as usize, capacity });
+    *pending = Some(Pending {
+        callee: context.callee,
+        key,
+        ranges,
+        fresh,
+        ordinal: context.ordinal,
+        stack: arrival.stack,
+        memory: memory as usize,
+        capacity,
+    });
     Ok(true)
 }
 
 /// Record the file-backed constants one warm-up call names that no earlier
 /// call named, at their host addresses.
-fn note_constants(constants: &mut Vec<(u64, u64, u64)>, named: &mut std::collections::BTreeSet<u64>,
-    plan: &StagePlan, words: &[u64], memory: u64, sequence: u64)
-{
-    for port in plan.inputs.iter().filter(|port| port.kind == PortKind::Constant) {
-        if port.words.iter().any(|&(word, _)| word as usize >= words.len()) { continue; }
+fn note_constants(
+    constants: &mut Vec<(u64, u64, u64)>,
+    named: &mut std::collections::BTreeSet<u64>,
+    plan: &StagePlan,
+    words: &[u64],
+    memory: u64,
+    sequence: u64,
+) {
+    for port in plan
+        .inputs
+        .iter()
+        .filter(|port| port.kind == PortKind::Constant)
+    {
+        if port
+            .words
+            .iter()
+            .any(|&(word, _)| word as usize >= words.len())
+        {
+            continue;
+        }
         let address = memory.wrapping_add(port_address(words, port) as u64);
-        if named.insert(address) { constants.push((address, port.bytes, sequence)); }
+        if named.insert(address) {
+            constants.push((address, port.bytes, sequence));
+        }
     }
 }
 
 /// File tensors or regions holding the bytes of each read-only address word
 /// whose guest bytes still equal the file's: a read buffer the guest freed
 /// and allocated again holds other bytes.
-fn file_backings(words: &[u64], trace: &polytime_machine_npu::compiler::trace::CallTrace, memory: *mut u8,
-    capacity: usize) -> BTreeMap<u32, FileBacking>
-{
-    static TENSORS: Mutex<BTreeMap<polytime_machine_npu::compiler::trace::Origin, Option<Vec<FileTensor>>>> =
-        Mutex::new(BTreeMap::new());
-    let Ok(regions) = FILE_READS.lock().map(|reads| reads.regions.values().cloned().collect::<Vec<_>>())
-        else { return BTreeMap::new() };
-    let Ok(mut tensors) = TENSORS.lock() else { return BTreeMap::new() };
+fn file_backings(
+    words: &[u64],
+    trace: &polytime_machine_npu::compiler::trace::CallTrace,
+    memory: *mut u8,
+    capacity: usize,
+) -> BTreeMap<u32, FileBacking> {
+    static TENSORS: Mutex<
+        BTreeMap<
+            polytime_machine_npu::compiler::trace::Origin,
+            Option<Vec<FileTensor>>,
+        >,
+    > = Mutex::new(BTreeMap::new());
+    let Ok(regions) = FILE_READS
+        .lock()
+        .map(|reads| reads.regions.values().cloned().collect::<Vec<_>>())
+    else {
+        return BTreeMap::new();
+    };
+    let Ok(mut tensors) = TENSORS.lock() else {
+        return BTreeMap::new();
+    };
     let store = polytime_machine_npu::compiler::store::FsStore::attached();
     for region in &regions {
         let file = region.origin.at(0);
         tensors.entry(file.clone()).or_insert_with(|| match &store {
-            Some(store) => polytime_machine_npu::compiler::trace::file_tensors(&file, store),
-            None => polytime_machine_npu::compiler::trace::file_tensors(&file, &polytime_machine_npu::compiler::store::HostFiles),
+            Some(store) => polytime_machine_npu::compiler::trace::file_tensors(
+                &file, store,
+            ),
+            None => polytime_machine_npu::compiler::trace::file_tensors(
+                &file,
+                &polytime_machine_npu::compiler::store::HostFiles,
+            ),
         });
     }
-    let read = |origin: &polytime_machine_npu::compiler::trace::Origin, length: u64| {
+    let read = |origin: &polytime_machine_npu::compiler::trace::Origin,
+                length: u64| {
         use polytime_machine_npu::compiler::store::Store;
         match &store {
             Some(store) => store.read_origin(origin, length),
-            None => polytime_machine_npu::compiler::store::HostFiles.read_origin(origin, length),
+            None => polytime_machine_npu::compiler::store::HostFiles
+                .read_origin(origin, length),
         }
     };
-    trace.buffers.iter().filter(|(_, buffer)| buffer.written.is_none()).filter_map(|(&word, buffer)| {
-        let address = words[word as usize];
-        let start = (address as i64 + buffer.lo) as u64;
-        let end = (address as i64 + buffer.hi) as u64;
-        if !file_bytes_held(&regions, memory, capacity, start, end, &read) { return None; }
-        polytime_machine_npu::compiler::trace::file_backing(&regions, &tensors, address, buffer.lo, buffer.hi)
+    trace
+        .buffers
+        .iter()
+        .filter(|(_, buffer)| buffer.written.is_none())
+        .filter_map(|(&word, buffer)| {
+            let address = words[word as usize];
+            let start = (address as i64 + buffer.lo) as u64;
+            let end = (address as i64 + buffer.hi) as u64;
+            if !file_bytes_held(&regions, memory, capacity, start, end, &read) {
+                return None;
+            }
+            polytime_machine_npu::compiler::trace::file_backing(
+                &regions, &tensors, address, buffer.lo, buffer.hi,
+            )
             .map(|backing| (word, backing))
-    }).collect()
+        })
+        .collect()
 }
 
 /// Whether guest range `[start, end)` holds the bytes the file reads placed
 /// there: 64-byte probes at its start, middle and end equal the file's.
-fn file_bytes_held(regions: &[FileRegion], memory: *mut u8, capacity: usize, start: u64, end: u64,
-    read: &dyn Fn(&polytime_machine_npu::compiler::trace::Origin, u64) -> Result<Vec<u8>, String>) -> bool
-{
-    const PROBE: u64 = 64;
-    if end <= start || end > capacity as u64 { return false; }
-    let width = PROBE.min(end - start);
+fn file_bytes_held(
+    regions: &[FileRegion],
+    memory: *mut u8,
+    capacity: usize,
+    start: u64,
+    end: u64,
+    read: &dyn Fn(
+        &polytime_machine_npu::compiler::trace::Origin,
+        u64,
+    ) -> Result<Vec<u8>, String>,
+) -> bool {
+    if end <= start || end > capacity as u64 {
+        return false;
+    }
+    let width = FILE_PROBE_BYTES.min(end - start);
     let middle = start + ((end - start) / 2).saturating_sub(width / 2);
     [start, middle, end - width].iter().all(|&at| {
-        let Some(region) = regions.iter().find(|region| region.guest <= at && at + width <= region.guest + region.bytes)
-        else { return false };
-        // SAFETY: `[at, at + width)` lies inside the guest memory of `capacity` bytes.
-        let held = unsafe { core::slice::from_raw_parts(memory.add(at as usize), width as usize) };
-        read(&region.origin.at(region.origin.offset() + (at - region.guest)), width).is_ok_and(|bytes| bytes == held)
+        let Some(region) = regions.iter().find(|region| {
+            region.guest <= at && at + width <= region.guest + region.bytes
+        }) else {
+            return false;
+        };
+        // SAFETY: `[at, at + width)` lies inside the guest memory of `capacity`
+        // bytes.
+        let held = unsafe {
+            core::slice::from_raw_parts(memory.add(at as usize), width as usize)
+        };
+        read(
+            &region
+                .origin
+                .at(region.origin.offset() + (at - region.guest)),
+            width,
+        )
+        .is_ok_and(|bytes| bytes == held)
     })
 }
 
@@ -2351,37 +3955,68 @@ fn deploy(execution: &Arc<Execution>) {
     let started = std::time::Instant::now();
     let (served, reason) = match deployment(execution) {
         Ok(()) => {
-            let served = execution.deployed.get().and_then(|deployed| deployed.plans.read().ok()
-                .map(|plans| plans.len())).unwrap_or(0);
-            #[cfg(feature = "tracing")]
-            ::tracing::info!("Polytime NPU deployment serves {served} buckets after {:.1} s",
-                started.elapsed().as_secs_f64());
-            if served == 0 { execution.withdraw(); }
+            let served = execution
+                .deployed
+                .get()
+                .and_then(|deployed| {
+                    deployed.plans.read().ok().map(|plans| plans.len())
+                })
+                .unwrap_or(0);
+            ::wasm_direct_core::tracing::info!(
+                "Polytime NPU deployment serves {served} buckets after {:.1} s",
+                started.elapsed().as_secs_f64()
+            );
+            if served == 0 {
+                execution.withdraw();
+            }
             // Served-work counters start where admission left the device.
-            if let (Some(deployed), Ok(mut report)) = (execution.deployed.get(), execution.served_report.lock()) {
-                let moved = deployed.resident.lock().map(|resident| resident.moved()).unwrap_or_default();
-                *report = [0, execution.served.load(Ordering::Acquire), execution.declined.load(Ordering::Acquire),
-                    moved.0, moved.1];
+            if let (Some(deployed), Ok(mut report)) =
+                (execution.deployed.get(), execution.served_report.lock())
+            {
+                let moved = deployed
+                    .resident
+                    .lock()
+                    .map(|resident| resident.moved())
+                    .unwrap_or_default();
+                *report = [
+                    0,
+                    execution.served.load(Ordering::Acquire),
+                    execution.declined.load(Ordering::Acquire),
+                    moved.0,
+                    moved.1,
+                ];
             }
             execution.enter(if served == 0 { CPU_ONLY } else { SERVING });
             (served, String::new())
         }
         Err(reason) => {
-            #[cfg(feature = "tracing")]
-            ::tracing::info!("Polytime NPU deployment: {reason}; candidate calls keep their CPU bodies");
+            ::wasm_direct_core::tracing::info!(
+                "Polytime NPU deployment: {reason}; candidate calls keep their \
+                 CPU bodies"
+            );
             execution.withdraw();
             execution.enter(CPU_ONLY);
             (0, reason)
         }
     };
     let reason = reason.chars().take(OUTCOME_REASON).collect::<String>();
-    cache::store_outcome(&execution.bytes, &serde_json::json!({"executable": cache::executable(),
-        "served": served, "reason": reason, "seconds": started.elapsed().as_secs_f64()}));
+    cache::store_outcome(
+        &execution.bytes,
+        &serde_json::json!({
+            "executable": cache::executable(),
+            "served": served,
+            "reason": reason,
+            "seconds": started.elapsed().as_secs_f64(),
+        }),
+    );
 }
 
 #[cfg(not(all(feature = "npu", target_os = "linux")))]
 fn deployment(_execution: &Arc<Execution>) -> Result<(), String> {
-    Err("resident NPU deployment requires Linux and the npu build feature".into())
+    Err(
+        "resident NPU deployment requires Linux and the npu build feature"
+            .into(),
+    )
 }
 
 /// The guest memory the warm-up observed left: the deployment stops.
@@ -2396,141 +4031,243 @@ fn staying(execution: &Execution) -> Result<(), String> {
 #[cfg(all(feature = "npu", target_os = "linux"))]
 fn deployment(execution: &Arc<Execution>) -> Result<(), String> {
     let snapshot = classes::snapshot(execution)?;
-    let classes::Derived { mut stages, mut plans, shapes, runtime, .. } = classes::derive(execution, &snapshot)?;
+    let classes::Derived {
+        mut stages,
+        mut plans,
+        shapes,
+        runtime,
+        ..
+    } = classes::derive(execution, &snapshot)?;
     // A plan that writes no port leaves the guest nothing a device call
     // could hand back: its calls keep their CPU bodies.
-    let writes = |plan: &StagePlan| !plan.outputs.is_empty() || plan.inputs.iter().any(|port| port.kind == PortKind::Mutable);
-    let kept = plans.iter().map(|(_, plan)| writes(plan)).collect::<Vec<_>>();
+    let writes = |plan: &StagePlan| {
+        !plan.outputs.is_empty()
+            || plan
+                .inputs
+                .iter()
+                .any(|port| port.kind == PortKind::Mutable)
+    };
+    let kept = plans
+        .iter()
+        .map(|(_, plan)| writes(plan))
+        .collect::<Vec<_>>();
     let mut index = 0;
-    stages.retain(|_| { index += 1; kept[index - 1] });
+    stages.retain(|_| {
+        index += 1;
+        kept[index - 1]
+    });
     plans.retain(|(_, plan)| writes(plan));
     if kept.iter().any(|kept| !kept) {
-        #[cfg(feature = "tracing")]
-        ::tracing::info!("Polytime NPU deployment: {} stage plans write no port and keep their CPU bodies",
-            kept.iter().filter(|kept| !**kept).count());
+        ::wasm_direct_core::tracing::info!(
+            "Polytime NPU deployment: {} stage plans write no port and keep \
+             their CPU bodies",
+            kept.iter().filter(|kept| !**kept).count()
+        );
     }
-    if stages.is_empty() { return Err("warm-up traced no bucket that writes a port".into()); }
+    if stages.is_empty() {
+        return Err("warm-up traced no bucket that writes a port".into());
+    }
     staying(execution)?;
     // A stage serves as one static command schedule on the units: a plan
     // whose rows some unit program leaves keeps its callee's CPU body, and so
     // does every stage of the same variant.
     let mut unscheduled = BTreeMap::new();
     for (ordinal, stage) in stages.iter().enumerate() {
-        if let Err(reason) = polytime_machine_npu::compiler::lower::rngd::replay::schedulable(stage, SCHEDULE_PES) {
+        if let Err(reason) = rngd::replay::schedulable(stage, SCHEDULE_PES) {
             unscheduled.insert(ordinal, reason);
         }
     }
-    let variants = unscheduled.iter().map(|(&ordinal, reason)| ((plans[ordinal].1.callee, plans[ordinal].0),
-        reason.clone())).collect::<Vec<_>>();
+    let variants = unscheduled
+        .iter()
+        .map(|(&ordinal, reason)| {
+            ((plans[ordinal].1.callee, plans[ordinal].0), reason.clone())
+        })
+        .collect::<Vec<_>>();
     for (ordinal, (variant, plan)) in plans.iter().enumerate() {
-        if let Some((_, reason)) = variants.iter().find(|(shared, _)| *shared == (plan.callee, *variant)) {
+        if let Some((_, reason)) = variants
+            .iter()
+            .find(|(shared, _)| *shared == (plan.callee, *variant))
+        {
             unscheduled.entry(ordinal).or_insert_with(|| reason.clone());
         }
     }
     for (&ordinal, reason) in unscheduled.iter().rev() {
-        #[cfg(feature = "tracing")]
-        let reason = reason.chars().take(OUTCOME_REASON).collect::<String>();
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!("Polytime stage plan {ordinal} of callee {} variant {} keeps its CPU body: no command \
-            schedule: {reason}", plans[ordinal].1.callee, plans[ordinal].0);
-        #[cfg(not(feature = "tracing"))] crate::unsaid(reason);
+        ::wasm_direct_core::tracing::warn!(
+            "Polytime stage plan {ordinal} of callee {} variant {} keeps its \
+             CPU body: no command schedule: {}",
+            plans[ordinal].1.callee,
+            plans[ordinal].0,
+            reason.chars().take(OUTCOME_REASON).collect::<String>()
+        );
         stages.remove(ordinal);
         plans.remove(ordinal);
     }
-    if stages.is_empty() { return Err("no stage plan compiles to a command schedule".into()); }
-    #[cfg(feature = "tracing")]
+    if stages.is_empty() {
+        return Err("no stage plan compiles to a command schedule".into());
+    }
     let compiled = std::time::Instant::now();
     let placement = polytime_machine_npu::compiler::trace::gateway_placement(1);
     let prepared = loop {
-        let prepared = cache::prepare_stages(&execution.bytes, &stages, &placement)?;
-        if prepared.stages.len() == plans.len() { break prepared; }
-        // A stage whose lowering or source admission refuses keeps its
+        let prepared =
+            cache::prepare_stages(&execution.bytes, &stages, &placement)?;
+        if prepared.stages.len() == plans.len() {
+            break prepared;
+        }
+        // A stage whose lowering or source admission stops keeps its
         // callee's CPU body, and so does every stage of the same variant:
         // they share its argument words and how the callee uses them. The
         // remaining stages compile again.
-        let mut refused = refused_stages(&prepared, &stages);
-        if refused.is_empty() {
-            return Err(format!("{} stage plans compiled into {} device stages: {:?}", plans.len(),
-                prepared.stages.len(), prepared.roots.iter().map(|root| &root.placement).collect::<Vec<_>>()));
+        let mut failed = failed_stages(&prepared, &stages);
+        if failed.is_empty() {
+            return Err(format!(
+                "{} stage plans compiled into {} device stages: {:?}",
+                plans.len(),
+                prepared.stages.len(),
+                prepared
+                    .roots
+                    .iter()
+                    .map(|root| &root.placement)
+                    .collect::<Vec<_>>()
+            ));
         }
-        let variants = refused.iter().map(|(&ordinal, reason)| ((plans[ordinal].1.callee, plans[ordinal].0),
-            reason.clone())).collect::<Vec<_>>();
+        let variants = failed
+            .iter()
+            .map(|(&ordinal, reason)| {
+                ((plans[ordinal].1.callee, plans[ordinal].0), reason.clone())
+            })
+            .collect::<Vec<_>>();
         for (ordinal, (variant, plan)) in plans.iter().enumerate() {
-            if let Some((_, reason)) = variants.iter().find(|(shared, _)| *shared == (plan.callee, *variant)) {
-                refused.entry(ordinal).or_insert_with(|| reason.clone());
+            if let Some((_, reason)) = variants
+                .iter()
+                .find(|(shared, _)| *shared == (plan.callee, *variant))
+            {
+                failed.entry(ordinal).or_insert_with(|| reason.clone());
             }
         }
-        for (&ordinal, reason) in refused.iter().rev() {
-            #[cfg(feature = "tracing")]
-            let reason = reason.chars().take(OUTCOME_REASON).collect::<String>();
-            #[cfg(feature = "tracing")]
-            ::tracing::warn!("Polytime stage plan {ordinal} of callee {} variant {} keeps its CPU body: {reason}",
-                plans[ordinal].1.callee, plans[ordinal].0);
-            #[cfg(not(feature = "tracing"))] crate::unsaid(reason);
+        for (&ordinal, reason) in failed.iter().rev() {
+            ::wasm_direct_core::tracing::warn!(
+                "Polytime stage plan {ordinal} of callee {} variant {} keeps \
+                 its CPU body: {}",
+                plans[ordinal].1.callee,
+                plans[ordinal].0,
+                reason.chars().take(OUTCOME_REASON).collect::<String>()
+            );
             stages.remove(ordinal);
             plans.remove(ordinal);
         }
-        if stages.is_empty() { return Err("every stage plan refuses its lowering".into()); }
+        if stages.is_empty() {
+            return Err("every stage plan stops its lowering".into());
+        }
     };
-    #[cfg(feature = "tracing")]
-    ::tracing::info!("Polytime NPU deployment compiled {} device stages for {} callees in {:.1} s",
-        prepared.stages.len(), shapes.len(), compiled.elapsed().as_secs_f64());
+    ::wasm_direct_core::tracing::info!(
+        "Polytime NPU deployment compiled {} device stages for {} callees in \
+         {:.1} s",
+        prepared.stages.len(),
+        shapes.len(),
+        compiled.elapsed().as_secs_f64()
+    );
     staying(execution)?;
     execution.enter(DEPLOYING);
-    #[cfg(feature = "tracing")]
     let loaded = std::time::Instant::now();
-    let constants = execution.observed.lock().map(|observed| observed.constants.clone()).unwrap_or_default();
+    let constants = execution
+        .observed
+        .lock()
+        .map(|observed| observed.constants.clone())
+        .unwrap_or_default();
     let resident = deploy::deploy(&prepared, &constants)?;
-    #[cfg(feature = "tracing")]
-    ::tracing::info!("Polytime NPU deployment loaded the device stages on its own driver in {:.1} s",
-        loaded.elapsed().as_secs_f64());
-    let table = plans.iter().enumerate().map(|(ordinal, (variant, plan))|
-        ((plan.callee, classes::entry_key(*variant, plan)), (ordinal, plan.clone()))).collect();
+    ::wasm_direct_core::tracing::info!(
+        "Polytime NPU deployment loaded the device stages on its own driver in \
+         {:.1} s",
+        loaded.elapsed().as_secs_f64()
+    );
+    let table = plans
+        .iter()
+        .enumerate()
+        .map(|(ordinal, (variant, plan))| {
+            (
+                (plan.callee, classes::entry_key(*variant, plan)),
+                (ordinal, plan.clone()),
+            )
+        })
+        .collect();
     let served = shapes.keys().copied().collect::<BTreeSet<u32>>();
-    let deployed = Deployed { prepared, plans: RwLock::new(table), shapes, runtime,
-        resident: Mutex::new(resident), served: RwLock::new(served) };
+    let deployed = Deployed {
+        prepared,
+        plans: RwLock::new(table),
+        shapes,
+        runtime,
+        resident: Mutex::new(resident),
+        served: RwLock::new(served),
+    };
     execution.hold_devices();
-    if execution.deployed.set(deployed).is_err() { return Err("the deployment was already published".into()); }
+    if execution.deployed.set(deployed).is_err() {
+        return Err("the deployment was already published".into());
+    }
     staying(execution)?;
     execution.enter(ADMITTING);
-    let captures = snapshot.into_iter().flat_map(|callee| {
-        let owner = callee.callee;
-        callee.observations.into_iter().map(move |observation| (owner, observation))
-    }).collect::<Vec<_>>();
+    let captures = snapshot
+        .into_iter()
+        .flat_map(|callee| {
+            let owner = callee.callee;
+            callee
+                .observations
+                .into_iter()
+                .map(move |observation| (owner, observation))
+        })
+        .collect::<Vec<_>>();
     admission::admit(execution, captures)
 }
 
-/// Stage ordinals one compilation refused, with the reason: a lowering
-/// refusal names its stage (`stage-<ordinal>`), and a root
-/// whose source admission refuses takes every stage entered at its record.
+/// Stage ordinals one compilation stopped, with the reason: a lowering
+/// stop names its stage (`stage-<ordinal>`), and a root
+/// whose source admission stops takes every stage entered at its record.
 #[cfg(all(feature = "npu", target_os = "linux"))]
-fn refused_stages(prepared: &PreparedOffloads, stages: &[serde_json::Value]) -> BTreeMap<usize, String> {
-    use polytime_machine_npu::compiler::compile::{OffloadPlacement, OffloadReason};
-    let mut refused = BTreeMap::new();
+fn failed_stages(
+    prepared: &PreparedOffloads,
+    stages: &[serde_json::Value],
+) -> BTreeMap<usize, String> {
+    use polytime_machine_npu::compiler::compile::{
+        OffloadPlacement, OffloadReason,
+    };
+    let mut failed = BTreeMap::new();
     for root in &prepared.roots {
-        let OffloadPlacement::Deferred { reasons } = &root.placement else { continue };
+        let OffloadPlacement::Deferred { reasons } = &root.placement else {
+            continue;
+        };
         for reason in reasons {
             match reason {
-                OffloadReason::Lowering(text) | OffloadReason::StageBinding(text) => {
-                    let named = text.split("stage-").skip(1)
-                        .filter_map(|tail| tail.get(..5).and_then(|digits| digits.parse::<usize>().ok()))
+                OffloadReason::Lowering(text)
+                | OffloadReason::StageBinding(text) => {
+                    let named = text
+                        .split("stage-")
+                        .skip(1)
+                        .filter_map(|tail| {
+                            tail.get(..5)
+                                .and_then(|digits| digits.parse::<usize>().ok())
+                        })
                         .find(|&ordinal| ordinal < stages.len());
-                    if let Some(ordinal) = named { refused.entry(ordinal).or_insert_with(|| text.clone()); }
-                }
-                other => for (ordinal, stage) in stages.iter().enumerate() {
-                    if stage.pointer("/entry/record").and_then(serde_json::Value::as_u64) == Some(u64::from(root.root_record)) {
-                        refused.entry(ordinal).or_insert_with(|| format!("{other:?}"));
+                    if let Some(ordinal) = named {
+                        failed.entry(ordinal).or_insert_with(|| text.clone());
                     }
-                },
+                }
+                other => {
+                    for (ordinal, stage) in stages.iter().enumerate() {
+                        if stage
+                            .pointer("/entry/record")
+                            .and_then(serde_json::Value::as_u64)
+                            == Some(u64::from(root.root_record))
+                        {
+                            failed
+                                .entry(ordinal)
+                                .or_insert_with(|| format!("{other:?}"));
+                        }
+                    }
+                }
             }
         }
     }
-    refused
+    failed
 }
-
-/// Fused PEs the schedule check compiles for: the cluster a stage lease
-/// gives.
-const SCHEDULE_PES: u8 = 4;
 
 /// Port of one served call: the plan's port at this call's guest address.
 struct CallPort {
@@ -2547,65 +4284,111 @@ struct CallPort {
 
 /// How one guest call ended: on the device, or declined to its source body
 /// before any device work, with the reason.
-pub(crate) enum Outcome { Executed, Declined(String) }
+pub(crate) enum Outcome {
+    Executed,
+    Declined(String),
+}
 
-unsafe fn execute(context: &CallContext, arrival: Arrival, memory: *mut u8,
-    capacity: usize) -> Result<Outcome, String>
-{
-    unsafe { execute_with(context, arrival, memory, capacity, None, None, None) }
+unsafe fn execute(
+    context: &CallContext,
+    arrival: Arrival,
+    memory: *mut u8,
+    capacity: usize,
+) -> Result<Outcome, String> {
+    unsafe {
+        execute_with(context, arrival, memory, capacity, None, None, None)
+    }
 }
 
 /// Where the fresh ports of one call take their guest bytes: `(bytes,
 /// align)` to the guest address of an allocation.
-pub(crate) type Allocate<'a> = &'a mut dyn FnMut(u64, u64) -> Result<u64, String>;
+pub(crate) type Allocate<'a> =
+    &'a mut dyn FnMut(u64, u64) -> Result<u64, String>;
 
 /// [`execute`] with the bytes and written range of every port given, inputs
 /// then outputs, in place of the plan's, and with the runtime identity of
 /// each file-backed constant input given where it names one.
 /// A call's fresh ports take their guest allocations from `allocate`, the
 /// image's own allocator over live guest memory without it.
-unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
-    capacity: usize, given: Option<&[(u64, Option<(u64, u64)>)]>, constants: Option<&[Option<u64>]>,
-    allocate: Option<Allocate<'_>>) -> Result<Outcome, String>
-{
+unsafe fn execute_with(
+    context: &CallContext,
+    arrival: Arrival,
+    memory: *mut u8,
+    capacity: usize,
+    given: Option<&[(u64, Option<(u64, u64)>)]>,
+    constants: Option<&[Option<u64>]>,
+    allocate: Option<Allocate<'_>>,
+) -> Result<Outcome, String> {
     let execution = &context.execution;
     let _busy = Busy::enter();
     // POLYTIME_RESIDENT_TIMING: a call of a millisecond or more prints the
     // microseconds of its parts.
-    let phases = std::env::var_os("POLYTIME_RESIDENT_TIMING").map(|_| (std::time::Instant::now(), Vec::new()));
+    let phases = std::env::var_os("POLYTIME_RESIDENT_TIMING")
+        .map(|_| (std::time::Instant::now(), Vec::new()));
     let mut phases = phases;
-    let mut mark = |name: &'static str| if let Some((started, marks)) = phases.as_mut() {
-        marks.push((name, started.elapsed().as_micros()));
+    let mut mark = |name: &'static str| {
+        if let Some((started, marks)) = phases.as_mut() {
+            marks.push((name, started.elapsed().as_micros()));
+        }
     };
     let Some(deployed) = execution.deployed.get() else {
-        return Ok(Outcome::Declined("the deployment serves no bucket yet".into()));
+        return Ok(Outcome::Declined(
+            "the deployment serves no bucket yet".into(),
+        ));
     };
     if !deployed.shapes.contains_key(&context.callee) {
         return Ok(Outcome::Declined("the callee has no served bucket".into()));
     }
     // A register-protocol stage holds ports alone: a callee that answers in
     // registers keeps its CPU body.
-    let answers = context.protocol == Protocol::Registers && execution.image.program()
-        .function_by_record(context.callee).is_some_and(|function| !function.returns.is_empty());
-    if answers { return Ok(Outcome::Declined("the callee answers in registers".into())); }
-    if execution.lazy { execution.establish_guest_memory(memory, capacity)?; }
+    let answers = context.protocol == Protocol::Registers
+        && execution
+            .image
+            .program()
+            .function_by_record(context.callee)
+            .is_some_and(|function| !function.returns.is_empty());
+    if answers {
+        return Ok(Outcome::Declined("the callee answers in registers".into()));
+    }
+    if execution.lazy {
+        execution.establish_guest_memory(memory, capacity)?;
+    }
     let mut failure = None;
-    let selected = deployed.select(context.callee, &mut |_, variant| {
-        match execution.live_words(deployed, variant, arrival, memory, capacity) {
+    let selected =
+        deployed.select(context.callee, &mut |_, variant| match execution
+            .live_words(deployed, variant, arrival, memory, capacity)
+        {
             Ok(words) => words,
-            Err(error) => { failure = Some(error); None }
-        }
-    })?;
-    if let Some(error) = failure { return Err(error); }
+            Err(error) => {
+                failure = Some(error);
+                None
+            }
+        })?;
+    if let Some(error) = failure {
+        return Err(error);
+    }
     mark("selected");
-    let Some(classes::Selected { stage: ordinal, plan, words, .. }) = selected else {
-        return Ok(Outcome::Declined("source arguments match no compiled stage bucket".into()));
+    let Some(classes::Selected {
+        stage: ordinal,
+        plan,
+        words,
+        ..
+    }) = selected
+    else {
+        return Ok(Outcome::Declined(
+            "source arguments match no compiled stage bucket".into(),
+        ));
     };
     let extents = match given {
         Some(given) => given.to_vec(),
         None => match plan.extents(&words) {
             Some(extents) => extents,
-            None => return Ok(Outcome::Declined("the runtime word leaves an exact extent of its class".into())),
+            None => {
+                return Ok(Outcome::Declined(
+                    "the runtime word leaves an exact extent of its class"
+                        .into(),
+                ));
+            }
         },
     };
     if extents.len() != plan.inputs.len() + plan.outputs.len() {
@@ -2613,18 +4396,37 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
     }
     // Address words of one port keep the offsets the bucket compiled.
     for (index, port) in plan.inputs.iter().chain(&plan.outputs).enumerate() {
-        let lead = words[port.words[0].0 as usize] as i64 - port.words[0].1 as i64;
-        if port.words.iter().any(|&(word, offset)| words[word as usize] as i64 - offset as i64 != lead) {
-            return Ok(Outcome::Declined(format!("address words alias differently than the bucket: port {index} \
-                of {} bytes, (word, bucket offset, live offset) {:?}", port.bytes, port.words.iter()
-                .map(|&(word, offset)| (word, offset, words[word as usize] as i64 - lead)).collect::<Vec<_>>())));
+        let lead =
+            words[port.words[0].0 as usize] as i64 - port.words[0].1 as i64;
+        if port.words.iter().any(|&(word, offset)| {
+            words[word as usize] as i64 - offset as i64 != lead
+        }) {
+            return Ok(Outcome::Declined(format!(
+                "address words alias differently than the bucket: port {index} \
+                of {} bytes, (word, bucket offset, live offset) {:?}",
+                port.bytes,
+                port.words
+                    .iter()
+                    .map(|&(word, offset)| (
+                        word,
+                        offset,
+                        words[word as usize] as i64 - lead
+                    ))
+                    .collect::<Vec<_>>()
+            )));
         }
     }
-    let place = |(port, &(port_bytes, written)): (&polytime_machine_npu::compiler::trace::PortPlan,
-        &(u64, Option<(u64, u64)>))| -> Result<CallPort, String> {
+    let place = |(port, &(port_bytes, written)): (
+        &polytime_machine_npu::compiler::trace::PortPlan,
+        &(u64, Option<(u64, u64)>),
+    )|
+     -> Result<CallPort, String> {
         let address = port_address(&words, port);
-        if port_bytes > port.capacity { return Err("call extent exceeds its port capacity".into()); }
-        let bytes = usize::try_from(port_bytes).map_err(|_| "port bytes exceed host width")?;
+        if port_bytes > port.capacity {
+            return Err("call extent exceeds its port capacity".into());
+        }
+        let bytes = usize::try_from(port_bytes)
+            .map_err(|_| "port bytes exceed host width")?;
         guest_slice(memory, capacity, address, port_bytes)?;
         let (residency, device_writable) = match port.kind {
             PortKind::Constant => (InputResidency::ReadOnly, false),
@@ -2632,30 +4434,69 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
             PortKind::Mutable => (InputResidency::Mutable, true),
             PortKind::Output => (InputResidency::HostUpdated, false),
         };
-        Ok(CallPort { address: memory as u64 + address as u64, identity: memory as u64 + address as u64, bytes,
-            capacity: usize::try_from(port.capacity).map_err(|_| "port capacity exceeds host width")?,
-            residency, device_writable, written })
+        Ok(CallPort {
+            address: memory as u64 + address as u64,
+            identity: memory as u64 + address as u64,
+            bytes,
+            capacity: usize::try_from(port.capacity)
+                .map_err(|_| "port capacity exceeds host width")?,
+            residency,
+            device_writable,
+            written,
+        })
     };
     mark("checked");
-    let mut inputs = plan.inputs.iter().zip(&extents).map(place).collect::<Result<Vec<_>, _>>()?;
-    for (port, identity) in inputs.iter_mut().zip(constants.unwrap_or_default()) {
-        if let (InputResidency::ReadOnly | InputResidency::HostUpdated, Some(identity)) = (port.residency, identity) {
+    let mut inputs = plan
+        .inputs
+        .iter()
+        .zip(&extents)
+        .map(place)
+        .collect::<Result<Vec<_>, _>>()?;
+    for (port, identity) in inputs.iter_mut().zip(constants.unwrap_or_default())
+    {
+        if let (
+            InputResidency::ReadOnly | InputResidency::HostUpdated,
+            Some(identity),
+        ) = (port.residency, identity)
+        {
             port.identity = *identity;
         }
     }
-    let mut outputs = plan.outputs.iter().zip(&extents[plan.inputs.len()..]).map(place)
+    let mut outputs = plan
+        .outputs
+        .iter()
+        .zip(&extents[plan.inputs.len()..])
+        .map(place)
         .collect::<Result<Vec<_>, _>>()?;
     // Allocations the caller receives: one guest allocation each, written
     // by the device as an output port after the guest's; the call leaves its
     // address where the CPU body leaves it.
-    let pointer = if execution.image.pointer_width() == polyasm_format::syscall::PointerWidth::Bits32 { 4 } else { 8 };
+    let pointer = if execution.image.pointer_width()
+        == polyasm_format::syscall::PointerWidth::Bits32
+    {
+        4
+    } else {
+        8
+    };
     let mut held = Vec::with_capacity(plan.fresh.len());
-    let mut live = |bytes: u64, align: u64| execution.tracer().and_then(|tracer| unsafe {
-        tracer.allocate(bytes, align, arrival.stack, memory, capacity as u64) });
+    let mut live = |bytes: u64, align: u64| {
+        execution.tracer().and_then(|tracer| unsafe {
+            tracer.allocate(
+                bytes,
+                align,
+                arrival.stack,
+                memory,
+                capacity as u64,
+            )
+        })
+    };
     // Served calls take the guest's own allocator; a replay's region holds
     // the traced bytes alone.
     let own_pages = allocate.is_none() && switched_on("POLYTIME_OWN_PAGES");
-    let allocate: Allocate<'_> = match allocate { Some(allocate) => allocate, None => &mut live };
+    let allocate: Allocate<'_> = match allocate {
+        Some(allocate) => allocate,
+        None => &mut live,
+    };
     // Every fresh port takes its guest allocation first: a port inside
     // another names that port's word past the call's words.
     let mut guests = Vec::with_capacity(plan.fresh.len());
@@ -2665,15 +4506,29 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
         // accesses beside it meet open pages.
         let (bytes, align) = if own_pages && fresh.capacity >= OWN_PAGES_BYTES {
             (fresh.capacity.next_multiple_of(PAGE), fresh.align.max(PAGE))
-        } else { (fresh.capacity, fresh.align) };
+        } else {
+            (fresh.capacity, fresh.align)
+        };
         let guest = match allocate(bytes, align) {
             Ok(guest) => guest,
-            Err(reason) => return Ok(Outcome::Declined(format!("fresh port allocation: {reason}"))),
+            Err(reason) => {
+                return Ok(Outcome::Declined(format!(
+                    "fresh port allocation: {reason}"
+                )));
+            }
         };
-        let bytes = usize::try_from(fresh.capacity).map_err(|_| "fresh port bytes exceed host width")?;
+        let bytes = usize::try_from(fresh.capacity)
+            .map_err(|_| "fresh port bytes exceed host width")?;
         guest_slice(memory, capacity, guest as i64, fresh.capacity)?;
-        outputs.push(CallPort { address: memory as u64 + guest, identity: memory as u64 + guest, bytes,
-            capacity: bytes, residency: InputResidency::HostUpdated, device_writable: false, written: None });
+        outputs.push(CallPort {
+            address: memory as u64 + guest,
+            identity: memory as u64 + guest,
+            bytes,
+            capacity: bytes,
+            residency: InputResidency::HostUpdated,
+            device_writable: false,
+            written: None,
+        });
         guests.push(guest);
     }
     for (fresh, &guest) in plan.fresh.iter().zip(&guests) {
@@ -2682,32 +4537,64 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
             None => words.get(fresh.word as usize).copied(),
         };
         let Some(base) = base else {
-            return Ok(Outcome::Declined("a fresh port's word lies past the call's words".into()));
+            return Ok(Outcome::Declined(
+                "a fresh port's word lies past the call's words".into(),
+            ));
         };
-        held.push((memory as u64 + base.wrapping_add(fresh.offset as u64), guest));
+        held.push((
+            memory as u64 + base.wrapping_add(fresh.offset as u64),
+            guest,
+        ));
     }
     mark("allocated");
     // A class stage reads its runtime word from its own port.
-    let runtime_bytes = plan.runtime.as_ref().map(|runtime| words[runtime.word as usize].to_le_bytes());
+    let runtime_bytes = plan
+        .runtime
+        .as_ref()
+        .map(|runtime| words[runtime.word as usize].to_le_bytes());
     let stage = &deployed.prepared.stages[ordinal];
-    let mut dirty = execution.dirty.lock().map_err(|_| "resident output state requires an available lock")?;
-    let mut resident = deployed.resident.lock().map_err(|_| "resident executor requires an available lock")?;
-    resident.place(ordinal, &inputs.iter().map(|port| (port.identity, port.bytes as u64,
-        matches!(port.residency, InputResidency::ReadOnly))).collect::<Vec<_>>());
+    let mut dirty = execution
+        .dirty
+        .lock()
+        .map_err(|_| "resident output state requires an available lock")?;
+    let mut resident = deployed
+        .resident
+        .lock()
+        .map_err(|_| "resident executor requires an available lock")?;
+    resident.place(
+        ordinal,
+        &inputs
+            .iter()
+            .map(|port| {
+                (
+                    port.identity,
+                    port.bytes as u64,
+                    matches!(port.residency, InputResidency::ReadOnly),
+                )
+            })
+            .collect::<Vec<_>>(),
+    );
     // Fresh ports the traced call wrote from first byte to last take no
     // clearing on the device.
     for (index, fresh) in plan.fresh.iter().enumerate() {
-        let written = plan.stage.pointer(&format!("/fresh/{}/written", fresh.allocation))
+        let written = plan
+            .stage
+            .pointer(&format!("/fresh/{}/written", fresh.allocation))
             .and_then(serde_json::Value::as_array)
-            .and_then(|span| Some((span.first()?.as_u64()?, span.get(1)?.as_u64()?)));
-        if written == Some((0, fresh.capacity)) && switched_on("POLYTIME_RESIDENT_WHOLE") {
+            .and_then(|span| {
+                Some((span.first()?.as_u64()?, span.get(1)?.as_u64()?))
+            });
+        if written == Some((0, fresh.capacity))
+            && switched_on("POLYTIME_RESIDENT_WHOLE")
+        {
             resident.mark_whole_output(ordinal, plan.outputs.len() + index);
         }
     }
     mark("locked");
     let mut device_inputs = vec![false; inputs.len()];
     let mut unwritten = vec![false; inputs.len()];
-    let mut opened_pages: Vec<Option<Vec<(u64, u64)>>> = vec![None; inputs.len()];
+    let mut opened_pages: Vec<Option<Vec<(u64, u64)>>> =
+        vec![None; inputs.len()];
     // The open sequence once this call's inputs are read: later openings
     // belong to its outputs.
     let mut opened_mark = 0;
@@ -2715,13 +4602,20 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
         for (index, port) in inputs.iter().enumerate() {
             let (address, bytes) = (port.address, port.bytes);
             let end = address.saturating_add(bytes as u64);
-            let intersects = dirty.iter().any(|held|
-                address < held.address.saturating_add(held.bytes as u64) && held.address < end);
+            let intersects = dirty.iter().any(|held| {
+                address < held.address.saturating_add(held.bytes as u64)
+                    && held.address < end
+            });
             if !intersects {
-                if bytes >= 1 << 16 && port.residency as u8 != InputResidency::ReadOnly as u8 && residency_trace() {
-                    #[cfg(feature = "tracing")]
-                    ::tracing::info!("Polytime resident call input stage={ordinal} port={index} bytes={bytes} \
-                        residency={} dirty=false", port.residency as u8);
+                if bytes >= 1 << 16
+                    && port.residency as u8 != InputResidency::ReadOnly as u8
+                    && residency_trace()
+                {
+                    ::wasm_direct_core::tracing::info!(
+                        "Polytime resident call input stage={ordinal} \
+                         port={index} bytes={bytes} residency={} dirty=false",
+                        port.residency as u8
+                    );
                 }
                 continue;
             }
@@ -2732,40 +4626,91 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
             // when that allocation keeps this input's layout.
             // A wider layout of the same tensor (a call crossing into a
             // wider class) takes those rows by one device copy.
-            if port.device_writable && dirty.iter().filter(|held|
-                    address < held.address.saturating_add(held.bytes as u64) && held.address < end)
-                .all(|held| held.port_base == address)
-                && (dirty.iter().filter(|held|
-                    address < held.address.saturating_add(held.bytes as u64) && held.address < end)
-                    .all(|held| !held.input || resident.input_layouts_agree(held.stage, held.port, ordinal, index))
-                    && resident.can_reuse_mutable_input(ordinal, index, address)
-                    || resident.relayout_mutable_input(ordinal, index, address)?) {
+            if port.device_writable
+                && dirty
+                    .iter()
+                    .filter(|held| {
+                        address < held.address.saturating_add(held.bytes as u64)
+                            && held.address < end
+                    })
+                    .all(|held| held.port_base == address)
+                && (dirty
+                    .iter()
+                    .filter(|held| {
+                        address < held.address.saturating_add(held.bytes as u64)
+                            && held.address < end
+                    })
+                    .all(|held| {
+                        !held.input
+                            || resident.input_layouts_agree(
+                                held.stage, held.port, ordinal, index,
+                            )
+                    })
+                    && resident
+                        .can_reuse_mutable_input(ordinal, index, address)
+                    || resident
+                        .relayout_mutable_input(ordinal, index, address)?)
+            {
                 // The held pieces now come back through this call's layout.
-                for held in dirty.iter_mut().filter(|held|
-                    address < held.address.saturating_add(held.bytes as u64) && held.address < end) {
-                    *held = DirtyOutput { stage: ordinal, port: index, port_bytes: bytes.max(held.port_bytes),
-                        input: true, ..*held };
+                for held in dirty.iter_mut().filter(|held| {
+                    address < held.address.saturating_add(held.bytes as u64)
+                        && held.address < end
+                }) {
+                    *held = DirtyOutput {
+                        stage: ordinal,
+                        port: index,
+                        port_bytes: bytes.max(held.port_bytes),
+                        input: true,
+                        ..*held
+                    };
                 }
                 device_inputs[index] = true;
                 continue;
             }
-            let same_output = dirty.iter().any(|held| held.address == address && held.bytes >= bytes);
+            let same_output = dirty
+                .iter()
+                .any(|held| held.address == address && held.bytes >= bytes);
             if bytes >= 1 << 16 && residency_trace() {
-                #[cfg(feature = "tracing")]
-                ::tracing::info!("Polytime resident call input stage={ordinal} port={index} bytes={bytes} \
-                    writable={} same_output={same_output} reuse={}", port.device_writable,
-                    resident.can_reuse_device_input(ordinal, index, address, bytes as u64));
+                ::wasm_direct_core::tracing::info!(
+                    "Polytime resident call input stage={ordinal} port={index} \
+                     bytes={bytes} writable={} same_output={same_output} \
+                     reuse={}",
+                    port.device_writable,
+                    resident.can_reuse_device_input(
+                        ordinal,
+                        index,
+                        address,
+                        bytes as u64
+                    )
+                );
             }
             // One earlier output record holds every byte: the call reads its
             // device tensor.
-            if !port.device_writable && same_output
-                && resident.can_reuse_device_input(ordinal, index, address, bytes as u64) {
+            if !port.device_writable
+                && same_output
+                && resident.can_reuse_device_input(
+                    ordinal,
+                    index,
+                    address,
+                    bytes as u64,
+                )
+            {
                 if resident.output_shares_input_block(ordinal, index) {
-                    execution.materialize(&mut dirty, &mut **resident, address, bytes)?;
+                    execution.materialize(
+                        &mut dirty,
+                        &mut **resident,
+                        address,
+                        bytes,
+                    )?;
                 }
                 device_inputs[index] = true;
             } else {
-                execution.materialize(&mut dirty, &mut **resident, address, bytes)?;
+                execution.materialize(
+                    &mut dirty,
+                    &mut **resident,
+                    address,
+                    bytes,
+                )?;
             }
         }
         // A host-held input whose pages stayed closed or sealed since its
@@ -2775,131 +4720,277 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
         // neighbor's record may close its first or last page.
         // Every input is judged before the runtime opens any page: inputs of
         // one page share it.
-        for (index, port) in inputs.iter().enumerate().filter(|&(index, _)| !device_inputs[index]) {
+        for (index, port) in inputs
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| !device_inputs[index])
+        {
             unwritten[index] = match port.residency {
                 // A replay's copy of a live constant reads the device tensor
                 // an earlier replay left, as serving holds the constant.
-                InputResidency::ReadOnly => execution.unwritten(port.identity, port.bytes as u64)
-                    || (port.identity != port.address && resident.holds_input(ordinal, index, port.identity)),
-                InputResidency::HostUpdated => execution.unwritten(port.address, port.bytes as u64)
-                    && resident.input_current(ordinal, index, port.address, port.bytes as u64)
-                    || (port.identity != port.address
-                        && resident.input_current(ordinal, index, port.identity, port.bytes as u64)),
+                InputResidency::ReadOnly => {
+                    execution.unwritten(port.identity, port.bytes as u64)
+                        || (port.identity != port.address
+                            && resident.holds_input(
+                                ordinal,
+                                index,
+                                port.identity,
+                            ))
+                }
+                InputResidency::HostUpdated => {
+                    execution.unwritten(port.address, port.bytes as u64)
+                        && resident.input_current(
+                            ordinal,
+                            index,
+                            port.address,
+                            port.bytes as u64,
+                        )
+                        || (port.identity != port.address
+                            && resident.input_current(
+                                ordinal,
+                                index,
+                                port.identity,
+                                port.bytes as u64,
+                            ))
+                }
                 _ => false,
             };
             // A wide host-updated input that met writes compares the pages
             // opened since its last call alone.
-            if !unwritten[index] && matches!(port.residency, InputResidency::HostUpdated)
-                && port.bytes >= CHANGED_PAGES_BYTES && switched_on("POLYTIME_OPENED_PAGES")
-                && resident.input_current(ordinal, index, port.address, port.bytes as u64) {
-                opened_pages[index] = execution.written_ranges(port.address, port.bytes as u64);
+            if !unwritten[index]
+                && matches!(port.residency, InputResidency::HostUpdated)
+                && port.bytes >= CHANGED_PAGES_BYTES
+                && switched_on("POLYTIME_OPENED_PAGES")
+                && resident.input_current(
+                    ordinal,
+                    index,
+                    port.address,
+                    port.bytes as u64,
+                )
+            {
+                opened_pages[index] =
+                    execution.written_ranges(port.address, port.bytes as u64);
             }
         }
-        if constants.is_some() && std::env::var_os("POLYTIME_RESIDENT_TRACE").is_some() {
+        if constants.is_some()
+            && std::env::var_os("POLYTIME_RESIDENT_TRACE").is_some()
+        {
             for (index, port) in inputs.iter().enumerate() {
-                if port.bytes < 1 << 16 { continue; }
-                #[cfg(feature = "tracing")]
-                ::tracing::info!("Polytime replay input stage={ordinal} port={index} residency={} bytes={} live={} \
-                    device={} unwritten={} held={}", port.residency as u8, port.bytes, port.identity != port.address,
-                    device_inputs[index], unwritten[index], resident.holds_input(ordinal, index, port.identity));
-                #[cfg(not(feature = "tracing"))] crate::unsaid(&index);
+                if port.bytes < 1 << 16 {
+                    continue;
+                }
+                ::wasm_direct_core::tracing::info!(
+                    "Polytime replay input stage={ordinal} port={index} \
+                     residency={} bytes={} live={} device={} unwritten={} \
+                     held={}",
+                    port.residency as u8,
+                    port.bytes,
+                    port.identity != port.address,
+                    device_inputs[index],
+                    unwritten[index],
+                    resident.holds_input(ordinal, index, port.identity)
+                );
             }
         }
-        for (index, port) in inputs.iter().enumerate().filter(|&(index, _)| !device_inputs[index] && !unwritten[index]) {
-            if execution.open_edges(port.address, port.bytes as u64) && protect::tracing()
-                && protect::SITES[protect::EDGE].load(Ordering::Relaxed) < 200 {
-                #[cfg(feature = "tracing")]
-                let watched = execution.watched.lock().ok().and_then(|watched| watched.get(&port.address).cloned());
-                #[cfg(feature = "tracing")]
-                ::tracing::info!("Polytime input edge opens: stage {ordinal} port {index} {:?} at {:#x} + {} watched {:?} \
-                    current {}", port.residency as u8, port.address, port.bytes,
-                    watched.map(|entry| (entry.bytes, entry.seq, entry.epoch)),
-                    resident.input_current(ordinal, index, port.address, port.bytes as u64));
-                #[cfg(not(feature = "tracing"))] crate::unsaid(&index);
+        for (index, port) in inputs
+            .iter()
+            .enumerate()
+            .filter(|&(index, _)| !device_inputs[index] && !unwritten[index])
+        {
+            if execution.open_edges(port.address, port.bytes as u64)
+                && protect::tracing()
+                && protect::SITES[protect::EDGE].load(Ordering::Relaxed) < 200
+            {
+                ::wasm_direct_core::tracing::info!(
+                    "Polytime input edge opens: stage {ordinal} port {index} \
+                     {:?} at {:#x} + {} watched {:?} current {}",
+                    port.residency as u8,
+                    port.address,
+                    port.bytes,
+                    execution
+                        .watched
+                        .lock()
+                        .ok()
+                        .and_then(|watched| watched.get(&port.address).cloned())
+                        .map(|entry| (entry.bytes, entry.seq, entry.epoch)),
+                    resident.input_current(
+                        ordinal,
+                        index,
+                        port.address,
+                        port.bytes as u64
+                    )
+                );
             }
         }
         mark("judged");
         opened_mark = execution.open_mark();
         for output in &outputs {
-            let (address, end) = (output.address, output.address + output.bytes as u64);
+            let (address, end) =
+                (output.address, output.address + output.bytes as u64);
             // Held outputs keep their own tensor allocations; only bytes this
             // output overlaps in part come back first.
-            let preserved = dirty.iter().copied().filter(|held| {
-                let held_end = held.address.saturating_add(held.bytes as u64);
-                address < held_end && held.address < end && !(address <= held.address && held_end <= end)
-            }).collect::<Vec<_>>();
+            let preserved = dirty
+                .iter()
+                .copied()
+                .filter(|held| {
+                    let held_end =
+                        held.address.saturating_add(held.bytes as u64);
+                    address < held_end
+                        && held.address < end
+                        && !(address <= held.address && held_end <= end)
+                })
+                .collect::<Vec<_>>();
             for held in preserved {
-                execution.materialize(&mut dirty, &mut **resident, held.address, held.bytes)?;
+                execution.materialize(
+                    &mut dirty,
+                    &mut **resident,
+                    held.address,
+                    held.bytes,
+                )?;
             }
         }
     }
     mark("opened");
     let mut changed = BTreeMap::new();
-    for (index, port) in inputs.iter().enumerate().filter(|(_, port)| port.device_writable) {
+    for (index, port) in inputs
+        .iter()
+        .enumerate()
+        .filter(|(_, port)| port.device_writable)
+    {
         let (start, end) = port.written.unwrap_or((0, port.bytes as u64));
         changed.insert(index, vec![(start, end.saturating_sub(start))]);
     }
-    let host = |port: &CallPort| unsafe { std::slice::from_raw_parts(port.address as *const u8, port.bytes) };
-    let mut scratch = execution.scratch.lock().map_err(|_| "resident scratch requires an available lock")?;
+    let host = |port: &CallPort| unsafe {
+        std::slice::from_raw_parts(port.address as *const u8, port.bytes)
+    };
+    let mut scratch = execution
+        .scratch
+        .lock()
+        .map_err(|_| "resident scratch requires an available lock")?;
     let (mutables, output_storage) = scratch.entry(ordinal).or_default();
     mutables.resize_with(inputs.len(), Vec::new);
     output_storage.resize_with(outputs.len(), Vec::new);
-    for ((storage, port), &device) in mutables.iter_mut().zip(&inputs).zip(&device_inputs)
-        .filter(|((_, port), _)| port.device_writable) {
+    for ((storage, port), &device) in mutables
+        .iter_mut()
+        .zip(&inputs)
+        .zip(&device_inputs)
+        .filter(|((_, port), _)| port.device_writable)
+    {
         storage.clear();
         // A device-resident mutable input keeps its rows in its device
         // allocation; its host bytes stay unread.
-        if !device { storage.extend_from_slice(host(port)); }
+        if !device {
+            storage.extend_from_slice(host(port));
+        }
     }
-    for (storage, port) in output_storage.iter_mut().zip(&outputs) { storage.resize(port.bytes, 0); }
+    for (storage, port) in output_storage.iter_mut().zip(&outputs) {
+        storage.resize(port.bytes, 0);
+    }
     mark("staged");
-    let mut input_spans = inputs.iter().zip(&device_inputs).zip(&unwritten).zip(&opened_pages)
+    let mut input_spans = inputs
+        .iter()
+        .zip(&device_inputs)
+        .zip(&unwritten)
+        .zip(&opened_pages)
         .map(|(((port, &device), &unwritten), opened)| InputTensor {
-        identity: port.identity, bytes: host(port),
-        residency: if device && port.device_writable { InputResidency::DeviceResidentMutable }
-            else if device { InputResidency::DeviceResident } else { port.residency },
-        zero_padded_prefix: port.bytes < port.capacity, unwritten, changed: opened.as_deref(),
-    }).collect::<Vec<_>>();
+            identity: port.identity,
+            bytes: host(port),
+            residency: if device && port.device_writable {
+                InputResidency::DeviceResidentMutable
+            } else if device {
+                InputResidency::DeviceResident
+            } else {
+                port.residency
+            },
+            zero_padded_prefix: port.bytes < port.capacity,
+            unwritten,
+            changed: opened.as_deref(),
+        })
+        .collect::<Vec<_>>();
     if let Some(bytes) = &runtime_bytes {
-        input_spans.push(InputTensor { identity: classes::runtime_identity(ordinal), bytes,
-            residency: InputResidency::HostUpdated, zero_padded_prefix: false, unwritten: false, changed: None });
+        input_spans.push(InputTensor {
+            identity: classes::runtime_identity(ordinal),
+            bytes,
+            residency: InputResidency::HostUpdated,
+            zero_padded_prefix: false,
+            unwritten: false,
+            changed: None,
+        });
     }
     // A fresh port keeps one device tensor per stage and ordinal, whichever
     // guest allocation it lands in.
     let guest_outputs = plan.outputs.len();
-    let mut output_spans = outputs.iter().zip(output_storage.iter_mut()).enumerate()
-        .map(|(index, (port, bytes))| OutputTensor { ordinal: index, identity: match index.checked_sub(guest_outputs) {
-            // A fresh port's device tensor stands for its guest allocation:
-            // a later call's input of the same bytes reads it there.
-            Some(_) => port.address,
-            None => port.address,
-        }, bytes: &mut bytes[..port.bytes] }).collect::<Vec<_>>();
-    let mut mutable_spans = inputs.iter().zip(mutables.iter_mut()).enumerate()
+    let mut output_spans = outputs
+        .iter()
+        .zip(output_storage.iter_mut())
+        .enumerate()
+        .map(|(index, (port, bytes))| OutputTensor {
+            ordinal: index,
+            identity: match index.checked_sub(guest_outputs) {
+                // A fresh port's device tensor stands for its guest allocation:
+                // a later call's input of the same bytes reads it there.
+                Some(_) => port.address,
+                None => port.address,
+            },
+            bytes: &mut bytes[..port.bytes],
+        })
+        .collect::<Vec<_>>();
+    let mut mutable_spans = inputs
+        .iter()
+        .zip(mutables.iter_mut())
+        .enumerate()
         .filter(|(_, (port, _))| port.device_writable)
-        .map(|(index, (_, bytes))| (index, bytes.as_mut_slice())).collect::<Vec<_>>();
+        .map(|(index, (_, bytes))| (index, bytes.as_mut_slice()))
+        .collect::<Vec<_>>();
     let mut deferred = vec![false; outputs.len()];
     let mut deferred_inputs = vec![false; inputs.len()];
     let heap_end = (memory as u64).saturating_add(execution.heap_end);
     if execution.lazy {
         for (index, port) in outputs.iter().enumerate() {
             let stop = port.address + port.bytes as u64;
-            let alias = inputs.iter().chain(outputs.iter().enumerate().filter(|(other, _)| *other != index)
-                .map(|(_, other)| other)).any(|other|
-                    port.address < other.address + other.bytes as u64 && other.address < stop);
-            let holds = held.iter().any(|&(at, _)| port.address <= at && at < stop);
+            let alias = inputs
+                .iter()
+                .chain(
+                    outputs
+                        .iter()
+                        .enumerate()
+                        .filter(|(other, _)| *other != index)
+                        .map(|(_, other)| other),
+                )
+                .any(|other| {
+                    port.address < other.address + other.bytes as u64
+                        && other.address < stop
+                });
+            let holds =
+                held.iter().any(|&(at, _)| port.address <= at && at < stop);
             // A fresh port that holds no other fresh buffer's address stays
             // on the device as the guest's outputs do.
-            let guarded = if index < plan.outputs.len() { stage.guarded_outputs.get(index).copied().unwrap_or(false) }
-                else { true };
+            let guarded = if index < plan.outputs.len() {
+                stage.guarded_outputs.get(index).copied().unwrap_or(false)
+            } else {
+                true
+            };
             let read = switched_on("POLYTIME_EAGER_READS")
-                && execution.read_outputs.lock().is_ok_and(|read| read.contains(&(ordinal, index)));
-            deferred[index] = guarded && !holds && !read
-                && stop <= heap_end && !alias && resident.can_defer_output(ordinal, index);
+                && execution
+                    .read_outputs
+                    .lock()
+                    .is_ok_and(|read| read.contains(&(ordinal, index)));
+            deferred[index] = guarded
+                && !holds
+                && !read
+                && stop <= heap_end
+                && !alias
+                && resident.can_defer_output(ordinal, index);
             if port.bytes >= 1 << 16 && residency_trace() {
-                #[cfg(feature = "tracing")]
-                ::tracing::info!("Polytime resident call output stage={ordinal} port={index} bytes={} fresh={} \
-                    guarded={guarded} holds={holds} heap={} alias={alias} defer={}", port.bytes,
-                    index >= plan.outputs.len(), stop <= heap_end, resident.can_defer_output(ordinal, index));
+                ::wasm_direct_core::tracing::info!(
+                    "Polytime resident call output stage={ordinal} \
+                     port={index} bytes={} fresh={} guarded={guarded} \
+                     holds={holds} heap={} alias={alias} defer={}",
+                    port.bytes,
+                    index >= plan.outputs.len(),
+                    stop <= heap_end,
+                    resident.can_defer_output(ordinal, index)
+                );
             }
         }
         let invoked = protect::tracing().then(std::time::Instant::now);
@@ -2907,145 +4998,275 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
         resident.invoke(ordinal, &input_spans, &mut output_spans)?;
         mark("invoked");
         if let Some(invoked) = invoked {
-            protect::INVOKE_NANOS.fetch_add(invoked.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            protect::INVOKE_NANOS.fetch_add(
+                invoked.elapsed().as_nanos() as u64,
+                Ordering::Relaxed,
+            );
         }
         for (index, output) in output_spans.iter().enumerate() {
-            deferred[index] &= resident.holds_output(ordinal, index, output.identity);
+            deferred[index] &=
+                resident.holds_output(ordinal, index, output.identity);
         }
         if residency_trace() {
-            #[cfg(feature = "tracing")]
-            let large = |index: &usize| outputs[*index].bytes >= 1 << 16;
-            #[cfg(feature = "tracing")]
-            ::tracing::info!("Polytime resident call held stage={ordinal} deferred={:?} device_inputs={:?}",
-                (0..outputs.len()).filter(large).filter(|&index| deferred[index]).collect::<Vec<_>>(),
-                (0..inputs.len()).filter(|&index| device_inputs[index]).collect::<Vec<_>>());
+            ::wasm_direct_core::tracing::info!(
+                "Polytime resident call held stage={ordinal} deferred={:?} \
+                 device_inputs={:?}",
+                (0..outputs.len())
+                    .filter(|&index| outputs[index].bytes >= 1 << 16)
+                    .filter(|&index| deferred[index])
+                    .collect::<Vec<_>>(),
+                (0..inputs.len())
+                    .filter(|&index| device_inputs[index])
+                    .collect::<Vec<_>>()
+            );
             TRACED_CALLS.fetch_add(1, Ordering::Relaxed);
         }
         // Rows a call writes into a mutable input stay in its device
         // allocation until the guest reads them or another layout needs them.
-        for (index, port) in inputs.iter().enumerate().filter(|(_, port)| port.device_writable) {
-            deferred_inputs[index] = port.address.saturating_add(port.bytes as u64) <= heap_end
-                && resident.can_reuse_mutable_input(ordinal, index, port.address);
+        for (index, port) in inputs
+            .iter()
+            .enumerate()
+            .filter(|(_, port)| port.device_writable)
+        {
+            deferred_inputs[index] =
+                port.address.saturating_add(port.bytes as u64) <= heap_end
+                    && resident.can_reuse_mutable_input(
+                        ordinal,
+                        index,
+                        port.address,
+                    );
             if device_inputs[index] && !deferred_inputs[index] {
-                return Err("device-resident mutable input requires its device allocation".into());
+                return Err(
+                    "device-resident mutable input requires its device \
+                            allocation"
+                        .into(),
+                );
             }
         }
         mutable_spans.retain(|(index, _)| !deferred_inputs[*index]);
-        let mut eager_spans = output_spans.iter_mut().enumerate()
+        let mut eager_spans = output_spans
+            .iter_mut()
+            .enumerate()
             .filter(|(index, _)| !deferred[*index])
-            .map(|(_, output)| OutputTensor { ordinal: output.ordinal, identity: output.identity,
-                bytes: &mut *output.bytes }).collect::<Vec<_>>();
+            .map(|(_, output)| OutputTensor {
+                ordinal: output.ordinal,
+                identity: output.identity,
+                bytes: &mut *output.bytes,
+            })
+            .collect::<Vec<_>>();
         if !eager_spans.is_empty() || !mutable_spans.is_empty() {
-            resident.download_result_spans(ordinal, &mut eager_spans, &mut mutable_spans, &changed)?;
+            resident.download_result_spans(
+                ordinal,
+                &mut eager_spans,
+                &mut mutable_spans,
+                &changed,
+            )?;
             mark("downloaded");
         }
         drop(eager_spans);
         for port in &outputs {
-            let (address, stop) = (port.address, port.address + port.bytes as u64);
+            let (address, stop) =
+                (port.address, port.address + port.bytes as u64);
             let mut held = 0;
             while held < dirty.len() {
                 let previous = dirty[held];
-                let previous_stop = previous.address.saturating_add(previous.bytes as u64);
+                let previous_stop =
+                    previous.address.saturating_add(previous.bytes as u64);
                 if address <= previous.address && previous_stop <= stop {
                     execution.change_pages(previous, false);
                     dirty.swap_remove(held);
-                } else { held += 1; }
+                } else {
+                    held += 1;
+                }
             }
         }
-        for (index, port) in outputs.iter().enumerate().filter(|(index, _)| deferred[*index]) {
-            let output = DirtyOutput { stage: ordinal, port: index, port_base: port.address,
-                port_bytes: port.bytes, row_bytes: GUEST_READ_SPAN, address: port.address, bytes: port.bytes,
-                input: false };
+        for (index, port) in outputs
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| deferred[*index])
+        {
+            let output = DirtyOutput {
+                stage: ordinal,
+                port: index,
+                port_base: port.address,
+                port_bytes: port.bytes,
+                row_bytes: GUEST_READ_SPAN,
+                address: port.address,
+                bytes: port.bytes,
+                input: false,
+            };
             execution.change_pages(output, true);
             dirty.push(output);
         }
-        for (index, port) in inputs.iter().enumerate().filter(|(index, _)| deferred_inputs[*index]) {
+        for (index, port) in inputs
+            .iter()
+            .enumerate()
+            .filter(|(index, _)| deferred_inputs[*index])
+        {
             for &(start, length) in changed.get(&index).into_iter().flatten() {
                 let end = (start + length).min(port.bytes as u64);
-                if start >= end { continue; }
-                let (address, stop) = (port.address + start, port.address + end);
+                if start >= end {
+                    continue;
+                }
+                let (address, stop) =
+                    (port.address + start, port.address + end);
                 let mut held = 0;
                 while held < dirty.len() {
                     let previous = dirty[held];
-                    let previous_stop = previous.address.saturating_add(previous.bytes as u64);
+                    let previous_stop =
+                        previous.address.saturating_add(previous.bytes as u64);
                     if address <= previous.address && previous_stop <= stop {
                         execution.change_pages(previous, false);
                         dirty.swap_remove(held);
-                    } else { held += 1; }
+                    } else {
+                        held += 1;
+                    }
                 }
-                let mut rows = DirtyOutput { stage: ordinal, port: index, port_base: port.address,
-                    port_bytes: port.bytes, row_bytes: GUEST_READ_SPAN, address, bytes: (end - start) as usize,
-                    input: true };
+                let mut rows = DirtyOutput {
+                    stage: ordinal,
+                    port: index,
+                    port_base: port.address,
+                    port_bytes: port.bytes,
+                    row_bytes: GUEST_READ_SPAN,
+                    address,
+                    bytes: (end - start) as usize,
+                    input: true,
+                };
                 // Pieces of one tensor this layout holds join into one record.
-                while let Some(position) = dirty.iter().position(|held| held.input
-                    && (held.port_base, held.stage, held.port) == (rows.port_base, rows.stage, rows.port)
-                    && held.address <= rows.address.saturating_add(rows.bytes as u64)
-                    && rows.address <= held.address.saturating_add(held.bytes as u64)) {
+                while let Some(position) = dirty.iter().position(|held| {
+                    held.input
+                        && (held.port_base, held.stage, held.port)
+                            == (rows.port_base, rows.stage, rows.port)
+                        && held.address
+                            <= rows.address.saturating_add(rows.bytes as u64)
+                        && rows.address
+                            <= held.address.saturating_add(held.bytes as u64)
+                }) {
                     let held = dirty.swap_remove(position);
                     execution.change_pages(held, false);
                     let begin = held.address.min(rows.address);
-                    let stop = held.address.saturating_add(held.bytes as u64)
+                    let stop = held
+                        .address
+                        .saturating_add(held.bytes as u64)
                         .max(rows.address.saturating_add(rows.bytes as u64));
-                    rows = DirtyOutput { address: begin, bytes: (stop - begin) as usize,
-                        port_bytes: rows.port_bytes.max(held.port_bytes), ..rows };
+                    rows = DirtyOutput {
+                        address: begin,
+                        bytes: (stop - begin) as usize,
+                        port_bytes: rows.port_bytes.max(held.port_bytes),
+                        ..rows
+                    };
                 }
                 execution.change_pages(rows, true);
                 dirty.push(rows);
             }
         }
-        for (port, _) in inputs.iter().zip(&unwritten).filter(|(port, unwritten)|
-            !**unwritten && matches!(port.residency, InputResidency::ReadOnly)) {
+        for (port, _) in
+            inputs.iter().zip(&unwritten).filter(|(port, unwritten)| {
+                !**unwritten
+                    && matches!(port.residency, InputResidency::ReadOnly)
+            })
+        {
             execution.seal(port.identity, port.bytes as u64);
         }
         // A host-updated input of STABLE_INPUT_BYTES or more whose bytes two
         // calls in a row met unchanged seals as a read-only one does: the
         // next call reads its device copy while no host write reaches it.
-        for (_, port) in inputs.iter().enumerate().filter(|&(index, port)| !unwritten[index]
-            && matches!(port.residency, InputResidency::HostUpdated) && port.bytes as u64 >= STABLE_INPUT_BYTES
-            && port.identity == port.address && resident.input_unchanged(ordinal, index)) {
+        for (_, port) in inputs.iter().enumerate().filter(|&(index, port)| {
+            !unwritten[index]
+                && matches!(port.residency, InputResidency::HostUpdated)
+                && port.bytes as u64 >= STABLE_INPUT_BYTES
+                && port.identity == port.address
+                && resident.input_unchanged(ordinal, index)
+        }) {
             execution.seal(port.address, port.bytes as u64);
         }
         // Pages a host operation of this work still accesses hold no record.
-        let shared = execution.host_ranges.lock().map(|ranges| ranges.clone()).unwrap_or_default();
+        let shared = execution
+            .host_ranges
+            .lock()
+            .map(|ranges| ranges.clone())
+            .unwrap_or_default();
         for (start, end) in shared {
-            if dirty.iter().any(|held| held.address < end && start < held.address.saturating_add(held.bytes as u64)) {
-                execution.materialize(&mut dirty, &mut **resident, start, (end - start) as usize)?;
+            if dirty.iter().any(|held| {
+                held.address < end
+                    && start < held.address.saturating_add(held.bytes as u64)
+            }) {
+                execution.materialize(
+                    &mut dirty,
+                    &mut **resident,
+                    start,
+                    (end - start) as usize,
+                )?;
             }
         }
     } else {
-        resident.invoke_and_download(ordinal, &input_spans, &mut output_spans, &mut mutable_spans, &changed)?;
+        resident.invoke_and_download(
+            ordinal,
+            &input_spans,
+            &mut output_spans,
+            &mut mutable_spans,
+            &changed,
+        )?;
     }
     drop(input_spans);
     drop(output_spans);
     drop(mutable_spans);
-    for ((port, bytes), &deferred) in inputs.iter().zip(mutables.iter()).zip(&deferred_inputs) {
+    for ((port, bytes), &deferred) in
+        inputs.iter().zip(mutables.iter()).zip(&deferred_inputs)
+    {
         if port.device_writable && !deferred {
             if execution.lazy {
-                execution.open_span(port.address, port.bytes as u64, protect::COPY_BACK);
+                execution.open_span(
+                    port.address,
+                    port.bytes as u64,
+                    protect::COPY_BACK,
+                );
                 execution.forget(port.address, port.bytes as u64);
             }
-            unsafe { std::slice::from_raw_parts_mut(port.address as *mut u8, port.bytes) }
-                .copy_from_slice(bytes);
+            unsafe {
+                std::slice::from_raw_parts_mut(
+                    port.address as *mut u8,
+                    port.bytes,
+                )
+            }
+            .copy_from_slice(bytes);
         }
     }
-    for ((port, bytes), &deferred) in outputs.iter().zip(output_storage.iter()).zip(&deferred) {
-        if deferred { continue; }
+    for ((port, bytes), &deferred) in
+        outputs.iter().zip(output_storage.iter()).zip(&deferred)
+    {
+        if deferred {
+            continue;
+        }
         if execution.lazy {
-                execution.open_span(port.address, port.bytes as u64, protect::COPY_BACK);
-                execution.forget(port.address, port.bytes as u64);
-            }
-        unsafe { std::slice::from_raw_parts_mut(port.address as *mut u8, port.bytes) }
-            .copy_from_slice(&bytes[..port.bytes]);
+            execution.open_span(
+                port.address,
+                port.bytes as u64,
+                protect::COPY_BACK,
+            );
+            execution.forget(port.address, port.bytes as u64);
+        }
+        unsafe {
+            std::slice::from_raw_parts_mut(port.address as *mut u8, port.bytes)
+        }
+        .copy_from_slice(&bytes[..port.bytes]);
     }
     // The call leaves each fresh port's guest address where its CPU body
     // leaves the buffer's.
     for &(at, guest) in &held {
-        if at < memory as u64 || at + pointer > memory as u64 + capacity as u64 {
-            return Err("a fresh port's address lies outside guest memory".into());
+        if at < memory as u64 || at + pointer > memory as u64 + capacity as u64
+        {
+            return Err(
+                "a fresh port's address lies outside guest memory".into()
+            );
         }
-        if execution.lazy { execution.open_span(at, pointer, protect::COPY_BACK); }
-        unsafe { std::slice::from_raw_parts_mut(at as *mut u8, pointer as usize) }
-            .copy_from_slice(&guest.to_le_bytes()[..pointer as usize]);
+        if execution.lazy {
+            execution.open_span(at, pointer, protect::COPY_BACK);
+        }
+        unsafe {
+            std::slice::from_raw_parts_mut(at as *mut u8, pointer as usize)
+        }
+        .copy_from_slice(&guest.to_le_bytes()[..pointer as usize]);
     }
     // Pages holding this call's device bytes close; pages it left open.
     if execution.lazy {
@@ -3053,37 +5274,64 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
         execution.calls.fetch_add(1, Ordering::Relaxed);
         // Host-held inputs stay watched from the point this call read them;
         // a page this call opened for its outputs ends the watch.
-        for (index, port) in inputs.iter().enumerate().filter(|&(index, port)| !device_inputs[index]
-            && matches!(port.residency, InputResidency::ReadOnly | InputResidency::HostUpdated)) {
+        for (index, port) in
+            inputs.iter().enumerate().filter(|&(index, port)| {
+                !device_inputs[index]
+                    && matches!(
+                        port.residency,
+                        InputResidency::ReadOnly | InputResidency::HostUpdated
+                    )
+            })
+        {
             if !unwritten[index] || (port.bytes as u64) <= WATCH_RENEW_BYTES {
                 // A read-only input watches the guest bytes its identity
                 // names: a replica's copy of a live constant watches the
                 // live constant.
-                let watched = if matches!(port.residency, InputResidency::ReadOnly) { port.identity }
-                    else { port.address };
+                let watched =
+                    if matches!(port.residency, InputResidency::ReadOnly) {
+                        port.identity
+                    } else {
+                        port.address
+                    };
                 execution.watch(watched, port.bytes as u64, opened_mark);
             }
         }
     }
-    if context.protocol == Protocol::Words { unsafe { *arrival.file = 0; } }
+    if context.protocol == Protocol::Words {
+        unsafe {
+            *arrival.file = 0;
+        }
+    }
     mark("settled");
-    if let Some((started, mut marks)) = phases && let Ok(mut parts) = CALL_PARTS.lock() {
+    if let Some((started, mut marks)) = phases
+        && let Ok(mut parts) = CALL_PARTS.lock()
+    {
         // Per stage: calls and the summed microseconds at each mark, and
         // the guest's time since the stage's call before ("between"); every
         // 8th call of a stage prints the means.
-        let entry = parts.entry(ordinal).or_insert_with(|| (0, vec![0; marks.len() + 1], None));
-        let between = entry.2.map_or(0, |last: std::time::Instant| started.duration_since(last).as_micros());
+        let entry = parts
+            .entry(ordinal)
+            .or_insert_with(|| (0, vec![0; marks.len() + 1], None));
+        let between = entry.2.map_or(0, |last: std::time::Instant| {
+            started.duration_since(last).as_micros()
+        });
         marks.push(("between", between));
         entry.1.resize(marks.len(), 0);
         entry.0 += 1;
-        for (sum, (_, at)) in entry.1.iter_mut().zip(&marks) { *sum += *at; }
+        for (sum, (_, at)) in entry.1.iter_mut().zip(&marks) {
+            *sum += *at;
+        }
         entry.2 = Some(std::time::Instant::now());
         if entry.0 % 8 == 0 {
-            #[cfg(feature = "tracing")]
-            let means = marks.iter().zip(&entry.1).map(|((name, _), sum)| (*name, sum / entry.0 as u128))
-                .collect::<Vec<_>>();
-            #[cfg(feature = "tracing")]
-            ::tracing::info!("Polytime call parts stage={ordinal} calls={} mean_us={means:?}", entry.0);
+            ::wasm_direct_core::tracing::info!(
+                "Polytime call parts stage={ordinal} calls={} mean_us={:?}",
+                entry.0,
+                marks
+                    .iter()
+                    .zip(&entry.1)
+                    .map(|((name, _), sum)| (*name, sum / entry.0 as u128))
+                    .collect::<Vec<_>>()
+            );
         }
     }
     Ok(Outcome::Executed)
@@ -3092,15 +5340,17 @@ unsafe fn execute_with(context: &CallContext, arrival: Arrival, memory: *mut u8,
 /// Calls the runtime declined to their source bodies.
 static DECLINED: AtomicU64 = AtomicU64::new(0);
 
-/// Seal losses kept for the inputs' write checks.
-const SEAL_LOG: usize = 256;
-
 /// Whether the residency refinement switch `name` stays on: on unless the
 /// environment sets it to 0.
 fn switched_on(name: &str) -> bool {
-    static SWITCHES: Mutex<BTreeMap<String, bool>> = Mutex::new(BTreeMap::new());
-    let Ok(mut switches) = SWITCHES.lock() else { return true };
-    *switches.entry(String::from(name)).or_insert_with(|| std::env::var(name).map_or(true, |value| value != "0"))
+    static SWITCHES: Mutex<BTreeMap<String, bool>> =
+        Mutex::new(BTreeMap::new());
+    let Ok(mut switches) = SWITCHES.lock() else {
+        return true;
+    };
+    *switches.entry(String::from(name)).or_insert_with(|| {
+        std::env::var(name).map_or(true, |value| value != "0")
+    })
 }
 
 /// The page ranges of the latest [`SEAL_LOG`] seal losses, each with the
@@ -3114,8 +5364,12 @@ struct SealLog {
 
 impl SealLog {
     const fn new() -> Self {
-        Self { epochs: [const { AtomicU64::new(0) }; SEAL_LOG], firsts: [const { AtomicUsize::new(0) }; SEAL_LOG],
-            lasts: [const { AtomicUsize::new(0) }; SEAL_LOG], next: AtomicUsize::new(0) }
+        Self {
+            epochs: [const { AtomicU64::new(0) }; SEAL_LOG],
+            firsts: [const { AtomicUsize::new(0) }; SEAL_LOG],
+            lasts: [const { AtomicUsize::new(0) }; SEAL_LOG],
+            next: AtomicUsize::new(0),
+        }
     }
 
     fn record(&self, epoch: u64, first: usize, last: usize) {
@@ -3128,38 +5382,56 @@ impl SealLog {
 
     /// Whether every loss of epochs `(since, now]` is in the log and lies
     /// off pages `[first, last)`.
-    fn clear_of(&self, since: u64, now: u64, first: usize, last: usize) -> bool {
+    fn clear_of(
+        &self,
+        since: u64,
+        now: u64,
+        first: usize,
+        last: usize,
+    ) -> bool {
         let wanted = now.saturating_sub(since);
-        if wanted == 0 || wanted > SEAL_LOG as u64 { return wanted == 0; }
+        if wanted == 0 || wanted > SEAL_LOG as u64 {
+            return wanted == 0;
+        }
         // Each epoch of the span found at least once.
         let mut found = [false; SEAL_LOG];
         for slot in 0..SEAL_LOG {
             let epoch = self.epochs[slot].load(Ordering::Acquire);
-            if epoch <= since || epoch > now { continue; }
-            let (start, end) = (self.firsts[slot].load(Ordering::Acquire), self.lasts[slot].load(Ordering::Acquire));
-            if self.epochs[slot].load(Ordering::Acquire) != epoch { return false; }
-            if start < last && first < end { return false; }
+            if epoch <= since || epoch > now {
+                continue;
+            }
+            let (start, end) = (
+                self.firsts[slot].load(Ordering::Acquire),
+                self.lasts[slot].load(Ordering::Acquire),
+            );
+            if self.epochs[slot].load(Ordering::Acquire) != epoch {
+                return false;
+            }
+            if start < last && first < end {
+                return false;
+            }
             found[(epoch - since - 1) as usize] = true;
         }
         found[..wanted as usize].iter().all(|&held| held)
     }
 }
 
-/// Served calls whose residency decisions `POLYTIME_RESIDENCY_DECISIONS` printed.
+/// Served calls whose residency decisions `POLYTIME_RESIDENCY_DECISIONS`
+/// printed.
 static TRACED_CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// Whether this call prints its residency decisions: the first 48 served
 /// calls under `POLYTIME_RESIDENCY_DECISIONS`.
 fn residency_trace() -> bool {
-    TRACED_CALLS.load(Ordering::Relaxed) < 48 && std::env::var_os("POLYTIME_RESIDENCY_DECISIONS").is_some()
+    TRACED_CALLS.load(Ordering::Relaxed) < 48
+        && std::env::var_os("POLYTIME_RESIDENCY_DECISIONS").is_some()
 }
-
-/// Host-updated inputs from this size on seal once their bytes hold still.
-const STABLE_INPUT_BYTES: u64 = 1 << 16;
 
 /// Per stage under POLYTIME_RESIDENT_TIMING: calls and summed microseconds
 /// at each part of `execute_with`.
-static CALL_PARTS: Mutex<BTreeMap<usize, (u64, Vec<u128>, Option<std::time::Instant>)>> = Mutex::new(BTreeMap::new());
+static CALL_PARTS: Mutex<
+    BTreeMap<usize, (u64, Vec<u128>, Option<std::time::Instant>)>,
+> = Mutex::new(BTreeMap::new());
 
 /// Every (callee, reason) a declined call named so far.
 static DECLINE_REASONS: Mutex<std::collections::BTreeSet<(u32, String)>> =
@@ -3170,74 +5442,134 @@ static DECLINE_REASONS: Mutex<std::collections::BTreeSet<(u32, String)>> =
 
 /// The call-site entry of the machine-host lane: `file` is the guest
 /// register file, the guest stack pointer among it.
-unsafe extern "C" fn resident_call(file: *mut u64, memory: *mut u8, context: *const CallContext) -> u64 {
-    let stack = if file.is_null() { 0 }
-        else { unsafe { file.add(usize::from(polyasm_format::executable::STACK_POINTER.number())).read() } };
+unsafe extern "C" fn resident_call(
+    file: *mut u64,
+    memory: *mut u8,
+    context: *const CallContext,
+) -> u64 {
+    let stack = if file.is_null() {
+        0
+    } else {
+        unsafe {
+            file.add(usize::from(
+                polyasm_format::executable::STACK_POINTER.number(),
+            ))
+            .read()
+        }
+    };
     unsafe { resident(Arrival { file, stack }, memory, context) }
 }
 
-/// The call-site entry of the LLVM lane (the linear call protocol): `file`
+/// The call-site entry of the linear call protocol: `file`
 /// holds the argument registers the callee reads, `stack` the caller's guest
 /// stack pointer.
-unsafe extern "C" fn resident_register_call(file: *mut u64, memory: *mut u8, context: *const CallContext,
-    stack: u64) -> u64
-{
+unsafe extern "C" fn resident_register_call(
+    file: *mut u64,
+    memory: *mut u8,
+    context: *const CallContext,
+    stack: u64,
+) -> u64 {
     unsafe { resident(Arrival { file, stack }, memory, context) }
 }
 
-unsafe fn resident(arrival: Arrival, memory: *mut u8, context: *const CallContext) -> u64 {
-    if context.is_null() { return u64::from(crate::global::machine_options().status_trapped); }
+unsafe fn resident(
+    arrival: Arrival,
+    memory: *mut u8,
+    context: *const CallContext,
+) -> u64 {
+    if context.is_null() {
+        return u64::from(crate::global::machine_options().status_trapped);
+    }
     let context = unsafe { &*context };
     let execution = &context.execution;
     // A call of a deployment that serves no bucket, or of one being
     // deployed, runs its source body at once.
     let phase = execution.phase.load(Ordering::Acquire);
-    if !matches!(phase, SERVING | OBSERVING | PROFILING) { return polytime_machine_host::library::OFFLOAD_DECLINED; }
+    if !matches!(phase, SERVING | OBSERVING | PROFILING) {
+        return polytime_machine_host::library::OFFLOAD_DECLINED;
+    }
     let options = crate::global::machine_options();
-    let Some(capacity) = crate::global::guest_memory_bytes() else { return u64::from(options.status_trapped); };
-    if arrival.file.is_null() || memory.is_null() { return u64::from(options.status_trapped); }
+    let Some(capacity) = crate::global::guest_memory_bytes() else {
+        return u64::from(options.status_trapped);
+    };
+    if arrival.file.is_null() || memory.is_null() {
+        return u64::from(options.status_trapped);
+    }
     if phase != SERVING {
         if phase == OBSERVING || phase == PROFILING {
-            let covering = profile::arrive(execution, context.ordinal, arrival.stack, context.caller);
-            if phase == OBSERVING && let Some(outer) = covering && execution.profile.selected(context.ordinal)
+            let covering = profile::arrive(
+                execution,
+                context.ordinal,
+                arrival.stack,
+                context.caller,
+            );
+            if phase == OBSERVING
+                && let Some(outer) = covering
+                && execution.profile.selected(context.ordinal)
                 && execution.covered_once(context.ordinal)
             {
-                #[cfg(feature = "tracing")]
-                ::tracing::info!("Polytime callee {} arrives inside the covering call of callee {}; this call stays \
-                    unobserved", context.callee, execution.profile.records.get(outer).copied().unwrap_or(0));
-                #[cfg(not(feature = "tracing"))] crate::unsaid(&outer);
+                ::wasm_direct_core::tracing::info!(
+                    "Polytime callee {} arrives inside the covering call of \
+                     callee {}; this call stays unobserved",
+                    context.callee,
+                    execution.profile.records.get(outer).copied().unwrap_or(0)
+                );
             }
             let covered = covering.is_some();
-            if phase == OBSERVING && covered && let Ok(mut observed) = execution.observed.lock() {
+            if phase == OBSERVING
+                && covered
+                && let Ok(mut observed) = execution.observed.lock()
+            {
                 observed.covered.insert(context.ordinal);
             }
-            if phase == OBSERVING && !covered && execution.profile.selected(context.ordinal) {
-                let observed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(||
-                    observe(context, arrival, memory, capacity)));
+            if phase == OBSERVING
+                && !covered
+                && execution.profile.selected(context.ordinal)
+            {
+                let observed =
+                    std::panic::catch_unwind(std::panic::AssertUnwindSafe(
+                        || observe(context, arrival, memory, capacity),
+                    ));
                 match observed {
                     Ok(Ok(true)) => profile::cover(),
                     Ok(Ok(false)) => {}
-                    Ok(Err(error)) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime observation of callee {}: {error}", context.callee); #[cfg(not(feature = "tracing"))] crate::unsaid(&error); },
-                    Err(_) => { #[cfg(feature = "tracing")] ::tracing::warn!("Polytime observation of callee {} panicked", context.callee); },
+                    Ok(Err(error)) => {
+                        ::wasm_direct_core::tracing::warn!(
+                            "Polytime observation of callee {}: {error}",
+                            context.callee
+                        );
+                    }
+                    Err(_) => {
+                        ::wasm_direct_core::tracing::warn!(
+                            "Polytime observation of callee {} panicked",
+                            context.callee
+                        );
+                    }
                 }
             }
         }
         return polytime_machine_host::library::OFFLOAD_DECLINED;
     }
     // A callee no served stage holds runs its CPU body at once.
-    let held = execution.deployed.get().is_some_and(|deployed| deployed.served.read()
-        .is_ok_and(|served| served.contains(&context.callee)));
+    let held = execution.deployed.get().is_some_and(|deployed| {
+        deployed
+            .served
+            .read()
+            .is_ok_and(|served| served.contains(&context.callee))
+    });
     if !held {
         execution.declined.fetch_add(1, Ordering::Relaxed);
         return polytime_machine_host::library::OFFLOAD_DECLINED;
     }
     let started = protect::tracing().then(std::time::Instant::now);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-        let outcome = execute(context, arrival, memory, capacity);
-        context.execution.reclose().and(outcome)
-    }));
+    let result =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            let outcome = execute(context, arrival, memory, capacity);
+            context.execution.reclose().and(outcome)
+        }));
     if let Some(started) = started {
-        protect::CALL_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        protect::CALL_NANOS
+            .fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
     }
     match result {
         Ok(Ok(Outcome::Executed)) => {
@@ -3249,18 +5581,23 @@ unsafe fn resident(arrival: Arrival, memory: *mut u8, context: *const CallContex
             let declined = DECLINED.fetch_add(1, Ordering::Relaxed);
             // The first decline of each callee and reason, then every
             // power-of-two count.
-            let first = DECLINE_REASONS.lock().is_ok_and(|mut seen| seen.insert((context.callee, reason.clone())));
+            let first = DECLINE_REASONS.lock().is_ok_and(|mut seen| {
+                seen.insert((context.callee, reason.clone()))
+            });
             if first || declined.is_power_of_two() || declined == 0 {
-                #[cfg(feature = "tracing")]
-                ::tracing::warn!("Polytime resident call of callee {} runs its source body ({} declined): {reason}",
-                    context.callee, declined + 1);
+                ::wasm_direct_core::tracing::warn!(
+                    "Polytime resident call of callee {} runs its source body \
+                     ({} declined): {reason}",
+                    context.callee,
+                    declined + 1
+                );
             }
             polytime_machine_host::library::OFFLOAD_DECLINED
         }
         Ok(Err(error)) => {
-            #[cfg(feature = "tracing")]
-            ::tracing::warn!("Polytime resident call: {error}");
-            #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
+            ::wasm_direct_core::tracing::warn!(
+                "Polytime resident call: {error}"
+            );
             u64::from(options.status_trapped)
         }
         Err(_) => u64::from(options.status_trapped),

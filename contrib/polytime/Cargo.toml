@@ -5,7 +5,7 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
+include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
@@ -17,73 +17,45 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-# The facade is the one place `DESIGN.md` allows a `cfg` branch, and every
-# feature below is that branch and nothing else: it decides which crate is
-# linked in, never what a combination means. A feature that is off leaves the
-# unit type in the type parameter it would have filled, so nothing above has
-# to ask whether an implementation exists.
+# Every feature below decides which crate is linked in and nothing else. A
+# feature that is off leaves the unit type in the type parameter it would have
+# filled, so the code above reads one shape in every build.
 [features]
 default = []
 
-# Forward command-line parsing only when requested by a host consumer.
+# Forwards command-line parsing to a host consumer that asks for it.
 clap = ["polytime-backend-interpret?/clap"]
 
-# Gates no item here. A check is reached through `polytime-core`'s `Guard`,
-# so naming one links the crate that answers it and decides nothing else. A
-# build that names none assembles the identity, which admits everything, and
-# that is the build every measurement is.
+# A check is reached through `polytime-core`'s `Guard`, so naming one links the
+# crate that answers it. A build that names none assembles the identity, which
+# admits everything, and every measurement runs that build.
 plugin-bounds = ["dep:polytime-plugin-bounds"]
 plugin-fuel = ["dep:polytime-plugin-fuel"]
 plugin-loops = ["dep:polytime-plugin-loops"]
 
 runtime-interpreter = ["dep:polytime-backend-interpret", "runtime-portable"]
 
-# Names the ahead-of-time backend and nothing else, and does not forward to
-# `runtime-interpreter`.
-#
-# It cannot forward to a portable execution arm because the lane answers no
-# such thing: `AotBackend::Artifact` is `Vec<u8>`, the bytes of every record
-# laid down together, and the machine that wrote them wrote into a caller's
-# buffer. A guest reached this way is entered after those bytes are an object
-# and that object is loaded, which happens above this crate.
-#
-# And it must not forward to the stepping one. The two lanes are what a
-# measurement is *of*, so a build that names the compiled lane and steps a
-# body instead reports stepped time under the compiled lane's name. Forwarding
-# would also flip the default of `--polytime-interpreter`, which is
-# `cfg!(feature = "runtime-interpreter")`, and send every `.poly` a measurement
-# runs down the switch loop.
+# Names the ahead-of-time backend alone. `AotBackend::Artifact` is the bytes
+# of every record laid down together, entered once those bytes are a loaded
+# object above this crate, so the compiled lane and the stepping lane stay two
+# lanes and a measurement names exactly the one it runs.
 runtime-jit = ["dep:polytime-backend-aot"]
 
-# Gates no item here. The execution half of the portable lane belongs to the
-# machine that runs it, so this forwards to `polytime-machine-host` and
-# decides nothing of its own.
+# The execution half of the portable lane belongs to the machine that runs it,
+# so this links `polytime-machine-host`.
 runtime-portable = ["dep:polytime-machine-host"]
 
 std = [
+    "polyasm-format/std",
+    "polyasm/std",
     "polytime-backend-aot?/std",
     "polytime-backend-interpret?/std",
-    "polyasm/std",
-    "polyasm-format/std",
     "polytime-core/std",
     "polytime-machine-host?/std",
     "wasm-direct-core/std",
 ]
-
-tracing = [
-    "dep:tracing",
-    "polytime-backend-aot?/tracing",
-    "polyasm-format/tracing",
-    "polytime-core/tracing",
-    "wasm-direct-core/tracing",
-]
-tracing-debug = [
-    "tracing",
-    "polytime-backend-aot?/tracing-debug",
-    "polyasm-format/tracing-debug",
-    "polytime-core/tracing-debug",
-    "wasm-direct-core/tracing-debug",
-]
+tracing = ["wasm-direct-core/tracing"]
+tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 polyasm = { workspace = true }
@@ -95,15 +67,4 @@ polytime-machine-host = { workspace = true, optional = true }
 polytime-plugin-bounds = { workspace = true, optional = true }
 polytime-plugin-fuel = { workspace = true, optional = true }
 polytime-plugin-loops = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true, features = ["alloc"] }
-
-[dev-dependencies]
-polytime-machine-polyasm = { workspace = true }
-
-# The test harness links `std`, which owns `panic_impl`, while
-# `wasm-direct-core` defines that lang item itself for a guest that has no
-# `std` to hand it to. Naming `foreign-lang-items` here hands it over for
-# the test and bench targets alone, so a normal build of this crate keeps
-# the guest configuration it is written for.
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

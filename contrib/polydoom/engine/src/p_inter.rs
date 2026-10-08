@@ -10,38 +10,41 @@ use crate::g_game::GGameState;
 use crate::p_mobj::MobjFlags;
 use crate::p_mobj::PMobjState;
 
-use crate::d_player::{ammotype_from_raw, AmmoType, NUMAMMO};
+use crate::d_player::{AmmoType, NUMAMMO, ammotype_from_raw};
 use crate::d_player::{Player, PlayerId, PlayerState};
 use crate::game_state::GameState;
 use crate::i_system::error;
-use crate::i_system::tactile;
 use crate::info::StateId;
-use crate::m_fixed::fixed_mul;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
+use crate::m_fixed::fixed_mul;
 use crate::m_random::p_random;
 use crate::p_mobj::MobjId;
 use alloc::string::ToString;
 
+pub use crate::consts::p_inter::{
+    BASETHRESHOLD, BONUSADD, DEH_BLUE_ARMOR_CLASS, DEH_GREEN_ARMOR_CLASS,
+    DEH_MAX_ARMOR, DEH_MAX_HEALTH, DEH_MAX_SOULSPHERE, DEH_MEGASPHERE_HEALTH,
+    DEH_SOULSPHERE_HEALTH, INFRATICS, INVISTICS, INVULNTICS, IRONTICS,
+    MAXHEALTH, NUMCARDS,
+};
+use crate::p_mobj::MobjType;
+use crate::p_mobj::ONFLOORZ;
+use crate::p_mobj::SpriteNum;
+use crate::p_mobj::StateNum;
 use crate::p_mobj::remove_mobj;
 use crate::p_mobj::set_mobj_state;
 use crate::p_mobj::spawn_mobj;
-use crate::p_mobj::MobjType;
-use crate::p_mobj::SpriteNum;
-use crate::p_mobj::StateNum;
-use crate::p_mobj::ONFLOORZ;
 use crate::p_pspr::drop_weapon;
 use crate::r_main::point_to_angle2;
-use crate::s_sound::s_start_sound;
 use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
+use crate::tables::ANG180;
+use crate::tables::Angle;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
-use crate::tables::Angle;
-use crate::tables::ANG180;
-
-pub const NUMCARDS: usize = 6;
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum CardType {
     Bluecard,
     Yellowcard,
@@ -56,29 +59,10 @@ impl ArrayIndex for CardType {
         self as usize
     }
 }
-pub const IRONTICS: i32 = 2100;
-pub const INFRATICS: i32 = 4200;
-pub const INVISTICS: i32 = 2100;
-pub const INVULNTICS: i32 = 1050;
-pub const DEH_DEFAULT_MAX_HEALTH: i32 = 200;
-pub const DEH_DEFAULT_MAX_ARMOR: i32 = 200;
-pub const DEH_DEFAULT_GREEN_ARMOR_CLASS: i32 = 1;
-pub const DEH_DEFAULT_BLUE_ARMOR_CLASS: i32 = 2;
-pub const DEH_DEFAULT_MAX_SOULSPHERE: i32 = 200;
-pub const DEH_DEFAULT_SOULSPHERE_HEALTH: i32 = 100;
-pub const DEH_DEFAULT_MEGASPHERE_HEALTH: i32 = 200;
-pub const DEH_MAX_HEALTH: i32 = DEH_DEFAULT_MAX_HEALTH;
-pub const DEH_MAX_ARMOR: i32 = DEH_DEFAULT_MAX_ARMOR;
-pub const DEH_GREEN_ARMOR_CLASS: i32 = DEH_DEFAULT_GREEN_ARMOR_CLASS;
-pub const DEH_BLUE_ARMOR_CLASS: i32 = DEH_DEFAULT_BLUE_ARMOR_CLASS;
-pub const DEH_MAX_SOULSPHERE: i32 = DEH_DEFAULT_MAX_SOULSPHERE;
-pub const DEH_SOULSPHERE_HEALTH: i32 = DEH_DEFAULT_SOULSPHERE_HEALTH;
-pub const DEH_MEGASPHERE_HEALTH: i32 = DEH_DEFAULT_MEGASPHERE_HEALTH;
-pub const MAXHEALTH: i32 = 100;
-pub const BASETHRESHOLD: i32 = 100;
-pub const BONUSADD: i32 = 6;
-pub static MAXAMMO: EnumArray<AmmoType, i32, 4> = EnumArray::new([200, 50, 300, 50]);
-pub static CLIPAMMO: EnumArray<AmmoType, i32, 4> = EnumArray::new([10, 4, 20, 1]);
+pub static MAXAMMO: EnumArray<AmmoType, i32, 4> =
+    EnumArray::new([200, 50, 300, 50]);
+pub static CLIPAMMO: EnumArray<AmmoType, i32, 4> =
+    EnumArray::new([10, 4, 20, 1]);
 pub fn give_ammo(
     g_game: &mut GGameState,
     player_id: PlayerId,
@@ -101,7 +85,9 @@ pub fn give_ammo(
     } else {
         num = CLIPAMMO[ammo] / 2;
     }
-    if g_game.gameskill == SkillType::Baby || g_game.gameskill == SkillType::Nightmare {
+    if g_game.gameskill == SkillType::Baby
+        || g_game.gameskill == SkillType::Nightmare
+    {
         num <<= 1;
     }
     let oldammo: i32 = player.ammo[ammo];
@@ -123,20 +109,24 @@ pub fn give_ammo(
             }
         }
         1 => {
-            if (player.readyweapon == WeaponType::Fist || player.readyweapon == WeaponType::Pistol)
+            if (player.readyweapon == WeaponType::Fist
+                || player.readyweapon == WeaponType::Pistol)
                 && player.weaponowned[WeaponType::Shotgun]
             {
                 player.pendingweapon = WeaponType::Shotgun;
             }
         }
         2 => {
-            if (player.readyweapon == WeaponType::Fist || player.readyweapon == WeaponType::Pistol)
+            if (player.readyweapon == WeaponType::Fist
+                || player.readyweapon == WeaponType::Pistol)
                 && player.weaponowned[WeaponType::Plasma]
             {
                 player.pendingweapon = WeaponType::Plasma;
             }
         }
-        3 if player.readyweapon == WeaponType::Fist && player.weaponowned[WeaponType::Missile] => {
+        3 if player.readyweapon == WeaponType::Fist
+            && player.weaponowned[WeaponType::Missile] =>
+        {
             player.pendingweapon = WeaponType::Missile;
         }
         _ => {}
@@ -149,16 +139,29 @@ pub fn give_weapon(
     weapon: WeaponType,
     dropped: bool,
 ) -> bool {
-    if state.game.g_game.netgame && state.game.g_game.deathmatch != 2 && !dropped {
+    if state.game.g_game.netgame
+        && state.game.g_game.deathmatch != 2
+        && !dropped
+    {
         if state.game.g_game.players[player].weaponowned[weapon] {
             return false;
         }
         state.game.g_game.players[player].bonuscount += BONUSADD;
         state.game.g_game.players[player].weaponowned[weapon] = true;
         if state.game.g_game.deathmatch != 0 {
-            give_ammo(&mut state.game.g_game, player, WEAPONINFO[weapon].ammo, 5);
+            give_ammo(
+                &mut state.game.g_game,
+                player,
+                WEAPONINFO[weapon].ammo,
+                5,
+            );
         } else {
-            give_ammo(&mut state.game.g_game, player, WEAPONINFO[weapon].ammo, 2);
+            give_ammo(
+                &mut state.game.g_game,
+                player,
+                WEAPONINFO[weapon].ammo,
+                2,
+            );
         }
         state.game.g_game.players[player].pendingweapon = weapon;
         if player == state.game.g_game.consoleplayer {
@@ -173,7 +176,8 @@ pub fn give_weapon(
             WEAPONINFO[weapon].ammo,
             if dropped { 1 } else { 2 },
         );
-    let gaveweapon: bool = !state.game.g_game.players[player].weaponowned[weapon];
+    let gaveweapon: bool =
+        !state.game.g_game.players[player].weaponowned[weapon];
     if gaveweapon {
         state.game.g_game.players[player].weaponowned[weapon] = true;
         state.game.g_game.players[player].pendingweapon = weapon;
@@ -249,22 +253,31 @@ pub fn give_power(
     g_game.players[player].powers[power] = 1;
     true
 }
-/// The key (and the message for a key the player did not have yet) that a sprite stands for.
+/// The key (and the message for a key the player did not have yet) that a
+/// sprite stands for.
 const fn key_pickup(sprite: SpriteNum) -> Option<(CardType, &'static str)> {
     Some(match sprite {
         SpriteNum::Bkey => (CardType::Bluecard, "Picked up a blue keycard."),
-        SpriteNum::Ykey => (CardType::Yellowcard, "Picked up a yellow keycard."),
+        SpriteNum::Ykey => {
+            (CardType::Yellowcard, "Picked up a yellow keycard.")
+        }
         SpriteNum::Rkey => (CardType::Redcard, "Picked up a red keycard."),
         SpriteNum::Bsku => (CardType::Blueskull, "Picked up a blue skull key."),
-        SpriteNum::Ysku => (CardType::Yellowskull, "Picked up a yellow skull key."),
+        SpriteNum::Ysku => {
+            (CardType::Yellowskull, "Picked up a yellow skull key.")
+        }
         SpriteNum::Rsku => (CardType::Redskull, "Picked up a red skull key."),
         _ => return None,
     })
 }
 
-/// The ammo, the amount (in clips or boxes) and the message of an ammo pickup. A clip dropped by
-/// a monster gives half a clip, which is what `give_ammo` makes of an amount of 0.
-const fn ammo_pickup(sprite: SpriteNum, dropped: bool) -> Option<(AmmoType, i32, &'static str)> {
+/// The ammo, the amount (in clips or boxes) and the message of an ammo pickup.
+/// A clip dropped by a monster gives half a clip, which is what `give_ammo`
+/// makes of an amount of 0.
+const fn ammo_pickup(
+    sprite: SpriteNum,
+    dropped: bool,
+) -> Option<(AmmoType, i32, &'static str)> {
     Some(match sprite {
         SpriteNum::Clip => (
             AmmoType::Clip,
@@ -275,9 +288,13 @@ const fn ammo_pickup(sprite: SpriteNum, dropped: bool) -> Option<(AmmoType, i32,
         SpriteNum::Rock => (AmmoType::Misl, 1, "Picked up a rocket."),
         SpriteNum::Brok => (AmmoType::Misl, 5, "Picked up a box of rockets."),
         SpriteNum::Cell => (AmmoType::Cell, 1, "Picked up an energy cell."),
-        SpriteNum::Celp => (AmmoType::Cell, 5, "Picked up an energy cell pack."),
+        SpriteNum::Celp => {
+            (AmmoType::Cell, 5, "Picked up an energy cell pack.")
+        }
         SpriteNum::Shel => (AmmoType::Shell, 1, "Picked up 4 shotgun shells."),
-        SpriteNum::Sbox => (AmmoType::Shell, 5, "Picked up a box of shotgun shells."),
+        SpriteNum::Sbox => {
+            (AmmoType::Shell, 5, "Picked up a box of shotgun shells.")
+        }
         _ => return None,
     })
 }
@@ -295,17 +312,31 @@ const fn power_pickup(sprite: SpriteNum) -> Option<(PowerType, &'static str)> {
     })
 }
 
-/// The weapon and the message of a weapon pickup, and whether a weapon dropped by a monster is
-/// worth less ammo than one lying on the level.
-const fn weapon_pickup(sprite: SpriteNum) -> Option<(WeaponType, bool, &'static str)> {
+/// The weapon and the message of a weapon pickup, and whether a weapon dropped
+/// by a monster is worth less ammo than one lying on the level.
+const fn weapon_pickup(
+    sprite: SpriteNum,
+) -> Option<(WeaponType, bool, &'static str)> {
     Some(match sprite {
-        SpriteNum::Bfug => (WeaponType::Bfg, false, "You got the BFG9000!  Oh, yes."),
-        SpriteNum::Mgun => (WeaponType::Chaingun, true, "You got the chaingun!"),
-        SpriteNum::Csaw => (WeaponType::Chainsaw, false, "A chainsaw!  Find some meat!"),
-        SpriteNum::Laun => (WeaponType::Missile, false, "You got the rocket launcher!"),
-        SpriteNum::Plas => (WeaponType::Plasma, false, "You got the plasma gun!"),
+        SpriteNum::Bfug => {
+            (WeaponType::Bfg, false, "You got the BFG9000!  Oh, yes.")
+        }
+        SpriteNum::Mgun => {
+            (WeaponType::Chaingun, true, "You got the chaingun!")
+        }
+        SpriteNum::Csaw => {
+            (WeaponType::Chainsaw, false, "A chainsaw!  Find some meat!")
+        }
+        SpriteNum::Laun => {
+            (WeaponType::Missile, false, "You got the rocket launcher!")
+        }
+        SpriteNum::Plas => {
+            (WeaponType::Plasma, false, "You got the plasma gun!")
+        }
         SpriteNum::Shot => (WeaponType::Shotgun, true, "You got the shotgun!"),
-        SpriteNum::Sgn2 => (WeaponType::Supershotgun, true, "You got the super shotgun!"),
+        SpriteNum::Sgn2 => {
+            (WeaponType::Supershotgun, true, "You got the super shotgun!")
+        }
         _ => return None,
     })
 }
@@ -314,8 +345,9 @@ fn set_message(state: &mut GameState, player: PlayerId, message: &str) {
     state.game.g_game.players[player].message = Some(message.to_string());
 }
 
-/// The pickups that have their own effect (armour, bonuses, spheres, medikits, the backpack).
-/// Returns the sound to play, or `None` when the player could not use the item.
+/// The pickups that have their own effect (armour, bonuses, spheres, medikits,
+/// the backpack). Returns the sound to play, or `None` when the player could
+/// not use the item.
 fn pick_up_unique_item(
     state: &mut GameState,
     sprite: SpriteNum,
@@ -359,7 +391,8 @@ fn pick_up_unique_item(
         }
         SpriteNum::Soul => {
             let p = &mut state.game.g_game.players[player];
-            p.health = (p.health + DEH_SOULSPHERE_HEALTH).min(DEH_MAX_SOULSPHERE);
+            p.health =
+                (p.health + DEH_SOULSPHERE_HEALTH).min(DEH_MAX_SOULSPHERE);
             let health = p.health;
             state.world.p_mobj.mo_mut(toucher).health = health;
             set_message(state, player, "Supercharge!");
@@ -377,14 +410,24 @@ fn pick_up_unique_item(
             Some(SfxName::Getpow)
         }
         SpriteNum::Stim => {
-            if !give_body(&mut state.game.g_game, &mut state.world.p_mobj, player, 10) {
+            if !give_body(
+                &mut state.game.g_game,
+                &mut state.world.p_mobj,
+                player,
+                10,
+            ) {
                 return None;
             }
             set_message(state, player, "Picked up a stimpack.");
             Some(SfxName::Itemup)
         }
         SpriteNum::Medi => {
-            if !give_body(&mut state.game.g_game, &mut state.world.p_mobj, player, 25) {
+            if !give_body(
+                &mut state.game.g_game,
+                &mut state.world.p_mobj,
+                player,
+                25,
+            ) {
                 return None;
             }
             let message = if state.game.g_game.players[player].health < 25 {
@@ -418,8 +461,9 @@ fn pick_up_unique_item(
     }
 }
 
-/// Applies a pickup to the player. `None` means the thing is left where it lies (the player could
-/// not use it, or is in a netgame where keys stay); `Some(sound)` means it was taken.
+/// Applies a pickup to the player. `None` means the thing is left where it lies
+/// (the player could not use it, or is in a netgame where keys stay);
+/// `Some(sound)` means it was taken.
 fn pick_up(
     state: &mut GameState,
     special: MobjId,
@@ -473,8 +517,13 @@ fn pick_up(
     pick_up_unique_item(state, sprite, toucher, player)
 }
 
-pub fn touch_special_thing(state: &mut GameState, special: MobjId, toucher: MobjId) {
-    let delta: Fixed = state.world.p_mobj.mo(special).z - state.world.p_mobj.mo(toucher).z;
+pub fn touch_special_thing(
+    state: &mut GameState,
+    special: MobjId,
+    toucher: MobjId,
+) {
+    let delta: Fixed =
+        state.world.p_mobj.mo(special).z - state.world.p_mobj.mo(toucher).z;
     if delta > state.world.p_mobj.mo(toucher).height || delta < -8 * FRACUNIT {
         return;
     }
@@ -505,10 +554,15 @@ pub fn touch_special_thing(state: &mut GameState, special: MobjId, toucher: Mobj
         s_start_sound(state, SoundOrigin::None, sound);
     }
 }
-pub fn kill_mobj(state: &mut GameState, source: Option<MobjId>, target: MobjId) {
+pub fn kill_mobj(
+    state: &mut GameState,
+    source: Option<MobjId>,
+    target: MobjId,
+) {
     {
         let t = state.world.p_mobj.mo_mut(target);
-        t.flags &= !(MobjFlags::SHOOTABLE | MobjFlags::FLOAT | MobjFlags::SKULLFLY);
+        t.flags &=
+            !(MobjFlags::SHOOTABLE | MobjFlags::FLOAT | MobjFlags::SKULLFLY);
         if t.kind as u32 != (MobjType::Skull as i32).cast_unsigned() {
             t.flags &= !MobjFlags::NOGRAVITY;
         }
@@ -525,19 +579,26 @@ pub fn kill_mobj(state: &mut GameState, source: Option<MobjId>, target: MobjId) 
             state.game.g_game.player_mut(source_player_id).killcount += 1;
         }
         if let Some(target_player_id) = target_player {
-            state.game.g_game.player_mut(source_player_id).frags[target_player_id.0 as usize] += 1;
+            state.game.g_game.player_mut(source_player_id).frags
+                [target_player_id.0 as usize] += 1;
         }
-    } else if !state.game.g_game.netgame && target_flags.contains(MobjFlags::COUNTKILL) {
+    } else if !state.game.g_game.netgame
+        && target_flags.contains(MobjFlags::COUNTKILL)
+    {
         state.game.g_game.players[0].killcount += 1;
     }
     if let Some(target_player_id) = target_player {
         if source.is_none() {
-            state.game.g_game.player_mut(target_player_id).frags[target_player_id.0 as usize] += 1;
+            state.game.g_game.player_mut(target_player_id).frags
+                [target_player_id.0 as usize] += 1;
         }
         state.world.p_mobj.mo_mut(target).flags &= !MobjFlags::SOLID;
-        state.game.g_game.player_mut(target_player_id).playerstate = PlayerState::Dead;
+        state.game.g_game.player_mut(target_player_id).playerstate =
+            PlayerState::Dead;
         drop_weapon(state, target_player_id);
-        if target_player_id == state.game.g_game.consoleplayer && state.ui.am_map.automapactive {
+        if target_player_id == state.game.g_game.consoleplayer
+            && state.ui.am_map.automapactive
+        {
             am_stop(state);
         }
     }
@@ -554,7 +615,8 @@ pub fn kill_mobj(state: &mut GameState, source: Option<MobjId>, target: MobjId) 
     } else {
         set_mobj_state(state, target, deathstate);
     }
-    state.world.p_mobj.mo_mut(target).tics -= p_random(&mut state.world.m_random) & 3;
+    state.world.p_mobj.mo_mut(target).tics -=
+        p_random(&mut state.world.m_random) & 3;
     if state.world.p_mobj.mo(target).tics < 1 {
         state.world.p_mobj.mo_mut(target).tics = 1;
     }
@@ -583,37 +645,39 @@ fn knock_back(
     target_health: i32,
     damage: i32,
 ) {
-    if let Some(inflictor) = inflictor {
-        if pushable {
-            let (inflictor_x, inflictor_y, inflictor_z) = {
-                let i = state.world.p_mobj.mo(inflictor);
-                (i.x, i.y, i.z)
-            };
-            let (target_x, target_y, target_z, target_type) = {
-                let t = state.world.p_mobj.mo(target);
-                (t.x, t.y, t.z, t.kind)
-            };
-            let mut ang: Angle = point_to_angle2(inflictor_x, inflictor_y, target_x, target_y);
-            let mut thrust: Fixed =
-                damage * (FRACUNIT >> 3) * 100 / state.assets.info.mobjinfo_mut(target_type).mass;
-            if damage < 40
-                && damage > target_health
-                && target_z - inflictor_z > 64 * FRACUNIT
-                && p_random(&mut state.world.m_random) & 1 != 0
-            {
-                ang += ANG180;
-                thrust *= 4;
-            }
-            let ang = ang.fine();
-            let t = state.world.p_mobj.mo_mut(target);
-            t.momx += fixed_mul(thrust, fine_cosine(ang));
-            t.momy += fixed_mul(thrust, fine_sine(ang));
+    if let Some(inflictor) = inflictor
+        && pushable
+    {
+        let (inflictor_x, inflictor_y, inflictor_z) = {
+            let i = state.world.p_mobj.mo(inflictor);
+            (i.x, i.y, i.z)
+        };
+        let (target_x, target_y, target_z, target_type) = {
+            let t = state.world.p_mobj.mo(target);
+            (t.x, t.y, t.z, t.kind)
+        };
+        let mut ang: Angle =
+            point_to_angle2(inflictor_x, inflictor_y, target_x, target_y);
+        let mut thrust: Fixed = damage * (FRACUNIT >> 3) * 100
+            / state.assets.info.mobjinfo_mut(target_type).mass;
+        if damage < 40
+            && damage > target_health
+            && target_z - inflictor_z > 64 * FRACUNIT
+            && p_random(&mut state.world.m_random) & 1 != 0
+        {
+            ang += ANG180;
+            thrust *= 4;
         }
+        let ang = ang.fine();
+        let t = state.world.p_mobj.mo_mut(target);
+        t.momx += fixed_mul(thrust, fine_cosine(ang));
+        t.momy += fixed_mul(thrust, fine_sine(ang));
     }
 }
 
-/// Armour, god mode and the flash of the screen for a player taking `damage`. Returns the damage
-/// that gets through, or `None` when the player is invulnerable.
+/// Armour, god mode and the flash of the screen for a player taking `damage`.
+/// Returns the damage that gets through, or `None` when the player is
+/// invulnerable.
 fn hurt_player(
     state: &mut GameState,
     target: MobjId,
@@ -627,7 +691,10 @@ fn hurt_player(
         let sector_special = state
             .world
             .p_setup
-            .sector_mut(state.world.p_setup.subsectors[target_subsector.0 as usize].sector)
+            .sector_mut(
+                state.world.p_setup.subsectors[target_subsector.0 as usize]
+                    .sector,
+            )
             .special;
         if i32::from(sector_special) == 11 && damage >= target_health {
             damage = target_health - 1;
@@ -661,14 +728,12 @@ fn hurt_player(
         if player.damagecount > 100 {
             player.damagecount = 100;
         }
-        if target_player_id == Some(state.game.g_game.consoleplayer) {
-            tactile();
-        }
     }
     Some(damage)
 }
 
-/// A monster that was hurt turns on whoever hurt it (except its own kind of infighter) and wakes up.
+/// A monster that was hurt turns on whoever hurt it (except its own kind of
+/// infighter) and wakes up.
 fn provoke_target(
     state: &mut GameState,
     target: MobjId,
@@ -692,7 +757,8 @@ fn provoke_target(
             let info = state.assets.info.mobjinfo_mut(target_type);
             (info.spawnstate, info.seestate)
         };
-        if state.world.p_mobj.mo(target).state == Some(StateId(spawnstate as u32))
+        if state.world.p_mobj.mo(target).state
+            == Some(StateId(spawnstate as u32))
             && seestate != StateNum::Null
         {
             set_mobj_state(state, target, seestate);
@@ -724,12 +790,15 @@ pub fn damage_mobj(
         t.momx = t.momy;
     }
     let target_player_id = state.world.p_mobj.mo(target).player;
-    if target_player_id.is_some() && state.game.g_game.gameskill == SkillType::Baby {
+    if target_player_id.is_some()
+        && state.game.g_game.gameskill == SkillType::Baby
+    {
         damage >>= 1;
     }
     let source_player = source.and_then(|id| state.world.p_mobj.mo(id).player);
     let source_uses_chainsaw = source_player.is_some_and(|source_player_id| {
-        state.game.g_game.players[source_player_id].readyweapon == WeaponType::Chainsaw
+        state.game.g_game.players[source_player_id].readyweapon
+            == WeaponType::Chainsaw
     });
     knock_back(
         state,
@@ -739,7 +808,9 @@ pub fn damage_mobj(
         target_health,
         damage,
     );
-    let Some(damage) = hurt_player(state, target, target_health, source, damage) else {
+    let Some(damage) =
+        hurt_player(state, target, target_health, source, damage)
+    else {
         return;
     };
     state.world.p_mobj.mo_mut(target).health -= damage;
@@ -748,7 +819,8 @@ pub fn damage_mobj(
         return;
     }
     let target_type = state.world.p_mobj.mo(target).kind;
-    if p_random(&mut state.world.m_random) < state.assets.info.mobjinfo_mut(target_type).painchance
+    if p_random(&mut state.world.m_random)
+        < state.assets.info.mobjinfo_mut(target_type).painchance
         && !state
             .world
             .p_mobj

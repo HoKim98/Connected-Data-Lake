@@ -4,13 +4,13 @@ Qwen kernelwise artifact는 `pipelines[0].devices = {"0": "npu:0:0-3"}`, `parall
 
 ## Group 실행 규칙
 
-| 계층 | 값 | 좌표 |
-|---|---|---|
-| 관리 SFR | slice-control `+8 = ordinal \| ((group_count>1)<<32)`, TUC `+8`·tensor-DMA `+8 = fusion` | [MANAGEMENT_SFR.md](MANAGEMENT_SFR.md) |
-| PEOS | TUC `0x0c000008` ordinal 0이 PEC·TUC와 task를 실행하고 ordinal 1..3은 WFE loop에 머문다 | [PE_BOOTSTRAP_RUNTIME.md](PE_BOOTSTRAP_RUNTIME.md) |
-| Task | lead PE의 AArch64 core 하나가 task 전체를 실행한다 | EDF image 1개 |
-| TUC | lead의 LOADSFR·EXEC가 group의 모든 tensor unit을 구동한다 | 공급 image의 EXEC는 lead 명령열에 있다 |
-| DMA_W | operand slot p는 fused PE p의 tensor DMA가 실행한다; `0xffffffff`는 빈 slot이다 | 아래 공급 image 좌표 |
+| 계층     | 값                                                                                       | 좌표                                               |
+| -------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------- |
+| 관리 SFR | slice-control `+8 = ordinal \| ((group_count>1)<<32)`, TUC `+8`·tensor-DMA `+8 = fusion` | [MANAGEMENT_SFR.md](MANAGEMENT_SFR.md)             |
+| PEOS     | TUC `0x0c000008` ordinal 0이 PEC·TUC와 task를 실행하고 ordinal 1..3은 WFE loop에 머문다  | [PE_BOOTSTRAP_RUNTIME.md](PE_BOOTSTRAP_RUNTIME.md) |
+| Task     | lead PE의 AArch64 core 하나가 task 전체를 실행한다                                       | EDF image 1개                                      |
+| TUC      | lead의 LOADSFR·EXEC가 group의 모든 tensor unit을 구동한다                                | 공급 image의 EXEC는 lead 명령열에 있다             |
+| DMA_W    | operand slot p는 fused PE p의 tensor DMA가 실행한다; `0xffffffff`는 빈 slot이다          | 아래 공급 image 좌표                               |
 
 공급 last T128 member `3aa4aab44071be8cb22388260eee3ea3.edf`의 PE image(EDF byte 1364부터)에서:
 

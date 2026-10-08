@@ -56,12 +56,12 @@ use crate::s_sound::SSoundState;
 use crate::sounds::SoundsState;
 use crate::st_lib::StLibState;
 use crate::st_stuff::StStuffState;
-use crate::statdump::StatDumpState;
 use crate::v_video::VVideoState;
 use crate::w_wad::WWadState;
-use crate::wi_stuff::{fixup_numanims, WiStuffState};
+use crate::wi_stuff::{WiStuffState, fixup_numanims};
 
-/// The simulation: level geometry, map objects, thinkers, sector specials, the random-number table.
+/// The simulation: level geometry, map objects, thinkers, sector specials, the
+/// random-number table.
 pub struct World {
     pub p_setup: PSetupState,
     pub p_mobj: PMobjState,
@@ -106,7 +106,8 @@ impl World {
     }
 }
 
-/// The software renderer: view setup, BSP walk, walls, flats, sprites, column/span drawers.
+/// The software renderer: view setup, BSP walk, walls, flats, sprites,
+/// column/span drawers.
 pub struct Render {
     pub r_main: RMainState,
     pub r_segs: RSegsState,
@@ -133,7 +134,8 @@ impl Render {
     }
 }
 
-/// Everything drawn on top of the world: menus, HUD, status bar, automap, intermission, finale, wipe.
+/// Everything drawn on top of the world: menus, HUD, status bar, automap,
+/// intermission, finale, wipe.
 pub struct Ui {
     pub m_menu: MMenuState,
     pub hu_stuff: HuStuffState,
@@ -143,7 +145,6 @@ pub struct Ui {
     pub am_map: AmMapState,
     pub f_finale: FFinaleState,
     pub f_wipe: FWipeState,
-    pub statdump: StatDumpState,
 }
 
 impl Ui {
@@ -157,12 +158,12 @@ impl Ui {
             am_map: AmMapState::default(),
             f_finale: FFinaleState::default(),
             f_wipe: FWipeState::default(),
-            statdump: StatDumpState::default(),
         }
     }
 }
 
-/// Sound effects and music: channels, the sfx/music tables and the sound driver.
+/// Sound effects and music: channels, the sfx/music tables and the sound
+/// driver.
 pub struct Audio {
     pub s_sound: SSoundState,
     pub i_sound: ISoundState,
@@ -179,7 +180,8 @@ impl Audio {
     }
 }
 
-/// WAD lumps and the tables loaded from them, plus the filesystem they are read through.
+/// WAD lumps and the tables loaded from them, plus the filesystem they are read
+/// through.
 pub struct Assets {
     pub w_wad: WWadState,
     pub info: InfoState,
@@ -196,7 +198,8 @@ impl Assets {
     }
 }
 
-/// Game session: players, skill and mode, the demo/tic loop, events and configuration.
+/// Game session: players, skill and mode, the demo/tic loop, events and
+/// configuration.
 pub struct Game {
     pub g_game: GGameState,
     pub doomstat: DoomstatState,
@@ -225,7 +228,8 @@ impl Game {
     }
 }
 
-/// Talking to the host: the platform backend, input, timing and the video output.
+/// Talking to the host: the platform backend, input, timing and the video
+/// output.
 pub struct Io {
     pub platform: Box<dyn DoomPlatform>,
     pub i_input: IInputState,
@@ -261,7 +265,10 @@ pub struct GameState {
 }
 
 impl GameState {
-    fn new(platform: Box<dyn DoomPlatform>, fs: Box<dyn DoomFileSystem>) -> Self {
+    fn new(
+        platform: Box<dyn DoomPlatform>,
+        fs: Box<dyn DoomFileSystem>,
+    ) -> Self {
         Self {
             world: World::new(),
             render: Render::new(),
@@ -277,7 +284,10 @@ impl GameState {
         &mut self.game.g_game.wminfo
     }
 
-    pub fn plyr_index(&mut self, index: usize) -> &mut crate::wi_stuff::WbPlayerStruct {
+    pub fn plyr_index(
+        &mut self,
+        index: usize,
+    ) -> &mut crate::wi_stuff::WbPlayerStruct {
         &mut self.game.g_game.wminfo.plyr[index]
     }
 }
@@ -293,8 +303,9 @@ pub fn finish_init(state: &mut GameState) {
 }
 
 /// Constructs the single `GameState`, wired to the given platform and
-/// filesystem backends, and leaks it to obtain a `&'static mut` -- the state is meant to live for
-/// the remainder of the process, so this is not actually a leak in practice.
+/// filesystem backends, and leaks it to obtain a `&'static mut` -- the state is
+/// meant to live for the remainder of the process, so this is not actually a
+/// leak in practice.
 pub fn init_game_state(
     platform: Box<dyn DoomPlatform>,
     fs: Box<dyn DoomFileSystem>,

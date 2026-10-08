@@ -23,7 +23,9 @@ use crate::{
 };
 
 /// A rendering of a graph.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Format {
     /// Graphviz `digraph` text.
@@ -89,7 +91,9 @@ fn vertex_label(vertex: &Vertex) -> String {
 fn edge_label(edge: &Edge) -> String {
     let kind = edge.body.kind().name();
     match &edge.body {
-        EdgeBody::PciLink { link: Some(link) } => format!("{kind} {}", link.text()),
+        EdgeBody::PciLink { link: Some(link) } => {
+            format!("{kind} {}", link.text())
+        }
         EdgeBody::NetLink {
             speed_mbps: Some(speed),
         } => format!("{kind} {speed} Mb/s"),
@@ -114,7 +118,9 @@ impl View<'_> {
     pub fn render(&self, format: Format) -> String {
         match format {
             Format::Dot => self.dot(),
-            Format::Json => ::serde_json::to_string(self.graph).unwrap_or_default(),
+            Format::Json => {
+                ::serde_json::to_string(self.graph).unwrap_or_default()
+            }
             Format::Text => {
                 let mut text = String::new();
                 for root in self.roots() {
@@ -135,12 +141,18 @@ impl View<'_> {
         let mut loose: Vec<&Vertex> = Vec::new();
         for vertex in &self.graph.vertices {
             match self.machine_of(&vertex.id) {
-                Some(machine) => boxes.entry(&machine.id).or_default().push(vertex),
+                Some(machine) => {
+                    boxes.entry(&machine.id).or_default().push(vertex)
+                }
                 None => loose.push(vertex),
             }
         }
         let node = |out: &mut String, indent: &str, vertex: &Vertex| {
-            let style = if vertex.realm.is_owned() { "solid" } else { "dotted" };
+            let style = if vertex.realm.is_owned() {
+                "solid"
+            } else {
+                "dotted"
+            };
             out.push_str(&format!(
                 "{indent}{} [label={}, shape={}, style={style}];\n",
                 quoted(&vertex.id),
@@ -152,7 +164,8 @@ impl View<'_> {
             let owned = self
                 .vertex(machine)
                 .is_none_or(|machine| machine.realm.is_owned());
-            let label = self.vertex(machine).map(Vertex::label).unwrap_or_default();
+            let label =
+                self.vertex(machine).map(Vertex::label).unwrap_or_default();
             out.push_str(&format!(
                 "  subgraph cluster_{index} {{\n    label={};\n    style={};\n",
                 quoted(&label),
@@ -174,8 +187,11 @@ impl View<'_> {
             .filter(|end| self.vertex(end).is_none())
             .collect();
         for end in unknown {
-            out.push_str(&format!("  {} [style=dotted];
-", quoted(end)));
+            out.push_str(&format!(
+                "  {} [style=dotted];
+",
+                quoted(end)
+            ));
         }
         for edge in &self.graph.edges {
             let direction = if edge.body.kind().symmetric() {

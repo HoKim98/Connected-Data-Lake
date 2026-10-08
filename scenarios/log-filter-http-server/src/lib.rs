@@ -1,7 +1,13 @@
+//! Filters a local file or a request body through the log filtering
+//! pipeline over HTTP.
+#![expect(
+    incomplete_features,
+    reason = "`generic_const_exprs` carries the compiler's unfinished mark; \
+the element arrays of the epipe builtins use it"
+)]
 #![feature(generic_const_exprs)]
 #![feature(more_qualified_paths)]
 #![feature(type_alias_impl_trait)]
-#![allow(incomplete_features)]
 #![no_std]
 
 extern crate alloc;
@@ -21,18 +27,23 @@ use wasm_direct_core::{
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 use wasm_direct_scenario_log_filter_pipe::build_pipeline;
 
+/// The query of a filter request.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct Query {
+    /// The file to filter; the request body when absent.
     #[serde(default)]
     path: Option<PathBuf>,
 
+    /// The pattern the kept lines match.
     pattern: String,
 
+    /// Whether the response carries the SHA-256 sum of the result alone.
     #[serde(default)]
     sha256: bool,
 }
 
+/// Streams the filtered lines, or their SHA-256 sum, into the response.
 #[cfg_attr(
     target_family = "wasm",
     offload(
@@ -85,7 +96,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         }
     };
 
-    // digest
+    // checksum
     if sha256 {
         // sha256sum
         pipeline =

@@ -16,8 +16,13 @@ default = []
 tracing = ["wasm-direct-core/tracing", "wasm-direct-http/tracing"]
 
 [dependencies]
-libm = "0.2"
+libm = { workspace = true, features = ["arch"] }
 serde-json = { workspace = true, features = ["alloc"] }
-wasm-direct-core = { workspace = true, features = ["alloc", "builtins-clock", "builtins-fs", "macros"] }
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-fs",
+    "macros",
+] }
 wasm-direct-fs = { workspace = true }
 wasm-direct-http = { workspace = true, features = ["macros"] }

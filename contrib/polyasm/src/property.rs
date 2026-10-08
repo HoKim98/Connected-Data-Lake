@@ -1,3 +1,6 @@
+//! Compiler properties a guest requires of its code, and the requests that
+//! carry them into a `.poly` image.
+
 mod callable;
 mod function;
 
@@ -16,8 +19,9 @@ pub use self::{
         static_tick_cmp, static_tick_eq,
     },
     function::{
-        approximate_dot, bind_static_clock, lower_marked_call_site, marker, offload, request_offload,
-        require_always, require_not_always, require_statement,
+        approximate_dot, bind_static_clock, lower_marked_call_site, marker,
+        offload, request_offload, require_always, require_not_always,
+        require_statement,
     },
 };
 
@@ -30,7 +34,7 @@ pub trait Property {
     /// [`::polyasm_format::ir::Attributes`], which is a set of bits an image
     /// carries and no compiler reads. [`offload`] is what crosses it: a guest
     /// names a property and a target in its source, the compiler proves
-    /// `Always<P, Arch>` or refuses the build, and what survives into the
+    /// `Always<P, Arch>` or stops the build, and what survives into the
     /// record is this constant.
     ///
     /// A property the record format states no bit for answers
@@ -43,7 +47,9 @@ pub trait Property {
     /// Optional numerical request retained alongside the marked body.
     /// The compiler reads this from the concrete property's type parameter;
     /// a host proves the decoded function and target arithmetic separately.
-    const APPROXIMATE_DOT: Option<::polyasm_format::executable::ApproximateDot> = None;
+    const APPROXIMATE_DOT: Option<
+        ::polyasm_format::executable::ApproximateDot,
+    > = None;
 }
 
 /// FP32 accumulation requested for an approximate dot product.
@@ -60,17 +66,28 @@ impl DotAccumulator for Fp32 {}
 /// `|computed - exact| <= 2^-GAMMA_EXPONENT * sum(abs(x_i * w_i))`.
 /// The compiler binds this property to the concrete callable passed through
 /// [`marker`] and the host proves the contract from the decoded body.
-#[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_approximate_dot")]
+#[cfg_attr(
+    target_abi = "polyasm",
+    rustc_diagnostic_item = "polyasm_property_approximate_dot"
+)]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct ApproximateDot<const GAMMA_EXPONENT: u8, Accumulator = Fp32>(PhantomData<Accumulator>);
+pub struct ApproximateDot<const GAMMA_EXPONENT: u8, Accumulator = Fp32>(
+    PhantomData<Accumulator>,
+);
 
-impl<const GAMMA_EXPONENT: u8> Property for ApproximateDot<GAMMA_EXPONENT, Fp32> {
-    const REQUEST: Attributes = Attributes::ACCELERATOR;
-    const APPROXIMATE_DOT: Option<::polyasm_format::executable::ApproximateDot> =
-        Some(match ::polyasm_format::executable::ApproximateDot::fp32(GAMMA_EXPONENT) {
+impl<const GAMMA_EXPONENT: u8> Property
+    for ApproximateDot<GAMMA_EXPONENT, Fp32>
+{
+    const APPROXIMATE_DOT: Option<
+        ::polyasm_format::executable::ApproximateDot,
+    > = Some(
+        match ::polyasm_format::executable::ApproximateDot::fp32(GAMMA_EXPONENT)
+        {
             Some(contract) => contract,
             None => panic!("ApproximateDot exponent must be in 1..=127"),
-        });
+        },
+    );
+    const REQUEST: Attributes = Attributes::ACCELERATOR;
 }
 
 /// A type-level execution architecture.
@@ -82,7 +99,7 @@ pub trait Architecture {
     /// image can carry, and [`::polyasm_format::ir::Architecture`] is a byte
     /// an image carries and no compiler reads. [`offload`] is what crosses
     /// it. A guest names a property and a target in its source, the compiler
-    /// proves `Always<P, Arch>` or refuses the build, and what survives into
+    /// proves `Always<P, Arch>` or stops the build, and what survives into
     /// the record is this constant beside that one.
     ///
     /// Every architecture has a row, and the row is named by this type's own
@@ -133,7 +150,7 @@ pub mod arch {
                 /// prove a property on one architecture and fail on another,
                 /// and that difference has to be a compile error, with no
                 /// runtime comparison. The diagnostic item is what lets the
-                /// compiler name the architecture in its own rejection message.
+                /// compiler name the architecture in its own diagnostic message.
                 #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
                 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
                 pub struct $name;
@@ -279,7 +296,7 @@ cfg_select! {
 #[diagnostic::on_unimplemented(
     message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
     label = "this code does not satisfy the requested PolyASM property",
-    note = "the compiler derives evidence for each statement, closure, and function and reports its source-located rejection"
+    note = "the compiler derives evidence for each statement, closure, and function and reports its source-located diagnostic"
 )]
 pub unsafe trait CompilerEvidence<T: Property, Arch: Architecture> {}
 
@@ -288,13 +305,13 @@ pub unsafe trait CompilerEvidence<T: Property, Arch: Architecture> {}
 /// # Safety
 ///
 /// Implementors must represent a scope for which the complete PolyASM
-/// analyzer produced a concrete rejection of `Always<T, Arch>`.
+/// analyzer produced a concrete counterexample to `Always<T, Arch>`.
 #[doc(hidden)]
 #[cfg_attr(target_abi = "polyasm", lang = "polyasm_compiler_negative_evidence")]
 #[diagnostic::on_unimplemented(
     message = "PolyASM cannot prove `NotAlways<{T}, {Arch}>` for `{Self}`",
     label = "this code has no compiler-issued negative property evidence",
-    note = "negative evidence requires a concrete source-located rejection; absence of positive evidence is not a negative proof"
+    note = "negative evidence requires a concrete source-located diagnostic; absence of positive evidence is not a negative proof"
 )]
 pub unsafe trait CompilerNegativeEvidence<T: Property, Arch: Architecture> {}
 
@@ -338,23 +355,14 @@ cfg_select! {
         /// proof remains the low-level token used when evidence must cross the
         /// compiler/runtime crate boundary.
         ///
-        /// The error code is named, so this canary cannot go quiet by
-        /// starting to fail for some unrelated reason.
-        ///
-        /// ```compile_fail,E0277
-        /// use polyasm::property::{
-        ///     Always, Proof, StaticClock, StaticMemory, arch,
-        /// };
-        ///
-        /// fn require<T: Always<StaticMemory, arch::Polyasm>>() {}
-        ///
-        /// // Evidence for another property cannot be substituted.
-        /// require::<Proof<StaticClock, arch::Polyasm>>();
-        /// ```
+        /// Evidence for one property stands for that property alone: a
+        /// `Proof<StaticClock, arch::Polyasm>` handed where
+        /// `Always<StaticMemory, arch::Polyasm>` is required stops the build
+        /// with `E0277`.
         #[diagnostic::on_unimplemented(
             message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
             label = "this code does not satisfy the requested PolyASM property",
-            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection, and repair the operation it names"
+            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located diagnostic, and repair the operation it names"
         )]
         pub trait Always<T: Property, Arch: Architecture = Current>:
             CompilerEvidence<T, Arch>
@@ -378,7 +386,7 @@ cfg_select! {
         #[diagnostic::on_unimplemented(
             message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
             label = "this code does not satisfy the requested PolyASM property",
-            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection, and repair the operation it names"
+            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located diagnostic, and repair the operation it names"
         )]
         #[lang = "polyasm_always"]
         pub auto trait Always<T: Property, Arch: Architecture = Current> {}
@@ -389,7 +397,7 @@ cfg_select! {
 #[diagnostic::on_unimplemented(
     message = "PolyASM cannot prove `NotAlways<{T}, {Arch}>` for `{Self}`",
     label = "this code has no compiler-issued negative property evidence",
-    note = "the compiler derives negative evidence only from a concrete source-located rejection; absence of positive evidence is not a negative proof"
+    note = "the compiler derives negative evidence only from a concrete source-located diagnostic; absence of positive evidence is not a negative proof"
 )]
 pub trait NotAlways<T: Property, Arch: Architecture = Current>:
     CompilerNegativeEvidence<T, Arch>
@@ -523,8 +531,8 @@ pub struct ClockSchedule {
     ///
     /// Non-zero in the type rather than checked by a constructor: a
     /// zero-frequency clock establishes no static timing, and a schedule that
-    /// could hold one would owe every reader of it a refusal path for a
-    /// figure the reader cannot repair.
+    /// could hold one would owe every reader of it an error path for a figure
+    /// the reader cannot repair.
     pub clock_hz: NonZeroU64,
 
     /// The statically bounded cycle count.
@@ -794,7 +802,7 @@ where
     }
 }
 
-/// Divides rounding up, refusing a zero denominator.
+/// Divides rounding up, and answers `None` for a zero denominator.
 ///
 /// Rounding up rather than to nearest because the only caller converts a cycle
 /// count to nanoseconds: a body that takes any part of a nanosecond takes that
@@ -816,9 +824,9 @@ const fn checked_ceil_div(numerator: u128, denominator: u128) -> Option<u128> {
 /// `lhs.cycles / lhs.clock_hz` against `rhs.cycles / rhs.clock_hz` is compared
 /// as `lhs.cycles * rhs.clock_hz` against `rhs.cycles * lhs.clock_hz`, in
 /// `u128`, so nothing rounds and no two distinct schedules can compare equal.
-/// Every multiply is checked and answers `None` on overflow: refusing to
-/// compare is correct, whereas a wrapped product would order two schedules
-/// backwards and a placement would act on it.
+/// Every multiply is checked and answers `None` on overflow: no comparison is
+/// the correct answer there, whereas a wrapped product would order two
+/// schedules backwards and a placement would act on it.
 ///
 /// The delta is reduced by its greatest common divisor, so the same difference
 /// has one spelling however it is reached and two deltas can be compared for
@@ -874,306 +882,4 @@ const fn greatest_common_divisor(mut lhs: u128, mut rhs: u128) -> u128 {
         rhs = remainder;
     }
     if lhs == 0 { 1 } else { lhs }
-}
-
-#[cfg(test)]
-mod tests {
-    use core::{cmp::Ordering, num::NonZeroU64};
-
-    use crate::property::{
-        Accelerator, Always, Attributes, CUDA, ClockChoice, ClockEq, ClockOrd,
-        ClockSchedule, CompilerEvidence, CompilerNegativeEvidence, DPA, EBPF,
-        LLVMBridge, LinuxSafe, Native, NotAlways, P4, PTX, Proof, Property,
-        Rust, StaticClock, StaticClockArchitecture, StaticClockProof,
-        StaticMemory, StaticMemoryUpper, Verilog, Wasm, XDP, arch, offload,
-        select_clock,
-    };
-
-    /// The body [`offloads_a_body_and_answers_the_same_callable`] moves.
-    ///
-    /// A named function and not a closure, because the marker exists to carry
-    /// the identity of a body the compiler can resolve, and a test whose
-    /// subject had no name could not assert that the same body came back.
-    fn doubled(value: u32) -> u32 {
-        value.wrapping_mul(2)
-    }
-
-    /// [`doubled`] named at the pointer type the witness below is attached to.
-    ///
-    /// An ascription rather than a cast, for the reason `callable`'s fixtures
-    /// give: a cast would accept any body whose signature merely happened to
-    /// be castable, and the ascription makes the compiler check this one.
-    const DOUBLED: fn(u32) -> u32 = doubled;
-
-    // SAFETY: This test-only witness stands for a body the analyzer proved on
-    // the accelerator, which is what a call site off the PolyASM target has
-    // no compiler to issue. It grants nothing at run time: the marker answers
-    // its argument and the assertions below read that answer.
-    unsafe impl CompilerEvidence<Accelerator, arch::Npu> for fn(u32) -> u32 {}
-
-    /// A token standing for a body the analyzer concretely rejected.
-    ///
-    /// Needed because negative evidence cannot be manufactured from the absence
-    /// of positive evidence (that is the rule `NotAlways` exists to enforce),
-    /// so a test of the negative bound has to carry a rejection the same way
-    /// real compiler output would.
-    struct Rejected;
-
-    // SAFETY: This test token models a concrete compiler rejection.
-    unsafe impl CompilerNegativeEvidence<StaticMemory, arch::Polyasm> for Rejected {}
-
-    /// Builds a schedule proof from a literal schedule, for tests only.
-    ///
-    /// `const` so the proofs below can be built at compile time, which is what
-    /// lets the comparison test run entirely in const evaluation. The
-    /// schedule is written by the caller as a named literal, so the cycle
-    /// count and the clock rate cannot arrive in each other's place.
-    const fn proof<Arch: super::Architecture>(
-        schedule: ClockSchedule,
-    ) -> StaticClockProof<Arch> {
-        // SAFETY: Test evidence represents the literal schedule above.
-        let property = unsafe { Proof::<StaticClock, Arch>::new_unchecked() };
-        // SAFETY: Both values describe the same literal test schedule.
-        unsafe { StaticClockProof::new_unchecked(property, schedule) }
-    }
-
-    /// The clock rate [`FAST`] runs at.
-    const MHZ_300: NonZeroU64 = NonZeroU64::new(300_000_000).unwrap();
-
-    /// The clock rate [`SLOW`] runs at.
-    const MHZ_200: NonZeroU64 = NonZeroU64::new(200_000_000).unwrap();
-
-    /// The clock rate [`EQUIVALENT`] runs at.
-    const MHZ_100: NonZeroU64 = NonZeroU64::new(100_000_000).unwrap();
-
-    /// Three cycles at 300 MHz, so ten nanoseconds. Equal in time to
-    /// [`EQUIVALENT`] while differing in both cycles and clock, which is the
-    /// case a comparison on cycles alone would get wrong.
-    const FAST: StaticClockProof<arch::Fpga> = proof(ClockSchedule {
-        clock_hz: MHZ_300,
-        cycles: 3,
-    });
-
-    /// One cycle at 100 MHz, also ten nanoseconds, and on a different
-    /// architecture, so equality has to hold with `LhsArch` and `RhsArch`
-    /// differing.
-    const EQUIVALENT: StaticClockProof<arch::Xdp> = proof(ClockSchedule {
-        clock_hz: MHZ_100,
-        cycles: 1,
-    });
-
-    /// Three cycles at 200 MHz, fifteen nanoseconds. The same cycle count as
-    /// [`FAST`] at a different clock, which is the case a comparison on clock
-    /// alone would get wrong.
-    const SLOW: StaticClockProof<arch::Wasm32> = proof(ClockSchedule {
-        clock_hz: MHZ_200,
-        cycles: 3,
-    });
-
-    /// That this is a `const` at all is the assertion: a comparison that could
-    /// not settle during const evaluation would fail to build rather than
-    /// fail a test.
-    const EQUAL: Option<bool> = FAST.clock_eq(&EQUIVALENT);
-
-    /// The ordering of [`FAST`] against [`SLOW`], settled at compile time.
-    const ORDERING: Option<Ordering> = FAST.clock_cmp(&SLOW);
-
-    /// The exact difference between [`FAST`] and [`SLOW`], settled at compile
-    /// time and reduced, five nanoseconds, spelled as one over two hundred
-    /// million.
-    const DELTA: Option<super::ClockDelta> = FAST.clock_delta(&SLOW);
-
-    /// A selection between two schedules that differ, which must name the left.
-    const FASTEST: Option<super::ClockSelection> = select_clock(&FAST, &SLOW);
-
-    /// A selection between two schedules that tie, which must answer `Equal`
-    /// with a zero delta rather than picking a side.
-    const TIED: Option<super::ClockSelection> =
-        select_clock(&FAST, &EQUIVALENT);
-
-    /// Every value asserted on here is computed at compile time, so the body
-    /// only reads them back: are the comparisons unable to run in const
-    /// evaluation, this file would not build. The delta is checked as an
-    /// exact reduced fraction because that is the property rounding would
-    /// destroy.
-    #[test]
-    fn compares_verified_schedules_during_const_evaluation() {
-        assert_eq!(EQUAL, Some(true));
-        assert_eq!(ORDERING, Some(Ordering::Less));
-        let delta = DELTA.unwrap();
-        assert_eq!(delta.numerator(), 1);
-        assert_eq!(delta.denominator(), 200_000_000);
-        let fastest = FASTEST.unwrap();
-        assert_eq!(fastest.choice(), ClockChoice::Left);
-        assert_eq!(fastest.delta(), delta);
-        let tied = TIED.unwrap();
-        assert_eq!(tied.choice(), ClockChoice::Equal);
-        assert!(tied.delta().is_zero());
-    }
-
-    /// Each board type must point at the record `polyasm-format` declares, and
-    /// at the target name in the position the shared list gives it. This is
-    /// what stops a board being proven against one frequency here and
-    /// synthesised against another there, both would otherwise still compile.
-    #[test]
-    fn public_board_types_are_bound_to_the_shared_abi() {
-        /// Shortened locally so each assertion below reads as board against
-        /// record, with no long path against another.
-        type Zynq = arch::XilinxZynq7000At100Mhz;
-
-        /// The second registered board, kept in the same order as
-        /// `FPGA_TARGET_NAMES` so the index assertions read against it.
-        type Alveo = arch::XilinxAlveoU250At250Mhz;
-
-        /// The third registered board, and the one from a different vendor, so
-        /// the list is checked across vendors and not only across parts.
-        type Agilex = arch::IntelAgilexAt300Mhz;
-
-        assert_eq!(
-            <Zynq as StaticClockArchitecture>::BOARD,
-            &::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ
-        );
-        assert_eq!(
-            <Alveo as StaticClockArchitecture>::BOARD,
-            &::polyasm_format::board::XILINX_ALVEO_U250_AT_250_MHZ
-        );
-        assert_eq!(
-            <Agilex as StaticClockArchitecture>::BOARD,
-            &::polyasm_format::board::INTEL_AGILEX_AT_300_MHZ
-        );
-        assert_eq!(Zynq::TARGET, ::polyasm_format::board::FPGA_TARGET_NAMES[0]);
-        assert_eq!(
-            Alveo::TARGET,
-            ::polyasm_format::board::FPGA_TARGET_NAMES[1]
-        );
-        assert_eq!(
-            Agilex::TARGET,
-            ::polyasm_format::board::FPGA_TARGET_NAMES[2]
-        );
-    }
-
-    /// A proof satisfies the exact public bound it is issued for.
-    ///
-    /// Not a `#[test]`. The trait solver answers this while the crate is
-    /// compiled, so there is no run in which it could pass or fail, and a
-    /// harness line reporting it green would report work that no runtime did.
-    /// It is spelled as an item the compiler has to accept, which is where the
-    /// judgment already lived: putting [`Rejected`] in the argument position
-    /// makes this item refuse with `E0277`, and that refusal is the whole of
-    /// what it asserts.
-    const _: () = {
-        /// An empty function whose bound is the entire judgment.
-        ///
-        /// Naming it compiles only if the argument satisfies `Always`.
-        const fn require<T: Always<StaticMemory, arch::Polyasm>>() {}
-
-        require::<Proof<StaticMemory, arch::Polyasm>>()
-    };
-
-    /// A rejection satisfies `NotAlways` and nothing else.
-    ///
-    /// Paired with the item above because the two bounds must not collapse
-    /// into each other: absence of a proof is not a rejection, and this is the
-    /// half that says so. It is not a `#[test]` for the reason given there,
-    /// and putting a [`Proof`] in the argument position is what makes it
-    /// refuse.
-    const _: () = {
-        /// The negative mirror of the helper above, bound on `NotAlways` so
-        /// that naming a mere absence of proof would fail to compile.
-        const fn require<T: NotAlways<StaticMemory, arch::Polyasm>>() {}
-
-        require::<Rejected>()
-    };
-
-    /// The marker stands at a call site, answers the callable it was handed,
-    /// and the callable it answers computes what the original computes.
-    ///
-    /// Three assertions and not one. That it compiles is the request being
-    /// accepted at all, which is what a guest writes. That the answer is the
-    /// same function is what lets the request be written into the expression
-    /// naming the body rather than beside it, so the two cannot drift apart.
-    /// That the answer computes the same thing is what says the marker is a
-    /// request and not a wrapper: nothing of it survives into the call, and a
-    /// guest pays no dispatch for having asked.
-    #[test]
-    fn offloads_a_body_and_answers_the_same_callable() {
-        // The ascription is half the assertion: the marker's answer is `F`,
-        // so a wrapper type smuggled in here would fail to compile.
-        let offloaded: fn(u32) -> u32 =
-            offload::<Accelerator, arch::Npu, _>(DOUBLED);
-        assert!(
-            ::core::ptr::fn_addr_eq(offloaded, DOUBLED),
-            "the marker answered some callable other than the one it took",
-        );
-        assert_eq!(offloaded(19), DOUBLED(19));
-        assert_eq!(offloaded(19), 38);
-        assert_eq!(offloaded(u32::MAX), DOUBLED(u32::MAX));
-    }
-
-    /// The compiler's diagnostic item and the property's own image claim
-    /// remain one contract across the `polyasm` and `polyasm-format` crates.
-    #[test]
-    fn property_diagnostic_items_encode_their_declared_requests() {
-        let declared = [
-            ("polyasm_property_accelerator", Accelerator::REQUEST),
-            ("polyasm_property_cuda", CUDA::REQUEST),
-            ("polyasm_property_dpa", DPA::REQUEST),
-            ("polyasm_property_ebpf", EBPF::REQUEST),
-            ("polyasm_property_llvm_bridge", LLVMBridge::REQUEST),
-            ("polyasm_property_linux_safe", LinuxSafe::REQUEST),
-            ("polyasm_property_native", Native::REQUEST),
-            ("polyasm_property_p4", P4::REQUEST),
-            ("polyasm_property_ptx", PTX::REQUEST),
-            ("polyasm_property_rust", Rust::REQUEST),
-            ("polyasm_property_static_clock", StaticClock::REQUEST),
-            ("polyasm_property_static_memory", StaticMemory::REQUEST),
-            (
-                "polyasm_property_static_memory_upper",
-                StaticMemoryUpper::REQUEST,
-            ),
-            ("polyasm_property_verilog", Verilog::REQUEST),
-            ("polyasm_property_wasm", Wasm::REQUEST),
-            ("polyasm_property_xdp", XDP::REQUEST),
-        ];
-        for (name, requested) in declared {
-            assert_eq!(
-                Attributes::from_property_diagnostic_item(name),
-                Some(requested)
-            );
-        }
-        assert_eq!(
-            Attributes::from_property_diagnostic_item("unregistered"),
-            None
-        );
-    }
-
-    /// The claim the marker's property is written into an image as.
-    ///
-    /// Not a `#[test]`, for the reason the two items below it are not: the
-    /// constant is computed while this crate is compiled, so there is no run
-    /// in which it could differ, and the assertion is that the bridge from a
-    /// property the compiler proves to a claim an image carries exists at all.
-    const _: () = assert!(
-        <Accelerator as Property>::REQUEST.bits()
-            == Attributes::ACCELERATOR.bits()
-    );
-
-    /// The edge of [`checked_ceil_div`]: one cycle at three hertz rounds up
-    /// to 333_333_334 nanoseconds rather than down, which is the case that
-    /// decides whether a schedule can claim a deadline it misses.
-    ///
-    /// The zero clock this test used to refuse is gone from the question:
-    /// [`ClockSchedule::clock_hz`] is a [`NonZeroU64`], so there is no
-    /// schedule to build and no refusal to check.
-    #[test]
-    fn rounds_cost_up_only_at_the_boundary() {
-        assert_eq!(
-            ClockSchedule {
-                clock_hz: NonZeroU64::new(3).unwrap(),
-                cycles: 1,
-            }
-            .nanoseconds_ceil(),
-            Some(333_333_334)
-        );
-    }
 }

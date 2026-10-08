@@ -12,17 +12,20 @@ use ::wasm_direct_core::{
 
 use crate::{Command, Output, Result, Status};
 
-#[cfg(target_arch = "aarch64")]
-#[path = "linux/aarch64.rs"]
-mod abi;
-#[cfg(target_arch = "riscv64")]
-#[path = "linux/riscv64.rs"]
-mod abi;
-#[cfg(target_arch = "x86_64")]
-#[path = "linux/x86_64.rs"]
-mod abi;
-
-use self::abi::{Number, call};
+cfg_select! {
+    target_arch = "aarch64" => {
+        mod aarch64;
+        use self::aarch64::{Number, call};
+    },
+    target_arch = "riscv64" => {
+        mod riscv64;
+        use self::riscv64::{Number, call};
+    },
+    target_arch = "x86_64" => {
+        mod x86_64;
+        use self::x86_64::{Number, call};
+    },
+}
 
 /// The six word slots specified by the Linux system-call ABI.
 struct Invocation {
@@ -407,8 +410,10 @@ pub(crate) fn run(command: &Command) -> Result<Output> {
     {
         return Err(Error::from_kind(ErrorKind::InvalidInput));
     }
-    #[cfg(feature = "tracing")]
-    ::tracing::debug!(executable = ?command.executable, "launching guest process");
+    ::wasm_direct_core::tracing::debug!(
+        executable = ?command.executable,
+        "launching guest process"
+    );
     let started = now()?;
     let stdin = Descriptor::create()?;
     stdin.write(&command.input)?;
@@ -496,8 +501,7 @@ pub(crate) fn run(command: &Command) -> Result<Output> {
     } else {
         status
     };
-    #[cfg(feature = "tracing")]
-    ::tracing::debug!(?status, "guest process reaped");
+    ::wasm_direct_core::tracing::debug!(?status, "guest process reaped");
     Ok(Output {
         status,
         stdout: stdout.read(command.limits.output_bytes)?,

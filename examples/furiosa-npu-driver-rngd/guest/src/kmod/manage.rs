@@ -758,7 +758,7 @@ pub(crate) fn sweep(chip: u32) {
 }
 
 /// One request a writer makes of `pe_holders`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Request {
     /// Reserve this element for the writing process.
     Claim(usize),

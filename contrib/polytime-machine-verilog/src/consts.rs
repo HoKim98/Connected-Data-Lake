@@ -12,10 +12,10 @@
 /// The address width this design's memory port drives.
 ///
 /// Four. The port a load or a store is compiled into carries a four-byte
-/// address and nothing widens it, so an eight-byte access is refused at
-/// [`crate::decode::access`] rather than emitted as an arm that would drop
-/// the upper half. It is named here so the restriction reads as a decision
-/// about the design and not as a number in a filter.
+/// address, so an eight-byte access ends with an error at
+/// [`crate::decode::access`] and every emitted arm keeps its full address. It
+/// is named here so the restriction reads as a decision about the design and
+/// not as a number in a filter.
 pub const DRIVEN_ADDRESS_BYTES: u8 = 4;
 
 /// The widest argument or answer list any registered host call names.
@@ -184,10 +184,11 @@ pub(crate) const TARGET: &str =
 /// One, and the second is named here for why it is *not* required.
 ///
 /// **Bounds**, because the memory port checks nothing. An address this design
-/// drives is [`ADDRESS_BITS`] wide, and a guest address wider than that is not
-/// refused by the port, it is truncated by the wire and lands on a real
-/// location. The guarded family, which is the one bound the format carries
-/// inside an instruction, is refused at [`crate::decode::access`] for the
+/// drives is [`ADDRESS_BITS`] wide, and a guest address wider than that
+/// passes the port, is truncated by the wire and lands on a real location. The
+/// guarded family, which is the one bound the format carries
+/// inside an instruction, ends with an error at [`crate::decode::access`]
+/// for the
 /// reason stated there: this design has no port to check it against. So no
 /// bound is spelled anywhere in the emitted module.
 ///

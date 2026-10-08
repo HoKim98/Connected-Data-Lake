@@ -16,21 +16,21 @@ runtime asks it for placement.
 `id` names every vertex by discovered identity, so two fragments that observe
 one object carry one id:
 
-| Vertex | Id |
-|---|---|
-| Machine | `machine:<machine-id>` |
-| Numa, Memory | `numa:<machine>/<node>`, `memory:<machine>/<node>/<tier>` |
-| RootComplex | `rc:<machine>/<domain>:<bus>` |
-| PciPort, PciFunction | `pci:<machine>/<bdf>` |
-| IommuGroup | `iommu:<machine>/<group>` |
-| Module, ClassDevice | `module:<machine>/<name>`, `class:<machine>/<class>/<name>` |
-| NetInterface, IbPort | `if:<machine>/<ifname>`, `ib:<machine>/<device>/<port>` |
-| NetSwitch, SwitchPort | `switch:<chassis>`, `switch:<chassis>/<port>` |
-| Vm | `vm:<uuid>` (the SMBIOS uuid equals the lease id) |
-| Cluster | `cluster:<context>` (the context name the polylogy config gives) |
-| Machine of a Kubernetes node | `machine:<nodeInfo.machineID>`, else `node:<context>/<node>` |
-| KubeDevice | `kdev:<context>/<node>/<device>` (`<resource>/<index>` for an extended-resource unit) |
-| Router, Internet | `router:<address>`, `internet:<region>` |
+| Vertex                       | Id                                                                                    |
+| ---------------------------- | ------------------------------------------------------------------------------------- |
+| Machine                      | `machine:<machine-id>`                                                                |
+| Numa, Memory                 | `numa:<machine>/<node>`, `memory:<machine>/<node>/<tier>`                             |
+| RootComplex                  | `rc:<machine>/<domain>:<bus>`                                                         |
+| PciPort, PciFunction         | `pci:<machine>/<bdf>`                                                                 |
+| IommuGroup                   | `iommu:<machine>/<group>`                                                             |
+| Module, ClassDevice          | `module:<machine>/<name>`, `class:<machine>/<class>/<name>`                           |
+| NetInterface, IbPort         | `if:<machine>/<ifname>`, `ib:<machine>/<device>/<port>`                               |
+| NetSwitch, SwitchPort        | `switch:<chassis>`, `switch:<chassis>/<port>`                                         |
+| Vm                           | `vm:<uuid>` (the SMBIOS uuid equals the lease id)                                     |
+| Cluster                      | `cluster:<context>` (the context name the polylogy config gives)                      |
+| Machine of a Kubernetes node | `machine:<nodeInfo.machineID>`, else `node:<context>/<node>`                          |
+| KubeDevice                   | `kdev:<context>/<node>/<device>` (`<resource>/<index>` for an extended-resource unit) |
+| Router, Internet             | `router:<address>`, `internet:<region>`                                               |
 
 Aliases (`mac:`, `chassis:`, `addr:`, `api:<url>`, `node:<context>/<node>`)
 join vertices of one kind across fragments. A producer gives the `mac:` alias
@@ -141,7 +141,7 @@ own bus. The turn class (`switch`, `root_complex`, `numa`, `machine`, and
   grant and the faster step, and returns the devices in ring order with their ordinals,
   which peer-group ordinals follow.
 - `offload_efficiency`: E = host seconds / (device seconds + transfer seconds
-  + launch seconds) over the host-to-device route; E > 1 admits the offload.
+  - launch seconds) over the host-to-device route; E > 1 admits the offload.
   The transfer charges the upload (`bytes_in` over the route) plus
   `refill_seconds` once and divides that charge over the `reuse` calls that
   read the uploaded bytes; `reuse` 1 charges one-shot data in full.
@@ -207,14 +207,14 @@ own bus. The turn class (`switch`, `root_complex`, `numa`, `machine`, and
 The `works` feature adds six works that read one JSON request on standard
 input and answer JSON on standard output:
 
-| Work | Input | Output |
-|---|---|---|
-| `polylogy/graph-merge` | an array of fragments | the merged, normalized graph |
-| `polylogy/graph-place` | `{graph, class, demand, calibration?, ks?, offload?}` | summary, free and held cards, k range, placement, rankings per k, offload estimates, domain tree |
-| `polylogy/graph-plan` | `{graph, classes, calibration?, demand, costs}` | summary and the plan: groups in ring order with shape and form, task assignments, transfers, alternatives, refused pools |
-| `polylogy/graph-domain` | a graph | the domain tree as indented text |
-| `polylogy/graph-path` | `{graph, from, to}` | the hops with their lines, and the path as text |
-| `polylogy/graph-render` | `{graph, format?}` | Graphviz text (`dot`), JSON or the domain trees |
+| Work                    | Input                                                 | Output                                                                                                                   |
+| ----------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `polylogy/graph-merge`  | an array of fragments                                 | the merged, normalized graph                                                                                             |
+| `polylogy/graph-place`  | `{graph, class, demand, calibration?, ks?, offload?}` | summary, free and held cards, k range, placement, rankings per k, offload estimates, domain tree                         |
+| `polylogy/graph-plan`   | `{graph, classes, calibration?, demand, costs}`       | summary and the plan: groups in ring order with shape and form, task assignments, transfers, alternatives, skipped pools |
+| `polylogy/graph-domain` | a graph                                               | the domain tree as indented text                                                                                         |
+| `polylogy/graph-path`   | `{graph, from, to}`                                   | the hops with their lines, and the path as text                                                                          |
+| `polylogy/graph-render` | `{graph, format?}`                                    | Graphviz text (`dot`), JSON or the domain trees                                                                          |
 
 ```sh
 cargo +polyasm-stage1-current rustc -p polylogy-graph --release --lib \

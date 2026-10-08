@@ -1,3 +1,4 @@
+//! Serves a local file over HTTP.
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
@@ -5,12 +6,15 @@ use serde::Deserialize;
 use wasm_direct_core::{export, fs, path::PathBuf, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
+/// The query of a file request.
 #[derive(Deserialize)]
 #[serde(rename_all = "kebab-case")]
 struct Query {
+    /// The file to serve.
     path: PathBuf,
 }
 
+/// Streams the file the query names into the response.
 #[cfg_attr(
     target_family = "wasm",
     offload(
@@ -39,7 +43,7 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
 
     // append metadata
     let mut response = handle.ok().await?;
-    response.append_header("content-type", "application/octat-stream");
+    response.append_header("content-type", "application/octet-stream");
     response.set_content_length(file.metadata.size);
 
     // send

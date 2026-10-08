@@ -38,16 +38,6 @@ use clap::{Parser, Subcommand};
 // ePipe elements that bridge a pipeline to the shared CXL region (a real
 // ePipe slab pool in CXL + an idle child work owning the mmap), zero-copy
 // by index.
-use cxl_runner::{
-    edma_mmap::EdmaMmap,
-    epipe_cxl::{
-        CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal,
-        EPipeTerminalRole, RegionsrcBuilder, clear_epipe_rejection,
-        clear_epipe_success_terminal, clear_region_capabilities,
-        register_region_capability, take_epipe_rejection,
-        take_epipe_success_terminal,
-    },
-};
 use wasm_direct_core::{
     RuntimeBuilder,
     buf::BufMut,
@@ -67,6 +57,16 @@ use wasm_direct_core::{
     path::PathBuf,
     primitive::{ShortPrimitive, U64Primitive},
     result::Result,
+};
+use wasm_direct_example_cxl::{
+    edma_mmap::EdmaMmap,
+    epipe_cxl::{
+        CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal,
+        EPipeTerminalRole, RegionsrcBuilder, clear_epipe_rejection,
+        clear_epipe_success_terminal, clear_region_capabilities,
+        register_region_capability, take_epipe_rejection,
+        take_epipe_success_terminal,
+    },
 };
 
 const ROLE_INIT: u64 = 0;
@@ -277,7 +277,7 @@ struct CompileGuestArgs {
     wasmtime: WasmtimeEngineBuilder,
 }
 
-#[derive(Debug, Parser, Default)]
+#[derive(Debug, Default, Parser)]
 struct EPipeResourceArgs {
     #[arg(long)]
     max_command_bytes: Option<usize>,
@@ -678,7 +678,7 @@ fn region_consume_command(
     )
 }
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 enum TerminalOrigin {
     Guest,
     Host,
@@ -1012,7 +1012,7 @@ fn main() {
 }
 
 fn try_main() -> Result<()> {
-    let mut args = example_runner::arguments();
+    let mut args = wasm_direct_example_base::arguments();
     if args.len() == 1 {
         args.push("abort-unmap".into());
     }

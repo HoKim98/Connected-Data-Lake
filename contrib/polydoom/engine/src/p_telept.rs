@@ -7,18 +7,23 @@ use crate::p_mobj::MobjFlags;
 use crate::p_mobj::MobjId;
 use crate::p_tick::ThinkerPayload;
 
-use crate::p_mobj::spawn_mobj;
 use crate::p_mobj::MobjType;
 use crate::p_mobj::ThinkerFn;
+use crate::p_mobj::spawn_mobj;
 
 use crate::p_setup::LineId;
 
-use crate::s_sound::s_start_sound;
 use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
-pub fn teleport(state: &mut GameState, line: LineId, side: i32, thing: MobjId) -> bool {
+pub fn teleport(
+    state: &mut GameState,
+    line: LineId,
+    side: i32,
+    thing: MobjId,
+) -> bool {
     if state
         .world
         .p_mobj
@@ -50,8 +55,13 @@ pub fn teleport(state: &mut GameState, line: LineId, side: i32, thing: MobjId) -
                         mo.angle,
                     )
                 };
-                if is_live_mobj && m_type as u32 == (MobjType::Teleportman as i32).cast_unsigned() {
-                    let sector = state.world.p_setup.subsectors[m_subsector.0 as usize].sector;
+                if is_live_mobj
+                    && m_type as u32
+                        == (MobjType::Teleportman as i32).cast_unsigned()
+                {
+                    let sector = state.world.p_setup.subsectors
+                        [m_subsector.0 as usize]
+                        .sector;
                     if sector.0 == i.cast_unsigned() {
                         let (oldx, oldy, oldz) = {
                             let t = state.world.p_mobj.mo(thing);
@@ -60,17 +70,25 @@ pub fn teleport(state: &mut GameState, line: LineId, side: i32, thing: MobjId) -
                         if !teleport_move(state, thing, m_x, m_y) {
                             return false;
                         }
-                        if state.game.doomstat.gameversion != GameVersion::Final {
+                        if state.game.doomstat.gameversion != GameVersion::Final
+                        {
                             let t = state.world.p_mobj.mo_mut(thing);
                             t.z = t.floorz;
                         }
-                        if let Some(thing_player) = state.world.p_mobj.mo(thing).player {
+                        if let Some(thing_player) =
+                            state.world.p_mobj.mo(thing).player
+                        {
                             let thing_z = state.world.p_mobj.mo(thing).z;
                             let p = state.game.g_game.player_mut(thing_player);
                             p.viewz = thing_z + p.viewheight;
                         }
-                        let fog = spawn_mobj(state, oldx, oldy, oldz, MobjType::Tfog);
-                        s_start_sound(state, SoundOrigin::Mobj(fog), SfxName::Telept);
+                        let fog =
+                            spawn_mobj(state, oldx, oldy, oldz, MobjType::Tfog);
+                        s_start_sound(
+                            state,
+                            SoundOrigin::Mobj(fog),
+                            SfxName::Telept,
+                        );
                         let an = m_angle.fine();
                         let thing_z = state.world.p_mobj.mo(thing).z;
                         let fog = spawn_mobj(
@@ -80,7 +98,11 @@ pub fn teleport(state: &mut GameState, line: LineId, side: i32, thing: MobjId) -
                             thing_z,
                             MobjType::Tfog,
                         );
-                        s_start_sound(state, SoundOrigin::Mobj(fog), SfxName::Telept);
+                        s_start_sound(
+                            state,
+                            SoundOrigin::Mobj(fog),
+                            SfxName::Telept,
+                        );
                         let t = state.world.p_mobj.mo_mut(thing);
                         if t.player.is_some() {
                             t.reactiontime = 18;

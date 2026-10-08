@@ -18,6 +18,7 @@ use alloc::{
     vec::Vec,
 };
 
+use crate::consts::sysfs::CHUNK;
 use wasm_direct_core::{
     builtins,
     fd::{IntoRawFd, RawFd},
@@ -28,11 +29,8 @@ use wasm_direct_core::{
     result::Result,
 };
 
-/// The bytes one `pread` asks for.
-const CHUNK: u64 = 4096;
-
 /// The kind of one directory entry.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum EntryKind {
     Directory,
     File,
@@ -41,7 +39,7 @@ pub enum EntryKind {
 }
 
 /// One directory entry, `.` and `..` left out.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Entry {
     pub name: String,
     pub kind: EntryKind,
@@ -54,7 +52,8 @@ async fn read_until(fd: RawFd, short: bool) -> Result<Vec<u8>> {
     let mut buf = Vec::new();
     loop {
         let offset = buf.len().to_u64().to_i64();
-        let read = builtins::pipe::pread(fd, offset, &mut buf, CHUNK, true).await?;
+        let read =
+            builtins::pipe::pread(fd, offset, &mut buf, CHUNK, true).await?;
         if read == 0 || (short && read < CHUNK) {
             return Ok(buf);
         }
@@ -94,13 +93,13 @@ pub async fn read_text(path: &str) -> Result<String> {
     Ok(trimmed(&read_bytes(path).await?))
 }
 
-/// Reads a whole procfs file, answering `None` when the kernel refuses it.
+/// Reads a whole procfs file, answering `None` when the kernel holds it back.
 pub async fn proc_text(path: &str) -> Option<String> {
     read_text(path).await.ok()
 }
 
 /// Reads a text attribute with its trailing newline removed, answering
-/// `None` when the kernel refuses it.
+/// `None` when the kernel holds it back.
 pub async fn text(path: &str) -> Option<String> {
     read_attr(path).await.ok().map(|bytes| trimmed(&bytes))
 }
@@ -182,7 +181,9 @@ pub fn ranges(text: &str) -> Vec<u32> {
     for part in text.trim().split(',').filter(|part| !part.is_empty()) {
         match part.split_once('-') {
             Some((low, high)) => {
-                if let (Ok(low), Ok(high)) = (low.parse::<u32>(), high.parse::<u32>()) {
+                if let (Ok(low), Ok(high)) =
+                    (low.parse::<u32>(), high.parse::<u32>())
+                {
                     out.extend(low..=high);
                 }
             }

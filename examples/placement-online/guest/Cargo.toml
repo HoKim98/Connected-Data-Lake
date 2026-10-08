@@ -1,18 +1,21 @@
 [package]
-name = "placement-online-guest"
+name = "wasm-direct-example-placement-online-guest"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 test = false
+
 [features]
 default = []
-std = ["dep:example-runner", "wasm-direct-core/std"]
+std = ["dep:wasm-direct-example-base", "wasm-direct-core/std"]
 unwind = ["wasm-direct-core/unwind"]
+
 [dependencies]
-example-runner = { workspace = true, optional = true }
 wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
+wasm-direct-example-base = { workspace = true, optional = true }
 
 [dev-dependencies]
-example-runner = { workspace = true }
+wasm-direct-example-base = { workspace = true }

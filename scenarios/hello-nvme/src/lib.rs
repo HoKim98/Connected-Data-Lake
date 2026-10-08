@@ -1,3 +1,4 @@
+//! NVMe read commands through an epipe between two guest elements.
 #![feature(const_default)]
 #![feature(const_trait_impl)]
 #![feature(derive_const)]
@@ -7,6 +8,8 @@
 
 extern crate alloc;
 
+mod consts;
+
 use alloc::{boxed::Box, format, string::String};
 use core::{cell::UnsafeCell, ptr};
 
@@ -14,15 +17,13 @@ use byte_unit::Byte;
 use serde::Deserialize;
 use wasm_direct_core::{
     buf::{Buf, BufDyn, DMABuf},
-    debug::DebugCounter,
-    default::TryDefault,
     epipe::{
-        EPipeBuf, EPipeBufQueue, EPipeEntry, EPipeInterpreter, ElementResult,
-        ElementState, LazyGraph, LazyNode, StaticElement, spawn_unchecked,
-        static_element,
+        EPipeBuf, EPipeBufQueue, EPipeInterpreter, ElementResult, ElementState,
+        LazyGraph, LazyNode, StaticElement, spawn_unchecked, static_element,
     },
+    error::ErrorKind,
     future::requeue,
-    primitive::U64Primitive,
+    primitive::{SplitPrimitive, U64Primitive},
     result::Result,
     ring::{GuestRing, RawGuestRing},
     sys::device::nvme,
@@ -32,13 +33,13 @@ use wasm_direct_core::{
     zerocopy::{FromBytes, IntoBytes},
 };
 
-// define a pipeline
-const BUFFER_CHUNK_SIZE: usize = 1048576; // 1MiB
-const BUFFER_QUEUE_SIZE: usize = 32;
-const ELEMENT_QUEUE_SIZE: usize = (8 * 3_usize).next_power_of_two();
-const ELEMENT_QUEUE_BUFFER_SIZE: usize =
-    ELEMENT_QUEUE_SIZE * size_of::<EPipeEntry>();
+use crate::consts::{
+    BUFFER_CHUNK_SIZE, BUFFER_QUEUE_SIZE, DMA_BUFFER_SIZE,
+    ELEMENT_QUEUE_BUFFER_SIZE, ELEMENT_QUEUE_SIZE, NVME_READ_ADDRESS,
+};
 
+/// The pipeline that runs the submission entries of `buf` on the NVMe
+/// device between the two guest elements.
 fn build_command(buf: &DMABuf) -> String {
     let base = buf.as_ptr().expose_provenance();
     let len = buf.len();
@@ -47,18 +48,20 @@ fn build_command(buf: &DMABuf) -> String {
     )
 }
 
+/// The arguments of [`NvmeReadSrc`].
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-struct NvmeTestSrcTemplate {}
+struct NvmeReadSrcTemplate {}
 
+/// A source that emits one chunk of NVMe read submission entries.
 #[static_element]
-struct NvmeTestSrc {
-    counter: DebugCounter,
+struct NvmeReadSrc {
+    /// Whether the chunk has been emitted.
     fused: bool,
 }
 
-impl StaticElement for NvmeTestSrc {
-    type Template = NvmeTestSrcTemplate;
+impl StaticElement for NvmeReadSrc {
+    type Template = NvmeReadSrcTemplate;
 
     const NUM_SINKS: usize = 1;
     const NUM_SRCS: usize = 0;
@@ -78,10 +81,7 @@ impl StaticElement for NvmeTestSrc {
         let [_sink] = sinks;
 
         // done
-        Ok(Self {
-            counter: DebugCounter::new("epipe/nvme-test-src").await,
-            fused: false,
-        })
+        Ok(Self { fused: false })
     }
 
     async fn call(
@@ -89,14 +89,10 @@ impl StaticElement for NvmeTestSrc {
         srcs: [Option<EPipeBuf>; Self::NUM_SRCS],
         sinks: &mut [EPipeBufQueue; Self::NUM_SINKS],
     ) -> Result<ElementResult> {
-        let &mut Self {
-            ref mut counter,
-            ref mut fused,
-        } = self;
+        let &mut Self { ref mut fused } = self;
 
         // enter
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!("nvmetestsrc");
+        ::wasm_direct_core::tracing::debug!("nvmereadsrc");
 
         // get sources
         let [] = srcs;
@@ -113,9 +109,10 @@ impl StaticElement for NvmeTestSrc {
         let mut chunk = sink.alloc().await;
 
         // create a submission entry
-        // FIXME: offset 상수 정의 (0x100000000)
-        let addr = 0x2A000;
-        wasm_direct_core::print::dbg!(addr);
+        ::wasm_direct_core::tracing::debug!(
+            addr = NVME_READ_ADDRESS,
+            "nvme read submission",
+        );
         let cid = 0;
         let nsid = 1;
         let lba: u64 = 0;
@@ -124,9 +121,9 @@ impl StaticElement for NvmeTestSrc {
             opcode: nvme::squeue::NvmeCommandOpcode::Read,
             cid,
             nsid,
-            dptr: addr.to_u64(),
-            cdw10: lba as u32, // Starting LBA (SLBA); 31:00
-            cdw11: (lba >> 32) as u32, // Starting LBA (SLBA); 63:32
+            dptr: NVME_READ_ADDRESS,
+            cdw10: lba.low_half(), // Starting LBA (SLBA); 31:00
+            cdw11: lba.high_half(), // Starting LBA (SLBA); 63:32
             cdw12: {
                 let lr = 0b0 << 31; // Limited Retry (LR)
                 let fua = 0b0 << 30; // Force Unit Access (FUA)
@@ -134,16 +131,8 @@ impl StaticElement for NvmeTestSrc {
                 let nlb = u32::from(nlb.strict_sub(1)); // Number of Logical Blocks (NLB)
                 lr | fua | prinfo | nlb
             },
-            cdw13: {
-                #[allow(clippy::let_and_return, clippy::unusual_byte_groupings)]
-                let dsm = 0b_00_00_0000; // Dataset Management (DSM)
-                dsm
-            },
-            cdw14: {
-                #[allow(clippy::let_and_return)]
-                let eilbrt = 0x00000000; // Expected Initial Logical Block Reference Tag (EILBRT)
-                eilbrt
-            },
+            cdw13: 0, // Dataset Management (DSM)
+            cdw14: 0, // Expected Initial Logical Block Reference Tag (EILBRT)
             cdw15: {
                 let elbatm = 0x0000 << 16; // Expected Logical Block Application Tag Mask (ELBATM)
                 let elbat = 0x0000; // Expected Logical Block Application Tag (ELBAT)
@@ -168,21 +157,25 @@ impl StaticElement for NvmeTestSrc {
     }
 }
 
+/// The arguments of [`NvmeReadSink`].
 #[derive(Clone, Debug, Deserialize)]
 #[serde(rename_all = "kebab-case")]
-struct NvmeTestSinkTemplate {
+struct NvmeReadSinkTemplate {
+    /// The address of the DMA buffer.
     addr: Byte,
+    /// The length of the DMA buffer.
     len: Byte,
 }
 
+/// A sink that takes the NVMe completion entries of each chunk.
 #[static_element]
-struct NvmeTestSink {
-    counter: DebugCounter,
+struct NvmeReadSink {
+    /// The DMA buffer the read commands fill.
     buf: *const [u8],
 }
 
-impl StaticElement for NvmeTestSink {
-    type Template = NvmeTestSinkTemplate;
+impl StaticElement for NvmeReadSink {
+    type Template = NvmeReadSinkTemplate;
 
     const NUM_SINKS: usize = 1;
     const NUM_SRCS: usize = 1;
@@ -203,17 +196,16 @@ impl StaticElement for NvmeTestSink {
 
         // get a DMA buffer
         let buf = {
-            let data: *const u8 =
-                ptr::with_exposed_provenance(addr.as_u64() as usize);
-            let len = len.as_u64() as usize;
+            let addr = usize::try_from(addr.as_u64())
+                .map_err(|_| ErrorKind::InvalidInput)?;
+            let len = usize::try_from(len.as_u64())
+                .map_err(|_| ErrorKind::InvalidInput)?;
+            let data: *const u8 = ptr::with_exposed_provenance(addr);
             ptr::from_raw_parts(data, len)
         };
 
         // done
-        Ok(Self {
-            counter: DebugCounter::new("epipe/nvme-test-sink").await,
-            buf,
-        })
+        Ok(Self { buf })
     }
 
     async fn call(
@@ -221,14 +213,10 @@ impl StaticElement for NvmeTestSink {
         srcs: [Option<EPipeBuf>; Self::NUM_SRCS],
         sinks: &mut [EPipeBufQueue; Self::NUM_SINKS],
     ) -> Result<ElementResult> {
-        let &mut Self {
-            ref mut counter,
-            buf,
-        } = self;
+        let &mut Self { buf } = self;
 
         // enter
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!("nvmetestsink");
+        ::wasm_direct_core::tracing::debug!("nvmereadsink");
 
         // get sources
         let [src] = srcs;
@@ -246,19 +234,19 @@ impl StaticElement for NvmeTestSink {
         let cqes = <[nvme::cqueue::Entry]>::ref_from_bytes(src.as_slice())
             .expect("invalid nvme completion entries");
 
-        // handle entries
-        for cqe in cqes {
-            // wasm_direct_core::print::dbg!(cqe);
-        }
-        // wasm_direct_core::print::dbg!(str::from_utf8(unsafe {
-        //     buf.as_ref_unchecked()
-        // })?);
+        // report
+        ::wasm_direct_core::tracing::debug!(
+            completions = cqes.len(),
+            len = buf.len(),
+            "nvme read completions",
+        );
 
         // done
         Ok(ElementResult::Ready(src))
     }
 }
 
+/// Runs NVMe read commands through an epipe between two guest elements.
 #[::wasm_direct_core::export(
     namespace = "scenario",
     name = "bench-epipe-with-nvme-cmd"
@@ -266,23 +254,22 @@ impl StaticElement for NvmeTestSink {
 async fn bench_epipe_with_nvme_cmd() -> Result<()> {
     // create a DMA buffer
     let buf: DMABuf = cfg_select! {
-        target_family = "wasm" => {{
-            let capacity = 4096;
-            let layout = ::core::alloc::Layout::from_size_align(capacity, capacity)?;
-            DMABuf::new_heap(layout).into_dyn()
-        }},
-        _ => {{
-            let capacity = 4096;
-            DMABuf::anonymous(capacity)?.into_dyn()
-        }},
+        target_family = "wasm" => {
+            DMABuf::new_heap(::core::alloc::Layout::from_size_align(
+                DMA_BUFFER_SIZE,
+                DMA_BUFFER_SIZE,
+            )?)
+            .into_dyn()
+        },
+        _ => { DMABuf::anonymous(DMA_BUFFER_SIZE)?.into_dyn() },
     };
 
     // create an interpreter
     let mut interpreter = EPipeInterpreter::try_empty()?;
 
     // register element builders
-    interpreter.register(NvmeTestSrcBuilder::default());
-    interpreter.register(NvmeTestSinkBuilder::default());
+    interpreter.register(NvmeReadSrcBuilder::default());
+    interpreter.register(NvmeReadSinkBuilder::default());
 
     // build guest elements
     let mut state = ElementState::default();
@@ -294,8 +281,8 @@ async fn bench_epipe_with_nvme_cmd() -> Result<()> {
         len = buf.len(),
     );
     let elements = [
-        interpreter.build_node("nvmetestsrc", &args, &mut state)?,
-        interpreter.build_node("nvmetestsink", &args, &mut state)?,
+        interpreter.build_node("nvmereadsrc", &args, &mut state)?,
+        interpreter.build_node("nvmereadsink", &args, &mut state)?,
     ];
     drop(interpreter);
 
@@ -323,9 +310,11 @@ async fn bench_epipe_with_nvme_cmd() -> Result<()> {
     let wq = FIFOWorkQueue::with_capacity(ELEMENT_QUEUE_SIZE.to_u64());
 
     // create a queue ring
+    // SAFETY: the zeroed buffers outlive the rings
     let mut cq = unsafe {
         UnsafeCell::new(RawGuestRing::from_raw_slice(&mut cq).unwrap())
     };
+    // SAFETY: the zeroed buffers outlive the rings
     let mut sq = unsafe {
         UnsafeCell::new(RawGuestRing::from_raw_slice(&mut sq).unwrap())
     };
@@ -346,11 +335,13 @@ async fn bench_epipe_with_nvme_cmd() -> Result<()> {
         let queue = GuestWorkQueue::new(sq);
         LocalWorkQueue::new(queue)
     };
-    let wq = LocalWorkTable::with_capacity(wq, ELEMENT_QUEUE_SIZE.to_u64());
+    let wq = LocalWorkTable::with_capacity(wq, capacity);
 
     // spawn
     let command = build_command(&buf);
+    // SAFETY: the host graph outlives the guest graph
     let graph_guest = unsafe { graph_host.to_guest() };
+    // SAFETY: the buffers, graphs and queues outlive the epipe
     let epipe = unsafe {
         spawn_unchecked(
             &command,

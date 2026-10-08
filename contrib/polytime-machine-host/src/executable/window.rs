@@ -2,7 +2,7 @@
 //!
 //! This is a proof pass, not an execution engine: it never reads packet bytes
 //! or produces a guest result. Both outcomes of every conditional are checked.
-//! Unsupported transport is refused before any native image is returned.
+//! Unsupported transport stops before any native image is returned.
 
 use alloc::{vec, vec::Vec};
 use polyasm_format::{
@@ -12,11 +12,14 @@ use polyasm_format::{
     register::Register,
 };
 use polytime_core::Result;
-use wasm_direct_core::error::{bail, error};
+use wasm_direct_core::{
+    error::{bail, error},
+    primitive::{ShortPrimitive, SplitPrimitive},
+};
 
 use super::Plan;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Value {
     Scalar,
     Context,
@@ -27,14 +30,18 @@ enum Value {
     Range { origin: u32, length: u32 },
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The spill slots a state holds, each a slot number beside the value it
+/// keeps.
+type Spills = Vec<(u16, Value)>;
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct State {
     registers: [Value; REGISTER_SET_WIDTH],
-    spills: Vec<(u16, Value)>,
+    spills: Spills,
     grants: Vec<(u32, u32)>,
     memory: Vec<(i64, u32, Value)>,
     frames: Vec<(i64, u32, u32)>,
-    calls: Vec<(u32, u32, Vec<(u16, Value)>)>,
+    calls: Vec<(u32, u32, Spills)>,
 }
 
 impl State {
@@ -48,7 +55,7 @@ impl State {
 }
 
 /// Record and original PC are both retained; labels are local to a record.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Location {
     pub(crate) record: u32,
     pub(crate) pc: u32,
@@ -91,7 +98,7 @@ impl Proof {
             calls: Vec::new(),
         };
         initial.set(Register::R0, Value::Context);
-        initial.set(Register::R30, Value::Frame(plan.stack_top as i64));
+        initial.set(Register::R30, Value::Frame(plan.stack_top.cast_signed()));
         let mut pending = vec![(record, 0, initial)];
         let mut visited = Vec::new();
         let mut proof = Self {
@@ -103,7 +110,7 @@ impl Proof {
             if visited.contains(&(record, index, state.clone())) {
                 continue;
             }
-            // Explicit refusal, never a partial proof, on excessive path
+            // An explicit error, never a partial proof, on excessive path
             // demand.
             if visited.len() == 16384 {
                 bail!(Unsupported, "packet window proof exceeds 16384 states")
@@ -299,19 +306,19 @@ impl Proof {
                 }
                 OpCode::Xconst8(row) => state.set(
                     row.into.register,
-                    Value::Constant(row.immediate as u64),
+                    Value::Constant(i64::from(row.immediate).cast_unsigned()),
                 ),
                 OpCode::Xconst16(row) => state.set(
                     row.into.register,
-                    Value::Constant(row.immediate as u64),
+                    Value::Constant(i64::from(row.immediate).cast_unsigned()),
                 ),
                 OpCode::Xconst32(row) => state.set(
                     row.into.register,
-                    Value::Constant(row.immediate as u32 as u64),
+                    Value::Constant(u64::from(row.immediate.cast_unsigned())),
                 ),
                 OpCode::Xconst64(row) => state.set(
                     row.into.register,
-                    Value::Constant(row.immediate as u64),
+                    Value::Constant(row.immediate.cast_unsigned()),
                 ),
                 OpCode::Xzero(row) => {
                     state.set(row.into.register, Value::Constant(0))
@@ -333,45 +340,45 @@ impl Proof {
                 OpCode::Xshl32U6(row) => state.set(
                     row.into.register,
                     state.get(row.from.register).unary(|n| {
-                        ((n as u32).wrapping_shl(row.by as u32)) as u64
+                        u64::from(n.low_half().wrapping_shl(u32::from(row.by)))
                     }),
                 ),
                 OpCode::Xshr32UU6(row) => state.set(
                     row.into.register,
                     state.get(row.from.register).unary(|n| {
-                        ((n as u32).wrapping_shr(row.by as u32)) as u64
+                        u64::from(n.low_half().wrapping_shr(u32::from(row.by)))
                     }),
                 ),
                 OpCode::Xshl64U6(row) => state.set(
                     row.into.register,
                     state
                         .get(row.from.register)
-                        .unary(|n| n.wrapping_shl(row.by as u32)),
+                        .unary(|n| n.wrapping_shl(u32::from(row.by))),
                 ),
                 OpCode::Xshr64UU6(row) => state.set(
                     row.into.register,
                     state
                         .get(row.from.register)
-                        .unary(|n| n.wrapping_shr(row.by as u32)),
+                        .unary(|n| n.wrapping_shr(u32::from(row.by))),
                 ),
                 OpCode::Bswap16(row) => state.set(
                     row.into.register,
                     state
                         .get(row.from.register)
-                        .unary(|n| (n as u16).swap_bytes() as u64),
+                        .unary(|n| u64::from(n.low_half().low_half().swap_bytes())),
                 ),
                 OpCode::Bswap32(row) => state.set(
                     row.into.register,
                     state
                         .get(row.from.register)
-                        .unary(|n| (n as u32).swap_bytes() as u64),
+                        .unary(|n| u64::from(n.low_half().swap_bytes())),
                 ),
                 OpCode::XBor32(row) => state.set(
                     row.into.register,
                     Value::binary(
                         state.get(row.lhs.register),
                         state.get(row.rhs.register),
-                        |a, b| ((a | b) as u32) as u64,
+                        |a, b| u64::from((a | b).low_half()),
                     ),
                 ),
                 OpCode::Xeq32(row) => state.set(
@@ -379,7 +386,7 @@ impl Proof {
                     Value::binary(
                         state.get(row.lhs.register).narrow(32),
                         state.get(row.rhs.register).narrow(32),
-                        |a, b| (a == b) as u64,
+                        |a, b| u64::from(a == b),
                     ),
                 ),
                 OpCode::Xeq64(row) => state.set(
@@ -394,7 +401,7 @@ impl Proof {
                     Value::binary(
                         state.get(row.lhs.register),
                         state.get(row.rhs.register),
-                        |a, b| (a < b) as u64,
+                        |a, b| u64::from(a < b),
                     ),
                 ),
                 OpCode::XSelect32(row) => {
@@ -458,7 +465,7 @@ impl Proof {
                 OpCode::BrIfXugteq64U8(row) => {
                     let c = state
                         .get(row.lhs.register)
-                        .unary(|n| (n >= u64::from(row.rhs)) as u64);
+                        .unary(|n| u64::from(n >= u64::from(row.rhs)));
                     for (truth, branch) in state.outcomes(c) {
                         pending.push((
                             record,
@@ -469,9 +476,9 @@ impl Proof {
                     continue;
                 }
                 OpCode::BrIfXeq64I8(row) => {
-                    let c = state
-                        .get(row.lhs.register)
-                        .unary(|n| (n == row.rhs as i64 as u64) as u64);
+                    let c = state.get(row.lhs.register).unary(|n| {
+                        u64::from(n == i64::from(row.rhs).cast_unsigned())
+                    });
                     for (truth, branch) in state.outcomes(c) {
                         pending.push((
                             record,
@@ -484,7 +491,7 @@ impl Proof {
                 OpCode::BrIfXugt64U32(row) => {
                     let c = state
                         .get(row.lhs.register)
-                        .unary(|n| (n > u64::from(row.rhs)) as u64);
+                        .unary(|n| u64::from(n > u64::from(row.rhs)));
                     for (truth, branch) in state.outcomes(c) {
                         pending.push((
                             record,
@@ -498,7 +505,7 @@ impl Proof {
                     let c = state
                         .get(row.lhs.register)
                         .narrow(32)
-                        .unary(|n| (n < u64::from(row.rhs)) as u64);
+                        .unary(|n| u64::from(n < u64::from(row.rhs)));
                     for (truth, branch) in state.outcomes(c) {
                         pending.push((
                             record,
@@ -512,7 +519,7 @@ impl Proof {
                     let c = Value::binary(
                         state.get(row.lhs.register),
                         state.get(row.rhs.register),
-                        |a, b| (a <= b) as u64,
+                        |a, b| u64::from(a <= b),
                     );
                     for (truth, branch) in state.outcomes(c) {
                         pending.push((
@@ -527,7 +534,7 @@ impl Proof {
                     let c = Value::binary(
                         state.get(row.lhs.register),
                         state.get(row.rhs.register),
-                        |a, b| (a < b) as u64,
+                        |a, b| u64::from(a < b),
                     );
                     for (truth, branch) in state.outcomes(c) {
                         pending.push((
@@ -542,7 +549,7 @@ impl Proof {
                     if let Value::Constant(n) = state.get(row.index.register) {
                         let target = row
                             .arms
-                            .get(n as u32 as usize)
+                            .get(n.low_half().to_usize())
                             .or_else(|| row.arms.last())
                             .ok_or_else(|| {
                                 error!(
@@ -591,7 +598,9 @@ impl Proof {
                 OpCode::Xsub32U8(row) => state.set(
                     row.into.register,
                     state.get(row.from.register).unary(|n| {
-                        (n as u32).wrapping_sub(u32::from(row.immediate)) as u64
+                        u64::from(
+                            n.low_half().wrapping_sub(u32::from(row.immediate)),
+                        )
                     }),
                 ),
                 OpCode::Jump(row) => {
@@ -656,11 +665,11 @@ impl Value {
         match self {
             Self::Constant(a) => Self::Constant(a.wrapping_add(n)),
             Self::Frame(a) => a
-                .checked_add(n as i64)
+                .checked_add(n.cast_signed())
                 .map(Self::Frame)
                 .unwrap_or(Self::Scalar),
             Self::Start(origin, a) => a
-                .checked_add(n as i64)
+                .checked_add(n.cast_signed())
                 .map(|offset| Self::Start(origin, offset))
                 .unwrap_or(Self::Scalar),
             _ => Self::Scalar,
@@ -694,7 +703,7 @@ impl Value {
         match (a, b) {
             (Self::Start(_, 0), Self::Constant(0))
             | (Self::Constant(0), Self::Start(_, 0)) => Self::Constant(0),
-            _ => Self::binary(a, b, |a, b| (a == b) as u64),
+            _ => Self::binary(a, b, |a, b| u64::from(a == b)),
         }
     }
 }
@@ -813,10 +822,10 @@ impl State {
             let old_end = old + i64::from(n);
             if old < end && at < old_end {
                 if old < at {
-                    remnants.push((old, (at - old) as u32, Value::Scalar));
+                    remnants.push((old, (at - old).cast_unsigned().low_half(), Value::Scalar));
                 }
                 if end < old_end {
-                    remnants.push((end, (old_end - end) as u32, Value::Scalar));
+                    remnants.push((end, (old_end - end).cast_unsigned().low_half(), Value::Scalar));
                 }
             }
         }
@@ -869,10 +878,10 @@ impl State {
             bail!(InvalidData, "packet window invalid stack pointer")
         };
         if at < sp
-            || at < plan.stack_bottom as i64
+            || at < plan.stack_bottom.cast_signed()
             || at
                 .checked_add(i64::from(width))
-                .is_none_or(|end| end > plan.stack_top as i64)
+                .is_none_or(|end| end > plan.stack_top.cast_signed())
         {
             bail!(
                 InvalidData,

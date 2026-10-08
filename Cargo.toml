@@ -2,29 +2,11 @@
 default-members = ["crates/wasm-direct"]
 exclude = [
     "3rd",
-    "contrib/polydoom/x11",
-    # An eBPF program names a target of its own, and a host build answers for
-    # none of it.
-    #
-    # As a member, `ebpf/*` draws `cargo check --workspace --all-targets` to it
-    # for `x86_64-unknown-linux-gnu` and stops twice: `aya-ebpf` carries no host
-    # build at all, and a `no_std` binary refuses under a profile that unwinds.
-    # Both answers name the host as the wrong target for it. The directory
-    # carries its own `[workspace]` and its own `[patch.crates-io]`, and
-    # `.cargo/config.toml` spells the `bpfel-unknown-none` flags (`panic=abort`
-    # among them) that the build it *is* written for wants, so the crate is
-    # built by `cargo build --target bpfel-unknown-none` from inside its own
-    # directory.
+    # `ebpf` builds for `bpfel-unknown-none` alone. It carries its own
+    # `[workspace]` and `[patch.crates-io]`, `.cargo/config.toml` holds the
+    # `bpfel-unknown-none` flags (`panic=abort` among them), and
+    # `cargo build --target bpfel-unknown-none` runs inside that directory.
     "ebpf",
-    "samples",
-    "services/apache-iceberg",
-    "services/gstreamer",
-    "services/lambda",
-    "services/python/__pycache__",
-    "services/python/*",
-    "services/python-s3/__pycache__",
-    # TODO: To be removed!
-    "services/python-s3/*",
 ]
 members = [
     "contrib/dynmodel",
@@ -70,7 +52,6 @@ members = [
     "contrib/polyverse",
     "contrib/polyverse-render",
     "contrib/polyverse-window",
-    "contrib/poolmap",
     "contrib/staging-mem2reg",
     "contrib/transcriber-rt",
     "contrib/wasm-direct-fs",
@@ -82,68 +63,34 @@ members = [
     "examples/*/runner",
     "examples/ai-inference/*/guest",
     "examples/ai-inference/*/runner",
-    "examples/base/runner",
-    "examples/web/base",
     "examples/web/*/guest",
     "examples/web/*/runner",
+    "examples/web/base",
     "scenarios/*",
     "services/*/*",
 ]
 resolver = "3"
-
-[profile.bench]
-debug = true
-lto = "fat"
-opt-level = 3
-strip = false
-
-[profile.dev]
-opt-level = 1 # serde + tracing may causes stack overflow
-
-[profile.nostd]
-debug = true
-inherits = "release"
-panic = "abort"
-
-[profile.production]
-debug = false
-inherits = "release"
-lto = "fat"
-strip = true
-
-[profile.profile]
-debug = true
-inherits = "release"
-strip = false
-
-[profile.release]
-# codegen-units = 1
-# lto = true
-# opt-level = 3
-strip = true
 
 [workspace.package]
 authors = ["Ho Kim <ho.kim@ulagbulag.io>"]
 description = "Connected Data Lake"
 documentation = "https://github.com/SmartX-Team/Connected-Data-Lake"
 edition = "2024"
+homepage = "https://github.com/SmartX-Team/Connected-Data-Lake"
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = ["connected-data-lake", "kubernetes", "object-store"]
 license = "GPL-3.0-or-later WITH Classpath-exception-2.0"
 readme = "./README.md"
-rust-version = "1.98"
-homepage = "https://github.com/SmartX-Team/Connected-Data-Lake"
 repository = "https://github.com/SmartX-Team/Connected-Data-Lake"
+rust-version = "1.98"
 
 version = "0.1.0" # A placeholder
 
 [workspace.lints.clippy]
-# A cast that truncates or reinterprets says nothing about which it does, so
-# every one of them is a conversion whose failure has no name. The rule has
-# stood without a judge, and a rule the tree never asks about is one the tree
-# does not have: this is what asks.
+# Every conversion names its failure through `From`, `TryFrom` or an explicit
+# method, so a truncating or reinterpreting `as` cast stands out.
 as_conversions = "warn"
-blocks_in_conditions = "allow" # opentelemetry tracing macro would be noisy
+blocks_in_conditions = "allow" # the tracing instrument macro expands into them
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
@@ -157,16 +104,12 @@ cdl = { path = "crates/cdl" }
 cdl-model-s3 = { path = "models/s3" }
 dynmodel = { path = "contrib/dynmodel" }
 dynstat = { path = "crates/dynstat" }
-example-runner = { path = "examples/base/runner" }
 fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
 polyasm = { path = "contrib/polyasm" }
 polyasm-format = { path = "contrib/polyasm-format" }
 polydoom-engine = { path = "contrib/polydoom/engine" }
 polydoom-pure = { path = "contrib/polydoom/pure" }
-polydoom-rngd-compile = { path = "contrib/polydoom/rngd-compile" }
-polydoom-rngd-device = { path = "contrib/polydoom/rngd-device" }
-polydoom-rngd-emulate = { path = "contrib/polydoom/rngd-emulate" }
 polylogy = { path = "contrib/polylogy", default-features = false }
 polylogy-control = { path = "contrib/polylogy-control" }
 polylogy-graph = { path = "contrib/polylogy-graph" }
@@ -191,7 +134,6 @@ polytime-machine-shader = { path = "contrib/polytime-machine-shader" }
 polytime-machine-ubpf = { path = "contrib/polytime-machine-ubpf" }
 polytime-machine-verilog = { path = "contrib/polytime-machine-verilog" }
 polytime-machine-wasm = { path = "contrib/polytime-machine-wasm" }
-polytime-pe-emulate = { path = "contrib/polytime-pe-emulate" }
 polytime-plugin-bounds = { path = "contrib/polytime-plugin-bounds" }
 polytime-plugin-cost = { path = "contrib/polytime-plugin-cost" }
 polytime-plugin-fuel = { path = "contrib/polytime-plugin-fuel" }
@@ -214,8 +156,35 @@ wasm-direct-transcriber-rt = { path = "contrib/transcriber-rt" }
 wasm-direct-utils = { path = "crates/wasm-direct-utils" }
 wasm-direct-x11 = { path = "contrib/wasm-direct-x11" }
 
-openark-core = { path = "3rd/contrib/openark/crates/openark-core", default-features = false }
-string-combiner = { path = "3rd/contrib/string-combiner", default-features = false }
+# Examples
+wasm-direct-example-ai-inference-gpt-oss-120b-guest = { path = "examples/ai-inference/gpt-oss-120b/guest", default-features = false }
+wasm-direct-example-base = { path = "examples/base/runner" }
+wasm-direct-example-operators-guest = { path = "examples/operators/guest" }
+wasm-direct-example-placement-cost-parquet-guest = { path = "examples/placement-cost-parquet/guest" }
+wasm-direct-example-polyasm-atomic-guest = { path = "examples/polyasm-atomic/guest" }
+wasm-direct-example-polyasm-checksum-guest = { path = "examples/polyasm-checksum/guest" }
+wasm-direct-example-polyasm-xdp-guest = { path = "examples/polyasm-xdp/guest" }
+wasm-direct-example-polyverse-curve-guest = { path = "examples/polyverse-curve/guest" }
+wasm-direct-example-polyverse-gradient-guest = { path = "examples/polyverse-gradient/guest" }
+wasm-direct-example-polyverse-palette-guest = { path = "examples/polyverse-palette/guest" }
+wasm-direct-example-polyverse-pulse-guest = { path = "examples/polyverse-pulse/guest" }
+wasm-direct-example-tensor-guest = { path = "examples/tensor/guest" }
+wasm-direct-example-web = { path = "examples/web/base" }
+wasm-direct-example-web-block-websocket-guest = { path = "examples/web/block-websocket/guest" }
+wasm-direct-example-web-converged-browser-guest = { path = "examples/web/converged-browser/guest" }
+wasm-direct-example-web-converged-case-guest = { path = "examples/web/converged-case/guest" }
+wasm-direct-example-web-converged-nvme-websocket = { path = "examples/web/converged-nvme-websocket/runner" }
+wasm-direct-example-web-converged-nvme-websocket-guest = { path = "examples/web/converged-nvme-websocket/guest" }
+wasm-direct-example-web-polyverse-guest = { path = "examples/web/polyverse/guest" }
+
+# Scenarios
+wasm-direct-scenario-log-filter-pipe = { path = "scenarios/log-filter-pipe" }
+
+# Services
+wasm-direct-service-ai-inference-protocol = { path = "services/ai-inference/protocol" }
+wasm-direct-service-s3-object-post = { path = "services/s3/object-post", default-features = false }
+
+openark-core = { version = "=0.0", default-features = false }
 
 base64 = { version = "=0.22", default-features = false }
 bitflags = { version = "=2.13", default-features = false }
@@ -233,6 +202,7 @@ jiff = { version = "=0.2", default-features = false }
 lalrpop = { version = "=0.23", default-features = false }
 lalrpop-util = { version = "=0.23", default-features = false }
 libc = { version = "=0.2", default-features = false }
+libm = { version = "=0.2", default-features = false }
 notify = { version = "=8.2", default-features = false, features = [
     "macos_fsevent",
 ] }
@@ -243,20 +213,20 @@ proc-macro2 = { version = "=1.0", default-features = false }
 quick-xml = { version = "=0.40", default-features = false }
 quote = { version = "=1.0", default-features = false }
 rand = { version = "=0.10", default-features = false }
+rayon = { version = "=1.12", default-features = false }
 regex = { version = "=1.12", default-features = false }
 ring = { version = "=0.17", default-features = false }
-rustc-demangle = { version = "=0.1", default-features = false }
 serde = { version = "=1.0", default-features = false }
 serde-json = { package = "serde_json", version = "=1.0", default-features = false }
 serde-urlencoded = { package = "serde_urlencoded", version = "=0.7", default-features = false }
+sha1 = { version = "=0.10", default-features = false }
 sha2 = { version = "=0.10", default-features = false }
 slab = { version = "=0.4", default-features = false }
 spin = { version = "=0.10", default-features = false }
 syn = { version = "=2.0", default-features = false }
 tempfile = { version = "=3.27" }
-thiserror = { version = "=2.0", default-features = false }
 tracing = { version = "=0.1", default-features = false }
-url = { version = "=2.5", default-features = false }
+tracing-subscriber = { version = "=0.3", default-features = false }
 uuid = { version = "=1.23", default-features = false }
 zerocopy = { version = "=0.8", default-features = false }
 
@@ -268,7 +238,6 @@ criterion = { version = "=0.8", default-features = false, features = [
     "plotters",
     "rayon",
 ] }
-criterion-macro = { version = "=0.4", default-features = false }
 nix = { version = "=0.31", default-features = false }
 pprof = { version = "=0.15", default-features = false }
 serial-test = { package = "serial_test", version = "=3.5", default-features = false, features = [
@@ -288,25 +257,11 @@ backtrace = { version = "=0.3", default-features = false }
 uefi-raw = { version = "=0.14", default-features = false }
 unwinding = { version = "=0.2", default-features = false }
 
-# for CLI | TUI
+# for CLI
 clap = { version = "=4.6", default-features = false }
-color-eyre = { version = "=0.6" }
-crossterm = { version = "=0.29" }
-ratatui = { version = "=0.30", features = ["all-widgets"] }
 
 # for compatibility
 anyhow = { version = "=1.0", default-features = false }
-
-# for eBPF
-aya = { version = "=0.13", default-features = false }
-aya-build = { version = "=0.1.3", default-features = false }
-aya-ebpf = { version = "=0.1", default-features = false }
-aya-log = { version = "=0.2", default-features = false }
-aya-log-ebpf = { version = "=0.1.0", default-features = false }
-which = { version = "=8.0", default-features = false, features = [
-    "real-sys",
-    "tracing",
-] }
 
 # for eDMA
 io-uring = { version = "=0.7", default-features = false }
@@ -320,8 +275,13 @@ cranelift-interpreter = { version = "=0.132", default-features = false }
 cranelift-reader = { version = "=0.132", default-features = false }
 dlmalloc = { version = "=0.2", default-features = false }
 gimli = { version = "=0.33", default-features = false }
+hyperlight-common = { version = "=0.13", default-features = false }
+hyperlight-guest = { version = "=0.13", default-features = false }
+hyperlight-guest-bin = { version = "=0.13", default-features = false }
 hyperlight-host = { version = "=0.15", default-features = false }
+inkwell = { version = "=0.8", default-features = false }
 libloading = { version = "=0.9", default-features = false }
+llvm-sys = { version = "=211.0", default-features = false }
 object = { version = "=0.39", default-features = false }
 wamr = { package = "wamr-rust-sdk", version = "=1.0", default-features = false }
 wasmer = { version = "=7.1", default-features = false }
@@ -332,9 +292,9 @@ wasmtime = { version = "=45.0", default-features = false }
 gst = { package = "gstreamer", version = "=0.25", default-features = false }
 gst-audio = { package = "gstreamer-audio", version = "=0.25", default-features = false }
 gst-base = { package = "gstreamer-base", version = "=0.25", default-features = false }
-gst-plugin-version-helper = { version = "=0.8", default-features = false }
 
 # for contribs :: polydoom
+naga = { version = "=29.0", default-features = false }
 oplon = { version = "=1.0", default-features = false }
 pollster = { version = "=0.4", default-features = false }
 unicorn-engine = { version = "=2.1", default-features = false }
@@ -355,121 +315,91 @@ zeroize = { version = "=1.9", default-features = false }
 hound = { version = "=3.5", default-features = false }
 whisper-rs = { version = "=0.16", default-features = false }
 
-# Every vendored crate is named here, not merely depended on by `path`.
+# for examples :: parquet
+arrow-array = { version = "=58.1", default-features = false }
+arrow-schema = { version = "=58.1", default-features = false }
+parquet = { version = "=58.1", default-features = false }
+
+[profile.bench]
+debug = true
+lto = "fat"
+opt-level = 3
+strip = false
+
+[profile.dev]
+opt-level = 1 # serde and tracing overflow the stack at opt-level 0
+
+[profile.nostd]
+debug = true
+inherits = "release"
+panic = "abort"
+
+[profile.production]
+debug = false
+inherits = "release"
+lto = "fat"
+strip = true
+
+[profile.profile]
+debug = true
+inherits = "release"
+strip = false
+
+[profile.release]
+strip = true
+
+# Every crates.io name the build serves from this tree is named here, with its
+# path: a `3rd/` submodule for each package it serves, and the workspace member
+# itself for `polyasm-format`, which `3rd/dlmalloc-rs` reads by name.
 #
-# A `path` dependency adds a copy; it does not take the registry copy away.
-# When both sit in the graph the build compiles the registry one and the
-# vendored source is never read, so a test that passes says nothing about it
-# and a mutation planted in it stays green. `Compiling <crate>` printing twice
-# is what that looks like from outside, and a `[patch.crates-io]` entry is what
-# collapses it to one. Fifty-five vendored crates sat in that state, and the
-# measured build compiles every one of them from `~/.cargo/registry`.
+# A `path` dependency adds a second copy beside the registry one; a
+# `[patch.crates-io]` entry replaces the registry copy, so the build compiles
+# the `3rd/` source alone and `Compiling <crate>` prints once.
 [patch.crates-io]
-aho-corasick = { path = "./3rd/contrib/aho-corasick" }
-arrow-array = { path = "./3rd/contrib/arrow-array" }
-arrow-buffer = { path = "./3rd/contrib/arrow-buffer" }
-arrow-data = { path = "./3rd/contrib/arrow-data" }
-arrow-schema = { path = "./3rd/contrib/arrow-schema" }
-arrayvec = { path = "./3rd/contrib/arrayvec" }
-ascii-canvas = { path = "./3rd/contrib/ascii-canvas" }
-autocfg = { path = "./3rd/contrib/autocfg" }
-# aya = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
-# aya-build = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
-# aya-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
-# aya-log = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
-# aya-log-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
-bit-set = { path = "./3rd/contrib/bit-set" }
-bit-vec = { path = "./3rd/contrib/bit-vec" }
-bitflags = { path = "./3rd/contrib/bitflags" }
-block-buffer = { path = "./3rd/contrib/block-buffer" }
-byte-unit = { path = "./3rd/contrib/byte-unit" }
-cfg-if = { path = "./3rd/contrib/cfg-if" }
-convert_case = { path = "./3rd/contrib/convert_case" }
-cranelift-codegen = { path = "./3rd/contrib/wasmtime/cranelift/codegen" }
-cranelift-frontend = { path = "./3rd/contrib/wasmtime/cranelift/frontend" }
-cranelift-interpreter = { path = "./3rd/contrib/wasmtime/cranelift/interpreter" }
-cranelift-reader = { path = "./3rd/contrib/wasmtime/cranelift/reader" }
-crypto-common = { path = "./3rd/contrib/crypto-common" }
-# darling = { git = "https://github.com/TedDriggs/darling.git", branch = "master" }
-darling = { path = "./3rd/contrib/darling" }
-darling_core = { path = "./3rd/contrib/darling_core" }
-darling_macro = { path = "./3rd/contrib/darling_macro" }
-digest = { path = "./3rd/contrib/digest" }
-dlmalloc = { path = "./3rd/contrib/dlmalloc" }
-ena = { path = "./3rd/contrib/ena" }
-equivalent = { path = "./3rd/contrib/equivalent" }
-fixedbitset = { path = "./3rd/contrib/fixedbitset" }
-foldhash = { path = "./3rd/contrib/foldhash" }
-futures = { path = "./3rd/contrib/futures" }
-futures-channel = { path = "./3rd/contrib/futures-channel" }
-futures-core = { path = "./3rd/contrib/futures-core" }
-futures-io = { path = "./3rd/contrib/futures-io" }
-futures-macro = { path = "./3rd/contrib/futures-macro" }
-futures-sink = { path = "./3rd/contrib/futures-sink" }
-futures-task = { path = "./3rd/contrib/futures-task" }
-futures-util = { path = "./3rd/contrib/futures-util" }
-generic-array = { path = "./3rd/contrib/generic-array" }
-getrandom = { path = "./3rd/contrib/getrandom" }
-hashbrown = { path = "./3rd/contrib/hashbrown" }
-httparse = { path = "./3rd/contrib/httparse" }
-ident_case = { path = "./3rd/contrib/ident_case" }
-indexmap = { path = "./3rd/contrib/indexmap" }
+polyasm-format = { path = "./contrib/polyasm-format" }
+
+aho-corasick = { path = "./3rd/aho-corasick" }
+arrayvec = { path = "./3rd/arrayvec" }
+arrow-array = { path = "./3rd/arrow-rs/arrow-array" }
+arrow-buffer = { path = "./3rd/arrow-rs/arrow-buffer" }
+arrow-data = { path = "./3rd/arrow-rs/arrow-data" }
+arrow-schema = { path = "./3rd/arrow-rs/arrow-schema" }
+cranelift-codegen = { path = "./3rd/wasmtime/cranelift/codegen" }
+cranelift-frontend = { path = "./3rd/wasmtime/cranelift/frontend" }
+cranelift-interpreter = { path = "./3rd/wasmtime/cranelift/interpreter" }
+cranelift-reader = { path = "./3rd/wasmtime/cranelift/reader" }
+dlmalloc = { path = "./3rd/dlmalloc-rs" }
+futures = { path = "./3rd/futures-rs/futures" }
+futures-channel = { path = "./3rd/futures-rs/futures-channel" }
+futures-core = { path = "./3rd/futures-rs/futures-core" }
+futures-io = { path = "./3rd/futures-rs/futures-io" }
+futures-macro = { path = "./3rd/futures-rs/futures-macro" }
+futures-sink = { path = "./3rd/futures-rs/futures-sink" }
+futures-task = { path = "./3rd/futures-rs/futures-task" }
+futures-util = { path = "./3rd/futures-rs/futures-util" }
+getrandom = { path = "./3rd/getrandom" }
+httparse = { path = "./3rd/httparse" }
 io-uring = { path = "./3rd/io-uring" }
-itertools = { path = "./3rd/contrib/itertools" }
-itoa = { path = "./3rd/contrib/itoa" }
-jiff = { path = "./3rd/contrib/jiff" }
-keccak = { path = "./3rd/contrib/keccak" }
-lalrpop = { path = "./3rd/contrib/lalrpop" }
-lalrpop-util = { path = "./3rd/contrib/lalrpop-util" }
-libc = { path = "./3rd/contrib/libc" }
-lock_api = { path = "./3rd/contrib/lock_api" }
-memchr = { path = "./3rd/contrib/memchr" }
-new_debug_unreachable = { path = "./3rd/contrib/new_debug_unreachable" }
-num-bigint = { path = "./3rd/contrib/num-bigint" }
-num-traits = { path = "./3rd/contrib/num-traits" }
-parking_lot = { path = "./3rd/contrib/parking_lot" }
-parking_lot_core = { path = "./3rd/contrib/parking_lot_core" }
-parquet = { path = "./3rd/contrib/parquet" }
-petgraph = { path = "./3rd/contrib/petgraph" }
-phf_shared = { path = "./3rd/contrib/phf_shared" }
-pico-args = { path = "./3rd/contrib/pico-args" }
-pin-project = { path = "./3rd/contrib/pin-project" }
-pin-project-internal = { path = "./3rd/contrib/pin-project-internal" }
-pin-project-lite = { path = "./3rd/contrib/pin-project-lite" }
-portable-atomic = { path = "./3rd/contrib/portable-atomic" }
-pprof = { path = "./3rd/contrib/pprof" }
-precomputed-hash = { path = "./3rd/contrib/precomputed-hash" }
-proc-macro2 = { path = "./3rd/contrib/proc-macro2" }
-quote = { path = "./3rd/contrib/quote" }
-regex = { path = "./3rd/contrib/regex" }
-regex-automata = { path = "./3rd/contrib/regex-automata" }
-regex-syntax = { path = "./3rd/contrib/regex-syntax" }
-ring = { path = "./3rd/contrib/ring" }
-rust_decimal = { path = "./3rd/contrib/rust_decimal" }
-same-file = { path = "./3rd/contrib/same-file" }
-scopeguard = { path = "./3rd/contrib/scopeguard" }
-serde = { path = "./3rd/contrib/serde" }
-serde_core = { path = "./3rd/contrib/serde_core" }
-serde_derive = { path = "./3rd/contrib/serde_derive" }
-serde_json = { path = "./3rd/contrib/serde_json" }
-sha3 = { path = "./3rd/contrib/sha3" }
-siphasher = { path = "./3rd/contrib/siphasher" }
-slab = { path = "./3rd/contrib/slab" }
-smallvec = { path = "./3rd/contrib/smallvec" }
-snap = { path = "./3rd/contrib/snap" }
-string_cache = { path = "./3rd/contrib/string_cache" }
-strsim = { path = "./3rd/contrib/strsim" }
-syn = { path = "./3rd/contrib/syn" }
-term = { path = "./3rd/contrib/term" }
-typenum = { path = "./3rd/contrib/typenum" }
-unicode-ident = { path = "./3rd/contrib/unicode-ident" }
-unicode-segmentation = { path = "./3rd/contrib/unicode-segmentation" }
-unicode-xid = { path = "./3rd/contrib/unicode-xid" }
-utf8-width = { path = "./3rd/contrib/utf8-width" }
-version_check = { path = "./3rd/contrib/version_check" }
-walkdir = { path = "./3rd/contrib/walkdir" }
-wamr-rust-sdk = { path = "./3rd/contrib/wamr-rust-sdk" }
-wasmtime = { path = "./3rd/contrib/wasmtime/crates/wasmtime" }
-zerocopy = { path = "./3rd/contrib/zerocopy" }
-zerocopy-derive = { path = "./3rd/contrib/zerocopy-derive" }
-zmij = { path = "./3rd/contrib/zmij" }
+jiff = { path = "./3rd/jiff/crates/jiff" }
+memchr = { path = "./3rd/memchr" }
+num-bigint = { path = "./3rd/num-bigint" }
+num-traits = { path = "./3rd/num-traits" }
+openark-core = { path = "./3rd/smartx-k8s/crates/openark-core" }
+parquet = { path = "./3rd/arrow-rs/parquet" }
+portable-atomic = { path = "./3rd/portable-atomic" }
+pprof = { path = "./3rd/pprof-rs" }
+regex = { path = "./3rd/regex" }
+regex-automata = { path = "./3rd/regex/regex-automata" }
+regex-syntax = { path = "./3rd/regex/regex-syntax" }
+ring = { path = "./3rd/ring" }
+serde = { path = "./3rd/serde/serde" }
+serde_core = { path = "./3rd/serde/serde_core" }
+serde_derive = { path = "./3rd/serde/serde_derive" }
+serde_json = { path = "./3rd/json" }
+slab = { path = "./3rd/slab" }
+smallvec = { path = "./3rd/rust-smallvec" }
+snap = { path = "./3rd/rust-snappy" }
+wamr-rust-sdk = { path = "./3rd/wamr-rust-sdk" }
+wasmtime = { path = "./3rd/wasmtime/crates/wasmtime" }
+zerocopy = { path = "./3rd/zerocopy/zerocopy" }
+zerocopy-derive = { path = "./3rd/zerocopy/zerocopy/zerocopy-derive" }

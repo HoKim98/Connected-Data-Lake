@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 use wasm_direct_core::{error::ErrorKind, result::Result as CoreResult};
 use wasm_direct_http::{HttpHandle, HttpMethod, HttpResponse};
 
+pub use crate::consts::api::PREFIX;
 use crate::{
     Fault, Namespace, Result, agent,
     node::{
@@ -40,9 +41,6 @@ use crate::{
         VmRequest, WorkRequest,
     },
 };
-
-/// The prefix of the node API.
-pub const PREFIX: &str = "/polylogy/v1";
 
 /// A claim through the node API: the demand and the holder name; the lease
 /// holds for its TTL between renewals.

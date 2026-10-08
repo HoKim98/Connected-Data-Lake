@@ -9,7 +9,7 @@
 //! # Why every body stands in this one file
 //!
 //! Not a preference. An `impl` block is one item, a trait method's body may
-//! stand nowhere but inside it, and `include!` is refused in impl-item
+//! stand nowhere but inside it, and `include!` stops the build in impl-item
 //! position — the compiler says so by name. So a trait with five hundred and
 //! fifty methods is one file of five hundred and fifty bodies, or it is a
 //! file of five hundred and fifty bodies that each forward to a function next
@@ -88,7 +88,7 @@ use crate::{
 /// "it began at byte n" are the same fact: an emitter between records has
 /// neither, and an emitter that carried the byte alone would answer a length
 /// for a record nobody opened.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Opened {
     /// The record being written, as the program numbers its bodies.
     pub(crate) record: u32,
@@ -163,7 +163,7 @@ pub struct Emission<'lent> {
     ///
     /// It is what tells one step directed twice from two steps that write the
     /// same row: the rows are identical bytes either way, and the counter is
-    /// the only thing said beside them that differs. Every refusal this
+    /// the only thing said beside them that differs. Every error this
     /// machine answers while a record is open names it for that reason.
     pub(crate) pc: Option<u32>,
 }
@@ -176,6 +176,7 @@ impl<'lent> Emission<'lent> {
     }
 
     /// Binds function ordinals to the guest PCs used by indirect calls.
+    #[cfg(target_arch = "x86_64")]
     pub fn bind_functions(&mut self, placements: &'lent [(u32, u32)]) {
         self.function_placements = placements;
     }
@@ -280,7 +281,7 @@ impl<'lent> Emission<'lent> {
                 },
                 residency: match options.resident_bank {
                     true => Residency::Offered,
-                    false => Residency::Refused,
+                    false => Residency::Unseated,
                 },
                 narrowing: match options.narrow_call_readers {
                     true => Narrowing::Named,
@@ -339,10 +340,16 @@ impl<'lent> Emission<'lent> {
     /// Answers one operator row by entering its host entry over the
     /// descriptor address, writing the status word into guest register zero
     /// exactly where the call the row is answers.
-    fn operator(&mut self, row: Opcode, descriptor: GuestRegister) -> Result<()> {
+    fn operator(
+        &mut self,
+        row: Opcode,
+        descriptor: GuestRegister,
+    ) -> Result<()> {
         self.entry(
             Entered::Operator(row),
-            slot(Slot { guest: GuestRegister::R0 })?,
+            slot(Slot {
+                guest: GuestRegister::R0,
+            })?,
             slot(Slot { guest: descriptor })?,
             None,
         )
@@ -394,13 +401,15 @@ impl<'lent> Emission<'lent> {
                 base: pushed.extended(),
             })?;
             self.assembler.byte(Byte {
-                value: Primary::PushRegister.folded(Folded {
-                    register: pushed,
-                }),
+                value: Primary::PushRegister
+                    .folded(Folded { register: pushed }),
             })?;
         }
-        let mut moves = [(register_file(), scratch()), (linear_memory(), shift_count())]
-            .into_iter();
+        let mut moves = [
+            (register_file(), scratch()),
+            (linear_memory(), shift_count()),
+        ]
+        .into_iter();
         let arguments = if right.is_some() { 2 } else { 1 };
         for (argument, source) in moves.by_ref().take(arguments) {
             self.assembler.rex(Rex {
@@ -444,9 +453,7 @@ impl<'lent> Emission<'lent> {
                 base: popped.extended(),
             })?;
             self.assembler.byte(Byte {
-                value: Primary::PopRegister.folded(Folded {
-                    register: popped,
-                }),
+                value: Primary::PopRegister.folded(Folded { register: popped }),
             })?;
         }
         self.assembler.returns()?;
@@ -498,7 +505,8 @@ impl Environment for Emission<'_> {
         self.file
     }
 
-    /// Refuses, because this half of the machine compiles and never runs.
+    /// Answers `Unsupported`, because this half of the machine compiles and
+    /// never runs.
     ///
     /// Entering a record means transferring to bytes and letting the
     /// processor read them, and the bytes this holds are the ones it is
@@ -514,7 +522,7 @@ impl Environment for Emission<'_> {
         )
     }
 
-    /// Refuses, for the reason [`Self::enter`] refuses.
+    /// Answers `Unsupported`, for the reason [`Self::enter`] does.
     ///
     /// A host operation is served to a guest that is running. Nothing is
     /// running here: what a guest's call becomes is bytes this emitter writes,
@@ -558,13 +566,9 @@ impl Emitter for Emission<'_> {
     /// format widens is a file this follows.
     const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
 
-    /// Refuses, because this machine writes its bytes where it is directed.
-    ///
-    /// [`Self::select`] is `&self` and every one of this machine's spellings
-    /// is written through `&mut self` into the bytes it was lent, so there is
-    /// nothing here for a selection to reach. A backend walks this machine by
-    /// opening a record, directing its rows and closing it.
+    ::polyasm_format::operator_table!(host_operators);
 
+    /// Stores one guest register into an invocation-private slot.
     #[inline]
     fn emit_XSpill64(
         &mut self,
@@ -730,7 +734,7 @@ impl Emitter for Emission<'_> {
     /// spellings apart that are the same bytes: one step directed twice
     /// writes a row twice, and two steps that happen to write the same row
     /// write it twice as well, and no byte this machine emits separates the
-    /// two. The counter does, so every refusal answered while a record is
+    /// two. The counter does, so every error answered while a record is
     /// open names it.
     #[inline]
     fn at_pc(&mut self, pc: u32) {
@@ -768,7 +772,8 @@ impl Emitter for Emission<'_> {
         self.assembler.row = self.assembler.written;
     }
 
-    /// Refuses, for the reason [`Self::select`] refuses.
+    /// Answers `Unsupported`, because this machine writes its bytes where it
+    /// is directed and a backend closes a record through [`Emitter::close`].
     #[inline]
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
         let Finishing { emits, .. } = finishing;
@@ -899,7 +904,8 @@ impl Emitter for Emission<'_> {
     /// This is the first point at which a jump's displacement can be written:
     /// a jump is emitted before the step it reaches is, so what it reaches is
     /// a step number until the record's last byte is placed. A jump waiting
-    /// on a step nothing landed on is refused by name here rather than left
+    /// on a step nothing landed on stops with a named error here rather than
+    /// being left
     /// carrying the empty bytes it was written with, because those bytes are
     /// a reachable displacement of zero and a body would run into itself.
     ///
@@ -996,7 +1002,7 @@ impl Emitter for Emission<'_> {
         Ok(())
     }
 
-    /// Refuses, because this machine has never been placed beside another.
+    /// Answers `Unsupported`, because this machine stands beside no other.
     ///
     /// The trait asks every machine to say this for itself rather than
     /// inherit a default, and this is that answer said. A record on another
@@ -1037,22 +1043,18 @@ impl Emitter for Emission<'_> {
     /// # Why the reason is asked for and not spelled
     ///
     /// The guard that closed the site already decided it: [`Trapped`] carries
-    /// a [`::polyasm_format::fault::Refusal`] and not a number, so the reason
-    /// reaches this body named,
-    /// and the code the guest is shown is that name's own answer. This
-    /// machine therefore picks nothing. It once wrote
-    /// [`NativeMachineOptions`]'s trapped status here, which is a number a
-    /// build chose and no reader of the format could hold to anything — and
-    /// the number it defaults to is the one the format gives to a machine
-    /// that could not spell a site, whatever the guard had actually decided.
+    /// a [`::polyasm_format::fault::Reason`] and not a number, so the reason
+    /// reaches this body named, and the code the guest is shown is that
+    /// name's own answer. This machine therefore picks nothing: a status a
+    /// build chose is a number no reader of the format holds to anything.
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        let Trapped { refusal, .. } = trapped;
+        let Trapped { reason, .. } = trapped;
         self.assembler.leaves(Settling {
             leaving: Leaving::Flow,
             reader: Reader::Whole,
         })?;
-        let reason = refusal.code();
+        let reason = reason.code();
         let status = i32::try_from(reason).map_err(|_| {
             error!(
                 Unsupported,
@@ -1104,8 +1106,8 @@ impl Emitter for Emission<'_> {
     /// The immediate is written at the doubleword spelling and not at the
     /// quadword one. A status is a number a caller compares, the wide
     /// spelling costs four bytes more in every body this tree compiles, and a
-    /// status that did not fit the narrow one is refused here by name rather
-    /// than truncated into a body that would answer something else.
+    /// status past the narrow one stops here with a named error rather than
+    /// truncating into a body that would answer something else.
     #[inline]
     fn emit_Ret(&mut self, operands: &carried::Ret<'_>) -> Result<()> {
         let carried::Ret {} = *operands;
@@ -3058,22 +3060,14 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Refuses, because a record number is not an address on this machine
-    /// until every record has been placed.
+    /// Calls the record whose number a guest register holds.
     ///
     /// What this row carries is a *body's number*, read out of a guest
-    /// register while the guest runs. Every other entry this emitter writes
-    /// names its callee at emission and leaves the displacement to the
-    /// binder, which fills it once the placements are known; a number that
-    /// only exists at run time cannot be filled that way, and reaching it
-    /// would take a table of placements standing in the image for a body to
-    /// index. This emitter is lent no such table — it is lent bytes, a file
-    /// and a memory — so an entry written here would reach whatever the
-    /// number happened to name.
-    ///
-    /// It refuses by name rather than writing a call to somewhere, because a
-    /// body that assembled and entered the wrong record is the failure this
-    /// tree cannot see and this one stops the build that produced it.
+    /// register while the guest runs, so the binder has no displacement to
+    /// fill. The call goes through the indirect dispatcher whose address the
+    /// file holds at [`NativeMachineOptions::indirect_dispatch_slot`], with the
+    /// number in the address scratch register, and the dispatcher's status is
+    /// compared with the returned status the way every call's is.
     #[inline]
     fn emit_CallIndirect(
         &mut self,
@@ -11210,7 +11204,7 @@ impl Emitter for Emission<'_> {
     /// The immediate arrives as an unsigned number and is written as the four
     /// bytes it is. The registry states the field is read signed, and the two
     /// readings are the same four bytes, so the number is reinterpreted
-    /// rather than converted: a conversion would refuse every immediate above
+    /// rather than converted: a conversion would fail on every immediate above
     /// half the range, which is every mask whose high bit is set.
     #[inline]
     fn emit_Xband32S32(
@@ -11231,7 +11225,7 @@ impl Emitter for Emission<'_> {
             },
             OperandSize::Doubleword,
             ArithmeticExtension::And,
-            i64::from(immediate as i32),
+            i64::from(immediate.cast_signed()),
         )? {
             return Ok(());
         }
@@ -11447,7 +11441,7 @@ impl Emitter for Emission<'_> {
             },
             OperandSize::Quadword,
             ArithmeticExtension::And,
-            i64::from(immediate as i32),
+            i64::from(immediate.cast_signed()),
         )? {
             return Ok(());
         }
@@ -11660,7 +11654,7 @@ impl Emitter for Emission<'_> {
             },
             OperandSize::Doubleword,
             ArithmeticExtension::Or,
-            i64::from(immediate as i32),
+            i64::from(immediate.cast_signed()),
         )? {
             return Ok(());
         }
@@ -11871,7 +11865,7 @@ impl Emitter for Emission<'_> {
             },
             OperandSize::Quadword,
             ArithmeticExtension::Or,
-            i64::from(immediate as i32),
+            i64::from(immediate.cast_signed()),
         )? {
             return Ok(());
         }
@@ -12084,7 +12078,7 @@ impl Emitter for Emission<'_> {
             },
             OperandSize::Doubleword,
             ArithmeticExtension::ExclusiveOr,
-            i64::from(immediate as i32),
+            i64::from(immediate.cast_signed()),
         )? {
             return Ok(());
         }
@@ -12297,7 +12291,7 @@ impl Emitter for Emission<'_> {
             },
             OperandSize::Quadword,
             ArithmeticExtension::ExclusiveOr,
-            i64::from(immediate as i32),
+            i64::from(immediate.cast_signed()),
         )? {
             return Ok(());
         }
@@ -13214,30 +13208,31 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Stops the body where the guest placed a refusal.
+    /// Stops the body where the guest placed a trap.
     ///
     /// The row a guest writes to say a place is not to be reached, and it
     /// stops the way [`Self::emit_trap`] stops and for the reason written
-    /// there: a refusal spelled as a return is handed back to a guest caller
+    /// there: a trap spelled as a return is handed back to a guest caller
     /// that has no instruction reading it, and the call goes on having
     /// produced nothing while its caller believes it produced something.
     /// Nothing after the invalid-opcode instruction is reached, so there is
     /// no such belief to hold.
     ///
     /// The two differ in the reason alone, and neither picks it. That one is
-    /// the machine refusing a site of its own; this one is a *row* refusing,
-    /// so the reason comes the way [`::polyasm_format::fault`] says a row's
-    /// reason comes — the registry is asked what this row refuses on, and the
+    /// the machine stopping at a site of its own; this one is a *row*
+    /// stopping, so the reason comes the way [`::polyasm_format::fault`] says
+    /// a row's reason comes — the registry is asked what this row stops on,
+    /// and the
     /// answer is asked what a guest reads for it. A registry that renumbered
     /// its reasons or restated this row's would be followed here without this
     /// file changing, and a registry that answered nothing for the one row
-    /// whose whole meaning is to refuse is refused by name below rather than
-    /// filled in with a number.
+    /// whose whole meaning is to stop stops with a named error below rather
+    /// than being filled in with a number.
     ///
     /// The site the row carries is not written into the bytes. What a caller
     /// learns is that the body stopped and why; where in the guest's own
     /// numbering it stopped is a fact about the image the caller already
-    /// holds, and a body that carried it would spend bytes at every refusal
+    /// holds, and a body that carried it would spend bytes at every stop
     /// telling the caller what it wrote.
     #[inline]
     fn emit_Trap(&mut self, operands: &carried::Trap<'_>) -> Result<()> {
@@ -13249,11 +13244,11 @@ impl Emitter for Emission<'_> {
         let Some(declared) = fault(Opcode::Trap) else {
             bail!(
                 InvalidData,
-                "the registry answers no refusal for the one row whose whole \
-                 meaning is to refuse"
+                "the registry answers no reason for the one row whose whole \
+                 meaning is to stop"
             )
         };
-        let reason = declared.refusal().code();
+        let reason = declared.reason().code();
         let status = i32::try_from(reason).map_err(|_| {
             error!(
                 Unsupported,
@@ -13450,7 +13445,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Refuses, because nothing in this tree says where the address a body
+    /// Answers `Unsupported`, because nothing in this tree says where the
+    /// address a body
     /// returns to is kept.
     ///
     /// The row asks for a register to be filled with the place a call came
@@ -13462,9 +13458,8 @@ impl Emitter for Emission<'_> {
     /// place a machine may not state it, and would answer whatever the stack
     /// happened to hold in every record that opened differently.
     ///
-    /// It refuses by name for the reason
-    /// [`Self::emit_CallIndirect`] does: a register quietly filled with the
-    /// wrong address is the failure this tree cannot see afterwards.
+    /// It stops with a named error, because a register quietly filled with
+    /// the wrong address is the failure this tree cannot see afterwards.
     #[inline]
     fn emit_XmovLr(&mut self, operands: &carried::XmovLr<'_>) -> Result<()> {
         let carried::XmovLr { into } = *operands;
@@ -13648,10 +13643,10 @@ impl Emitter for Emission<'_> {
     /// The row [`Self::emit_Xadd32`] is, with the flag that addition already
     /// set read rather than dropped. Nothing is computed twice and nothing is
     /// compared: the carry out of the sum *is* the overflow the row names, so
-    /// the refusal is a jump over it and the ordinary path costs one
+    /// the stop is a jump over it and the ordinary path costs one
     /// instruction more than the row without the trap.
     ///
-    /// The refusal is spelled inside the body and its reach is measured by
+    /// The stop is spelled inside the body and its reach is measured by
     /// the assembler rather than written by hand: the hole is left where the
     /// jump's displacement belongs, the stopping bytes are written into it,
     /// and the landing is the byte the store begins at.
@@ -13948,18 +13943,16 @@ impl Emitter for Emission<'_> {
     /// Spreads whether the low half of one guest register holds anything
     /// across the low half of another.
     ///
-    /// The row had stood refused here on the ground that the registry
-    /// declares two integer registers and a width and says no more, so a mask
-    /// spread from the lowest bit, from the highest, or from whether the
-    /// register holds anything at all were three readings and nothing chose
-    /// between them. The reading is not this machine's to invent and was not
-    /// invented: the registry this tree carries is the one `pulley` names
-    /// row for row — `Xmov`, `XmovFp`, `XmovLr`, `Xpcadd`, `Xselect`, `Xzero`
-    /// and `Xone` are that alphabet — and its declaration of this row reads
-    /// `low32(dst) = if low32(src) == 0 { 0 } else { -1 }`, which its own
-    /// runner spells as a zero test and a negative one. That is the third
-    /// reading, said by the tree the names came from rather than by the
-    /// machine that had to answer it.
+    /// The registry declares two integer registers and a width and says no
+    /// more, so a mask spread from the lowest bit, from the highest, or from
+    /// whether the register holds anything at all are three readings. The
+    /// reading is not this machine's to invent: the registry this tree carries
+    /// is the one `pulley` names row for row — `Xmov`, `XmovFp`, `XmovLr`,
+    /// `Xpcadd`, `Xselect`, `Xzero` and `Xone` are that alphabet — and its
+    /// declaration of this row reads `low32(dst) = if low32(src) == 0 { 0 }
+    /// else { -1 }`, which its own runner spells as a zero test and a
+    /// negative one. That is the third reading, said by the tree the names
+    /// came from rather than by the machine that had to answer it.
     ///
     /// Four instructions, and the middle two are the whole row. A negation
     /// leaves the borrow flag set exactly when what it negated was not zero,
@@ -15786,8 +15779,8 @@ impl Emitter for Emission<'_> {
     /// register.
     ///
     /// What this family names is the fault and not a missing register: the
-    /// base is read and tested against itself, and a base holding nothing is
-    /// refused before the memory base is ever added to it — because after
+    /// base is read and tested against itself, and a base holding nothing
+    /// stops before the memory base is ever added to it — because after
     /// the addition every base is some address, and the guest's own nothing
     /// would have become the first byte of its memory.
     ///
@@ -16039,7 +16032,7 @@ impl Emitter for Emission<'_> {
     /// memory, low byte first, at a thirty-two-bit address that may be
     /// nothing.
     ///
-    /// The refusal is written before the address register is taken, so a row
+    /// The stop is written before the address register is taken, so a row
     /// that stops has formed nothing on the way there.
     #[inline]
     fn emit_Fstore32LeZ(
@@ -19901,13 +19894,13 @@ impl Emitter for Emission<'_> {
     /// four signed bytes, and stops the body where the float names none.
     ///
     /// The conversion is spelled *wide* and the answer is then held to four
-    /// bytes, which is what makes the refusal exact and free. This processor
+    /// bytes, which is what makes the stop exact and free. This processor
     /// answers one number — the one whose only bit is the highest — for every
     /// float its destination cannot hold, and at eight bytes that number is
     /// reachable by no float this row is entitled to accept: a float whose
     /// whole number really is the lowest of eight bytes is one this row would
-    /// refuse anyway. So a wide answer that does not survive being narrowed
-    /// and widened again is exactly the set of floats the row refuses, and
+    /// stop on anyway. So a wide answer that does not survive being narrowed
+    /// and widened again is exactly the set of floats the row stops on, and
     /// the overflow, the values past four bytes and the values that are not
     /// numbers are all caught by one comparison.
     ///
@@ -20384,7 +20377,7 @@ impl Emitter for Emission<'_> {
     ///
     /// Two jumps come out of that comparison and not one, because a value
     /// that is not a number leaves the flags saying "neither" and the
-    /// equality alone would read that as "not equal" and refuse for the right
+    /// equality alone would read that as "not equal" and stop for the right
     /// reason by accident. The parity jump names it.
     #[inline]
     fn emit_X64FromF32S(
@@ -20581,7 +20574,7 @@ impl Emitter for Emission<'_> {
     /// carries: an immediate is four bytes with its sign spread across the
     /// rest, and this is the highest bit of eight alone.
     ///
-    /// A float that is still negative after the move is one the row refuses:
+    /// A float that is still negative after the move is one the row stops on:
     /// the values below minus one, the values past eight unsigned bytes, and
     /// the values that are not numbers all land there and nowhere else.
     #[inline]
@@ -20744,7 +20737,7 @@ impl Emitter for Emission<'_> {
                 condition: Condition::Sign,
             }),
         })?;
-        let refused = self.assembler.pending()?;
+        let negative = self.assembler.pending()?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -20799,7 +20792,7 @@ impl Emitter for Emission<'_> {
         let raised = self.assembler.pending()?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved {
-            transfer: refused,
+            transfer: negative,
             landing,
         })?;
         self.assembler.rex(Rex {
@@ -21191,7 +21184,7 @@ impl Emitter for Emission<'_> {
                 condition: Condition::Sign,
             }),
         })?;
-        let refused = self.assembler.pending()?;
+        let negative = self.assembler.pending()?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
             register: Extended::Low,
@@ -21246,7 +21239,7 @@ impl Emitter for Emission<'_> {
         let raised = self.assembler.pending()?;
         let landing = self.assembler.written;
         self.assembler.resolve(Resolved {
-            transfer: refused,
+            transfer: negative,
             landing,
         })?;
         self.assembler.rex(Rex {
@@ -22662,7 +22655,7 @@ impl Emitter for Emission<'_> {
     /// answering nothing for a float that is not a number.
     ///
     /// The range is walked in two halves the way
-    /// [`Self::emit_X64FromF32U`] walks it, and where that row refuses this
+    /// [`Self::emit_X64FromF32U`] walks it, and where that row stops this
     /// one answers an end: a float that is still negative after the move is
     /// either below nothing or past everything, and which of the two it is
     /// the float's own comparison with nothing says.
@@ -24730,27 +24723,39 @@ impl Emitter for Emission<'_> {
         };
         let carried::Fexp32 { into, from } = *operands;
         let bytes = |a: &mut Assembler<'_>, encoded: &[u8]| -> Result<()> {
-            for &value in encoded { a.byte(Byte { value })?; }
+            for &value in encoded {
+                a.byte(Byte { value })?;
+            }
             Ok(())
         };
-        let constant = |a: &mut Assembler<'_>, vector: u8, value: f64| -> Result<()> {
-            bytes(a, &[0x48, 0xb8])?; // movabs rax, bits
-            a.immediate_quadword(ImmediateQuadword { value: value.to_bits() as i64 })?;
-            bytes(a, &[0x66, 0x48, 0x0f, 0x6e, 0xc0 | (vector << 3)])
-        };
+        let constant =
+            |a: &mut Assembler<'_>, vector: u8, value: f64| -> Result<()> {
+                bytes(a, &[0x48, 0xb8])?; // movabs rax, bits
+                a.immediate_quadword(ImmediateQuadword {
+                    value: value.to_bits().cast_signed(),
+                })?;
+                bytes(a, &[0x66, 0x48, 0x0f, 0x6e, 0xc0 | (vector << 3)])
+            };
         self.assembler.floating_repair()?;
         bytes(&mut self.assembler, &[0x48, 0x83, 0xec, 0x10])?; // sub rsp, 16
-        self.assembler.byte(Byte { value: Selector::ScalarSingle.byte() })?;
+        self.assembler.byte(Byte {
+            value: Selector::ScalarSingle.byte(),
+        })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,
-            register: vector_scratch().extended(), index: Extended::Low,
+            register: vector_scratch().extended(),
+            index: Extended::Low,
             base: register_file().extended(),
         })?;
         self.assembler.escape()?;
-        self.assembler.byte(Byte { value: Escaped::ConvertFloatPrecision.byte() })?;
+        self.assembler.byte(Byte {
+            value: Escaped::ConvertFloatPrecision.byte(),
+        })?;
         self.assembler.address(Address {
             register: vector_scratch().field(),
-            memory: floating_slot(FloatingSlot { guest: from.register })?,
+            memory: floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
         })?;
         bytes(&mut self.assembler, &[0x66, 0x0f, 0x2e, 0xc0, 0x0f, 0x8a])?;
         let nan = self.assembler.pending()?; // ucomisd xmm0, xmm0; jp
@@ -24764,69 +24769,107 @@ impl Emitter for Emission<'_> {
         constant(&mut self.assembler, 1, ELEMENTARY_LOG2_E)?;
         bytes(&mut self.assembler, &[0xf2, 0x0f, 0x59, 0xc8])?; // mulsd xmm1, xmm0
         constant(&mut self.assembler, 2, 0.5)?;
-        bytes(&mut self.assembler, &[
-            0x66, 0x48, 0x0f, 0x7e, 0xc8, // movq rax, xmm1
-            0x48, 0x85, 0xc0,             // test rax, rax
-            0x0f, 0x89,                   // jns
-        ])?;
+        bytes(
+            &mut self.assembler,
+            &[
+                0x66, 0x48, 0x0f, 0x7e, 0xc8, // movq rax, xmm1
+                0x48, 0x85, 0xc0, // test rax, rax
+                0x0f, 0x89, // jns
+            ],
+        )?;
         let positive = self.assembler.pending()?;
         constant(&mut self.assembler, 2, -0.5)?;
         let landing = self.assembler.written;
-        self.assembler.resolve(Resolved { transfer: positive, landing })?;
-        bytes(&mut self.assembler, &[
-            0xf2, 0x0f, 0x58, 0xca,       // addsd xmm1, xmm2
-            0xf2, 0x44, 0x0f, 0x2c, 0xd9, // cvttsd2si r11d, xmm1
-            0xf2, 0x41, 0x0f, 0x2a, 0xcb, // cvtsi2sd xmm1, r11d
-        ])?;
+        self.assembler.resolve(Resolved {
+            transfer: positive,
+            landing,
+        })?;
+        bytes(
+            &mut self.assembler,
+            &[
+                0xf2, 0x0f, 0x58, 0xca, // addsd xmm1, xmm2
+                0xf2, 0x44, 0x0f, 0x2c, 0xd9, // cvttsd2si r11d, xmm1
+                0xf2, 0x41, 0x0f, 0x2a, 0xcb, // cvtsi2sd xmm1, r11d
+            ],
+        )?;
         constant(&mut self.assembler, 2, ELEMENTARY_LN_2)?;
-        bytes(&mut self.assembler, &[
-            0xf2, 0x0f, 0x59, 0xca,       // mulsd xmm1, xmm2
-            0xf2, 0x0f, 0x5c, 0xc1,       // subsd xmm0, xmm1
-            0xf2, 0x0f, 0x11, 0x04, 0x24, // movsd [rsp], xmm0
-        ])?;
+        bytes(
+            &mut self.assembler,
+            &[
+                0xf2, 0x0f, 0x59, 0xca, // mulsd xmm1, xmm2
+                0xf2, 0x0f, 0x5c, 0xc1, // subsd xmm0, xmm1
+                0xf2, 0x0f, 0x11, 0x04, 0x24, // movsd [rsp], xmm0
+            ],
+        )?;
         constant(&mut self.assembler, 0, 1.0)?; // sum
         constant(&mut self.assembler, 1, 1.0)?; // term
         for divisor in 1..=ELEMENTARY_EXP_TERMS {
             bytes(&mut self.assembler, &[0x48, 0xb8])?;
             self.assembler.immediate_quadword(ImmediateQuadword {
-                value: (divisor as f64).to_bits() as i64,
+                value: divisor.to_f64_rounded().to_bits().cast_signed(),
             })?;
-            bytes(&mut self.assembler, &[
-                0x48, 0x89, 0x44, 0x24, 0x08,       // mov [rsp+8], rax
-                0xf2, 0x0f, 0x10, 0x14, 0x24,       // movsd xmm2, [rsp]
-                0xf2, 0x0f, 0x5e, 0x54, 0x24, 0x08, // divsd xmm2, [rsp+8]
-                0xf2, 0x0f, 0x59, 0xca,             // mulsd xmm1, xmm2
-                0xf2, 0x0f, 0x58, 0xc1,             // addsd xmm0, xmm1
-            ])?;
+            bytes(
+                &mut self.assembler,
+                &[
+                    0x48, 0x89, 0x44, 0x24, 0x08, // mov [rsp+8], rax
+                    0xf2, 0x0f, 0x10, 0x14, 0x24, // movsd xmm2, [rsp]
+                    0xf2, 0x0f, 0x5e, 0x54, 0x24,
+                    0x08, // divsd xmm2, [rsp+8]
+                    0xf2, 0x0f, 0x59, 0xca, // mulsd xmm1, xmm2
+                    0xf2, 0x0f, 0x58, 0xc1, // addsd xmm0, xmm1
+                ],
+            )?;
         }
         bytes(&mut self.assembler, &[0x41, 0x81, 0xc3])?; // add r11d, exponent bias
         self.assembler.immediate_doubleword(ImmediateDoubleword {
             value: ELEMENTARY_F64_BIAS,
         })?;
-        bytes(&mut self.assembler, &[
-            0x49, 0xc1, 0xe3, ELEMENTARY_F64_SHIFT as u8, // shl r11, 52
-            0x66, 0x49, 0x0f, 0x6e, 0xcb,              // movq xmm1, r11
-            0xf2, 0x0f, 0x59, 0xc1,                    // mulsd xmm0, xmm1
-            0xe9,
-        ])?;
+        bytes(
+            &mut self.assembler,
+            &[
+                0x49,
+                0xc1,
+                0xe3,
+                ELEMENTARY_F64_SHIFT.to_le_bytes()[0], // shl r11, 52
+                0x66,
+                0x49,
+                0x0f,
+                0x6e,
+                0xcb, // movq xmm1, r11
+                0xf2,
+                0x0f,
+                0x59,
+                0xc1, // mulsd xmm0, xmm1
+                0xe9,
+            ],
+        )?;
         let computed = self.assembler.pending()?;
         let landing = self.assembler.written;
-        self.assembler.resolve(Resolved { transfer: upper, landing })?;
+        self.assembler.resolve(Resolved {
+            transfer: upper,
+            landing,
+        })?;
         constant(&mut self.assembler, 0, f64::INFINITY)?;
         bytes(&mut self.assembler, &[0xe9])?;
         let infinite = self.assembler.pending()?;
         let landing = self.assembler.written;
-        self.assembler.resolve(Resolved { transfer: lower, landing })?;
+        self.assembler.resolve(Resolved {
+            transfer: lower,
+            landing,
+        })?;
         bytes(&mut self.assembler, &[0x66, 0x0f, 0xef, 0xc0])?; // pxor xmm0, xmm0
         let landing = self.assembler.written;
         for transfer in [nan, computed, infinite] {
             self.assembler.resolve(Resolved { transfer, landing })?;
         }
-        bytes(&mut self.assembler, &[
-            0xf2, 0x0f, 0x5a, 0xc0,       // cvtsd2ss xmm0, xmm0
-            0x66, 0x0f, 0x7e, 0xc0,       // movd eax, xmm0
-            0x48, 0x83, 0xc4, 0x10,       // add rsp, 16
-        ])?;
+        bytes(
+            &mut self.assembler,
+            &[
+                0xf2, 0x0f, 0x5a, 0xc0, // cvtsd2ss xmm0, xmm0
+                0x66, 0x0f, 0x7e, 0xc0, // movd eax, xmm0
+                0x48, 0x83, 0xc4, 0x10, // add rsp, 16
+            ],
+        )?;
         self.assembler.prefixed = None;
         self.assembler.held = None;
         self.assembler.loaded = None;
@@ -24834,13 +24877,18 @@ impl Emitter for Emission<'_> {
         self.assembler.clearings = Clearings::joined();
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
-            register: scratch().extended(), index: Extended::Low,
+            register: scratch().extended(),
+            index: Extended::Low,
             base: register_file().extended(),
         })?;
-        self.assembler.byte(Byte { value: Primary::Store.byte() })?;
+        self.assembler.byte(Byte {
+            value: Primary::Store.byte(),
+        })?;
         self.assembler.address(Address {
             register: scratch().field(),
-            memory: floating_slot(FloatingSlot { guest: into.register })?,
+            memory: floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
         })
     }
 
@@ -28432,8 +28480,8 @@ impl Emitter for Emission<'_> {
     /// may be nothing, and fills the rest of the register with nothing.
     ///
     /// What this family names is the fault and not a missing register. The
-    /// base is read and tested against itself, and a base holding nothing is
-    /// refused **before** the memory base is added to it — because after the
+    /// base is read and tested against itself, and a base holding nothing
+    /// stops **before** the memory base is added to it — because after the
     /// addition every base is some address, and the guest's own nothing would
     /// have become the first byte of its memory.
     ///
@@ -29185,7 +29233,7 @@ impl Emitter for Emission<'_> {
     /// Writes one byte into the guest's memory at a thirty-two-bit address
     /// that may be nothing.
     ///
-    /// The refusal is written before the address register is taken, so a row
+    /// The stop is written before the address register is taken, so a row
     /// that stops has formed nothing on the way there. After it, the row holds
     /// two things at once — where it is writing and what it is writing — so
     /// the address moves into [`address_scratch`] and the value has
@@ -30546,7 +30594,7 @@ impl Emitter for Emission<'_> {
     /// Writes one byte into the guest's memory at a thirty-two-bit address
     /// held to a bound.
     ///
-    /// The refusal is written before the address register is taken, so a row
+    /// The stop is written before the address register is taken, so a row
     /// that stops has formed nothing on the way there.
     #[inline]
     fn emit_XStore8G32(
@@ -31166,8 +31214,8 @@ impl Emitter for Emission<'_> {
     /// Neither half is masked out by a number written here. The upper is what
     /// the half answers when the byte below it is shifted away, and the lower
     /// is what is left of the half once the upper is taken back off it, so a
-    /// word carrying more than the two bytes the format spells is refused
-    /// rather than folded into a displacement nobody wrote.
+    /// word carrying more than the two bytes the format spells stops rather
+    /// than folding into a displacement nobody wrote.
     #[inline]
     fn emit_XLoad8U32G32Bne(
         &mut self,
@@ -32250,7 +32298,7 @@ impl Emitter for Emission<'_> {
     /// Writes one byte into the guest's memory at a thirty-two-bit address
     /// held to a bound that is read from memory.
     ///
-    /// The refusal is written before the address register is taken, so a row
+    /// The stop is written before the address register is taken, so a row
     /// that stops has formed nothing on the way there. The limit is read out of
     /// memory and the displacement is read as two bytes, both for the
     /// reasons [`Self::emit_XLoad8U32G32Bne`] states.
@@ -33073,20 +33121,16 @@ impl Emitter for Emission<'_> {
     /// carries one between rows, so a call cannot destroy one, and the
     /// register file is memory the callee and the caller both read.
     ///
-    /// So there is no bit correspondence between that mask and
-    /// [`crate::arch::x86_64::HELD`] on this machine — not one this row
-    /// declines to write, one that does not exist here. `HELD` names the host
-    /// registers a guest register *may* be held in for the length of a
-    /// record, and until a record actually seats one there the promise is
-    /// already kept by where the value lives. A row that walked the mask into
-    /// ten pushes would be saving host registers holding nothing the guest
-    /// wrote, and the restore beside it would put those ten back over
+    /// So that mask corresponds to no host register on this machine: the
+    /// promise is kept by where the value lives. A row that walked the mask
+    /// into ten pushes would be saving host registers holding nothing the
+    /// guest wrote, and the restore beside it would put those ten back over
     /// whatever the body had since formed there.
     ///
     /// The extent is written as this platform's own adjustment of the stack
     /// pointer and nothing about alignment is stated here: what the row
-    /// reserves is the number the row carries, and where the stack is reached
-    /// is [`crate::arch::x86_64::host_stack`]'s answer.
+    /// reserves is the number the row carries, and the stack is reached
+    /// through the stack pointer the push and pop opcodes name.
     #[inline]
     fn emit_PushFrameSave(
         &mut self,
@@ -35570,7 +35614,7 @@ impl Emitter for Emission<'_> {
     /// fetches it is the ordinary widening load this processor has had
     /// forever.
     ///
-    /// A lane the register does not hold is refused rather than fetched,
+    /// A lane the register does not hold stops rather than being fetched,
     /// because the address it would form names the register next door.
     #[inline]
     fn emit_XExtractV8x16(
@@ -37395,14 +37439,11 @@ impl Emitter for Emission<'_> {
     /// is the whole multiplication — a row that formed the high half from
     /// shifts would be doing twice what the processor does once.
     ///
-    /// [`product_high`] stands inside [`HELD`], so what a row finds there is
-    /// whatever guest register this record put there; it goes on the stack
-    /// before the multiplication and comes back after. It is taken back
+    /// [`product_high`] holds whatever this record put there; it goes on the
+    /// stack before the multiplication and comes back after. It is taken back
     /// *after* both halves are stored, because the high half is read out of
     /// that same register and a row that gave it back first would store
     /// whatever the pop had just written.
-    ///
-    /// [`HELD`]: crate::arch::x86_64::HELD
     #[inline]
     fn emit_Xwidemul64S(
         &mut self,
@@ -54538,8 +54579,7 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Refuses to rearrange the bytes of one guest vector register by
-    /// another.
+    /// Rearranges the bytes of one guest vector register by another.
     ///
     /// The instruction that rearranges a vector by a vector of indices is
     /// read out of a third opcode byte, and this alphabet spells one opcode
@@ -54664,7 +54704,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: PackedShiftExtension::ShiftRightLogical.field(),
+            register: PackedShiftExtension::RightLogical.field(),
             memory: vector_scratch().field(),
         })?;
         self.assembler.byte(Byte { value: remainder })?;
@@ -54974,7 +55014,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: PackedShiftExtension::ShiftLeft.field(),
+            register: PackedShiftExtension::Left.field(),
             memory: vector_scratch().field(),
         })?;
         self.assembler.byte(Byte { value: width })?;
@@ -54993,7 +55033,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: PackedShiftExtension::ShiftRightLogical.field(),
+            register: PackedShiftExtension::RightLogical.field(),
             memory: vector_scratch().field(),
         })?;
         self.assembler.byte(Byte { value: width })?;
@@ -55012,7 +55052,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: PackedShiftExtension::ShiftLeft.field(),
+            register: PackedShiftExtension::Left.field(),
             memory: vector_operand().field(),
         })?;
         self.assembler.byte(Byte { value: width })?;
@@ -55031,7 +55071,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: PackedShiftExtension::ShiftRightLogical.field(),
+            register: PackedShiftExtension::RightLogical.field(),
             memory: vector_operand().field(),
         })?;
         self.assembler.byte(Byte { value: width })?;
@@ -55392,7 +55432,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: PackedShiftExtension::ShiftRightArithmetic.field(),
+            register: PackedShiftExtension::RightArithmetic.field(),
             memory: vector_scratch().field(),
         })?;
         self.assembler.byte(Byte { value: width })?;
@@ -55411,7 +55451,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.modrm(ModRm {
             mode: Mode::Direct,
-            register: PackedShiftExtension::ShiftRightArithmetic.field(),
+            register: PackedShiftExtension::RightArithmetic.field(),
             memory: vector_operand().field(),
         })?;
         self.assembler.byte(Byte { value: width })?;
@@ -55506,8 +55546,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Refuses to rearrange the bytes of two guest vector registers by a
-    /// mask the row carries.
+    /// Rearranges the bytes of two guest vector registers by a mask the row
+    /// carries.
     ///
     /// The mask is a hundred and twenty-eight bits and the widest immediate
     /// this processor carries is sixty-four, so the mask cannot be written
@@ -56333,8 +56373,8 @@ impl Emitter for Emission<'_> {
         })
     }
 
-    /// Refuses to answer a guest vector register two hundred and fifty-six
-    /// bits wide holding one byte everywhere.
+    /// Answers `Unsupported` to a request to answer a guest vector register two
+    /// hundred and fifty-six bits wide holding one byte everywhere.
     ///
     /// This alphabet spells one prefix, and that prefix widens an operand to
     /// eight bytes and names the upper half of a register file. A vector two
@@ -56359,11 +56399,11 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to read thirty-two bytes of the guest's memory into a guest
-    /// vector register.
+    /// Answers `Unsupported` to a request to read thirty-two bytes of the
+    /// guest's memory into a guest vector register.
     ///
-    /// Refused for the reason the row above it is: the wide prefix is not in
-    /// this alphabet.
+    /// Unsupported for the reason the row above it is: the wide prefix is
+    /// outside this alphabet.
     #[inline]
     fn emit_VectorLoadX256(
         &mut self,
@@ -56384,8 +56424,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to write a guest vector register into thirty-two bytes of the
-    /// guest's memory.
+    /// Answers `Unsupported` to a request to write a guest vector register into
+    /// thirty-two bytes of the guest's memory.
     #[inline]
     fn emit_VectorStoreX256(
         &mut self,
@@ -56406,8 +56446,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to answer where two guest vector registers hold the same byte
-    /// across two hundred and fifty-six bits.
+    /// Answers `Unsupported` to a request to answer where two guest vector
+    /// registers hold the same byte across two hundred and fifty-six bits.
     #[inline]
     fn emit_VectorCompareEq8X256(
         &mut self,
@@ -56425,8 +56465,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses the conjunction of two guest vector registers across two
-    /// hundred and fifty-six bits.
+    /// Answers `Unsupported` for the conjunction of two guest vector registers
+    /// across two hundred and fifty-six bits.
     #[inline]
     fn emit_VectorAndX256(
         &mut self,
@@ -56444,8 +56484,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses the inclusive disjunction of two guest vector registers
-    /// across two hundred and fifty-six bits.
+    /// Answers `Unsupported` for the inclusive disjunction of two guest vector
+    /// registers across two hundred and fifty-six bits.
     #[inline]
     fn emit_VectorOrX256(
         &mut self,
@@ -56463,8 +56503,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to gather the highest bit of each of thirty-two bytes into a
-    /// guest integer register.
+    /// Answers `Unsupported` to a request to gather the highest bit of each of
+    /// thirty-two bytes into a guest integer register.
     #[inline]
     fn emit_VectorBitmask8X256(
         &mut self,
@@ -56481,8 +56521,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to rearrange thirty-two bytes of one guest vector register by
-    /// another.
+    /// Answers `Unsupported` to a request to rearrange thirty-two bytes of one
+    /// guest vector register by another.
     #[inline]
     fn emit_VectorSwizzle8X256(
         &mut self,
@@ -56501,7 +56541,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to shift each of thirty-two bytes towards its high end.
+    /// Answers `Unsupported` to a request to shift each of thirty-two bytes
+    /// towards its high end.
     #[inline]
     fn emit_VectorShiftLeft8X256(
         &mut self,
@@ -56520,8 +56561,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to shift each of thirty-two bytes towards its low end,
-    /// filling with nothing.
+    /// Answers `Unsupported` to a request to shift each of thirty-two bytes
+    /// towards its low end, filling with nothing.
     #[inline]
     fn emit_VectorShiftRightUnsigned8X256(
         &mut self,
@@ -56541,8 +56582,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to shift each of thirty-two bytes towards its low end,
-    /// filling with the sign.
+    /// Answers `Unsupported` to a request to shift each of thirty-two bytes
+    /// towards its low end, filling with the sign.
     #[inline]
     fn emit_VectorShiftRightSigned8X256(
         &mut self,
@@ -56561,8 +56602,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to rearrange thirty-two bytes of two guest vector registers
-    /// by a mask the row carries.
+    /// Answers `Unsupported` to a request to rearrange thirty-two bytes of two
+    /// guest vector registers by a mask the row carries.
     #[inline]
     fn emit_VectorShuffle8X256(
         &mut self,
@@ -56586,8 +56627,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to answer a guest vector register five hundred and twelve
-    /// bits wide holding one byte everywhere.
+    /// Answers `Unsupported` to a request to answer a guest vector register
+    /// five hundred and twelve bits wide holding one byte everywhere.
     ///
     /// A vector that wide is named by a prefix four bytes long carrying a
     /// mask register, a rounding mode and the width at once. This alphabet
@@ -56609,8 +56650,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to read sixty-four bytes of the guest's memory into a guest
-    /// vector register.
+    /// Answers `Unsupported` to a request to read sixty-four bytes of the
+    /// guest's memory into a guest vector register.
     #[inline]
     fn emit_VectorLoadX512(
         &mut self,
@@ -56631,8 +56672,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to write a guest vector register into sixty-four bytes of the
-    /// guest's memory.
+    /// Answers `Unsupported` to a request to write a guest vector register into
+    /// sixty-four bytes of the guest's memory.
     #[inline]
     fn emit_VectorStoreX512(
         &mut self,
@@ -56653,8 +56694,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to answer where two guest vector registers hold the same byte
-    /// across five hundred and twelve bits.
+    /// Answers `Unsupported` to a request to answer where two guest vector
+    /// registers hold the same byte across five hundred and twelve bits.
     #[inline]
     fn emit_VectorCompareEq8X512(
         &mut self,
@@ -56672,8 +56713,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses the conjunction of two guest vector registers across five
-    /// hundred and twelve bits.
+    /// Answers `Unsupported` for the conjunction of two guest vector registers
+    /// across five hundred and twelve bits.
     #[inline]
     fn emit_VectorAndX512(
         &mut self,
@@ -56691,8 +56732,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses the inclusive disjunction of two guest vector registers
-    /// across five hundred and twelve bits.
+    /// Answers `Unsupported` for the inclusive disjunction of two guest vector
+    /// registers across five hundred and twelve bits.
     #[inline]
     fn emit_VectorOrX512(
         &mut self,
@@ -56710,8 +56751,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to gather the highest bit of each of sixty-four bytes into a
-    /// guest integer register.
+    /// Answers `Unsupported` to a request to gather the highest bit of each of
+    /// sixty-four bytes into a guest integer register.
     #[inline]
     fn emit_VectorBitmask8X512(
         &mut self,
@@ -56728,8 +56769,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to rearrange sixty-four bytes of one guest vector register by
-    /// another.
+    /// Answers `Unsupported` to a request to rearrange sixty-four bytes of one
+    /// guest vector register by another.
     #[inline]
     fn emit_VectorSwizzle8X512(
         &mut self,
@@ -56747,7 +56788,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to shift each of sixty-four bytes towards its high end.
+    /// Answers `Unsupported` to a request to shift each of sixty-four bytes
+    /// towards its high end.
     #[inline]
     fn emit_VectorShiftLeft8X512(
         &mut self,
@@ -56765,8 +56807,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to shift each of sixty-four bytes towards its low end,
-    /// filling with nothing.
+    /// Answers `Unsupported` to a request to shift each of sixty-four bytes
+    /// towards its low end, filling with nothing.
     #[inline]
     fn emit_VectorShiftRightUnsigned8X512(
         &mut self,
@@ -56785,8 +56827,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to shift each of sixty-four bytes towards its low end,
-    /// filling with the sign.
+    /// Answers `Unsupported` to a request to shift each of sixty-four bytes
+    /// towards its low end, filling with the sign.
     #[inline]
     fn emit_VectorShiftRightSigned8X512(
         &mut self,
@@ -56804,8 +56846,8 @@ impl Emitter for Emission<'_> {
         )
     }
 
-    /// Refuses to rearrange sixty-four bytes of two guest vector registers
-    /// by a mask the row carries.
+    /// Answers `Unsupported` to a request to rearrange sixty-four bytes of two
+    /// guest vector registers by a mask the row carries.
     #[inline]
     fn emit_VectorShuffle8X512(
         &mut self,
@@ -57790,14 +57832,14 @@ impl Emitter for Emission<'_> {
     /// The row names four registers and each is a different fact. The address
     /// is the guest's offset; the bound is the byte limit that offset is held
     /// to, so an address standing at or past it reaches outside the memory
-    /// and the body refuses rather than touching it; the memory register is
+    /// and the body stops rather than touching it; the memory register is
     /// where that memory begins, which is why this family names no memory
     /// base of its own and reaches whichever memory the row was given; and
     /// the value is where the byte lands.
     ///
-    /// The refusal is written where it is decided, between the comparison and
+    /// The stop is written where it is decided, between the comparison and
     /// the access, and the access is reached by a jump over it. That costs an
-    /// access in bounds one taken jump and never the refusal, and the refusal
+    /// access in bounds one taken jump and never the stop, and the stop
     /// answers what a stopped body answers, in the register a caller reads it
     /// out of.
     #[inline]
@@ -58603,9 +58645,9 @@ impl Emitter for Emission<'_> {
     /// Writes the low byte of a guest register into the guest's memory at a
     /// sixty-four-bit address held to a bound.
     ///
-    /// The comparison and the refusal stand ahead of everything else, and
-    /// that ordering is the row's and not a preference: the refusal leaves
-    /// the body, so a refusal written after the address was formed would have
+    /// The comparison and the stop stand ahead of everything else, and
+    /// that ordering is the row's and not a preference: the stop leaves
+    /// the body, so a stop written after the address was formed would have
     /// spent instructions on a store that never happened.
     #[inline]
     fn emit_XStore8G64(
@@ -59286,8 +59328,8 @@ impl Emitter for Emission<'_> {
     ///
     /// The row beside [`Self::emit_XLoad32LeS64O32`] and one instruction
     /// more. What the family names is the fault and not a missing register:
-    /// the base is read, tested against itself, and a base holding nothing is
-    /// refused before the memory base is ever added to it — because after the
+    /// the base is read, tested against itself, and a base holding nothing
+    /// stops before the memory base is ever added to it — because after the
     /// addition every base is some address, and the guest's own nothing would
     /// have become the first byte of its memory.
     ///
@@ -60131,7 +60173,8 @@ impl Emitter for Emission<'_> {
     /// access; this row hands both to the one instruction, because this
     /// processor's address already carries a base, an index and a shift, and
     /// the shift the row states is the shift the byte after the operand byte
-    /// holds. A scale this processor cannot spell is refused by name where it
+    /// holds. A scale this processor cannot spell stops with a named error
+    /// where it
     /// arrives rather than folded into one it can.
     ///
     /// Two registers are held at once — where the memory begins and how far
@@ -62576,7 +62619,9 @@ impl Emitter for Emission<'_> {
             immediate: i64::from_le_bytes(address.to_le_bytes()),
         })?;
         self.assembler.remember_data_address(
-            Slot { guest: into.register },
+            Slot {
+                guest: into.register,
+            },
             address,
         )
     }
@@ -62591,7 +62636,9 @@ impl Emitter for Emission<'_> {
             target_index,
             target_offset,
         } = *operands;
-        if let Some((_, address)) = self.function_placements.iter()
+        if let Some((_, address)) = self
+            .function_placements
+            .iter()
             .find(|(record, _)| *record == target_index)
         {
             return self.emit_Xconst64(&carried::Xconst64 {
@@ -62955,163 +63002,402 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Fexp64(&mut self, operands: &carried::Fexp64<'_>) -> Result<()> {
         let carried::Fexp64 { into, from } = *operands;
-        self.elementary(Opcode::Fexp64, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Fexp64,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Flog32` through its elementary host entry.
     #[inline]
     fn emit_Flog32(&mut self, operands: &carried::Flog32<'_>) -> Result<()> {
         let carried::Flog32 { into, from } = *operands;
-        self.elementary(Opcode::Flog32, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Flog32,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Flog64` through its elementary host entry.
     #[inline]
     fn emit_Flog64(&mut self, operands: &carried::Flog64<'_>) -> Result<()> {
         let carried::Flog64 { into, from } = *operands;
-        self.elementary(Opcode::Flog64, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Flog64,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Fsin32` through its elementary host entry.
     #[inline]
     fn emit_Fsin32(&mut self, operands: &carried::Fsin32<'_>) -> Result<()> {
         let carried::Fsin32 { into, from } = *operands;
-        self.elementary(Opcode::Fsin32, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Fsin32,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Fsin64` through its elementary host entry.
     #[inline]
     fn emit_Fsin64(&mut self, operands: &carried::Fsin64<'_>) -> Result<()> {
         let carried::Fsin64 { into, from } = *operands;
-        self.elementary(Opcode::Fsin64, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Fsin64,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Fcos32` through its elementary host entry.
     #[inline]
     fn emit_Fcos32(&mut self, operands: &carried::Fcos32<'_>) -> Result<()> {
         let carried::Fcos32 { into, from } = *operands;
-        self.elementary(Opcode::Fcos32, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Fcos32,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Fcos64` through its elementary host entry.
     #[inline]
     fn emit_Fcos64(&mut self, operands: &carried::Fcos64<'_>) -> Result<()> {
         let carried::Fcos64 { into, from } = *operands;
-        self.elementary(Opcode::Fcos64, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Fcos64,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
-
-    ::polyasm_format::operator_table!(host_operators);
 
     /// Answers `Ftanh32` through its elementary host entry.
     #[inline]
     fn emit_Ftanh32(&mut self, operands: &carried::Ftanh32<'_>) -> Result<()> {
         let carried::Ftanh32 { into, from } = *operands;
-        self.elementary(Opcode::Ftanh32, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Ftanh32,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Ftanh64` through its elementary host entry.
     #[inline]
     fn emit_Ftanh64(&mut self, operands: &carried::Ftanh64<'_>) -> Result<()> {
         let carried::Ftanh64 { into, from } = *operands;
-        self.elementary(Opcode::Ftanh64, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Ftanh64,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Ferf32` through its elementary host entry.
     #[inline]
     fn emit_Ferf32(&mut self, operands: &carried::Ferf32<'_>) -> Result<()> {
         let carried::Ferf32 { into, from } = *operands;
-        self.elementary(Opcode::Ferf32, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Ferf32,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Ferf64` through its elementary host entry.
     #[inline]
     fn emit_Ferf64(&mut self, operands: &carried::Ferf64<'_>) -> Result<()> {
         let carried::Ferf64 { into, from } = *operands;
-        self.elementary(Opcode::Ferf64, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Ferf64,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Fround32` through its elementary host entry.
     #[inline]
-    fn emit_Fround32(&mut self, operands: &carried::Fround32<'_>) -> Result<()> {
+    fn emit_Fround32(
+        &mut self,
+        operands: &carried::Fround32<'_>,
+    ) -> Result<()> {
         let carried::Fround32 { into, from } = *operands;
-        self.elementary(Opcode::Fround32, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Fround32,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Fround64` through its elementary host entry.
     #[inline]
-    fn emit_Fround64(&mut self, operands: &carried::Fround64<'_>) -> Result<()> {
+    fn emit_Fround64(
+        &mut self,
+        operands: &carried::Fround64<'_>,
+    ) -> Result<()> {
         let carried::Fround64 { into, from } = *operands;
-        self.elementary(Opcode::Fround64, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Fround64,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Fpow32` through its elementary host entry.
     #[inline]
     fn emit_Fpow32(&mut self, operands: &carried::Fpow32<'_>) -> Result<()> {
         let carried::Fpow32 { into, lhs, rhs } = *operands;
-        self.elementary(Opcode::Fpow32, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: lhs.register })?, Some(floating_slot(FloatingSlot { guest: rhs.register })?))
+        self.elementary(
+            Opcode::Fpow32,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: lhs.register,
+            })?,
+            Some(floating_slot(FloatingSlot {
+                guest: rhs.register,
+            })?),
+        )
     }
 
     /// Answers `Fpow64` through its elementary host entry.
     #[inline]
     fn emit_Fpow64(&mut self, operands: &carried::Fpow64<'_>) -> Result<()> {
         let carried::Fpow64 { into, lhs, rhs } = *operands;
-        self.elementary(Opcode::Fpow64, floating_slot(FloatingSlot { guest: into.register })?, floating_slot(FloatingSlot { guest: lhs.register })?, Some(floating_slot(FloatingSlot { guest: rhs.register })?))
+        self.elementary(
+            Opcode::Fpow64,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: lhs.register,
+            })?,
+            Some(floating_slot(FloatingSlot {
+                guest: rhs.register,
+            })?),
+        )
     }
 
     /// Answers `F32FromF16` through its elementary host entry.
     #[inline]
-    fn emit_F32FromF16(&mut self, operands: &carried::F32FromF16<'_>) -> Result<()> {
+    fn emit_F32FromF16(
+        &mut self,
+        operands: &carried::F32FromF16<'_>,
+    ) -> Result<()> {
         let carried::F32FromF16 { into, from } = *operands;
-        self.elementary(Opcode::F32FromF16, floating_slot(FloatingSlot { guest: into.register })?, slot(Slot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::F32FromF16,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            slot(Slot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `F32FromBf16` through its elementary host entry.
     #[inline]
-    fn emit_F32FromBf16(&mut self, operands: &carried::F32FromBf16<'_>) -> Result<()> {
+    fn emit_F32FromBf16(
+        &mut self,
+        operands: &carried::F32FromBf16<'_>,
+    ) -> Result<()> {
         let carried::F32FromBf16 { into, from } = *operands;
-        self.elementary(Opcode::F32FromBf16, floating_slot(FloatingSlot { guest: into.register })?, slot(Slot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::F32FromBf16,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            slot(Slot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `F32FromF8E4m3` through its elementary host entry.
     #[inline]
-    fn emit_F32FromF8E4m3(&mut self, operands: &carried::F32FromF8E4m3<'_>) -> Result<()> {
+    fn emit_F32FromF8E4m3(
+        &mut self,
+        operands: &carried::F32FromF8E4m3<'_>,
+    ) -> Result<()> {
         let carried::F32FromF8E4m3 { into, from } = *operands;
-        self.elementary(Opcode::F32FromF8E4m3, floating_slot(FloatingSlot { guest: into.register })?, slot(Slot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::F32FromF8E4m3,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            slot(Slot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `F32FromF8E5m2` through its elementary host entry.
     #[inline]
-    fn emit_F32FromF8E5m2(&mut self, operands: &carried::F32FromF8E5m2<'_>) -> Result<()> {
+    fn emit_F32FromF8E5m2(
+        &mut self,
+        operands: &carried::F32FromF8E5m2<'_>,
+    ) -> Result<()> {
         let carried::F32FromF8E5m2 { into, from } = *operands;
-        self.elementary(Opcode::F32FromF8E5m2, floating_slot(FloatingSlot { guest: into.register })?, slot(Slot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::F32FromF8E5m2,
+            floating_slot(FloatingSlot {
+                guest: into.register,
+            })?,
+            slot(Slot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `F16FromF32` through its elementary host entry.
     #[inline]
-    fn emit_F16FromF32(&mut self, operands: &carried::F16FromF32<'_>) -> Result<()> {
+    fn emit_F16FromF32(
+        &mut self,
+        operands: &carried::F16FromF32<'_>,
+    ) -> Result<()> {
         let carried::F16FromF32 { into, from } = *operands;
-        self.elementary(Opcode::F16FromF32, slot(Slot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::F16FromF32,
+            slot(Slot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `Bf16FromF32` through its elementary host entry.
     #[inline]
-    fn emit_Bf16FromF32(&mut self, operands: &carried::Bf16FromF32<'_>) -> Result<()> {
+    fn emit_Bf16FromF32(
+        &mut self,
+        operands: &carried::Bf16FromF32<'_>,
+    ) -> Result<()> {
         let carried::Bf16FromF32 { into, from } = *operands;
-        self.elementary(Opcode::Bf16FromF32, slot(Slot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::Bf16FromF32,
+            slot(Slot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `F8E4m3FromF32` through its elementary host entry.
     #[inline]
-    fn emit_F8E4m3FromF32(&mut self, operands: &carried::F8E4m3FromF32<'_>) -> Result<()> {
+    fn emit_F8E4m3FromF32(
+        &mut self,
+        operands: &carried::F8E4m3FromF32<'_>,
+    ) -> Result<()> {
         let carried::F8E4m3FromF32 { into, from } = *operands;
-        self.elementary(Opcode::F8E4m3FromF32, slot(Slot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::F8E4m3FromF32,
+            slot(Slot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Answers `F8E5m2FromF32` through its elementary host entry.
     #[inline]
-    fn emit_F8E5m2FromF32(&mut self, operands: &carried::F8E5m2FromF32<'_>) -> Result<()> {
+    fn emit_F8E5m2FromF32(
+        &mut self,
+        operands: &carried::F8E5m2FromF32<'_>,
+    ) -> Result<()> {
         let carried::F8E5m2FromF32 { into, from } = *operands;
-        self.elementary(Opcode::F8E5m2FromF32, slot(Slot { guest: into.register })?, floating_slot(FloatingSlot { guest: from.register })?, None)
+        self.elementary(
+            Opcode::F8E5m2FromF32,
+            slot(Slot {
+                guest: into.register,
+            })?,
+            floating_slot(FloatingSlot {
+                guest: from.register,
+            })?,
+            None,
+        )
     }
 
     /// Aborts exactly the runtime work its target operand names.
@@ -63802,7 +64088,7 @@ impl Emitter for Emission<'_> {
 /// Blanket over every `P`, because nothing in the bound below reads a program
 /// in a way one shape of program answers differently from another: the record
 /// is asked for its length and that is the whole of it. A machine written for
-/// one `P` would be this machine refusing to be handed the program a caller
+/// one `P` would be this machine turning away the program a caller
 /// actually holds.
 impl<P: Program + ?Sized> Machine<P> for Emission<'_> {
     /// The steps of the record, because a step is the most one step becomes.
@@ -63811,12 +64097,13 @@ impl<P: Program + ?Sized> Machine<P> for Emission<'_> {
     /// a record the image grows is a record this bound grows with. Nothing is
     /// multiplied into it and no width is written beside it: the bytes a step
     /// spells are decided by the row that spells it, and the room those bytes
-    /// go into is the caller's own — [`Assembler::byte`] refuses at the edge of
+    /// go into is the caller's own — [`Assembler::byte`] stops at the edge of
     /// what it was lent, by name and with the count, so the byte budget is
     /// answered where the byte is written and never guessed here.
     ///
     /// It is a bound and not a count. Every body in this file writes through
-    /// `&mut self` and [`Emitter::select`] refuses, so a record directed at
+    /// `&mut self` and [`Emitter::select`] answers an error, so a record
+    /// directed at
     /// this machine produces no selection at all and comes in under this; a
     /// selection that went over it would be a machine that answered wrongly,
     /// and no record can carry more steps than it has.

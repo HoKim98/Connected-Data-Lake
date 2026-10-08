@@ -10,14 +10,11 @@ use alloc::{format, string::String, vec, vec::Vec};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::error::ErrorKind;
 
-use crate::attr;
-use crate::fault::Result;
-
-/// The configuration file every polylogy crate reads.
-pub const CONFIG_PATH: &str = "/etc/polylogy/config.json";
+pub use crate::consts::config::CONFIG_PATH;
+use crate::{attr, fault::Result};
 
 /// The control fields of the node configuration.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
     /// Directory of the lease ledger, classes, process output and VM files.

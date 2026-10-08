@@ -1,3 +1,4 @@
+//! Echoes every WebSocket frame back to its sender.
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
@@ -6,6 +7,7 @@ use core::pin::Pin;
 use wasm_direct_core::{export, futures::StreamExt, result::Result};
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 
+/// Upgrades the request to a WebSocket and echoes its frames.
 #[cfg_attr(
     target_family = "wasm",
     offload(
@@ -35,7 +37,6 @@ pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
     // SAFETY: pin-project
     let mut pin_stream = unsafe { Pin::new_unchecked(&mut stream) };
     while let Some(header) = pin_stream.next().await {
-        // wasm_direct_core::print::dbg!(&header);
         sender.send(header).await?;
     }
 

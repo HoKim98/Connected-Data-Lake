@@ -2,13 +2,13 @@
 
 `contrib/polytime-machine-npu/src/compiler/native_core.rs`는 source leaf record를 lead PE 코어(Cortex-A55, MIDR `0x412fd050`, ISAR1 `0x100001`: BF16 필드 0)의 Advanced SIMD 본문으로 대체한다. layout `core_elementwise`(기본 true)가 `descriptor.rs`의 배치를 켠다.
 
-| source leaf | 본문 | 값 |
-|---|---|---|
-| `mul_bf16`, `add_f32_bf16_to_bf16`, `mul_f32_to_bf16` | `emit_elementwise` | bf16(a·b), bf16(a+b) |
-| `scale_f32`, `scale_bf16` | `ScaleF32`, `ScaleBf16` | a·s, bf16(a·s) |
-| `transform_pairs` | `emit_pairwise` | pair마다 곱 둘·합을 각각 반올림 |
-| `project_f32` | `emit_matrix_vector` | row당 FP32 누산기 하나, column 순서 합 |
-| 6인자 `rms_norm_rows` | `emit_rms_norm_rows` (`NormLeaves`) | 8 lane 제곱합 RMSNorm row 묶음 |
+| source leaf                                           | 본문                                | 값                                     |
+| ----------------------------------------------------- | ----------------------------------- | -------------------------------------- |
+| `mul_bf16`, `add_f32_bf16_to_bf16`, `mul_f32_to_bf16` | `emit_elementwise`                  | bf16(a·b), bf16(a+b)                   |
+| `scale_f32`, `scale_bf16`                             | `ScaleF32`, `ScaleBf16`             | a·s, bf16(a·s)                         |
+| `transform_pairs`                                     | `emit_pairwise`                     | pair마다 곱 둘·합을 각각 반올림        |
+| `project_f32`                                         | `emit_matrix_vector`                | row당 FP32 누산기 하나, column 순서 합 |
+| 6인자 `rms_norm_rows`                                 | `emit_rms_norm_rows` (`NormLeaves`) | 8 lane 제곱합 RMSNorm row 묶음         |
 
 곱·합은 IEEE FP32 lane 연산이고 BF16 결과는 round-to-nearest-even(`and`·`usra #16`·`addhn`, 8 lane에 6 명령)이다. `exp8`은 2^n·p(r)(7차 Taylor)이고 double 기준값과 1 ulp 이내다.
 
@@ -28,11 +28,11 @@ HBM 피연산자는 4096원소 chunk로 SCM에서 계산한다. 256B 정렬 배�
 
 ## 코어 접근 시간 (25 MHz CNTVCT, `benchmarks/rngd-pe-cache-lines-*`)
 
-| 동작 | 값 |
-|---|---|
-| `native_copy` HBM→SCM 8 / 32 KiB, SCM→HBM 8 KiB | 2.51 / 4.40 / 1.44 µs |
-| `DC CIVAC` / `DC IVAC` 8 KiB | 0.34 / 0.36 µs; 48 KiB 줄당 2.4–3.5 ns, 줄 하나 store 8개 5.6 ns |
-| SCM 줄 채움 | 약 20 ns, `prfm` 512B 앞이 겹친다 |
+| 동작                                            | 값                                                               |
+| ----------------------------------------------- | ---------------------------------------------------------------- |
+| `native_copy` HBM→SCM 8 / 32 KiB, SCM→HBM 8 KiB | 2.51 / 4.40 / 1.44 µs                                            |
+| `DC CIVAC` / `DC IVAC` 8 KiB                    | 0.34 / 0.36 µs; 48 KiB 줄당 2.4–3.5 ns, 줄 하나 store 8개 5.6 ns |
+| SCM 줄 채움                                     | 약 20 ns, `prfm` 512B 앞이 겹친다                                |
 
 ```sh
 rg -n 'fn (emit_elementwise|pipeline|emit_rms_norm_rows|ranged_lanes|exp8|narrow8)\b' contrib/polytime-machine-npu/src/compiler/native_core.rs

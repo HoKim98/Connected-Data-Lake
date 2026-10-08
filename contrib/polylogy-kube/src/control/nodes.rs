@@ -10,14 +10,12 @@ use serde_json::{Value, json};
 use crate::{
     api::Ctx,
     clock::Instant,
+    consts::control::nodes::{NOT_READY, UNREACHABLE},
     json,
     registry::Registry,
     status::ApiResult,
     store::Store,
 };
-
-const UNREACHABLE: &str = "node.kubernetes.io/unreachable";
-const NOT_READY: &str = "node.kubernetes.io/not-ready";
 
 /// The last heartbeat of a node.
 pub fn heartbeat(store: &Store, node: &Value) -> Option<Instant> {
@@ -33,12 +31,20 @@ pub fn heartbeat(store: &Store, node: &Value) -> Option<Instant> {
 }
 
 /// Whether a node is Ready with a heartbeat inside the grace period.
-pub fn node_ready_at(store: &Store, name: &str, now: Instant, grace_secs: i64) -> bool {
+pub fn node_ready_at(
+    store: &Store,
+    name: &str,
+    now: Instant,
+    grace_secs: i64,
+) -> bool {
     let Some(node) = store.find("nodes", "", name) else {
         return false;
     };
-    let ready = json::condition(node, "Ready").is_some_and(|c| json::text(c, &["status"]) == "True");
-    ready && heartbeat(store, node).is_some_and(|beat| beat.secs_until(now) <= grace_secs)
+    let ready = json::condition(node, "Ready")
+        .is_some_and(|c| json::text(c, &["status"]) == "True");
+    ready
+        && heartbeat(store, node)
+            .is_some_and(|beat| beat.secs_until(now) <= grace_secs)
 }
 
 /// Whether a node is Ready by its condition alone.
@@ -64,10 +70,12 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
     for (key, node) in nodes {
         let name = json::name(&node).to_owned();
         let beat = heartbeat(store, &node);
-        let created = json::str_at(&node, &["metadata", "creationTimestamp"]).and_then(Instant::parse);
+        let created = json::str_at(&node, &["metadata", "creationTimestamp"])
+            .and_then(Instant::parse);
         let since = beat.or(created).unwrap_or(ctx.now);
         let stale = since.secs_until(ctx.now) > grace;
-        let ready = json::condition(&node, "Ready").map(|c| json::text(c, &["status"]).to_owned());
+        let ready = json::condition(&node, "Ready")
+            .map(|c| json::text(c, &["status"]).to_owned());
         let mut next = node.clone();
         if stale {
             if ready.as_deref() != Some("Unknown") {
@@ -79,10 +87,16 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
                     "Kubelet stopped posting node status.",
                     &stamp,
                 );
-                if let Some(Value::Array(conditions)) = json::at_mut(&mut next, &["status", "conditions"]) {
+                if let Some(Value::Array(conditions)) =
+                    json::at_mut(&mut next, &["status", "conditions"])
+                {
                     for condition in conditions.iter_mut() {
                         if json::text(condition, &["type"]) == "Ready" {
-                            json::set(condition, &["lastHeartbeatTime"], json!(since.time()));
+                            json::set(
+                                condition,
+                                &["lastHeartbeatTime"],
+                                json!(since.time()),
+                            );
                         }
                     }
                 }
@@ -90,8 +104,13 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
             lost.push((name.clone(), since.plus_secs(grace)));
         }
         let wanted: Vec<(&str, &str)> = match (stale, ready.as_deref()) {
-            (true, _) => alloc::vec![(UNREACHABLE, "NoSchedule"), (UNREACHABLE, "NoExecute")],
-            (false, Some("False")) => alloc::vec![(NOT_READY, "NoSchedule"), (NOT_READY, "NoExecute")],
+            (true, _) => alloc::vec![
+                (UNREACHABLE, "NoSchedule"),
+                (UNREACHABLE, "NoExecute")
+            ],
+            (false, Some("False")) => {
+                alloc::vec![(NOT_READY, "NoSchedule"), (NOT_READY, "NoExecute")]
+            }
             _ => Vec::new(),
         };
         let mut taints: Vec<Value> = json::list(&next, &["spec", "taints"])
@@ -99,12 +118,17 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
             .filter(|t| {
                 let key = json::text(t, &["key"]);
                 (key != UNREACHABLE && key != NOT_READY)
-                    || wanted.iter().any(|(k, e)| *k == key && *e == json::text(t, &["effect"]))
+                    || wanted.iter().any(|(k, e)| {
+                        *k == key && *e == json::text(t, &["effect"])
+                    })
             })
             .cloned()
             .collect();
         for (key, effect) in &wanted {
-            if !taints.iter().any(|t| json::text(t, &["key"]) == *key && json::text(t, &["effect"]) == *effect) {
+            if !taints.iter().any(|t| {
+                json::text(t, &["key"]) == *key
+                    && json::text(t, &["effect"]) == *effect
+            }) {
                 taints.push(taint(key, effect, &stamp));
             }
         }
@@ -129,12 +153,18 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
     for (key, pod) in candidates {
         let node = json::text(&pod, &["spec", "nodeName"]);
         let exists = store.find("nodes", "", node).is_some();
-        let lost_since = lost.iter().find(|(name, _)| name == node).map(|(_, at)| *at);
+        let lost_since = lost
+            .iter()
+            .find(|(name, _)| name == node)
+            .map(|(_, at)| *at);
         if json::deleting(&pod) {
             let due = json::str_at(&pod, &["metadata", "deletionTimestamp"])
                 .and_then(Instant::parse)
                 .is_some_and(|due| due <= ctx.now);
-            if !exists || lost_since.is_some() || due && !node_ready_at(store, node, ctx.now, grace) {
+            if !exists
+                || lost_since.is_some()
+                || due && !node_ready_at(store, node, ctx.now, grace)
+            {
                 super::remove_now(store, ctx, &pods, &key)?;
             }
             continue;
@@ -144,14 +174,18 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
             continue;
         }
         if let Some(lost_at) = lost_since {
-            let tolerated = toleration_secs(&pod, UNREACHABLE).unwrap_or(ctx.settings.kube.eviction_secs);
+            let tolerated = toleration_secs(&pod, UNREACHABLE)
+                .unwrap_or(ctx.settings.kube.eviction_secs);
             if lost_at.plus_secs(tolerated) <= ctx.now {
                 let mut next = pod.clone();
                 json::set(&mut next, &["status", "reason"], json!("NodeLost"));
                 json::set(
                     &mut next,
                     &["status", "message"],
-                    json!(alloc::format!("Node {node} which was running pod {} is unresponsive", json::name(&pod))),
+                    json!(alloc::format!(
+                        "Node {node} which was running pod {} is unresponsive",
+                        json::name(&pod)
+                    )),
                 );
                 store.put(&key, next);
                 super::remove_now(store, ctx, &pods, &key)?;
@@ -168,10 +202,16 @@ fn toleration_secs(pod: &Value, key: &str) -> Option<i64> {
         .find(|toleration| {
             let effect = json::text(toleration, &["effect"]);
             let matches_key = match json::text(toleration, &["operator"]) {
-                "Exists" => json::text(toleration, &["key"]).is_empty() || json::text(toleration, &["key"]) == key,
+                "Exists" => {
+                    json::text(toleration, &["key"]).is_empty()
+                        || json::text(toleration, &["key"]) == key
+                }
                 _ => json::text(toleration, &["key"]) == key,
             };
             matches_key && (effect.is_empty() || effect == "NoExecute")
         })
-        .map(|toleration| json::int_at(toleration, &["tolerationSeconds"]).unwrap_or(i64::MAX / 4))
+        .map(|toleration| {
+            json::int_at(toleration, &["tolerationSeconds"])
+                .unwrap_or(i64::MAX / 4)
+        })
 }

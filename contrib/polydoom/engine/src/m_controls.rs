@@ -1,5 +1,14 @@
-use crate::m_config::bind_variable_int;
-use crate::m_config::MConfigState;
+pub use crate::consts::m_controls::{
+    KEY_BACKSPACE, KEY_CAPSLOCK, KEY_DEL, KEY_DOWNARROW, KEY_END, KEY_ENTER,
+    KEY_EQUALS, KEY_ESCAPE, KEY_F1, KEY_F2, KEY_F3, KEY_F4, KEY_F5, KEY_F6,
+    KEY_F7, KEY_F8, KEY_F9, KEY_F10, KEY_F11, KEY_F12, KEY_FIRE, KEY_HOME,
+    KEY_INS, KEY_LEFTARROW, KEY_MINUS, KEY_PAUSE, KEY_PGDN, KEY_PGUP, KEY_RALT,
+    KEY_RIGHTARROW, KEY_RSHIFT, KEY_SCRLCK, KEY_STRAFE_L, KEY_STRAFE_R,
+    KEY_TAB, KEY_UPARROW, KEY_USE,
+};
+use crate::consts::d_main::{
+    HUSTR_KEYBROWN, HUSTR_KEYGREEN, HUSTR_KEYINDIGO, HUSTR_KEYRED,
+};
 
 pub struct MControlsState {
     pub key_right: i32,
@@ -172,7 +181,16 @@ impl Default for MControlsState {
             key_demo_quit: 'q' as i32,
             key_spy: KEY_F12,
             key_multi_msg: 't' as i32,
-            key_multi_msgplayer: [0; 8],
+            key_multi_msgplayer: [
+                HUSTR_KEYGREEN,
+                HUSTR_KEYINDIGO,
+                HUSTR_KEYBROWN,
+                HUSTR_KEYRED,
+                0,
+                0,
+                0,
+                0,
+            ],
             key_weapon1: '1' as i32,
             key_weapon2: '2' as i32,
             key_weapon3: '3' as i32,
@@ -247,268 +265,3 @@ impl MControlsState {
         ]
     }
 }
-
-pub const KEY_RIGHTARROW: i32 = 0xae;
-pub const KEY_LEFTARROW: i32 = 0xac;
-pub const KEY_UPARROW: i32 = 0xad;
-pub const KEY_DOWNARROW: i32 = 0xaf;
-pub const KEY_STRAFE_L: i32 = 0xa0;
-pub const KEY_STRAFE_R: i32 = 0xa1;
-pub const KEY_USE: i32 = 0xa2;
-pub const KEY_FIRE: i32 = 0xa3;
-pub const KEY_ESCAPE: i32 = 27;
-pub const KEY_ENTER: i32 = 13;
-pub const KEY_TAB: i32 = 9;
-pub const KEY_F1: i32 = 0x80 + 0x3b;
-pub const KEY_F2: i32 = 0x80 + 0x3c;
-pub const KEY_F3: i32 = 0x80 + 0x3d;
-pub const KEY_F4: i32 = 0x80 + 0x3e;
-pub const KEY_F5: i32 = 0x80 + 0x3f;
-pub const KEY_F6: i32 = 0x80 + 0x40;
-pub const KEY_F7: i32 = 0x80 + 0x41;
-pub const KEY_F8: i32 = 0x80 + 0x42;
-pub const KEY_F9: i32 = 0x80 + 0x43;
-pub const KEY_F10: i32 = 0x80 + 0x44;
-pub const KEY_F11: i32 = 0x80 + 0x57;
-pub const KEY_F12: i32 = 0x80 + 0x58;
-pub const KEY_BACKSPACE: i32 = 0x7f;
-pub const KEY_PAUSE: i32 = 0xff;
-pub const KEY_EQUALS: i32 = 0x3d;
-pub const KEY_MINUS: i32 = 0x2d;
-pub const KEY_RSHIFT: i32 = 0x80 + 0x36;
-pub const KEY_RALT: i32 = 0x80 + 0x38;
-pub const KEY_HOME: i32 = 0x80 + 0x47;
-pub const KEY_END: i32 = 0x80 + 0x4f;
-pub const KEY_PGUP: i32 = 0x80 + 0x49;
-pub const KEY_PGDN: i32 = 0x80 + 0x51;
-pub const KEY_INS: i32 = 0x80 + 0x52;
-pub const KEY_DEL: i32 = 0x80 + 0x53;
-pub fn bind_base_controls(m_config: &mut MConfigState) {
-    bind_variable_int(m_config, "key_right", |s| &mut s.game.m_controls.key_right);
-    bind_variable_int(m_config, "key_left", |s| &mut s.game.m_controls.key_left);
-    bind_variable_int(m_config, "key_up", |s| &mut s.game.m_controls.key_up);
-    bind_variable_int(m_config, "key_down", |s| &mut s.game.m_controls.key_down);
-    bind_variable_int(m_config, "key_strafeleft", |s| {
-        &mut s.game.m_controls.key_strafeleft
-    });
-    bind_variable_int(m_config, "key_straferight", |s| {
-        &mut s.game.m_controls.key_straferight
-    });
-    bind_variable_int(m_config, "key_fire", |s| &mut s.game.m_controls.key_fire);
-    bind_variable_int(m_config, "key_use", |s| &mut s.game.m_controls.key_use);
-    bind_variable_int(m_config, "key_strafe", |s| {
-        &mut s.game.m_controls.key_strafe
-    });
-    bind_variable_int(m_config, "key_speed", |s| &mut s.game.m_controls.key_speed);
-    bind_variable_int(m_config, "mouseb_fire", |s| {
-        &mut s.game.m_controls.mousebfire
-    });
-    bind_variable_int(m_config, "mouseb_strafe", |s| {
-        &mut s.game.m_controls.mousebstrafe
-    });
-    bind_variable_int(m_config, "mouseb_forward", |s| {
-        &mut s.game.m_controls.mousebforward
-    });
-    bind_variable_int(m_config, "joyb_fire", |s| &mut s.game.m_controls.joybfire);
-    bind_variable_int(m_config, "joyb_strafe", |s| {
-        &mut s.game.m_controls.joybstrafe
-    });
-    bind_variable_int(m_config, "joyb_use", |s| &mut s.game.m_controls.joybuse);
-    bind_variable_int(m_config, "joyb_speed", |s| &mut s.game.m_controls.joybspeed);
-    bind_variable_int(m_config, "joyb_menu_activate", |s| {
-        &mut s.game.m_controls.joybmenu
-    });
-    bind_variable_int(m_config, "joyb_strafeleft", |s| {
-        &mut s.game.m_controls.joybstrafeleft
-    });
-    bind_variable_int(m_config, "joyb_straferight", |s| {
-        &mut s.game.m_controls.joybstraferight
-    });
-    bind_variable_int(m_config, "mouseb_strafeleft", |s| {
-        &mut s.game.m_controls.mousebstrafeleft
-    });
-    bind_variable_int(m_config, "mouseb_straferight", |s| {
-        &mut s.game.m_controls.mousebstraferight
-    });
-    bind_variable_int(m_config, "mouseb_use", |s| &mut s.game.m_controls.mousebuse);
-    bind_variable_int(m_config, "mouseb_backward", |s| {
-        &mut s.game.m_controls.mousebbackward
-    });
-    bind_variable_int(m_config, "dclick_use", |s| {
-        &mut s.game.m_controls.dclick_use
-    });
-    bind_variable_int(m_config, "key_pause", |s| &mut s.game.m_controls.key_pause);
-    bind_variable_int(m_config, "key_message_refresh", |s| {
-        &mut s.game.m_controls.key_message_refresh
-    });
-}
-pub fn bind_weapon_controls(m_config: &mut MConfigState) {
-    bind_variable_int(m_config, "key_weapon1", |s| {
-        &mut s.game.m_controls.key_weapon1
-    });
-    bind_variable_int(m_config, "key_weapon2", |s| {
-        &mut s.game.m_controls.key_weapon2
-    });
-    bind_variable_int(m_config, "key_weapon3", |s| {
-        &mut s.game.m_controls.key_weapon3
-    });
-    bind_variable_int(m_config, "key_weapon4", |s| {
-        &mut s.game.m_controls.key_weapon4
-    });
-    bind_variable_int(m_config, "key_weapon5", |s| {
-        &mut s.game.m_controls.key_weapon5
-    });
-    bind_variable_int(m_config, "key_weapon6", |s| {
-        &mut s.game.m_controls.key_weapon6
-    });
-    bind_variable_int(m_config, "key_weapon7", |s| {
-        &mut s.game.m_controls.key_weapon7
-    });
-    bind_variable_int(m_config, "key_weapon8", |s| {
-        &mut s.game.m_controls.key_weapon8
-    });
-    bind_variable_int(m_config, "key_prevweapon", |s| {
-        &mut s.game.m_controls.key_prevweapon
-    });
-    bind_variable_int(m_config, "key_nextweapon", |s| {
-        &mut s.game.m_controls.key_nextweapon
-    });
-    bind_variable_int(m_config, "joyb_prevweapon", |s| {
-        &mut s.game.m_controls.joybprevweapon
-    });
-    bind_variable_int(m_config, "joyb_nextweapon", |s| {
-        &mut s.game.m_controls.joybnextweapon
-    });
-    bind_variable_int(m_config, "mouseb_prevweapon", |s| {
-        &mut s.game.m_controls.mousebprevweapon
-    });
-    bind_variable_int(m_config, "mouseb_nextweapon", |s| {
-        &mut s.game.m_controls.mousebnextweapon
-    });
-}
-pub fn bind_map_controls(m_config: &mut MConfigState) {
-    bind_variable_int(m_config, "key_map_north", |s| {
-        &mut s.game.m_controls.key_map_north
-    });
-    bind_variable_int(m_config, "key_map_south", |s| {
-        &mut s.game.m_controls.key_map_south
-    });
-    bind_variable_int(m_config, "key_map_east", |s| {
-        &mut s.game.m_controls.key_map_east
-    });
-    bind_variable_int(m_config, "key_map_west", |s| {
-        &mut s.game.m_controls.key_map_west
-    });
-    bind_variable_int(m_config, "key_map_zoomin", |s| {
-        &mut s.game.m_controls.key_map_zoomin
-    });
-    bind_variable_int(m_config, "key_map_zoomout", |s| {
-        &mut s.game.m_controls.key_map_zoomout
-    });
-    bind_variable_int(m_config, "key_map_toggle", |s| {
-        &mut s.game.m_controls.key_map_toggle
-    });
-    bind_variable_int(m_config, "key_map_maxzoom", |s| {
-        &mut s.game.m_controls.key_map_maxzoom
-    });
-    bind_variable_int(m_config, "key_map_follow", |s| {
-        &mut s.game.m_controls.key_map_follow
-    });
-    bind_variable_int(m_config, "key_map_grid", |s| {
-        &mut s.game.m_controls.key_map_grid
-    });
-    bind_variable_int(m_config, "key_map_mark", |s| {
-        &mut s.game.m_controls.key_map_mark
-    });
-    bind_variable_int(m_config, "key_map_clearmark", |s| {
-        &mut s.game.m_controls.key_map_clearmark
-    });
-}
-pub fn bind_menu_controls(m_config: &mut MConfigState) {
-    bind_variable_int(m_config, "key_menu_activate", |s| {
-        &mut s.game.m_controls.key_menu_activate
-    });
-    bind_variable_int(m_config, "key_menu_up", |s| {
-        &mut s.game.m_controls.key_menu_up
-    });
-    bind_variable_int(m_config, "key_menu_down", |s| {
-        &mut s.game.m_controls.key_menu_down
-    });
-    bind_variable_int(m_config, "key_menu_left", |s| {
-        &mut s.game.m_controls.key_menu_left
-    });
-    bind_variable_int(m_config, "key_menu_right", |s| {
-        &mut s.game.m_controls.key_menu_right
-    });
-    bind_variable_int(m_config, "key_menu_back", |s| {
-        &mut s.game.m_controls.key_menu_back
-    });
-    bind_variable_int(m_config, "key_menu_forward", |s| {
-        &mut s.game.m_controls.key_menu_forward
-    });
-    bind_variable_int(m_config, "key_menu_confirm", |s| {
-        &mut s.game.m_controls.key_menu_confirm
-    });
-    bind_variable_int(m_config, "key_menu_abort", |s| {
-        &mut s.game.m_controls.key_menu_abort
-    });
-    bind_variable_int(m_config, "key_menu_help", |s| {
-        &mut s.game.m_controls.key_menu_help
-    });
-    bind_variable_int(m_config, "key_menu_save", |s| {
-        &mut s.game.m_controls.key_menu_save
-    });
-    bind_variable_int(m_config, "key_menu_load", |s| {
-        &mut s.game.m_controls.key_menu_load
-    });
-    bind_variable_int(m_config, "key_menu_volume", |s| {
-        &mut s.game.m_controls.key_menu_volume
-    });
-    bind_variable_int(m_config, "key_menu_detail", |s| {
-        &mut s.game.m_controls.key_menu_detail
-    });
-    bind_variable_int(m_config, "key_menu_qsave", |s| {
-        &mut s.game.m_controls.key_menu_qsave
-    });
-    bind_variable_int(m_config, "key_menu_endgame", |s| {
-        &mut s.game.m_controls.key_menu_endgame
-    });
-    bind_variable_int(m_config, "key_menu_messages", |s| {
-        &mut s.game.m_controls.key_menu_messages
-    });
-    bind_variable_int(m_config, "key_menu_qload", |s| {
-        &mut s.game.m_controls.key_menu_qload
-    });
-    bind_variable_int(m_config, "key_menu_quit", |s| {
-        &mut s.game.m_controls.key_menu_quit
-    });
-    bind_variable_int(m_config, "key_menu_gamma", |s| {
-        &mut s.game.m_controls.key_menu_gamma
-    });
-    bind_variable_int(m_config, "key_menu_incscreen", |s| {
-        &mut s.game.m_controls.key_menu_incscreen
-    });
-    bind_variable_int(m_config, "key_menu_decscreen", |s| {
-        &mut s.game.m_controls.key_menu_decscreen
-    });
-    bind_variable_int(m_config, "key_menu_screenshot", |s| {
-        &mut s.game.m_controls.key_menu_screenshot
-    });
-    bind_variable_int(m_config, "key_demo_quit", |s| {
-        &mut s.game.m_controls.key_demo_quit
-    });
-    bind_variable_int(m_config, "key_spy", |s| &mut s.game.m_controls.key_spy);
-}
-pub fn bind_chat_controls(m_config: &mut MConfigState, num_players: usize) {
-    bind_variable_int(m_config, "key_multi_msg", |s| {
-        &mut s.game.m_controls.key_multi_msg
-    });
-    for i in 0..num_players {
-        let name = format!("key_multi_msgplayer{}", i + 1);
-        bind_variable_int(m_config, &name, move |s| {
-            &mut s.game.m_controls.key_multi_msgplayer[i]
-        });
-    }
-}
-pub const KEY_CAPSLOCK: i32 = 0x80 + 0x3a;
-pub const KEY_SCRLCK: i32 = 0x80 + 0x46;

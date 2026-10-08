@@ -18,17 +18,12 @@ use core::{future::Future, pin::Pin};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{futures::join, result::Result};
 
+pub use crate::consts::pci::{CLASSES, DEVICES, IOMMU_GROUPS};
 use crate::{
     config::Capabilities,
+    consts::pci::IORESOURCE_MEM,
     sysfs::{self, EntryKind},
 };
-
-/// The directory the kernel publishes devices under.
-pub const DEVICES: &str = "/sys/devices";
-/// The directory the kernel publishes device classes under.
-pub const CLASSES: &str = "/sys/class";
-/// The directory the kernel publishes IOMMU groups under.
-pub const IOMMU_GROUPS: &str = "/sys/kernel/iommu_groups";
 
 /// Answers whether a directory name spells a PCI address `DDDD:BB:DD.F`.
 pub fn is_bdf(name: &str) -> bool {
@@ -37,14 +32,13 @@ pub fn is_bdf(name: &str) -> bool {
         && bytes[4] == b':'
         && bytes[7] == b':'
         && bytes[10] == b'.'
-        && bytes
-            .iter()
-            .enumerate()
-            .all(|(index, byte)| matches!(index, 4 | 7 | 10) || byte.is_ascii_hexdigit())
+        && bytes.iter().enumerate().all(|(index, byte)| {
+            matches!(index, 4 | 7 | 10) || byte.is_ascii_hexdigit()
+        })
 }
 
 /// One host bridge: a root complex and the bus it opens.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct RootComplex {
     /// The directory name, `pciDDDD:BB`.
     pub name: String,
@@ -55,7 +49,7 @@ pub struct RootComplex {
 }
 
 /// One class device a function publishes with a node under `/dev`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ClassDevice {
     /// The class directory (`nvme`, `vfio-dev`, `infiniband_verbs`, ...).
     pub class: String,
@@ -67,7 +61,7 @@ pub struct ClassDevice {
 }
 
 /// One PCI function with the attributes the kernel publishes for it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Function {
     pub bdf: String,
     /// The root complex directory the function sits under.
@@ -110,7 +104,7 @@ impl Function {
 }
 
 /// The PCI part of one machine.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Pci {
     pub roots: Vec<RootComplex>,
     pub functions: Vec<Function>,
@@ -119,7 +113,7 @@ pub struct Pci {
 }
 
 /// One IOMMU group.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct IommuGroup {
     pub kind: Option<String>,
     pub members: Vec<String>,
@@ -136,18 +130,18 @@ fn parse_root(name: &str) -> Option<(u32, u32)> {
 
 /// Sums the sizes of the memory BARs `resource` lists.
 fn bar_bytes(text: &str) -> u64 {
-    const IORESOURCE_MEM: u64 = 0x200;
     text.lines()
         .filter_map(|line| {
-            let mut fields = line
-                .split_whitespace()
-                .map(|field| u64::from_str_radix(field.trim_start_matches("0x"), 16).ok());
+            let mut fields = line.split_whitespace().map(|field| {
+                u64::from_str_radix(field.trim_start_matches("0x"), 16).ok()
+            });
             let (Some(Some(start)), Some(Some(end)), Some(Some(flags))) =
                 (fields.next(), fields.next(), fields.next())
             else {
                 return None;
             };
-            (flags & IORESOURCE_MEM != 0 && end > start).then(|| end - start + 1)
+            (flags & IORESOURCE_MEM != 0 && end > start)
+                .then(|| end - start + 1)
         })
         .sum()
 }
@@ -155,20 +149,33 @@ fn bar_bytes(text: &str) -> u64 {
 /// Finds the class devices one function directory carries: the device
 /// directories with a node under `/dev` inside a subdirectory named after a
 /// class of `/sys/class`.
-async fn class_devices(dir: &str, entries: &[sysfs::Entry], classes: &BTreeSet<String>) -> Vec<ClassDevice> {
+async fn class_devices(
+    dir: &str,
+    entries: &[sysfs::Entry],
+    classes: &BTreeSet<String>,
+) -> Vec<ClassDevice> {
     let mut out = Vec::new();
     for entry in entries {
-        if entry.kind != EntryKind::Directory || !classes.contains(&entry.name) {
+        if entry.kind != EntryKind::Directory || !classes.contains(&entry.name)
+        {
             continue;
         }
         let child = sysfs::join(dir, &entry.name);
-        let Ok(inner) = sysfs::list(&child).await else { continue };
-        for device in inner.iter().filter(|it| it.kind == EntryKind::Directory) {
-            let path = sysfs::join(&sysfs::join(&child, &device.name), "uevent");
+        let Ok(inner) = sysfs::list(&child).await else {
+            continue;
+        };
+        for device in inner.iter().filter(|it| it.kind == EntryKind::Directory)
+        {
+            let path =
+                sysfs::join(&sysfs::join(&child, &device.name), "uevent");
             if let Some(uevent) = sysfs::text(&path).await {
                 let pairs = sysfs::pairs(&uevent);
                 if pairs.contains_key("DEVNAME") {
-                    out.push(class_device(entry.name.clone(), device.name.clone(), &pairs));
+                    out.push(class_device(
+                        entry.name.clone(),
+                        device.name.clone(),
+                        &pairs,
+                    ));
                 }
             }
         }
@@ -176,9 +183,15 @@ async fn class_devices(dir: &str, entries: &[sysfs::Entry], classes: &BTreeSet<S
     out
 }
 
-fn class_device(class: String, name: String, pairs: &BTreeMap<String, String>) -> ClassDevice {
+fn class_device(
+    class: String,
+    name: String,
+    pairs: &BTreeMap<String, String>,
+) -> ClassDevice {
     let dev = match (pairs.get("MAJOR"), pairs.get("MINOR")) {
-        (Some(major), Some(minor)) => major.parse().ok().zip(minor.parse().ok()),
+        (Some(major), Some(minor)) => {
+            major.parse().ok().zip(minor.parse().ok())
+        }
         _ => None,
     };
     ClassDevice {
@@ -190,11 +203,19 @@ fn class_device(class: String, name: String, pairs: &BTreeMap<String, String>) -
 }
 
 /// One `VVVV:DDDD` pair of `uevent` (`PCI_ID`, `PCI_SUBSYS_ID`).
-fn id_pair(pairs: &BTreeMap<String, String>, key: &str) -> (Option<u32>, Option<u32>) {
-    let Some((first, second)) = pairs.get(key).and_then(|text| text.split_once(':')) else {
+fn id_pair(
+    pairs: &BTreeMap<String, String>,
+    key: &str,
+) -> (Option<u32>, Option<u32>) {
+    let Some((first, second)) =
+        pairs.get(key).and_then(|text| text.split_once(':'))
+    else {
         return (None, None);
     };
-    (u32::from_str_radix(first, 16).ok(), u32::from_str_radix(second, 16).ok())
+    (
+        u32::from_str_radix(first, 16).ok(),
+        u32::from_str_radix(second, 16).ok(),
+    )
 }
 
 /// Reads one function. `uevent` carries the vendor, device, subsystem and
@@ -209,7 +230,8 @@ async fn function(
     classes: &BTreeSet<String>,
 ) -> Function {
     let entries = sysfs::list(dir).await.unwrap_or_default();
-    let published: BTreeSet<&str> = entries.iter().map(|entry| entry.name.as_str()).collect();
+    let published: BTreeSet<&str> =
+        entries.iter().map(|entry| entry.name.as_str()).collect();
     let read = |name: &str| {
         let path = published.contains(name).then(|| sysfs::join(dir, name));
         async move {
@@ -221,13 +243,22 @@ async fn function(
     };
     let (
         (uevent, config, numa_node, local_cpus, driver_override, enabled),
-        (current_link_speed, current_link_width, max_link_speed, max_link_width),
+        (
+            current_link_speed,
+            current_link_width,
+            max_link_speed,
+            max_link_width,
+        ),
         (reset_methods, sriov_totalvfs, sriov_numvfs, resource, class_devices),
     ) = join!(
         async {
             join!(
                 read("uevent"),
-                async { sysfs::read_attr(&sysfs::join(dir, "config")).await.unwrap_or_default() },
+                async {
+                    sysfs::read_attr(&sysfs::join(dir, "config"))
+                        .await
+                        .unwrap_or_default()
+                },
                 read("numa_node"),
                 read("local_cpulist"),
                 read("driver_override"),
@@ -254,7 +285,8 @@ async fn function(
     );
     let uevent = sysfs::pairs(&uevent.unwrap_or_default());
     let (vendor, device) = id_pair(&uevent, "PCI_ID");
-    let (subsystem_vendor, subsystem_device) = id_pair(&uevent, "PCI_SUBSYS_ID");
+    let (subsystem_vendor, subsystem_device) =
+        id_pair(&uevent, "PCI_SUBSYS_ID");
     Function {
         bdf: bdf.to_string(),
         root: root.to_string(),
@@ -271,20 +303,26 @@ async fn function(
         numa_node: sysfs::parse::<i32>(numa_node).filter(|node| *node >= 0),
         local_cpus: sysfs::ranges(&local_cpus.unwrap_or_default()),
         driver: uevent.get("DRIVER").cloned(),
-        driver_override: driver_override.filter(|text| text != "(null)" && !text.is_empty()),
+        driver_override: driver_override
+            .filter(|text| text != "(null)" && !text.is_empty()),
         enabled: sysfs::parse::<u32>(enabled).map(|value| value != 0),
         current_link_speed,
         current_link_width: sysfs::parse(current_link_width),
         max_link_speed,
         max_link_width: sysfs::parse(max_link_width),
         reset_methods: reset_methods
-            .map(|text| text.split_whitespace().map(ToString::to_string).collect())
+            .map(|text| {
+                text.split_whitespace().map(ToString::to_string).collect()
+            })
             .unwrap_or_default(),
         sriov_totalvfs: sysfs::parse(sriov_totalvfs),
         sriov_numvfs: sysfs::parse(sriov_numvfs),
         bar_bytes: bar_bytes(&resource.unwrap_or_default()),
         iommu_group: None,
-        secondary_bus: config.get(0x19).copied().filter(|_| config.len() > 0x1a),
+        secondary_bus: config
+            .get(0x19)
+            .copied()
+            .filter(|_| config.len() > 0x1a),
         subordinate_bus: config.get(0x1a).copied(),
         capabilities: Capabilities::parse(&config),
         class_devices,
@@ -308,7 +346,9 @@ fn walk<'a>(
                 continue;
             }
             let path = sysfs::join(&dir, &entry.name);
-            let found = function(&path, &entry.name, root, parent.as_deref(), classes).await;
+            let found =
+                function(&path, &entry.name, root, parent.as_deref(), classes)
+                    .await;
             out.push(found);
             walk(path, root, Some(entry.name), classes, out).await?;
         }
@@ -320,9 +360,12 @@ fn walk<'a>(
 pub async fn iommu_groups() -> BTreeMap<u32, IommuGroup> {
     let mut groups = BTreeMap::new();
     for name in sysfs::names(IOMMU_GROUPS).await {
-        let Ok(number) = name.parse::<u32>() else { continue };
+        let Ok(number) = name.parse::<u32>() else {
+            continue;
+        };
         let dir = sysfs::join(IOMMU_GROUPS, &name);
-        let (kind, devices) = (sysfs::join(&dir, "type"), sysfs::join(&dir, "devices"));
+        let (kind, devices) =
+            (sysfs::join(&dir, "type"), sysfs::join(&dir, "devices"));
         let (kind, members) = join!(sysfs::text(&kind), sysfs::names(&devices));
         groups.insert(number, IommuGroup { kind, members });
     }
@@ -332,11 +375,21 @@ pub async fn iommu_groups() -> BTreeMap<u32, IommuGroup> {
 /// Reads the whole PCI hierarchy of this machine.
 pub async fn discover() -> Result<Pci> {
     let mut pci = Pci::default();
-    let classes: BTreeSet<String> = sysfs::names(CLASSES).await.into_iter().collect();
+    let classes: BTreeSet<String> =
+        sysfs::names(CLASSES).await.into_iter().collect();
     for entry in sysfs::list(DEVICES).await? {
-        let Some((domain, bus)) = parse_root(&entry.name) else { continue };
+        let Some((domain, bus)) = parse_root(&entry.name) else {
+            continue;
+        };
         let mut functions = Vec::new();
-        walk(sysfs::join(DEVICES, &entry.name), &entry.name, None, &classes, &mut functions).await?;
+        walk(
+            sysfs::join(DEVICES, &entry.name),
+            &entry.name,
+            None,
+            &classes,
+            &mut functions,
+        )
+        .await?;
         pci.roots.push(RootComplex {
             numa_node: functions.iter().find_map(|function| function.numa_node),
             name: entry.name,

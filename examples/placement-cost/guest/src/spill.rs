@@ -15,7 +15,7 @@ const BUFFER: usize = 4096;
 fn invalid(s: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s.to_string())
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct DiskRow {
     id: u64,
     key: u64,
@@ -344,7 +344,7 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     fn root() -> std::path::PathBuf {
-        let p = example_runner::temporary_root().join(format!(
+        let p = wasm_direct_example_base::temporary_root().join(format!(
             "spill-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

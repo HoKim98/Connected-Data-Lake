@@ -1,10 +1,10 @@
 use crate::doomdef::TICRATE;
 use crate::game_state::GameState;
 use crate::index::ToIndex;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACUNIT;
-use crate::p_floor::move_plane;
+use crate::m_fixed::Fixed;
 use crate::p_floor::ResultE;
+use crate::p_floor::move_plane;
 use crate::p_inter::CardType;
 use crate::p_mobj::Line;
 use crate::p_mobj::MobjId;
@@ -26,12 +26,13 @@ use alloc::vec::Vec;
 use crate::p_tick::add_thinker;
 use crate::p_tick::remove_thinker;
 
+pub use crate::consts::p_doors::VDOORWAIT;
 use crate::p_tick::ThinkerKind;
 use crate::p_tick::ThinkerPayload;
-use crate::s_sound::s_start_sound;
 use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum VldoorE {
     Normal,
     Close30ThenOpen,
@@ -42,7 +43,7 @@ pub enum VldoorE {
     BlazeOpen,
     BlazeClose,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct VlDoor {
     pub thinker: Thinker,
     pub kind: VldoorE,
@@ -78,7 +79,7 @@ impl Default for VlDoor {
 // retire()-then-deallocate() split: nothing keeps dereferencing a door's
 // raw pointer after it's removed the way remove_mobj's body does, so
 // there's no use-after-free window to guard against by deferring the free.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct DoorId {
     index: u32,
     generation: u32,
@@ -137,16 +138,14 @@ impl PDoorsState {
     // Called once, from run_thinkers' reaper, when a Door-kind thinker is
     // reaped.
     pub fn dealloc(&mut self, id: DoorId) {
-        if let Some(slot) = self.doors.get_mut(id.index as usize) {
-            if slot.generation == id.generation {
-                slot.door = None;
-                self.free_list.push(id.index);
-            }
+        if let Some(slot) = self.doors.get_mut(id.index as usize)
+            && slot.generation == id.generation
+        {
+            slot.door = None;
+            self.free_list.push(id.index);
         }
     }
 }
-
-pub const VDOORWAIT: i32 = 150;
 /// The live door `id` of `state`, mutably.
 macro_rules! door_mut {
     ($state:expr, $id:expr) => {
@@ -161,22 +160,35 @@ fn door_waiting_open(state: &mut GameState, id: DoorId, door: VlDoor) {
         match door.kind {
             VldoorE::BlazeRaise => {
                 door_mut!(state, id).direction = Direction::Down;
-                s_start_sound(state, SoundOrigin::Sector(door.sector), SfxName::Bdcls);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(door.sector),
+                    SfxName::Bdcls,
+                );
             }
             VldoorE::Normal => {
                 door_mut!(state, id).direction = Direction::Down;
-                s_start_sound(state, SoundOrigin::Sector(door.sector), SfxName::Dorcls);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(door.sector),
+                    SfxName::Dorcls,
+                );
             }
             VldoorE::Close30ThenOpen => {
                 door_mut!(state, id).direction = Direction::Up;
-                s_start_sound(state, SoundOrigin::Sector(door.sector), SfxName::Doropn);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(door.sector),
+                    SfxName::Doropn,
+                );
             }
             _ => {}
         }
     }
 }
 
-/// The door is going down: it closes, gets removed, or opens again where it crushes something.
+/// The door is going down: it closes, gets removed, or opens again where it
+/// crushes something.
 fn door_closing(state: &mut GameState, id: DoorId, door: VlDoor) {
     let floorheight = state.world.p_setup.sector_mut(door.sector).floorheight;
     let res = move_plane(
@@ -193,7 +205,11 @@ fn door_closing(state: &mut GameState, id: DoorId, door: VlDoor) {
             VldoorE::BlazeRaise | VldoorE::BlazeClose => {
                 state.world.p_setup.sector_mut(door.sector).specialdata = None;
                 remove_thinker(&mut door_mut!(state, id).thinker);
-                s_start_sound(state, SoundOrigin::Sector(door.sector), SfxName::Bdcls);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(door.sector),
+                    SfxName::Bdcls,
+                );
             }
             VldoorE::Normal | VldoorE::Close => {
                 state.world.p_setup.sector_mut(door.sector).specialdata = None;
@@ -211,7 +227,11 @@ fn door_closing(state: &mut GameState, id: DoorId, door: VlDoor) {
             VldoorE::BlazeClose | VldoorE::Close => {}
             _ => {
                 door_mut!(state, id).direction = Direction::Up;
-                s_start_sound(state, SoundOrigin::Sector(door.sector), SfxName::Doropn);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(door.sector),
+                    SfxName::Doropn,
+                );
             }
         }
     }
@@ -256,11 +276,16 @@ pub fn t_vertical_door(state: &mut GameState, id: DoorId) {
         }
         Direction::InitialWait => {
             door_mut!(state, id).topcountdown -= 1;
-            if door.topcountdown - 1 == 0 && door.kind == VldoorE::RaiseIn5Mins {
+            if door.topcountdown - 1 == 0 && door.kind == VldoorE::RaiseIn5Mins
+            {
                 let d = door_mut!(state, id);
                 d.direction = Direction::Up;
                 d.kind = VldoorE::Normal;
-                s_start_sound(state, SoundOrigin::Sector(door.sector), SfxName::Doropn);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(door.sector),
+                    SfxName::Doropn,
+                );
             }
         }
         Direction::Down => {
@@ -271,7 +296,12 @@ pub fn t_vertical_door(state: &mut GameState, id: DoorId) {
         }
     }
 }
-pub fn do_locked_door(state: &mut GameState, line: LineId, kind: VldoorE, thing: MobjId) -> bool {
+pub fn do_locked_door(
+    state: &mut GameState,
+    line: LineId,
+    kind: VldoorE,
+    thing: MobjId,
+) -> bool {
     let Some(player_id) = state.world.p_mobj.mo(thing).player else {
         return false;
     };
@@ -284,13 +314,18 @@ pub fn do_locked_door(state: &mut GameState, line: LineId, kind: VldoorE, thing:
         )
     };
     let missing = match i32::from(state.world.p_setup.line(line).special) {
-        99 | 133 if !blue => Some("You need a blue key to activate this object"),
+        99 | 133 if !blue => {
+            Some("You need a blue key to activate this object")
+        }
         134 | 135 if !red => Some("You need a red key to activate this object"),
-        136 | 137 if !yellow => Some("You need a yellow key to activate this object"),
+        136 | 137 if !yellow => {
+            Some("You need a yellow key to activate this object")
+        }
         _ => None,
     };
     if let Some(message) = missing {
-        state.game.g_game.player_mut(player_id).message = Some(message.to_string());
+        state.game.g_game.player_mut(player_id).message =
+            Some(message.to_string());
         s_start_sound(state, SoundOrigin::None, SfxName::Oof);
         return false;
     }
@@ -313,14 +348,20 @@ pub fn do_door(state: &mut GameState, line: LineId, kind: VldoorE) -> bool {
         door.speed = FRACUNIT * 2;
         match kind {
             VldoorE::BlazeClose => {
-                door.topheight = find_lowest_ceiling_surrounding(&mut state.world.p_setup, sec);
+                door.topheight = find_lowest_ceiling_surrounding(
+                    &mut state.world.p_setup,
+                    sec,
+                );
                 door.topheight -= 4 * FRACUNIT;
                 door.direction = Direction::Down;
                 door.speed = FRACUNIT * 2 * 4;
                 s_start_sound(state, SoundOrigin::Sector(sec), SfxName::Bdcls);
             }
             VldoorE::Close => {
-                door.topheight = find_lowest_ceiling_surrounding(&mut state.world.p_setup, sec);
+                door.topheight = find_lowest_ceiling_surrounding(
+                    &mut state.world.p_setup,
+                    sec,
+                );
                 door.topheight -= 4 * FRACUNIT;
                 door.direction = Direction::Down;
                 s_start_sound(state, SoundOrigin::Sector(sec), SfxName::Dorcls);
@@ -332,19 +373,33 @@ pub fn do_door(state: &mut GameState, line: LineId, kind: VldoorE) -> bool {
             }
             VldoorE::BlazeRaise | VldoorE::BlazeOpen => {
                 door.direction = Direction::Up;
-                door.topheight = find_lowest_ceiling_surrounding(&mut state.world.p_setup, sec);
+                door.topheight = find_lowest_ceiling_surrounding(
+                    &mut state.world.p_setup,
+                    sec,
+                );
                 door.topheight -= 4 * FRACUNIT;
                 door.speed = FRACUNIT * 2 * 4;
                 if door.topheight != ceilingheight {
-                    s_start_sound(state, SoundOrigin::Sector(sec), SfxName::Bdopn);
+                    s_start_sound(
+                        state,
+                        SoundOrigin::Sector(sec),
+                        SfxName::Bdopn,
+                    );
                 }
             }
             VldoorE::Normal | VldoorE::Open => {
                 door.direction = Direction::Up;
-                door.topheight = find_lowest_ceiling_surrounding(&mut state.world.p_setup, sec);
+                door.topheight = find_lowest_ceiling_surrounding(
+                    &mut state.world.p_setup,
+                    sec,
+                );
                 door.topheight -= 4 * FRACUNIT;
                 if door.topheight != ceilingheight {
-                    s_start_sound(state, SoundOrigin::Sector(sec), SfxName::Doropn);
+                    s_start_sound(
+                        state,
+                        SoundOrigin::Sector(sec),
+                        SfxName::Doropn,
+                    );
                 }
             }
             VldoorE::RaiseIn5Mins => {}
@@ -355,14 +410,21 @@ pub fn do_door(state: &mut GameState, line: LineId, kind: VldoorE) -> bool {
             ThinkerPayload::Door(door_arena_id),
             ThinkerKind::Door,
         );
-        state.world.p_setup.sector_mut(sec).specialdata = Some(SectorSpecial::Door(door_id));
+        state.world.p_setup.sector_mut(sec).specialdata =
+            Some(SectorSpecial::Door(door_id));
     }
     rtn
 }
-/// Whether the user may open the door: a locked door needs its key (the player is told when it is
-/// missing) and monsters cannot open locked doors.
-fn has_the_key(state: &mut GameState, linev: Line, thing_player: Option<PlayerId>) -> bool {
-    let key_message = |has: bool, message: &'static str| if has { None } else { Some(message) };
+/// Whether the user may open the door: a locked door needs its key (the player
+/// is told when it is missing) and monsters cannot open locked doors.
+fn has_the_key(
+    state: &mut GameState,
+    linev: Line,
+    thing_player: Option<PlayerId>,
+) -> bool {
+    let key_message = |has: bool, message: &'static str| {
+        if has { None } else { Some(message) }
+    };
     if let Some(player_id) = thing_player {
         let (blue, red, yellow) = {
             let p = state.game.g_game.player_mut(player_id);
@@ -373,13 +435,18 @@ fn has_the_key(state: &mut GameState, linev: Line, thing_player: Option<PlayerId
             )
         };
         let missing = match i32::from(linev.special) {
-            26 | 32 => key_message(blue, "You need a blue key to open this door"),
-            27 | 34 => key_message(yellow, "You need a yellow key to open this door"),
+            26 | 32 => {
+                key_message(blue, "You need a blue key to open this door")
+            }
+            27 | 34 => {
+                key_message(yellow, "You need a yellow key to open this door")
+            }
             28 | 33 => key_message(red, "You need a red key to open this door"),
             _ => None,
         };
         if let Some(message) = missing {
-            state.game.g_game.player_mut(player_id).message = Some(message.to_string());
+            state.game.g_game.player_mut(player_id).message =
+                Some(message.to_string());
             s_start_sound(state, SoundOrigin::None, SfxName::Oof);
             return false;
         }
@@ -389,21 +456,28 @@ fn has_the_key(state: &mut GameState, linev: Line, thing_player: Option<PlayerId
     true
 }
 
-/// A mover is already at work on the sector: pressing the door again reverses it. Returns true when
-/// the use is dealt with (whether or not anything changed).
+/// A mover is already at work on the sector: pressing the door again reverses
+/// it. Returns true when the use is dealt with (whether or not anything
+/// changed).
 fn reuse_moving_door(
     state: &mut GameState,
     linev: Line,
     door_sector_id: SectorId,
     thing_player: Option<PlayerId>,
 ) -> bool {
-    if let Some(special) = state.world.p_setup.sector_mut(door_sector_id).specialdata {
+    if let Some(special) =
+        state.world.p_setup.sector_mut(door_sector_id).specialdata
+    {
         match i32::from(linev.special) {
             1 | 26 | 27 | 28 | 117 => {
                 match special {
                     SectorSpecial::Door(id) => {
                         let door_id = state.world.p_tick.door_payload(id);
-                        let door = state.world.p_doors.get_mut(door_id).expect("live door");
+                        let door = state
+                            .world
+                            .p_doors
+                            .get_mut(door_id)
+                            .expect("live door");
                         if door.direction == Direction::Down {
                             door.direction = Direction::Up;
                         } else {
@@ -466,14 +540,28 @@ fn reuse_moving_door(
     false
 }
 
-/// Starts a new door mover on the sector, with the sound and speed its line special calls for.
-fn open_new_door(state: &mut GameState, line: LineId, linev: Line, door_sector_id: SectorId) {
+/// Starts a new door mover on the sector, with the sound and speed its line
+/// special calls for.
+fn open_new_door(
+    state: &mut GameState,
+    line: LineId,
+    linev: Line,
+    door_sector_id: SectorId,
+) {
     match i32::from(linev.special) {
         117 | 118 => {
-            s_start_sound(state, SoundOrigin::Sector(door_sector_id), SfxName::Bdopn);
+            s_start_sound(
+                state,
+                SoundOrigin::Sector(door_sector_id),
+                SfxName::Bdopn,
+            );
         }
         _ => {
-            s_start_sound(state, SoundOrigin::Sector(door_sector_id), SfxName::Doropn);
+            s_start_sound(
+                state,
+                SoundOrigin::Sector(door_sector_id),
+                SfxName::Doropn,
+            );
         }
     }
     let mut door = VlDoor::default();
@@ -501,7 +589,10 @@ fn open_new_door(state: &mut GameState, line: LineId, linev: Line, door_sector_i
         }
         _ => {}
     }
-    door.topheight = find_lowest_ceiling_surrounding(&mut state.world.p_setup, door_sector_id);
+    door.topheight = find_lowest_ceiling_surrounding(
+        &mut state.world.p_setup,
+        door_sector_id,
+    );
     door.topheight -= 4 * FRACUNIT;
     let door_arena_id = state.world.p_doors.spawn(door);
     let door_id = add_thinker(
@@ -509,7 +600,8 @@ fn open_new_door(state: &mut GameState, line: LineId, linev: Line, door_sector_i
         ThinkerPayload::Door(door_arena_id),
         ThinkerKind::Door,
     );
-    state.world.p_setup.sector_mut(door_sector_id).specialdata = Some(SectorSpecial::Door(door_id));
+    state.world.p_setup.sector_mut(door_sector_id).specialdata =
+        Some(SectorSpecial::Door(door_id));
 }
 
 pub fn ev_vertical_door(state: &mut GameState, line: LineId, thing: MobjId) {
@@ -519,9 +611,10 @@ pub fn ev_vertical_door(state: &mut GameState, line: LineId, thing: MobjId) {
     if !has_the_key(state, linev, thing_player) {
         return;
     }
-    let door_sector_id = state.world.p_setup.sides[linev.sidenum[(side ^ 1).idx()]
-        .expect("two-sided line without a back side")
-        .0 as usize]
+    let door_sector_id = state.world.p_setup.sides[linev.sidenum
+        [(side ^ 1).idx()]
+    .expect("two-sided line without a back side")
+    .0 as usize]
         .sector;
     if reuse_moving_door(state, linev, door_sector_id, thing_player) {
         return;

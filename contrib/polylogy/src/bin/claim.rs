@@ -17,13 +17,19 @@
 //! [`polylogy::namespace::Return`] a claim dropped inside a module the
 //! runtime loads hands over (the lease and its owner: this machine's ledger,
 //! a peer gateway, or a holder Pod and its ledger record). It prints the
-//! release report and exits 0, or prints the refusal on standard error and
+//! release report and exits 0, or prints the failure on standard error and
 //! exits 1.
 
-use std::{process::ExitCode, time::Instant};
+use std::{
+    fmt::Display,
+    io::{self, Write},
+    process::ExitCode,
+    time::Instant,
+};
 
 use polylogy::{
-    AcceleratorClass, Demand, LeaseMode, Namespace, namespace::Return, node::Node,
+    AcceleratorClass, Demand, LeaseMode, Namespace, namespace::Return,
+    node::Node,
 };
 
 struct Args {
@@ -47,23 +53,42 @@ fn parse() -> Result<Args, String> {
     };
     let mut words = std::env::args().skip(1);
     while let Some(key) = words.next() {
-        let mut value = || words.next().ok_or_else(|| format!("{key} takes a value"));
+        let mut value =
+            || words.next().ok_or_else(|| format!("{key} takes a value"));
         match key.as_str() {
             "--config" => args.config = value()?,
             "--class-file" => {
                 let path = value()?;
-                let text = std::fs::read_to_string(&path).map_err(|error| format!("{path}: {error}"))?;
-                args.classes.push(serde_json::from_str(&text).map_err(|error| format!("{path}: {error}"))?);
+                let text = std::fs::read_to_string(&path)
+                    .map_err(|error| format!("{path}: {error}"))?;
+                args.classes.push(
+                    serde_json::from_str(&text)
+                        .map_err(|error| format!("{path}: {error}"))?,
+                );
             }
-            "--class" => args.demand = Demand { class: value()?, ..args.demand }.count(1),
+            "--class" => {
+                args.demand = Demand {
+                    class: value()?,
+                    ..args.demand
+                }
+                .count(1)
+            }
             "--count" => {
                 let text = value()?;
                 args.demand = match text.split_once("..=") {
                     Some((low, high)) => args.demand.count(
-                        low.parse::<u32>().map_err(|error| format!("--count {text}: {error}"))?
-                            ..=high.parse::<u32>().map_err(|error| format!("--count {text}: {error}"))?,
+                        low.parse::<u32>().map_err(|error| {
+                            format!("--count {text}: {error}")
+                        })?
+                            ..=high.parse::<u32>().map_err(|error| {
+                                format!("--count {text}: {error}")
+                            })?,
                     ),
-                    None => args.demand.count(text.parse::<u32>().map_err(|error| format!("--count {text}: {error}"))?),
+                    None => {
+                        args.demand.count(text.parse::<u32>().map_err(
+                            |error| format!("--count {text}: {error}"),
+                        )?)
+                    }
                 };
             }
             "--numa-local" => args.demand = args.demand.numa_local(),
@@ -72,14 +97,22 @@ fn parse() -> Result<Args, String> {
             "--on" => args.demand = args.demand.on(value()?),
             "--label" => {
                 let text = value()?;
-                let (label, wanted) = text.split_once('=').ok_or_else(|| format!("--label {text}: KEY=VALUE"))?;
+                let (label, wanted) = text
+                    .split_once('=')
+                    .ok_or_else(|| format!("--label {text}: KEY=VALUE"))?;
                 args.demand = args.demand.label(label, wanted);
             }
-            "--hold-ms" => args.hold_ms = value()?.parse().map_err(|error| format!("--hold-ms: {error}"))?,
+            "--hold-ms" => {
+                args.hold_ms = value()?
+                    .parse()
+                    .map_err(|error| format!("--hold-ms: {error}"))?
+            }
             "--release" => args.release = true,
             "--return" => {
                 let text = value()?;
-                args.order = Some(Return::parse(&text).map_err(|failure| format!("--return: {}", failure.message()))?);
+                args.order = Some(Return::parse(&text).map_err(|failure| {
+                    format!("--return: {}", failure.message())
+                })?);
             }
             other => return Err(format!("unknown argument {other}")),
         }
@@ -97,35 +130,69 @@ fn millis(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1e3
 }
 
+/// Ends the run with `message` on standard error.
+fn fail(message: impl Display) -> ExitCode {
+    writeln!(io::stderr().lock(), "{message}")
+        .expect("standard error takes the failure");
+    ExitCode::FAILURE
+}
+
 async fn run(args: Args) -> polylogy::Result<()> {
+    let say = |line: ::core::fmt::Arguments<'_>| {
+        writeln!(io::stdout().lock(), "{line}")
+            .expect("standard output takes the report");
+    };
     if let Some(order) = args.order {
         let report = order.run().await?;
-        println!("{}", serde_json::to_string(&report)?);
+        say(format_args!("{}", serde_json::to_string(&report)?));
         return Ok(());
     }
     let start = Instant::now();
-    let node = Node::load_from(&args.config).await?.with_classes(&args.classes);
+    let node = Node::load_from(&args.config)
+        .await?
+        .with_classes(&args.classes);
     let namespace = Namespace::over(node).await?;
     let opened = millis(start);
     for peer in namespace.peers() {
         match &peer.error {
-            Some(error) => println!("peer {} answers {error}", peer.peer),
-            None => println!("peer {} serves {}", peer.peer, peer.machines.join(" ")),
+            Some(error) => {
+                say(format_args!("peer {} answers {error}", peer.peer))
+            }
+            None => say(format_args!(
+                "peer {} serves {}",
+                peer.peer,
+                peer.machines.join(" ")
+            )),
         }
     }
     let phase = Instant::now();
     let claim = namespace.claim(args.demand).await?;
     let claimed = millis(phase);
     let lease = claim.lease().id.clone();
-    println!("lease {lease} on {} with {} hardware changes", claim.lease().machine, claim.outcomes().iter().filter(|outcome| outcome.changed).count());
+    say(format_args!(
+        "lease {lease} on {} with {} hardware changes",
+        claim.lease().machine,
+        claim
+            .outcomes()
+            .iter()
+            .filter(|outcome| outcome.changed)
+            .count(),
+    ));
     for device in claim.devices() {
-        println!("{}", serde_json::to_string(device)?);
+        say(format_args!("{}", serde_json::to_string(device)?));
     }
     std::thread::sleep(std::time::Duration::from_millis(args.hold_ms));
     let phase = Instant::now();
     let by = if args.release {
         let report = claim.release().await?;
-        println!("release changes {}", report.outcomes.iter().filter(|outcome| outcome.changed).count());
+        say(format_args!(
+            "release changes {}",
+            report
+                .outcomes
+                .iter()
+                .filter(|outcome| outcome.changed)
+                .count(),
+        ));
         "release"
     } else {
         drop(claim);
@@ -133,32 +200,28 @@ async fn run(args: Args) -> polylogy::Result<()> {
     };
     let returned = millis(phase);
     let on_file = namespace.node().ledger().lease(&lease).await.is_ok();
-    println!("returned by {by}; lease on file {on_file}; ms open {opened:.1} claim {claimed:.1} return {returned:.1}");
+    say(format_args!(
+        "returned by {by}; lease on file {on_file}; ms open {opened:.1} claim \
+         {claimed:.1} return {returned:.1}"
+    ));
     Ok(())
 }
 
 fn main() -> ExitCode {
     let args = match parse() {
         Ok(args) => args,
-        Err(message) => {
-            eprintln!("{message}");
-            return ExitCode::FAILURE;
-        }
+        Err(message) => return fail(message),
     };
     let mut answer = None;
     if let Err(error) = wasm_direct_core::try_block_on(async {
         answer = Some(run(args).await);
         Ok(())
     }) {
-        eprintln!("runtime: {error}");
-        return ExitCode::FAILURE;
+        return fail(format_args!("runtime: {error}"));
     }
     match answer {
         Some(Ok(())) => ExitCode::SUCCESS,
-        Some(Err(failure)) => {
-            eprintln!("{:?}: {}", failure.kind(), failure.message());
-            ExitCode::FAILURE
-        }
+        Some(Err(failure)) => fail(failure),
         None => ExitCode::FAILURE,
     }
 }

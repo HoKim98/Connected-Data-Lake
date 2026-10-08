@@ -2,8 +2,8 @@
 set -eu
 
 expected_node="${Q6_STORAGE_NODE:?set Q6_STORAGE_NODE in .env}"
-test "${NODE_NAME:?NODE_NAME is required}" = "$expected_node"
-test ! -e /data/control/LINEITEM_GENERATED
+[ "${NODE_NAME:?NODE_NAME is required}" = "$expected_node" ]
+[ ! -e /data/control/LINEITEM_GENERATED ]
 
 tpchgen-cli parquet \
     --scale-factor 100 \
@@ -17,6 +17,6 @@ tpchgen-cli parquet \
 
 count="$(find /data/lakehouse/data/lineitem \
     -maxdepth 1 -type f -name '*.parquet' | wc -l)"
-test "$count" -eq 50
+[ "$count" -eq 50 ]
 printf '%s\n' "$count" > /data/control/lineitem-file-count
 touch /data/control/LINEITEM_GENERATED

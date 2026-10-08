@@ -2,7 +2,7 @@
 
 use super::*;
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Copy, Debug)]
 pub(crate) struct DataLiteral {
     memory: Memory,
     address: u64,
@@ -43,8 +43,8 @@ impl Assembler<'_> {
         {
             return None;
         }
-        let displacement =
-            i128::from(literal.address).checked_add(i128::from(displacement))?;
+        let displacement = i128::from(literal.address)
+            .checked_add(i128::from(displacement))?;
         // A positive signed disp32 has the same value in the native SIB
         // address as the original zero-extended linked base plus offset.
         i32::try_from(displacement).ok().filter(|value| *value >= 0)

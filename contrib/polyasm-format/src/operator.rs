@@ -3,11 +3,11 @@
 //! A common operation (a matrix product, a normalisation, a softmax, an
 //! attention, a gather, a cast, a quantisation, a compaction, ...) is one
 //! registry row, `Gemm` through `Compact` at tags 5184 to 5205, and one
-//! intrinsic each in `core::polyasm::intrinsics`. [`operator_table`] is the
-//! one list of these rows every reader expands. Each row carries one register
-//! and one record, the wire fields of `Call1`: the register holds the guest
-//! address of the row's descriptor and the record is the row's portable body,
-//! the body of the intrinsic the compiler emitted the row for. A machine
+//! intrinsic each in `core::polyasm::intrinsics`. [`crate::operator_table!`] is
+//! the one list of these rows every reader expands. Each row carries one
+//! register and one record, the wire fields of `Call1`: the register holds the
+//! guest address of the row's descriptor and the record is the row's portable
+//! body, the body of the intrinsic the compiler emitted the row for. A machine
 //! answers the row with its own engines, and every other machine enters the
 //! record through the `Emitter` default. The descriptor states the operands
 //! and the attributes in guest memory, and this module is the one statement
@@ -47,38 +47,10 @@
 //! `(code − zero) · scale`, the rule of AWQ and GPTQ weights, ONNX
 //! `DequantizeLinear` and the NPU fetch path's zero-point subtraction.
 
+pub use crate::consts::operator::{
+    ATTRIBUTES, OPERAND_WORDS, OPERANDS, RANK, ROWS, WORDS, field,
+};
 use crate::executable::Opcode;
-
-/// Words one operand record of a descriptor spans.
-pub const OPERAND_WORDS: usize = 16;
-
-/// Axes one operand names at most.
-pub const RANK: usize = 6;
-
-/// Operand records one descriptor carries at most.
-pub const OPERANDS: usize = 8;
-
-/// Attribute words one descriptor carries at most.
-pub const ATTRIBUTES: usize = 16;
-
-/// Words the longest descriptor spans.
-pub const WORDS: usize = 1 + OPERANDS * OPERAND_WORDS + ATTRIBUTES;
-
-/// Where each field of an operand record sits, from the record's first word.
-pub mod field {
-    /// The guest byte address of element `(0, .., 0)`.
-    pub const ADDRESS: usize = 0;
-    /// The encoding word: code, scale slot, rounding and zero slot.
-    pub const ENCODING: usize = 1;
-    /// How many axes the operand names.
-    pub const RANK: usize = 2;
-    /// The first of six extents, outermost first.
-    pub const EXTENTS: usize = 3;
-    /// The first of six signed strides, in elements.
-    pub const STRIDES: usize = 9;
-    /// What the row does with the operand.
-    pub const ROLE: usize = 15;
-}
 
 crate::stable_enum! {
     /// One element encoding an operand states, by its wire-stable code.
@@ -404,10 +376,13 @@ impl Encoding {
     #[must_use]
     pub const fn bytes(self, first: i64, elements: u64) -> (i64, u64) {
         let (per, bytes) = self.block();
-        let per = per as i64;
+        let per = per.cast_signed();
         let start = first.div_euclid(per);
-        let end = (first + elements as i64 + per - 1).div_euclid(per);
-        (start * bytes as i64, (end - start) as u64 * bytes)
+        let end = (first + elements.cast_signed() + per - 1).div_euclid(per);
+        (
+            start * bytes.cast_signed(),
+            (end - start).cast_unsigned() * bytes,
+        )
     }
 }
 
@@ -427,9 +402,9 @@ impl Head {
     #[inline]
     #[must_use]
     pub const fn word(self) -> u64 {
-        self.tag as u64
-            | (self.operands as u64) << 16
-            | (self.attributes as u64) << 24
+        u64::from(self.tag)
+            | u64::from(self.operands) << 16
+            | u64::from(self.attributes) << 24
     }
 
     /// Reads the head out of its word, and nothing for a word whose counts
@@ -437,14 +412,15 @@ impl Head {
     #[inline]
     #[must_use]
     pub const fn from_word(word: u64) -> Option<Self> {
+        let [low, high, operands, attributes, ..] = word.to_le_bytes();
         let head = Self {
-            tag: word as u16,
-            operands: (word >> 16) as u8,
-            attributes: (word >> 24) as u8,
+            tag: u16::from_le_bytes([low, high]),
+            operands,
+            attributes,
         };
         if word >> 32 != 0
-            || head.operands as usize > OPERANDS
-            || head.attributes as usize > ATTRIBUTES
+            || usize::from(head.operands) > OPERANDS
+            || usize::from(head.attributes) > ATTRIBUTES
         {
             return None;
         }
@@ -455,7 +431,8 @@ impl Head {
     #[inline]
     #[must_use]
     pub const fn words(self) -> usize {
-        1 + self.operands as usize * OPERAND_WORDS + self.attributes as usize
+        1 + usize::from(self.operands) * OPERAND_WORDS
+            + usize::from(self.attributes)
     }
 }
 
@@ -606,8 +583,10 @@ impl Descriptor {
             return None;
         }
         let mut operands = [None; OPERANDS];
-        for (slot, operand) in
-            operands.iter_mut().enumerate().take(usize::from(head.operands))
+        for (slot, operand) in operands
+            .iter_mut()
+            .enumerate()
+            .take(usize::from(head.operands))
         {
             let start = 1 + slot * OPERAND_WORDS;
             let read = Operand::read(&words[start..start + OPERAND_WORDS])?;
@@ -620,7 +599,11 @@ impl Descriptor {
         attributes[..usize::from(head.attributes)].copy_from_slice(
             &words[start..start + usize::from(head.attributes)],
         );
-        Some(Self { head, operands, attributes })
+        Some(Self {
+            head,
+            operands,
+            attributes,
+        })
     }
 
     /// Answers the operand in one slot, `None` where it is absent.
@@ -662,17 +645,22 @@ pub fn runs(
             Role::Write => (false, true),
             Role::ReadWrite => (true, true),
         };
-        Some(Extent { address: start, bytes, reads, writes })
+        Some(Extent {
+            address: start,
+            bytes,
+            reads,
+            writes,
+        })
     }))
 }
 
 /// Expands `callback! { emit_<Row> => <Row>; .. }` once over every operator
 /// row in registry order, each row beside the name of its `Emitter` method.
 ///
-/// The one list of the operator rows: [`ROWS`], [`operator_rows`],
-/// [`operator_codes`], [`call`], [`carried`], the `Emitter` defaults and
-/// forwarders, the machines that write or answer the rows and the host entry
-/// table all expand it, so a new operator row is one line here beside its
+/// The one list of the operator rows: [`ROWS`], [`crate::operator_rows!`],
+/// [`crate::operator_codes!`], [`call`], [`carried`], the `Emitter` defaults
+/// and forwarders, the machines that write or answer the rows and the host
+/// entry table all expand it, so a new operator row is one line here beside its
 /// registry row, its [`layout`] and its intrinsic in
 /// `core::polyasm::intrinsics`. The callback is a macro path, written as its
 /// tokens.
@@ -706,15 +694,6 @@ macro_rules! operator_table {
     };
 }
 
-macro_rules! rows {
-    ($($method:ident => $row:ident;)+) => {
-        /// Every operator row, in registry order.
-        pub const ROWS: [Opcode; [$(Opcode::$row),+].len()] = [$(Opcode::$row),+];
-    };
-}
-
-crate::operator_table!(rows);
-
 /// Expands to the pattern that matches every operator row.
 ///
 /// A pattern and not a function, so a reader that matches the call rows by
@@ -727,7 +706,8 @@ macro_rules! operator_rows {
     };
 }
 
-/// The pattern [`operator_rows`] expands to, over [`operator_table`].
+/// The pattern [`crate::operator_rows!`] expands to, over
+/// [`crate::operator_table!`].
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __operator_row_pattern {
@@ -738,8 +718,8 @@ macro_rules! __operator_row_pattern {
 
 /// Expands to the pattern that matches every carried operator row.
 ///
-/// The [`crate::operands::OpCode`] twin of [`operator_rows`], for a reader
-/// that matches whole instructions.
+/// The [`crate::operands::OpCode`] twin of [`crate::operator_rows!`], for a
+/// reader that matches whole instructions.
 #[macro_export]
 macro_rules! operator_codes {
     () => {
@@ -747,7 +727,8 @@ macro_rules! operator_codes {
     };
 }
 
-/// The pattern [`operator_codes`] expands to, over [`operator_table`].
+/// The pattern [`crate::operator_codes!`] expands to, over
+/// [`crate::operator_table!`].
 #[doc(hidden)]
 #[macro_export]
 macro_rules! __operator_code_pattern {
@@ -803,7 +784,9 @@ pub const fn layout(opcode: Opcode) -> Option<(u8, u8)> {
 /// answers the call; a reader that walks calls by row reads the operator rows
 /// as the calls they are.
 #[must_use]
-pub fn call(opcode: &crate::operands::OpCode<'_>) -> Option<crate::operands::Call1> {
+pub fn call(
+    opcode: &crate::operands::OpCode<'_>,
+) -> Option<crate::operands::Call1> {
     use crate::operands::OpCode;
     macro_rules! split {
         ($($method:ident => $row:ident;)+) => {
@@ -820,7 +803,9 @@ pub fn call(opcode: &crate::operands::OpCode<'_>) -> Option<crate::operands::Cal
 /// Answers one row with every operator row read as the `Call1` it executes
 /// and every other row as itself.
 #[must_use]
-pub fn as_call<'a>(opcode: &crate::operands::OpCode<'a>) -> crate::operands::OpCode<'a> {
+pub fn as_call<'a>(
+    opcode: &crate::operands::OpCode<'a>,
+) -> crate::operands::OpCode<'a> {
     match call(opcode) {
         Some(call) => crate::operands::OpCode::Call1(call),
         None => *opcode,

@@ -43,20 +43,20 @@
 //!
 //! * There is no vector step wider than a hundred and twenty-eight bits.
 //!   `simd128` is one width and the format has no second, so PolyASM's
-//!   two-hundred-and-fifty-six and five-hundred-and-twelve-bit families are
-//!   refused rather than expanded into pairs and quadruples: a machine that
-//!   expanded them would report the wider flag and then run at a fraction of
-//!   the rate a caller reading it had planned for.
+//!   two-hundred-and-fifty-six and five-hundred-and-twelve-bit families end
+//!   with an error rather than expanding into pairs and quadruples: a machine
+//!   that expanded them would report the wider flag and then run at a fraction
+//!   of the rate a caller reading it had planned for.
 //! * There is no vector step at all where the module declares no vector file.
 //!   That is [`WasmMachineOptions::simd`]'s answer and not the step's, because
-//!   a `v128` global is refused *whole* by an engine without the proposal and
-//!   would take every record in the module down with it.
+//!   an engine without the proposal fails a module with a `v128` global
+//!   *whole*, taking every record in the module down with it.
 //! * The fence, and every byte and little-endian load, store, addition,
-//!   subtraction, conjunction, disjunction, exclusive disjunction, exchange
-//!   and compare-exchange row, use the threads proposal's sequentially
-//!   consistent instructions. Atomic families not mapped one-for-one (the
-//!   big-endian rows, negated conjunction, minimum and maximum) are refused
-//!   rather than approximated with a racy load and store.
+//!   subtraction, conjunction, disjunction, exclusive disjunction, exchange and
+//!   compare-exchange row, use the threads proposal's sequentially consistent
+//!   instructions. Atomic families not mapped one-for-one (the big-endian rows,
+//!   negated conjunction, minimum and maximum) end with an error rather than
+//!   approximated with a racy load and store.
 //! * There is no fused compare and branch: `br_if` reads a condition another
 //!   instruction produced.
 //! * There is no held register, because there are no registers.
@@ -77,16 +77,15 @@
 //! `std` paths. Nothing outside [`options`] touches it.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
-//! Anything said is said through `tracing`, behind the `tracing` and
-//! `tracing-debug` features. Nothing here prints.
+//! Every span goes through [`::wasm_direct_core::tracing`], which the
+//! `tracing` feature switches on.
 
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate std;
 
 pub mod consts;
-pub mod global;
-
 pub mod emit;
 pub mod leb;
 pub mod module;

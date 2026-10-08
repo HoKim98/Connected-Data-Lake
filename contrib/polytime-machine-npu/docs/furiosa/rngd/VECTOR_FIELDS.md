@@ -4,17 +4,17 @@ Main SFR image는 1320 byte다. `contrib/polytime-machine-npu/src/compiler/devic
 
 ## Vector route
 
-| Main 범위 | 필드 |
-|---|---|
-| `+0x160..0x162` | IO·GACC·Reduce·Arithmetic의 4-bit source selector |
-| `+0x163/+0x164/+0x165` | valid generator, route mask, route group size |
-| `+0x166` | index base u16 |
-| `+0x168/+0x178` | u16[8] index limits·strides |
-| `+0x188/+0x198` | u16[8] lowered limits·strides |
-| `+0x1a8/+0x1b0` | original dimension·valid count |
-| `+0x1b8/+0x1bc` | slice mask·match |
-| `+0x1c0/+0x1c2` | compaction·cast mode |
-| `+0x1c8..0x22f` | VRD arithmetic·cluster IO |
+| Main 범위              | 필드                                              |
+| ---------------------- | ------------------------------------------------- |
+| `+0x160..0x162`        | IO·GACC·Reduce·Arithmetic의 4-bit source selector |
+| `+0x163/+0x164/+0x165` | valid generator, route mask, route group size     |
+| `+0x166`               | index base u16                                    |
+| `+0x168/+0x178`        | u16[8] index limits·strides                       |
+| `+0x188/+0x198`        | u16[8] lowered limits·strides                     |
+| `+0x1a8/+0x1b0`        | original dimension·valid count                    |
+| `+0x1b8/+0x1bc`        | slice mask·match                                  |
+| `+0x1c0/+0x1c2`        | compaction·cast mode                              |
+| `+0x1c8..0x22f`        | VRD arithmetic·cluster IO                         |
 
 VRU selector의 순서가 IO/GACC/Reduce/Arithmetic이고 값은 0 Hang, 1 DataPath, 2 ReduceChannel, 3 DistributeChannel, 4 VRU, 5 VAU다. `0x0143`은 IO←Distribute, GACC←VRU, Reduce←DataPath다. `0x3145`는 IO←VAU와 Arithmetic←Distribute도 묶는다. Formatter `0x82f6f14→0x82f6ffb`는 RO `0x523dc0`에서 `route_group_size` 이름을 읽는다. 값 4는 16개 group을 뜻한다. Qwen RMS Main SPM `0x8e40`은 값 4, SPM `0x9468/0x9990`은 값 0이다.
 
@@ -22,19 +22,19 @@ VRD `+0x1c8`의 Add/Max/Min/Mul/cluster IO selector는 bits0..2,4..6,8..10,12..1
 
 ## VAU offset·mode
 
-| Main offset | 구조 | Main offset | 구조 |
-|---|---|---|---|
-| `+0x230/+0x236` | branch mode/read limit | `+0x238/+0x248` | scalar register 16 B/SRF write u64 |
-| `+0x250` | Logic route | `+0x258/+0x288` | AND/XOR 각 24 B |
-| `+0x2a0/+0x2b8` | Lshift/Rshift 각 24 B | `+0x2d0` | FXP route |
-| `+0x2d8/+0x2f0` | FXP Add/Lshift 각 24 B | `+0x308/+0x320` | FXP Mul/Rshift 각 24 B |
-| `+0x338` | FP route | `+0x340/+0x360/+0x378` | FMA/FPU/Exp |
-| `+0x380/+0x398` | FP Mul0/Mul1 | `+0x3b0/+0x3b8` | Reduce mode/seed |
-| `+0x3c0/+0x3d0` | accumulator index limits/strides | `+0x3d8` | FP Div |
-| `+0x3f0/+0x3f1` | FXP↔FP 변환 | `+0x3f2/+0x3f3` | Split/Concat layer |
-| `+0x3f8` | Clip route | `+0x400/+0x418/+0x430` | Clip Add/Max/Min |
-| `+0x448/+0x450` | RF modules/operation bytes | `+0x458` | 여섯 u16 index base |
-| `+0x468..0x527` | 여섯 32-byte indexer | | |
+| Main offset     | 구조                             | Main offset            | 구조                               |
+| --------------- | -------------------------------- | ---------------------- | ---------------------------------- |
+| `+0x230/+0x236` | branch mode/read limit           | `+0x238/+0x248`        | scalar register 16 B/SRF write u64 |
+| `+0x250`        | Logic route                      | `+0x258/+0x288`        | AND/XOR 각 24 B                    |
+| `+0x2a0/+0x2b8` | Lshift/Rshift 각 24 B            | `+0x2d0`               | FXP route                          |
+| `+0x2d8/+0x2f0` | FXP Add/Lshift 각 24 B           | `+0x308/+0x320`        | FXP Mul/Rshift 각 24 B             |
+| `+0x338`        | FP route                         | `+0x340/+0x360/+0x378` | FMA/FPU/Exp                        |
+| `+0x380/+0x398` | FP Mul0/Mul1                     | `+0x3b0/+0x3b8`        | Reduce mode/seed                   |
+| `+0x3c0/+0x3d0` | accumulator index limits/strides | `+0x3d8`               | FP Div                             |
+| `+0x3f0/+0x3f1` | FXP↔FP 변환                      | `+0x3f2/+0x3f3`        | Split/Concat layer                 |
+| `+0x3f8`        | Clip route                       | `+0x400/+0x418/+0x430` | Clip Add/Max/Min                   |
+| `+0x448/+0x450` | RF modules/operation bytes       | `+0x458`               | 여섯 u16 index base                |
+| `+0x468..0x527` | 여섯 32-byte indexer             |                        |                                    |
 
 RF indexer i의 u16 limits는 `+0x468+32i`, i16 strides는 `+0x478+32i`다. Reader0..4는 indexer0..4, writer5는 indexer5를 쓴다. Formatter `0x82e9040..910b`는 이 여섯 구조를, writer formatter `0x82e4f90`은 module5·operation5·base5·limits5·strides5를 읽는다.
 
@@ -48,10 +48,10 @@ Reduce `+0x3b0`은 data path bit0, rows bits2..3, depth bits4..5, accumulation m
 
 RF module byte는 `+0x448+i`, reader operation은 `+0x450+i`에 놓인다. 설치 ELF formatter `0x3b35b50`은 길이 표 `0x787108`·pointer 표 `0xa639748`로 module 이름을 얻는다.
 
-| raw ID | 이름 | raw ID | 이름 |
-|---:|---|---:|---|
-| 0..5 | Branch, LogicAnd, LogicOr, LogicXor, LogicLshift, LogicRshift | 6..9 | FxpAdd, FxpLshift, FxpMul, FxpRshift |
-| 10..15 | FpFma, FpFpu, FpExp, FpMul0, FpMul1, ReduceFpDiv | 16..19 | ClipAdd, ClipMax, ClipMin, SplitLayer |
+| raw ID | 이름                                                          | raw ID | 이름                                                        |
+| -----: | ------------------------------------------------------------- | -----: | ----------------------------------------------------------- |
+| 0..5   | Branch, LogicAnd, LogicOr, LogicXor, LogicLshift, LogicRshift | 6..9   | FxpAdd, FxpLshift, FxpMul, FxpRshift                        |
+| 10..15 | FpFma, FpFpu, FpExp, FpMul0, FpMul1, ReduceFpDiv              | 16..19 | ClipAdd, ClipMax, ClipMin, SplitLayer                       |
 | 20..24 | GReduceMul, GReduceAdd, GReduceMax, GReduceMin, ReduceAccTree | 25..30 | WriteCache, FxpToFp, FpToFxp, Filter, WriteVrf, ConcatLayer |
 
 Reader operation byte의 bits0..1은 operation, bit2는 proceed, bit3은 indexer update, bits4..5는 access unit이다. Byte `0x26`은 operation2/proceed1/access2다. Qwen MLP SPM `0xfb50`은 reader4 module13 FpMul0, writer5 module19 SplitLayer, operation `0x23/0x02`다. Reader4는 `+0x460`, writer5는 `+0x462` base를 쓴다. `0x23`은 OperandRead/access2, `0x02`는 OperandWrite다. 두 RF base는 FP32 gate operand를 Sigmoid/Mul 경로에 보유한다. [QWEN_MLP_FIELDS.md](QWEN_MLP_FIELDS.md)는 projection·activation 포트에 이 경로를 결합한다.
@@ -60,15 +60,15 @@ Reader operation byte의 bits0..1은 operation, bit2는 proceed, bit3은 indexer
 
 `benchmarks/rngd-vector-decode-*`가 연산 word 하나를 Main 하나로 시험값에 적용해 읽은 값이다. Scalar 피연산자 word는 `0xf000_0100 | arg<<4 | op`(comparator 0 True), scalar 0은 unit offset `+8`, scalar 1은 `+12`다. arg 0은 stream∘s, arg 2는 s∘stream이다.
 
-| Unit | op: 결과 |
-|---|---|
-| FPU `+0x360` | 1 x/s, 2 sqrt, 4 exp, 5 tanh, 6 sigmoid, 7 erf, 8 log, 9 sin, 10 cos (sin·cos는 \|x\| ≤ 2π) |
-| Exp `+0x378` | 1 exp(x), 2 exp(−x) |
-| FMA `+0x340`, Mul0/Mul1 `+0x380/+0x398` | FMA 1 x+s, 2 x−s, 3 x·s; Mul 1 x·s |
-| Divider `+0x3d8` | 1 x/s |
-| Clip Add/Max/Min `+0x400/+0x418/+0x430` | 3 x+s, max, min(NaN 전파); Min 1은 NaN lane에 s |
-| Logic `+0x258` AND, `+0x270` OR, `+0x288` XOR, `+0x2a0` Lshift, `+0x2b8` Rshift | 1 비트 연산; Rshift 1 논리, 2 산술 |
-| FXP `+0x2d8` Add, `+0x308` Mul, `+0x320` Rshift | Add 1 wrap 합, 2 포화 합, 3 wrap 차, 4 포화 차; Mul 2 wrap 곱; Rshift 1 반올림, 2 산술, 3 논리 |
+| Unit                                                                            | op: 결과                                                                                       |
+| ------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| FPU `+0x360`                                                                    | 1 x/s, 2 sqrt, 4 exp, 5 tanh, 6 sigmoid, 7 erf, 8 log, 9 sin, 10 cos (sin·cos는 \|x\| ≤ 2π)    |
+| Exp `+0x378`                                                                    | 1 exp(x), 2 exp(−x)                                                                            |
+| FMA `+0x340`, Mul0/Mul1 `+0x380/+0x398`                                         | FMA 1 x+s, 2 x−s, 3 x·s; Mul 1 x·s                                                             |
+| Divider `+0x3d8`                                                                | 1 x/s                                                                                          |
+| Clip Add/Max/Min `+0x400/+0x418/+0x430`                                         | 3 x+s, max, min(NaN 전파); Min 1은 NaN lane에 s                                                |
+| Logic `+0x258` AND, `+0x270` OR, `+0x288` XOR, `+0x2a0` Lshift, `+0x2b8` Rshift | 1 비트 연산; Rshift 1 논리, 2 산술                                                             |
+| FXP `+0x2d8` Add, `+0x308` Mul, `+0x320` Rshift                                 | Add 1 wrap 합, 2 포화 합, 3 wrap 차, 4 포화 차; Mul 2 wrap 곱; Rshift 1 반올림, 2 산술, 3 논리 |
 
 정규 범위 입력의 FPU·Exp 결과는 정확 반올림 값의 2 ulp 안이고 subnormal 입력과 결과는 0으로 간다. 처리 순서는 Branch, Logic, FXP, FXP→FP `+0x3f0`, FP cluster(route 순서), Divider, Clip, VRU cast이고 FP→FXP `+0x3f1`은 FP cluster 다음에 선다. 변환 필드 2s+1은 2^(31−s) 배율이며 63은 정수와 FP32 사이의 변환이다: FP→FXP는 0.5에서 0에서 먼 쪽으로 반올림하고 int32 범위로 포화한다.
 

@@ -1,10 +1,17 @@
 use std::{
-    env, fs,
+    env, fmt, fs,
+    io::{self, Write},
     path::{Path, PathBuf},
     process::Command,
 };
 
 use regex::Regex;
+
+/// Hands cargo one build script directive on standard output.
+fn directive(line: fmt::Arguments<'_>) {
+    writeln!(io::stdout().lock(), "{line}")
+        .expect("cargo reads the build script directives");
+}
 
 /// Point `bindgen` at a `libclang` that finds its own headers.
 ///
@@ -23,8 +30,8 @@ use regex::Regex;
 /// there. An `LIBCLANG_PATH` set in the environment stands: whoever sets it
 /// says which one they mean.
 fn prefer_self_consistent_libclang() {
-    println!("cargo:rerun-if-env-changed=LIBCLANG_PATH");
-    println!("cargo:rerun-if-env-changed=LLVM_CONFIG_PATH");
+    directive(format_args!("cargo:rerun-if-env-changed=LIBCLANG_PATH"));
+    directive(format_args!("cargo:rerun-if-env-changed=LLVM_CONFIG_PATH"));
     if env::var_os("LIBCLANG_PATH").is_some() {
         return;
     }
@@ -144,26 +151,27 @@ fn main() {
     let version = extract_ioops_version(&fio_src);
 
     // propagate to the cargo
-    println!("cargo:rustc-env=FIO_IOOPS_VERSION={version}");
-    println!("cargo:rerun-if-changed=src/shim-common.c");
-    println!("cargo:rerun-if-changed=src/shim-common.h");
-    println!("cargo:rerun-if-env-changed=FIO_SRC");
+    directive(format_args!("cargo:rustc-env=FIO_IOOPS_VERSION={version}"));
+    directive(format_args!("cargo:rerun-if-changed=src/shim-common.c"));
+    directive(format_args!("cargo:rerun-if-changed=src/shim-common.h"));
+    directive(format_args!("cargo:rerun-if-env-changed=FIO_SRC"));
 
     // create builders
-    #[allow(unused_mut)]
-    let mut bindgen = ::bindgen::Builder::default();
+    let bindgen = ::bindgen::Builder::default();
 
     // apply features
-    #[cfg(feature = "ioengine")]
-    {
-        println!("cargo:rerun-if-changed=src/shim-ioengine.c");
-        println!("cargo:rerun-if-changed=src/shim-ioengine.h");
-        bindgen = bindgen
-            .allowlist_item(r"ioengine_\w")
-            .allowlist_item(r"opt_\w+")
-            .allowlist_type(r"ioengine_ops")
-            .header("src/shim-ioengine.h");
-    }
+    let bindgen = cfg_select! {
+        feature = "ioengine" => {{
+            directive(format_args!("cargo:rerun-if-changed=src/shim-ioengine.c"));
+            directive(format_args!("cargo:rerun-if-changed=src/shim-ioengine.h"));
+            bindgen
+                .allowlist_item(r"ioengine_\w")
+                .allowlist_item(r"opt_\w+")
+                .allowlist_type(r"ioengine_ops")
+                .header("src/shim-ioengine.h")
+        }}
+        _ => bindgen,
+    };
 
     // bindgen
     let bindings = bindgen

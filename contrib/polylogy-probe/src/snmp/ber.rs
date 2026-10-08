@@ -8,26 +8,16 @@ use alloc::{
 };
 use core::{cmp::Ordering, fmt};
 
+pub use crate::consts::snmp::ber::{
+    COUNTER32, COUNTER64, END_OF_MIB_VIEW, GAUGE32, INTEGER, IP_ADDRESS,
+    NO_SUCH_INSTANCE, NO_SUCH_OBJECT, NULL, OBJECT_IDENTIFIER, OCTET_STRING,
+    OPAQUE, SEQUENCE, TIMETICKS,
+};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::bail, result::Result};
 
-pub const INTEGER: u8 = 0x02;
-pub const OCTET_STRING: u8 = 0x04;
-pub const NULL: u8 = 0x05;
-pub const OBJECT_IDENTIFIER: u8 = 0x06;
-pub const SEQUENCE: u8 = 0x30;
-pub const IP_ADDRESS: u8 = 0x40;
-pub const COUNTER32: u8 = 0x41;
-pub const GAUGE32: u8 = 0x42;
-pub const TIMETICKS: u8 = 0x43;
-pub const OPAQUE: u8 = 0x44;
-pub const COUNTER64: u8 = 0x46;
-pub const NO_SUCH_OBJECT: u8 = 0x80;
-pub const NO_SUCH_INSTANCE: u8 = 0x81;
-pub const END_OF_MIB_VIEW: u8 = 0x82;
-
 /// An object identifier.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct Oid(pub Vec<u32>);
 
@@ -82,7 +72,9 @@ impl Oid {
         for arc in text.trim_start_matches('.').split('.') {
             match arc.parse() {
                 Ok(arc) => arcs.push(arc),
-                Err(_) => bail!(InvalidInput, "OID {text} carries the arc {arc}"),
+                Err(_) => {
+                    bail!(InvalidInput, "OID {text} carries the arc {arc}")
+                }
             }
         }
         if arcs.len() < 2 {
@@ -115,7 +107,7 @@ impl Oid {
 }
 
 /// One variable binding value.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Value {
     Integer(i64),
@@ -147,9 +139,9 @@ impl Value {
     pub fn as_u64(&self) -> Option<u64> {
         match self {
             Self::Integer(value) => u64::try_from(*value).ok(),
-            Self::Counter32(value) | Self::Gauge32(value) | Self::TimeTicks(value) => {
-                Some((*value).into())
-            }
+            Self::Counter32(value)
+            | Self::Gauge32(value)
+            | Self::TimeTicks(value) => Some((*value).into()),
             Self::Counter64(value) => Some(*value),
             _ => None,
         }
@@ -227,7 +219,9 @@ pub fn oid(value: &Oid) -> Vec<u8> {
     let first = arcs.first().copied().unwrap_or(0);
     let second = arcs.get(1).copied().unwrap_or(0);
     let head = u64::from(first) * 40 + u64::from(second);
-    for arc in core::iter::once(head).chain(arcs.iter().skip(2).map(|arc| u64::from(*arc))) {
+    for arc in core::iter::once(head)
+        .chain(arcs.iter().skip(2).map(|arc| u64::from(*arc)))
+    {
         let mut groups = [0u8; 10];
         let mut count = 0;
         let mut rest = arc;
@@ -254,7 +248,9 @@ pub fn take(bytes: &[u8]) -> Result<(u8, &[u8], &[u8])> {
     let (len, rest) = if first & 0x80 == 0 {
         (usize::from(*first), rest)
     } else {
-        let Some((digits, rest)) = rest.split_at_checked(usize::from(first & 0x7f)) else {
+        let Some((digits, rest)) =
+            rest.split_at_checked(usize::from(first & 0x7f))
+        else {
             bail!(InvalidData, "BER length past the message")
         };
         let len = digits
@@ -280,11 +276,14 @@ pub fn expect(bytes: &[u8], tag: u8) -> Result<(&[u8], &[u8])> {
 pub fn signed(body: &[u8]) -> i64 {
     let negative = body.first().is_some_and(|byte| byte & 0x80 != 0);
     body.iter()
-        .fold(if negative { -1 } else { 0 }, |acc, byte| (acc << 8) | i64::from(*byte))
+        .fold(if negative { -1 } else { 0 }, |acc, byte| {
+            (acc << 8) | i64::from(*byte)
+        })
 }
 
 pub fn unsigned(body: &[u8]) -> u64 {
-    body.iter().fold(0, |acc, byte| (acc << 8) | u64::from(*byte))
+    body.iter()
+        .fold(0, |acc, byte| (acc << 8) | u64::from(*byte))
 }
 
 fn unsigned32(body: &[u8]) -> u32 {

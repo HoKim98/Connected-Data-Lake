@@ -2,12 +2,12 @@
 
 PLDA 채널의 D2H 속도는 host 목적지의 물리 연속성과, host·device 주소의 64 B 정렬 관계가 정한다. `benchmarks/rngd-d2h-dest-*`는 HBM 303872 B를 `RngdSession::download`로 경우마다 64회 옮기고 자체 모듈 io_metrics(SG START→STOP)와 호출 wall time을 읽는다.
 
-| host 목적지 | 두 주소 mod 64 | START→STOP | 호출 wall |
-|---|---|---:|---:|
-| 2 MiB page(THP·`MADV_COLLAPSE`), 물리 run 1개 | 같음 | 19–25 µs | 28–34 µs |
-| 섞인 4 KiB page 75개 | 같음 | 61–66 µs | 79–97 µs |
-| 2 MiB page | 다름 | 102–106 µs | 110–118 µs |
-| 섞인 4 KiB page | 다름 | 139–145 µs | 156–171 µs |
+| host 목적지                                   | 두 주소 mod 64 | START→STOP | 호출 wall  |
+| --------------------------------------------- | -------------- | ---------: | ---------: |
+| 2 MiB page(THP·`MADV_COLLAPSE`), 물리 run 1개 | 같음           | 19–25 µs   | 28–34 µs   |
+| 섞인 4 KiB page 75개                          | 같음           | 61–66 µs   | 79–97 µs   |
+| 2 MiB page                                    | 다름           | 102–106 µs | 110–118 µs |
+| 섞인 4 KiB page                               | 다름           | 139–145 µs | 156–171 µs |
 
 Guest 출력 버퍼는 guest allocator의 16 B 정렬과 4 KiB page 위에 놓인다. heap 배치가 build마다 정렬 관계를 바꾸고, 그 관계가 Gateway logits D2H의 전송당 70 µs와 136 µs 두 값을 정한다.
 

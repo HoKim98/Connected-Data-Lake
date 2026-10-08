@@ -36,21 +36,24 @@
 //! than the word `Environment::registers` and `Environment::floats` are sliced
 //! into, so a vector operand has nowhere to be read from as one word. That is
 //! the trait boundary showing through and not work left undone, and it is
-//! refused by name rather than misperformed. A float step is performed, out
+//! stopped by name rather than misperformed. A float step is performed, out
 //! of the file `Environment::floats` lends.
 //!
 //! The role-specific `EpipeRunHost`, `RuntimeWorkRead`, `RuntimeWorkAbort`,
-//! `RuntimeWorkWake` and `RuntimeWorkWakeCurrent` steps are refused by name as
+//! `RuntimeWorkWake` and `RuntimeWorkWakeCurrent` steps are stopped by name as
 //! well. [`Environment`] carries the numeric [`Calling`] contract used by the
 //! unrelated `CallIndirectHost` instruction, but no contract for any of those
 //! five roles. Recasting one as a numeric call would erase the opcode boundary
 //! and is therefore not an interpretation this backend offers.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
-//! Anything said is said through `tracing`, behind the `tracing` and
-//! `tracing-debug` features. Nothing here prints.
+//! Anything said is said through `::wasm_direct_core::tracing`. Nothing here
+//! prints.
 
+#![feature(core_float_math)]
+#![feature(macro_attr)]
 #![no_std]
+#![recursion_limit = "512"]
 
 extern crate alloc;
 #[cfg(any(feature = "clap", feature = "std"))]
@@ -119,12 +122,12 @@ impl InterpretBackend {
     /// answers is more than the count [`Backend::reach`] has room for, and a
     /// caller that wants to know how far a body got should not have to
     /// re-derive it.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "interpret_perform",
-        level = tracing::Level::INFO,
-        skip(self, program, environment),
+        level = Level::INFO,
+        fields(reach = ?reach),
         err(Display),
-    ))]
+    )]
     pub fn perform<E>(
         &self,
         program: &(impl Program + ?Sized),
@@ -145,12 +148,12 @@ impl InterpretBackend {
     /// admits everything and folds its comparison away, so [`Self::perform`]
     /// is this method under `()` and a measurement pays nothing for the
     /// question.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "interpret_perform_under",
-        level = tracing::Level::INFO,
-        skip(self, program, environment, plugin),
+        level = Level::INFO,
+        fields(reach = ?reach),
         err(Display),
-    ))]
+    )]
     pub fn perform_under<E, G>(
         &self,
         program: &(impl Program + ?Sized),
@@ -199,13 +202,12 @@ impl Reacher for InterpretBackend {
     /// [`Machine`] here and [`step::run`] takes it as an `Environment`, which
     /// every machine is. Not one `emit_*` is called, and the bound on
     /// what it is handed to is where that is stated rather than promised.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "interpret_reach",
-        level = tracing::Level::INFO,
-        skip(self, directing),
+        level = Level::INFO,
         fields(reach = ?directing.reach),
         err(Display),
-    ))]
+    )]
     fn reach<G, D>(&self, directing: Directing<'_, [u8], G, D>) -> Result<usize>
     where
         G: Guard + ?Sized,
@@ -252,8 +254,8 @@ impl<P: Program + ?Sized> Backend<P> for InterpretBackend {
 
     /// Compiles nothing and answers nothing.
     ///
-    /// Not a refusal: an interpreter reaches every body a program has, and it
-    /// reaches them by stepping rather than by writing. Refusing here would
+    /// Not a stop: an interpreter reaches every body a program has, and it
+    /// reaches them by stepping rather than by writing. Stopping here would
     /// say a program cannot be run this way, and it can.
     #[inline]
     fn compile(

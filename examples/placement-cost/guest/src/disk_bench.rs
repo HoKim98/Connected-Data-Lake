@@ -21,15 +21,20 @@ fn invalid(s: impl ToString) -> io::Error {
 }
 type E = Box<dyn std::error::Error + Send + Sync>;
 pub fn run_from_environment() -> Result<(), E> {
-    let input = PathBuf::from(example_runner::setting("PLACEMENT_SNAPSHOT")?);
-    let prepared =
-        PathBuf::from(example_runner::setting("PLACEMENT_DISK_INPUT")?);
-    let output =
-        PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
+    let input =
+        PathBuf::from(wasm_direct_example_base::setting("PLACEMENT_SNAPSHOT")?);
+    let prepared = PathBuf::from(wasm_direct_example_base::setting(
+        "PLACEMENT_DISK_INPUT",
+    )?);
+    let output = PathBuf::from(wasm_direct_example_base::setting(
+        "PLACEMENT_OUTPUT_DIR",
+    )?);
     let budget: usize =
-        example_runner::setting("PLACEMENT_OPERATOR_BYTES")?.parse()?;
-    let batch: usize = example_runner::setting("PLACEMENT_BATCH")?.parse()?;
-    let text = example_runner::setting("PLACEMENT_ORDER")?;
+        wasm_direct_example_base::setting("PLACEMENT_OPERATOR_BYTES")?
+            .parse()?;
+    let batch: usize =
+        wasm_direct_example_base::setting("PLACEMENT_BATCH")?.parse()?;
+    let text = wasm_direct_example_base::setting("PLACEMENT_ORDER")?;
     let order: Vec<_> = text.split(',').collect();
     let mut sorted = order.clone();
     sorted.sort();

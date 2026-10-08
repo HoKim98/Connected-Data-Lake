@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -21,73 +21,48 @@ workspace = true
 
 [features]
 default = ["std"]
-# `libc` stands here and nowhere else. Asking the process whether it defines a
-# symbol is `dlsym`, which needs the C library, and the answer is only reached
-# through `std::fs` and `std::path` anyway. Gated so a build that states no
-# `std` links no `libc` either, and unconditional under `std` because a
-# refusal that names what is missing is not a knob a measurement may turn off.
+# `libc` stands here alone. Asking the process whether it defines a symbol is
+# `dlsym`, which needs the C library, and `std::fs` and `std::path` carry the
+# answer. Gated so a `no_std` build links zero `libc`, and unconditional under
+# `std` because the error that names a missing symbol stays on in every
+# measurement build.
 std = [
     "dep:libc",
     "dep:ring",
     "dep:sha2",
     "dep:tempfile",
     "dep:wasm-direct-fs",
-    "polytime-machine-npu/std",
     "polyasm/std",
     "polyasm-format/std",
+    "polytime/std",
     "polytime-core/std",
     "polytime-machine-host/std",
+    "polytime-machine-npu/std",
     "polytime-machine-wasm/std",
-    "polytime/std",
-    "serde-json/std",
     "serde/std",
+    "serde-json/std",
     "wasm-direct-core/std",
 ]
 
-clap = ["dep:clap", "polyasm-format/clap", "polytime/clap", "std","wasm-direct-core/clap"]
-npu = ["std", "polytime-machine-npu/linux"]
-# `--polytime-emitter llvm` 이 LLVM 21 AOT 방출기를 고른다.
-llvm = ["dep:polytime-llvm-aot"]
+clap = [
+    "dep:clap",
+    "polyasm-format/clap",
+    "polytime/clap",
+    "std",
+    "wasm-direct-core/clap",
+]
+npu = ["polytime-machine-npu/linux", "std"]
 
-
-# The two below name a lane of `polytime` and nothing of this crate.
-# Emission is unconditional here: the backends it walks a record with are plain
-# dependencies, so no source of this crate is written twice over a flag.
+# The two below name a lane of `polytime` alone. Emission is unconditional
+# here: the backends it walks a record with are plain dependencies, so every
+# source of this crate stands once, free of flags.
 runtime-interpreter = ["polytime/runtime-interpreter"]
 runtime-jit = ["polytime/runtime-jit"]
 
-tracing = [
-    "dep:tracing",
-    "polytime-backend-jit/tracing",
-    "polytime-core/tracing",
-    "polytime-machine-host/tracing",
-    "polytime-machine-wasm/tracing",
-    "polytime/tracing",
-    "std",
-    "wasm-direct-core/tracing",
-]
-tracing-debug = [
-    "polytime-core/tracing-debug",
-    "polytime/tracing-debug",
-    "tracing",
-    "wasm-direct-core/tracing-debug",
-]
-
-# The host operations this crate emits calls to are `extern "C"` imports: a
-# library leaves them unresolved and the embedding host defines them. A test
-# harness is an executable, so it has to be linked against a definition, and
-# the definition is the local runtime `wasm-direct-core` exports under
-# `runtime` (which needs an eDMA its target admits, hence `edma-blocking`).
-# Named here rather than as a feature of the library, because a measurement
-# build must keep leaving those symbols to its host.
-[dev-dependencies]
-tempfile = { workspace = true }
-wasm-direct-core = { workspace = true, features = [
-    "builtins-full",
-    "builtins-process",
-    "edma-blocking",
-    "runtime",
-] }
+# Every PolyASM crate reaches `tracing` through `wasm-direct-core`, so its
+# switch turns their events on as well.
+tracing = ["std", "wasm-direct-core/tracing"]
+tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 # `dylib-native` is what opens an emitted image. The lane that emits one loads
@@ -99,25 +74,26 @@ wasm-direct-core = { workspace = true, features = ["alloc", "dylib-native"] }
 clap = { workspace = true, optional = true, features = ["derive", "env"] }
 libc = { workspace = true, optional = true }
 object = { workspace = true, features = ["elf", "read", "write_std"] }
-# sha256 of the `.poly` bytes names the compiled stage cache directory.
-ring = { workspace = true, optional = true, features = ["std"] }
 polyasm = { workspace = true }
 polyasm-format = { workspace = true }
+polytime = { workspace = true, features = ["runtime-portable"] }
 polytime-backend-aot = { workspace = true }
 polytime-backend-jit = { workspace = true }
 polytime-core = { workspace = true }
 polytime-machine-host = { workspace = true, features = ["kernels"] }
-polytime-machine-wasm = { workspace = true }
 polytime-machine-npu = { workspace = true }
-polytime-llvm-aot = { path = "../../contrib/polytime-llvm-aot", optional = true }
-polytime = { workspace = true, features = ["runtime-portable"] }
+polytime-machine-wasm = { workspace = true }
+# sha256 of the `.poly` bytes names the compiled stage cache directory.
+ring = { workspace = true, optional = true, features = ["std"] }
 serde = { workspace = true }
 serde-json = { workspace = true, features = ["alloc"] }
 # The native SHA-256 kernel host-hinted compression calls run on
 # (`offload/native.rs`); `compress` exposes `compress256`.
 sha2 = { workspace = true, optional = true, features = ["compress"] }
 tempfile = { workspace = true, optional = true }
-tracing = { workspace = true, features = ["attributes", "std"], optional = true }
 # The root a gateway attaches: object reads, re-backing, telemetry rows and
 # the artifact stores.
-wasm-direct-fs = { workspace = true, optional = true, features = ["std", "store"] }
+wasm-direct-fs = { workspace = true, optional = true, features = [
+    "std",
+    "store",
+] }

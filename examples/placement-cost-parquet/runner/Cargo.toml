@@ -1,14 +1,20 @@
 [package]
-name = "placement-cost-parquet-runner"
+name = "wasm-direct-example-placement-cost-parquet"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-example-runner = { workspace = true }
-clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
-arrow-array = { version = "=58.1.0", default-features = false }
-arrow-schema = { version = "=58.1.0", default-features = false }
-parquet = { version = "=58.1.0", default-features = false, features = ["std", "arrow", "snap", "zstd", "flate2-zlib-rs"] }
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+parquet = { workspace = true, features = [
+    "arrow",
+    "flate2-zlib-rs",
+    "snap",
+    "std",
+    "zstd",
+] }
+wasm-direct-example-base = { workspace = true }
 
-placement-cost-parquet-guest = { path = "../guest" }
+wasm-direct-example-placement-cost-parquet-guest = { workspace = true }

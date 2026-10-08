@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::{Layout, Outcome, Refusal, copy_file, make_directory, run, toolchain, write_file};
+use crate::{
+    Layout, Outcome, Refusal, copy_file, make_directory, run, toolchain,
+    write_file,
+};
 
 pub const MODULE: &str = "furiosa_rngd";
 
@@ -15,7 +18,11 @@ pub fn build(layout: &Layout) -> Outcome<PathBuf> {
         .map_err(|error| Refusal::new(format!("{}: {error}", kmod.display())))?
     {
         let entry = entry.map_err(|error| Refusal::new(error.to_string()))?;
-        if entry.path().extension().is_some_and(|extension| extension == "rs") {
+        if entry
+            .path()
+            .extension()
+            .is_some_and(|extension| extension == "rs")
+        {
             copy_file(&entry.path(), &module.join(entry.file_name()))?;
         }
     }
@@ -48,7 +55,10 @@ pub fn build(layout: &Layout) -> Outcome<PathBuf> {
     if built.is_file() {
         Ok(built)
     } else {
-        Err(Refusal::new(format!("{}: kbuild wrote no module", built.display())))
+        Err(Refusal::new(format!(
+            "{}: kbuild wrote no module",
+            built.display()
+        )))
     }
 }
 

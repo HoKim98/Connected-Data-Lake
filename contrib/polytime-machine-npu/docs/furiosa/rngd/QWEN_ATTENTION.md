@@ -1,17 +1,17 @@
 # Qwen attention의 입력·연산·출력
 
-공급 `binary_bundle.zip`의 `d881ed2c7a76f4ec72ec0074ddfc2c9c.edf`는 PE image를 EDF byte `1239`에 두며 image 길이는 `52480`B다. 이 문서의 main 주소는 그 image 시작 byte 기준이다. Portable body는 `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs::{attention_separate,prefill_attention,decode_attention}`에 있다. [QWEN_CALL_ABI.md](QWEN_CALL_ABI.md)는 word index와 public port를 정한다.
+공급 `binary_bundle.zip`의 `d881ed2c7a76f4ec72ec0074ddfc2c9c.edf`는 PE image를 EDF byte `1239`에 두며 image 길이는 `52480`B다. 이 문서의 main 주소는 그 image 시작 byte 기준이다. Portable body는 `{attention_separate,prefill_attention,decode_attention}`에 있다. [QWEN_CALL_ABI.md](QWEN_CALL_ABI.md)는 word index와 public port를 정한다.
 
 입력 Q는 BF16 `[B,T,14,64]`, K/V는 BF16 `[B,A,2,64]`이다. KV head 하나는 query head 7개를 공급한다. scale은 FP32 `1/8`이다. `attention_separate`의 workspace는 FP32 score `[7,A]`, BF16 key `[A,64]`, BF16 value `[64,A]`, BF16 probability `[7,A]`, Bool score mask `[7,A]`를 64B 정렬 byte offset으로 배치한다. `k_gather/v_gather`의 음수는 zero key/value row를 선택한다. cache slot은 `slot / block_size * block_size + slot % block_size` 식으로 scatter된다.
 
-| PE main | 입력·산술 | 저장 폭 |
-|---|---|---|
-| `0x9f00/0xa4e8` | BF16 QK dot → FP32 scale `1/8` | BF16 score, commit 변환 1, `32→16`B |
-| `0x8340` | Bool mask 1은 score, 0은 FP32 `0xff7f0000` 선택 | BF16 masked score |
-| `0xb4d8` | BF16 확장 → FP32 max, seed `−∞` | FP32 partial |
-| `0x8868` | FP32 score−max → exp → sum | FP32 partial |
-| `0x8d90` | FP32 exp/denominator | BF16 probability, cast `0x16`, `16→16`B |
-| `0xbfe0/0xc180` | BF16 probability×BF16 V → FP32 accumulation | BF16 weighted V, commit 변환 1, `32→16`B |
+| PE main         | 입력·산술                                       | 저장 폭                                  |
+| --------------- | ----------------------------------------------- | ---------------------------------------- |
+| `0x9f00/0xa4e8` | BF16 QK dot → FP32 scale `1/8`                  | BF16 score, commit 변환 1, `32→16`B      |
+| `0x8340`        | Bool mask 1은 score, 0은 FP32 `0xff7f0000` 선택 | BF16 masked score                        |
+| `0xb4d8`        | BF16 확장 → FP32 max, seed `−∞`                 | FP32 partial                             |
+| `0x8868`        | FP32 score−max → exp → sum                      | FP32 partial                             |
+| `0x8d90`        | FP32 exp/denominator                            | BF16 probability, cast `0x16`, `16→16`B  |
+| `0xbfe0/0xc180` | BF16 probability×BF16 V → FP32 accumulation     | BF16 weighted V, commit 변환 1, `32→16`B |
 
 QK main `+0xf0..+0xf3`은 `03 04 00 01`과 `03 04 01 01`로 BF16 register type 3, read log2 4, read mode 0/1, cache mode 1을 담는다. DPE iteration은 `[2,4,16,4,7]`, `acc_info=0x10020004`다. VRD `+0x1c8=0x45000`, Mul0 `+0x1d0=0xf0000102`, scalar `+0x1d8=0x3e000000`, VRU source `+0x160=0x0104`는 scale과 BF16 commit을 연결한다.
 

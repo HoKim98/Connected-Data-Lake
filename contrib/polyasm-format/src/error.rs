@@ -1,15 +1,25 @@
+//! Failures of the canonical wire-format codecs.
+
 use core::fmt;
 
 /// A canonical PolyASM wire-format failure category.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
+    /// The entry record names a record the image leaves undefined.
     InvalidEntry,
+    /// A header field holds a value the format leaves unassigned.
     InvalidHeader,
+    /// The magic bytes name another format.
     InvalidMagic,
+    /// A section holds bytes its kind leaves undefined.
     InvalidSection,
+    /// A type tag names a type the format leaves undefined.
     InvalidType,
+    /// A count or a length exceeds the field that carries it.
     LimitExceeded,
+    /// Bytes follow the last structure the image declares.
     TrailingData,
+    /// The image ends inside a structure it declares.
     UnexpectedEnd,
 }
 

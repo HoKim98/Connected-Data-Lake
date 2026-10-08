@@ -1,9 +1,9 @@
 [default.extend-words]
 Parm = "Parm"       # Parameter
 Reacher = "Reacher"
+THR = "THR"         # throughput
 ser = "ser"         # serialize
 setp = "setp"       # PTX's `setp` instruction
-THR = "THR"         # throughput
 ttest = "ttest"     # Student's t-distribution
 wher = "wher"       # where
 

@@ -13,10 +13,8 @@
 
 use core::fmt::{self, Write};
 
+pub use crate::consts::library::PREFIX;
 use crate::executable::Opcode;
-
-/// The prefix of every instruction symbol a codegen backend calls.
-pub const PREFIX: &str = "__polyasm_";
 
 /// Answers the row one instruction symbol calls, and the symbol of the
 /// record its portable body is where the symbol names one.
@@ -44,8 +42,14 @@ pub fn row(name: &str) -> Option<Opcode> {
 
 /// Answers whether `name` is the snake-case spelling of `opcode`.
 fn spells(opcode: Opcode, name: &str) -> bool {
-    let mut reading = Reading { rest: name.as_bytes(), previous: None, equal: true };
-    write!(reading, "{opcode:?}").is_ok() && reading.equal && reading.rest.is_empty()
+    let mut reading = Reading {
+        rest: name.as_bytes(),
+        previous: None,
+        equal: true,
+    };
+    write!(reading, "{opcode:?}").is_ok()
+        && reading.equal
+        && reading.rest.is_empty()
 }
 
 /// Compares a registry name, as it is written, against a snake-case

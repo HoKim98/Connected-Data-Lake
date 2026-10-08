@@ -2,18 +2,12 @@
 
 use alloc::vec::Vec;
 
+pub(crate) use crate::consts::thrift::{BINARY, I32, I64, LIST, STRUCT};
+use crate::consts::thrift::{FALSE, TRUE};
 use wasm_direct_core::{
     error::{ErrorKind, bail},
     result::Result,
 };
-
-pub(crate) const I32: u8 = 5;
-pub(crate) const BINARY: u8 = 8;
-pub(crate) const STRUCT: u8 = 12;
-const TRUE: u8 = 1;
-const FALSE: u8 = 2;
-pub(crate) const I64: u8 = 6;
-pub(crate) const LIST: u8 = 9;
 
 fn zigzag(value: i64) -> u64 {
     ((value << 1) ^ (value >> 63)).cast_unsigned()
@@ -164,7 +158,10 @@ impl<'a> Reader<'a> {
 
     fn take(&mut self, length: usize) -> Result<&'a [u8]> {
         let end = self.at.checked_add(length).ok_or(ErrorKind::InvalidData)?;
-        let slice = self.bytes.get(self.at..end).ok_or(ErrorKind::UnexpectedEof)?;
+        let slice = self
+            .bytes
+            .get(self.at..end)
+            .ok_or(ErrorKind::UnexpectedEof)?;
         self.at = end;
         Ok(slice)
     }
@@ -180,7 +177,8 @@ impl<'a> Reader<'a> {
             let kind = byte & 0x0F;
             let delta = byte >> 4;
             let id = if delta == 0 {
-                i16::try_from(self.signed()?).map_err(|_| ErrorKind::InvalidData)?
+                i16::try_from(self.signed()?)
+                    .map_err(|_| ErrorKind::InvalidData)?
             } else {
                 last + i16::from(delta)
             };
@@ -279,7 +277,10 @@ impl<'a> Cursor<'a> {
 
     fn take(&mut self, length: usize) -> Result<&'a [u8]> {
         let end = self.at.checked_add(length).ok_or(ErrorKind::InvalidData)?;
-        let slice = self.bytes.get(self.at..end).ok_or(ErrorKind::UnexpectedEof)?;
+        let slice = self
+            .bytes
+            .get(self.at..end)
+            .ok_or(ErrorKind::UnexpectedEof)?;
         self.at = end;
         Ok(slice)
     }
@@ -313,7 +314,8 @@ impl<'a> Cursor<'a> {
 
     /// One binary value, borrowed from the input.
     pub(crate) fn binary(&mut self) -> Result<&'a [u8]> {
-        let length = usize::try_from(self.varint()?).map_err(|_| ErrorKind::InvalidData)?;
+        let length = usize::try_from(self.varint()?)
+            .map_err(|_| ErrorKind::InvalidData)?;
         self.take(length)
     }
 
@@ -324,7 +326,10 @@ impl<'a> Cursor<'a> {
         if length == 15 {
             length = self.varint()?;
         }
-        Ok((header & 0x0F, usize::try_from(length).map_err(|_| ErrorKind::InvalidData)?))
+        Ok((
+            header & 0x0F,
+            usize::try_from(length).map_err(|_| ErrorKind::InvalidData)?,
+        ))
     }
 
     /// Steps into a nested struct: a struct field or a struct list element.
@@ -392,7 +397,10 @@ impl<'a> Cursor<'a> {
 }
 
 pub(crate) fn field(fields: &[(i16, Value)], id: i16) -> Option<&Value> {
-    fields.iter().find(|(key, _)| *key == id).map(|(_, value)| value)
+    fields
+        .iter()
+        .find(|(key, _)| *key == id)
+        .map(|(_, value)| value)
 }
 
 pub(crate) fn int(fields: &[(i16, Value)], id: i16) -> Result<i64> {
@@ -409,7 +417,10 @@ pub(crate) fn list(fields: &[(i16, Value)], id: i16) -> Result<&[Value]> {
     }
 }
 
-pub(crate) fn structure(fields: &[(i16, Value)], id: i16) -> Result<&[(i16, Value)]> {
+pub(crate) fn structure(
+    fields: &[(i16, Value)],
+    id: i16,
+) -> Result<&[(i16, Value)]> {
     match field(fields, id) {
         Some(Value::Struct(items)) => Ok(items),
         _ => bail!(InvalidData, "missing thrift struct"),

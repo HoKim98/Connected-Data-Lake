@@ -1,5 +1,4 @@
 [build]
-target-dir = "/mnt/build/connected-data-lake/target"
 rustdocflags = []
 rustflags = [
     "--cfg=tokio_unstable",
@@ -9,9 +8,14 @@ rustflags = [
     "-Zexport-executable-symbols",
     "-Zhigher-ranked-assumptions",
 ]
+target-dir = "/mnt/build/connected-data-lake/target"
 
-[env]
-MIRIFLAGS = "-Zmiri-env-forward=RUST_BACKTRACE -Zmiri-preemption-rate=0.01 -Zmiri-permissive-provenance -Zmiri-symbolic-alignment-check -Zmiri-tree-borrows"
+[target.'cfg(target_os = "uefi")']
+runner = "./hack/qemu/run-qemu.sh"
+
+[target.armv7-unknown-linux-gnueabihf]
+linker = "arm-linux-gnueabihf-gcc"
+rustflags = ["-Ctarget-feature=+crt-static", "-Zexport-executable-symbols"]
 
 [target.bpfel-unknown-none]
 rustflags = [
@@ -21,22 +25,12 @@ rustflags = [
     "-Cpanic=abort",
 ]
 
-[target.armv7-unknown-linux-gnueabihf]
-linker = "arm-linux-gnueabihf-gcc"
-rustflags = ["-Ctarget-feature=+crt-static", "-Zexport-executable-symbols"]
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg=getrandom_backend="custom"', "-Ctarget-feature=+simd128"]
 
 [target.wasm32-wasip2]
 runner = "wasmtime"
 rustflags = ["--cfg=tokio_unstable"]
 
-[target.wasm32-unknown-unknown]
-rustflags = ['--cfg=getrandom_backend="custom"', "-Ctarget-feature=+simd128"]
-
-[target.'cfg(target_os = "uefi")']
-runner = "./hack/qemu/run-qemu.sh"
-
 [target.x86_64-unknown-linux-musl]
 rustflags = ["-Ctarget-feature=-crt-static"]
-
-[unstable]
-# build-std = ["alloc", "core", "panic_abort", "std"]

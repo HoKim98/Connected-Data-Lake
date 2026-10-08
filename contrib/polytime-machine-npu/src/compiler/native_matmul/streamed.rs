@@ -20,88 +20,31 @@
 //! transfer per PE. The core builds the TUC batches at run time.
 
 use crate::compiler::device::NativeGroupedBf16Gemv;
-use crate::compiler::isa::{Condition, Label, RngdAssembler, TucCommand, Width};
+use crate::compiler::isa::{
+    Condition, Label, RngdAssembler, TucCommand, Width,
+};
 
-use super::stationary::{clear_descriptor, destination_stride, fragment, limit, run_fragment,
-    source_stride};
-use super::{cache_lines, globalize, phase_start, phase_stop, publish_span_register, region_address,
-    CacheOperation, FOLD_BYTES, OUTPUTS, OUT_ELEMENT, OUT_K, OUT_KIND, REGION, REGION_BYTES, ROWS,
-    SCALAR_BYTES, SLICE_WINDOW, WINDOW, W_BASE, W_STRIDE, X_BASE, Y_BASE};
-
-/// Slice SRAM: the input row, the committed sums and the weight rows.
-const INPUT: u64 = 0x0_0000;
-const COMMIT: u64 = 0x0_4000;
-const WEIGHTS: u64 = 0x0_8000;
-const SRAM_END: u64 = 0x8_0000;
-const SLICE_STRIDE: u64 = 0x40_0000;
-/// Widest K: one input row in the TRF.
-pub(super) const MAX_K: u64 = 8192;
-/// Rows per slice: their sums (eight bytes each, an odd last row's pair
-/// partner included) stay below the weight rows and form one gather
-/// fragment of at most 8 KiB.
-const MAX_SLICE_ROWS: u16 = 1022;
-/// Weight chunks of one call; each carries its own DMA tag.
-const MAX_CHUNKS: u64 = 8;
-/// Rows of one chunk: its EXECs fit one batch table.
-const MAX_CHUNK_ROWS: u16 = 24;
-/// Tensor DMA bytes per ns of one PE; one EXEC of two rows takes
-/// `EXEC_NS + EXEC_PS_PER_K · K / 1000` ns.
-const DMA_BYTES_PER_NS: u64 = 102;
-const EXEC_NS: u64 = 250;
-const EXEC_PS_PER_K: u64 = 206;
-/// SCM past the descriptor region: the gathered sums (eight bytes per
-/// channel), then the packed copy of an HBM Y.
-const RING_BASE: u64 = (REGION_BYTES as u64).next_multiple_of(256);
-const RING_BYTES: u64 = FOLD_BYTES as u64 - 256;
-/// Batch table limits: command words and operand cells of one batch.
-const BATCH_WORDS: u16 = 60;
-const BATCH_CELLS: u16 = 60;
-
-// Region offsets: 256-byte descriptors, four per set (one per fused PE).
-const D_IN: u64 = 0x0000;
-/// Weight chunk c: set c from D_W.
-const D_W: u64 = 0x0400;
-const D_G: u64 = 0x2400;
-const D_Y: u64 = 0x2800;
-/// The batch table: operand cells, then command words.
-const T_CELLS: u64 = 0x2c00;
-const T_WORDS: u64 = 0x2e00;
-
-// Frame words in the schedule-exclusive scalar area.
-/// Text address where a call outside this form continues.
-pub(super) const FALLBACK: u32 = 256;
-const BLOCK: u32 = 264;
-const PE_ROWS: u32 = 272;
-const SLICES: u32 = 280;
-const SLICE_ROWS: u32 = 288;
-const CHUNK_ROWS: u32 = 296;
-const CHUNKS: u32 = 304;
-const ROW_BYTES: u32 = 312;
-const FRAG_X: u32 = 320;
-const FRAG_W: u32 = 328;
-const STAGE: u32 = 336;
-/// Packed rows: Y in lead SCM, or the SCM copy of an HBM Y.
-const TARGET: u32 = 352;
-const Y_HBM: u32 = 360;
-/// The next chunk whose EXECs a batch takes.
-const ITER: u32 = 368;
-const FRAG_Y: u32 = 408;
-
-// Block data of one K width: FP32 and BF16 Main images, the TRF image and
-// the least slice count.
-const B_MAIN: u64 = 0;
-const B_MAIN_BF16: u64 = 1536;
-const B_TRF: u64 = 3072;
-const B_SCALARS: u64 = 3328;
-const B_BYTES: usize = 3584;
-
-/// DMA tags: the input row, weight chunk c at `TAG_W + c`, the gather and
-/// the packed rows.
-const TAG_IN: u64 = 0;
-const TAG_W: u64 = 1;
-const TAG_G: u64 = 13;
-const TAG_Y: u64 = 14;
-const EMPTY_SLOT: u64 = 0xffff_ffff;
+use super::stationary::{
+    clear_descriptor, destination_stride, fragment, limit, run_fragment,
+    source_stride,
+};
+use super::{
+    CacheOperation, FOLD_BYTES, OUT_ELEMENT, OUT_K, OUT_KIND, OUTPUTS, REGION,
+    REGION_BYTES, ROWS, SCALAR_BYTES, SLICE_WINDOW, W_BASE, W_STRIDE, WINDOW,
+    X_BASE, Y_BASE, cache_lines, globalize, phase_start, phase_stop,
+    publish_span_register, region_address,
+};
+use crate::consts::compiler::native_matmul::streamed::{
+    B_BYTES, B_MAIN, B_MAIN_BF16, B_SCALARS, B_TRF, BATCH_CELLS, BATCH_WORDS,
+    BLOCK, CHUNK_ROWS, CHUNKS, COMMIT, D_G, D_IN, D_W, D_Y, DMA_BYTES_PER_NS,
+    EMPTY_SLOT, EXEC_NS, EXEC_PS_PER_K, FRAG_W, FRAG_X, FRAG_Y, INPUT, ITER,
+    MAX_CHUNK_ROWS, MAX_CHUNKS, MAX_SLICE_ROWS, PE_ROWS, RING_BASE, RING_BYTES,
+    ROW_BYTES, SLICE_ROWS, SLICE_STRIDE, SLICES, SRAM_END, STAGE, T_CELLS,
+    T_WORDS, TAG_G, TAG_IN, TAG_W, TAG_Y, TARGET, WEIGHTS, Y_HBM,
+};
+pub(super) use crate::consts::compiler::native_matmul::streamed::{
+    FALLBACK, MAX_K,
+};
 
 /// K widths of the streamed form.
 pub(super) const fn admits(columns: u64) -> bool {
@@ -112,28 +55,40 @@ pub(super) const fn admits(columns: u64) -> bool {
 /// of their weight transfer time: R/2 · t_exec ≤ 0.6 · P · 2K / rate.
 fn least_slices(columns: u64) -> u64 {
     let exec_ps = 1000 * EXEC_NS + EXEC_PS_PER_K * columns;
-    (DMA_BYTES_PER_NS * exec_ps).div_ceil(2400 * columns).clamp(1, 64)
+    (DMA_BYTES_PER_NS * exec_ps)
+        .div_ceil(2400 * columns)
+        .clamp(1, 64)
 }
 
 /// The Main image (two weight rows per EXEC, sums eight bytes apart), the
 /// TRF image (one input row) and the least slice count of K = COLUMNS, or
 /// `None` outside the form.
-pub(super) fn block(a: &mut RngdAssembler, columns: u64) -> Result<Option<Label>, String> {
-    if !admits(columns) { return Ok(None); }
+pub(super) fn block(
+    a: &mut RngdAssembler,
+    columns: u64,
+) -> Result<Option<Label>, String> {
+    if !admits(columns) {
+        return Ok(None);
+    }
     let gemv = NativeGroupedBf16Gemv::new(columns)?;
-    if gemv.input_bytes != 2 * columns { return Ok(None); }
-    let configuration = gemv.configuration(0x1000, 0x1_0000_0000, 0x3_0000_0000)?;
+    if gemv.input_bytes != 2 * columns {
+        return Ok(None);
+    }
+    let configuration =
+        gemv.configuration(0x1000, 0x1_0000_0000, 0x3_0000_0000)?;
     let mut main = configuration.main_sfr.clone();
     main.set_u32(0x18, WEIGHTS as u32)?;
     main.set_u32(0x108, COMMIT as u32)?;
     main.set_i32(0x120, 8)?;
     let mut trf = configuration.trf_sfr;
     let flits = u64::from(gemv.reduction_flits);
-    let put16 = |bytes: &mut [u8; 256], at: usize, value: u64| -> Result<(), String> {
-        let value = u16::try_from(value).map_err(|_| "streamed TRF field exceeds u16")?;
-        bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
-        Ok(())
-    };
+    let put16 =
+        |bytes: &mut [u8; 256], at: usize, value: u64| -> Result<(), String> {
+            let value = u16::try_from(value)
+                .map_err(|_| "streamed TRF field exceeds u16")?;
+            bytes[at..at + 2].copy_from_slice(&value.to_le_bytes());
+            Ok(())
+        };
     put16(&mut trf, 0x10, 4 * flits)?;
     put16(&mut trf, 0x40, flits)?;
     put16(&mut trf, 0x44, 4 * flits)?;
@@ -145,9 +100,11 @@ pub(super) fn block(a: &mut RngdAssembler, columns: u64) -> Result<Option<Label>
     let commit_bytes = main.bytes()[0x10c];
     main.set_u8(0x100, 1)?;
     main.set_u8(0x10d, commit_bytes / 2)?;
-    data[B_MAIN_BF16 as usize..][..main.bytes().len()].copy_from_slice(main.bytes());
+    data[B_MAIN_BF16 as usize..][..main.bytes().len()]
+        .copy_from_slice(main.bytes());
     data[B_TRF as usize..][..256].copy_from_slice(&trf);
-    data[B_SCALARS as usize..][..8].copy_from_slice(&least_slices(columns).to_le_bytes());
+    data[B_SCALARS as usize..][..8]
+        .copy_from_slice(&least_slices(columns).to_le_bytes());
     let over = a.label();
     a.b(over)?;
     let label = a.append_data_aligned(&data, 256)?;
@@ -161,33 +118,63 @@ pub(super) fn block(a: &mut RngdAssembler, columns: u64) -> Result<Option<Label>
 /// within a batch table, 32-byte aligned operands with the weights in HBM,
 /// the gathered cells within SCM, and each PE's packed run of whole
 /// 32-byte units.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn accepts(columns: u64, rows: u64, outputs: u64, element: u64, pes: u64, aligned: bool,
-    weights_in_hbm: bool, output_in_hbm: bool) -> bool {
-    if !admits(columns) || rows != 1 || pes == 0 || outputs % pes != 0 || !aligned || !weights_in_hbm {
+#[allow(
+    clippy::too_many_arguments,
+    reason = "each argument is one independent input of this step, and a \
+              bundle of them would only rename them"
+)]
+pub(crate) fn accepts(
+    columns: u64,
+    rows: u64,
+    outputs: u64,
+    element: u64,
+    pes: u64,
+    aligned: bool,
+    weights_in_hbm: bool,
+    output_in_hbm: bool,
+) -> bool {
+    if !admits(columns)
+        || rows != 1
+        || pes == 0
+        || outputs % pes != 0
+        || !aligned
+        || !weights_in_hbm
+    {
         return false;
     }
     let pe_rows = outputs / pes;
     let mut slices = least_slices(columns);
-    while slices <= 64 && pe_rows % slices != 0 { slices += 1; }
-    if slices > 64 { return false; }
+    while slices <= 64 && pe_rows % slices != 0 {
+        slices += 1;
+    }
+    if slices > 64 {
+        return false;
+    }
     let slice_rows = pe_rows / slices;
     let chunk_rows = 2 * ((slice_rows + 1) / 2).div_ceil(MAX_CHUNKS);
     let scm = outputs * 8 + if output_in_hbm { outputs * element } else { 0 };
-    slice_rows <= u64::from(MAX_SLICE_ROWS) && slice_rows * 2 * columns <= SRAM_END - WEIGHTS
-        && chunk_rows <= u64::from(MAX_CHUNK_ROWS) && scm <= RING_BYTES
+    slice_rows <= u64::from(MAX_SLICE_ROWS)
+        && slice_rows * 2 * columns <= SRAM_END - WEIGHTS
+        && chunk_rows <= u64::from(MAX_CHUNK_ROWS)
+        && scm <= RING_BYTES
         && (!output_in_hbm || (pe_rows * element) % 32 == 0)
 }
 
 /// The tree depth (`+0xe9`) the width's streamed Main gives its DPE roots.
 pub(crate) fn depth(columns: u64) -> Option<u8> {
     let gemv = NativeGroupedBf16Gemv::new(columns).ok()?;
-    let configuration = gemv.configuration(0x1000, 0x1_0000_0000, 0x3_0000_0000).ok()?;
+    let configuration = gemv
+        .configuration(0x1000, 0x1_0000_0000, 0x3_0000_0000)
+        .ok()?;
     Some(configuration.main_sfr.bytes()[0xe9])
 }
 
 /// Branch to REJECT unless frame word WORD has its low five bits clear.
-fn aligned(a: &mut RngdAssembler, word: u32, reject: Label) -> Result<(), String> {
+fn aligned(
+    a: &mut RngdAssembler,
+    word: u32,
+    reject: Label,
+) -> Result<(), String> {
     a.load(Width::Dword, 1, 31, word)?;
     a.mov_imm64(2, 31)?;
     a.and_reg64(1, 1, 2)?;
@@ -207,7 +194,10 @@ fn chunk_rows(a: &mut RngdAssembler) -> Result<(), String> {
 }
 
 /// Clean BYTES of descriptors at X22 for the DMA engines.
-fn publish_descriptors(a: &mut RngdAssembler, bytes: u64) -> Result<(), String> {
+fn publish_descriptors(
+    a: &mut RngdAssembler,
+    bytes: u64,
+) -> Result<(), String> {
     a.mov_imm64(9, bytes)?;
     cache_lines(a, 22, CacheOperation::Clean)
 }
@@ -234,7 +224,11 @@ fn push(a: &mut RngdAssembler, word: u32) -> Result<(), String> {
 
 /// Append WORD whose operand slots take the next cells, filled from
 /// X{values}. Uses X1..X3.
-fn push_cells(a: &mut RngdAssembler, word: u32, values: &[u8]) -> Result<(), String> {
+fn push_cells(
+    a: &mut RngdAssembler,
+    word: u32,
+    values: &[u8],
+) -> Result<(), String> {
     a.emit_word(0x8b00_0c00 | (25 << 16) | (26 << 5) | 2); // add x2, x26, x25, lsl #3
     a.mov_imm64(1, u64::from(word))?;
     for (slot, &register) in values.iter().enumerate() {
@@ -269,8 +263,13 @@ fn push_dma_wait(a: &mut RngdAssembler, tag: u8) -> Result<(), String> {
 
 /// Append a fused DMA_W of the descriptor set X{set} (1 KiB apart) at
 /// region offset TABLE with the tag in X{tag}. Uses X1..X8, X10.
-fn push_dma(a: &mut RngdAssembler, pes: usize, table: u64, set: u8, tag: u8)
-    -> Result<(), String> {
+fn push_dma(
+    a: &mut RngdAssembler,
+    pes: usize,
+    table: u64,
+    set: u8,
+    tag: u8,
+) -> Result<(), String> {
     region_address(a, 5, table)?;
     a.lsl_imm64(1, set, 10)?;
     a.add_reg64(5, 5, 1)?;
@@ -305,10 +304,15 @@ fn drain(a: &mut RngdAssembler, stalled: Label) -> Result<(), String> {
 
 /// Copy the batch table into a drained queue at its tail and publish the
 /// tail; `complete` polls until the batch retires. Uses X1..X5, X10..X16.
-fn publish(a: &mut RngdAssembler, complete: bool, stalled: Label) -> Result<(), String> {
+fn publish(
+    a: &mut RngdAssembler,
+    complete: bool,
+    stalled: Label,
+) -> Result<(), String> {
     a.mov_imm64(12, 0x0c00_0000)?;
     a.load(Width::Dword, 11, 12, 0x28)?;
-    let (cells, cells_done, words, words_done) = (a.label(), a.label(), a.label(), a.label());
+    let (cells, cells_done, words, words_done) =
+        (a.label(), a.label(), a.label(), a.label());
     a.mov_reg64(1, 26)?;
     a.add_imm64(2, 12, 0x200)?;
     a.mov_reg64(3, 25)?;
@@ -335,7 +339,9 @@ fn publish(a: &mut RngdAssembler, complete: bool, stalled: Label) -> Result<(), 
     a.mov_imm64(5, 63)?;
     a.and_reg64(11, 11, 5)?;
     a.store(Width::Dword, 11, 12, 0x28)?;
-    if complete { a.drain_tuc_queue_with_timeout(11, 12, 13, 14, Some(stalled))?; }
+    if complete {
+        a.drain_tuc_queue_with_timeout(11, 12, 13, 14, Some(stalled))?;
+    }
     Ok(())
 }
 
@@ -365,7 +371,9 @@ fn weight_chunk(a: &mut RngdAssembler, pes: usize) -> Result<(), String> {
     a.mov_imm64(1, SLICE_WINDOW + WEIGHTS)?;
     a.add_reg64(9, 9, 1)?;
     for pe in 0..pes as u32 {
-        if pe > 0 { a.add_imm64(22, 22, 256)?; }
+        if pe > 0 {
+            a.add_imm64(22, 22, 256)?;
+        }
         clear_descriptor(a)?;
         a.store(Width::Dword, 7, 22, 0x10)?;
         a.store(Width::Dword, 9, 22, 0x18)?;
@@ -478,8 +486,15 @@ fn pack(a: &mut RngdAssembler) -> Result<(), String> {
     a.load(Width::Dword, 6, 31, TARGET)?;
     a.load(Width::Dword, 3, 31, OUTPUTS)?;
     a.lsr_imm64(7, 3, 3)?;
-    let (bf16, f32_loop, bf16_loop, rest, rest_f32, rest_bf16, packed) =
-        (a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+    let (bf16, f32_loop, bf16_loop, rest, rest_f32, rest_bf16, packed) = (
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+    );
     a.load(Width::Dword, 4, 31, OUT_KIND)?;
     a.cmp_imm64(4, 0)?;
     a.b_cond(Condition::Ne, bf16)?;
@@ -539,8 +554,14 @@ fn pack(a: &mut RngdAssembler) -> Result<(), String> {
 
 /// The streamed body. Entry: X22 names the width's [`block`]; frame word
 /// [`FALLBACK`] the text that continues a call outside the form.
-pub(super) fn emit(a: &mut RngdAssembler, pes: usize, fill: Label, done: Label, returned: Label,
-    phases: Option<u64>) -> Result<(), String> {
+pub(super) fn emit(
+    a: &mut RngdAssembler,
+    pes: usize,
+    fill: Label,
+    done: Label,
+    returned: Label,
+    phases: Option<u64>,
+) -> Result<(), String> {
     let (reject, admitted) = (a.label(), a.label());
     phase_start(a, phases)?;
     a.store(Width::Dword, 22, 31, BLOCK)?;
@@ -595,7 +616,9 @@ pub(super) fn emit(a: &mut RngdAssembler, pes: usize, fill: Label, done: Label, 
     a.udiv_reg64(4, 4, 3)?;
     a.store(Width::Dword, 4, 31, CHUNKS)?;
     // 32-byte aligned operands; weights in HBM.
-    for word in [X_BASE, W_BASE, W_STRIDE, Y_BASE] { aligned(a, word, reject)?; }
+    for word in [X_BASE, W_BASE, W_STRIDE, Y_BASE] {
+        aligned(a, word, reject)?;
+    }
     a.load(Width::Dword, 1, 31, W_BASE)?;
     a.mov_imm64(2, SLICE_WINDOW)?;
     a.cmp_reg64(1, 2)?;
@@ -654,7 +677,9 @@ pub(super) fn emit(a: &mut RngdAssembler, pes: usize, fill: Label, done: Label, 
     a.csel64(6, 7, 6, Condition::Cs)?;
     a.store(Width::Dword, 6, 31, Y_HBM)?;
     // Fragments of the input row and the weight rows.
-    for (base, stride, frag) in [(X_BASE, None, FRAG_X), (W_BASE, Some(W_STRIDE), FRAG_W)] {
+    for (base, stride, frag) in
+        [(X_BASE, None, FRAG_X), (W_BASE, Some(W_STRIDE), FRAG_W)]
+    {
         a.load(Width::Dword, 2, 31, base)?;
         if let Some(stride) = stride {
             a.load(Width::Dword, 3, 31, stride)?;

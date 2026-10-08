@@ -14,12 +14,8 @@ use wasm_direct_core::{
 };
 
 use crate::client::{recv_exact, send_all};
-
-/// The resolver configuration read by every query.
-const RESOLV_CONF: &str = "/etc/resolv.conf";
-
-/// The resolver port.
-pub(crate) const PORT: u16 = 53;
+pub(crate) use crate::consts::dns::PORT;
+use crate::consts::dns::RESOLV_CONF;
 
 /// Reads the first IPv4 `nameserver` line of the resolver configuration.
 pub(crate) async fn nameserver() -> Result<Ipv4Addr> {
@@ -81,7 +77,7 @@ pub(crate) fn first_address(message: &[u8], id: u16) -> Result<Ipv4Addr> {
     match flags & 0x000f {
         0 => (),
         3 => bail!(NotFound, "the resolver does not know the name"),
-        code => bail!(HostUnreachable, "the resolver refused with code {code}"),
+        code => bail!(HostUnreachable, "the resolver answers code {code}"),
     }
     let questions = u16_at(message, 4)?;
     let answers = u16_at(message, 6)?;
@@ -132,7 +128,8 @@ pub(crate) async fn question(host: &str) -> Result<(u16, Vec<u8>)> {
     append_name(&mut message, host)?;
     message.extend_from_slice(&1_u16.to_be_bytes());
     message.extend_from_slice(&1_u16.to_be_bytes());
-    let length = u16::try_from(message.len() - 2).map_err(|_| error!(InvalidInput, "the question is too long"))?;
+    let length = u16::try_from(message.len() - 2)
+        .map_err(|_| error!(InvalidInput, "the question is too long"))?;
     message[..2].copy_from_slice(&length.to_be_bytes());
     Ok((id, message))
 }

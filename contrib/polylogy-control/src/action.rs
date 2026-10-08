@@ -10,21 +10,17 @@ use alloc::{format, string::String, vec::Vec};
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::error::ErrorKind;
 
-use crate::fault::{Result, bail};
 use crate::{
     attr,
     config::Config,
+    consts::action::{ACS_BITS, DPC_STATUS_W1C},
+    fault::{Result, bail},
     kmod,
     pci::{self, Binding},
 };
 
-/// DPC Status: trigger status and interrupt status, both write-one-to-clear.
-const DPC_STATUS_W1C: u16 = 0x0009;
-/// ACS Control bits that an ACS Capability register may grant.
-const ACS_BITS: u16 = 0x007f;
-
 /// One hardware change.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "op", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum Action {
     /// Binds a function to a driver.
@@ -65,7 +61,7 @@ pub enum Action {
 }
 
 /// The readings around one action.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
     /// The action.

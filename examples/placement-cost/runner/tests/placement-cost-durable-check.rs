@@ -46,7 +46,8 @@ fn transaction() -> Delta {
 
 #[test]
 fn process_actor() {
-    let Some(path) = example_runner::setting_os("PLACEMENT_PROCESS_ACTOR")
+    let Some(path) =
+        wasm_direct_example_base::setting_os("PLACEMENT_PROCESS_ACTOR")
     else {
         return;
     };
@@ -63,16 +64,17 @@ fn process_actor() {
 
 #[test]
 fn acknowledged_transaction_survives_killed_writer_and_replay() {
-    let path = PathBuf::from(example_runner::temporary_root())
+    let path = PathBuf::from(wasm_direct_example_base::temporary_root())
         .join(format!("process-recovery-{}", std::process::id()));
     fs::create_dir(&path).unwrap();
-    let mut child = Command::new(example_runner::current_executable().unwrap())
-        .args(["--exact", "process_actor", "--nocapture"])
-        .env("PLACEMENT_PROCESS_ACTOR", &path)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .unwrap();
+    let mut child =
+        Command::new(wasm_direct_example_base::current_executable().unwrap())
+            .args(["--exact", "process_actor", "--nocapture"])
+            .env("PLACEMENT_PROCESS_ACTOR", &path)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap();
     let stdout = child.stdout.take().unwrap();
     let (send, receive) = mpsc::channel();
     let reader = std::thread::spawn(move || {
@@ -142,7 +144,7 @@ fn acknowledged_transaction_survives_killed_writer_and_replay() {
 
 #[test]
 fn replica_beyond_retained_changes_recovers_over_tcp() {
-    let root = PathBuf::from(example_runner::temporary_root())
+    let root = PathBuf::from(wasm_direct_example_base::temporary_root())
         .join(format!("retention-tcp-check-{}", std::process::id()));
     fs::create_dir(&root).unwrap();
     let source_path = root.join("source");

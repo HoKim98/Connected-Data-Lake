@@ -15,19 +15,13 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::host::{BATCH, DRAIN, PARALLEL};
 use crate::{
     clock, group, layout,
     object::{self, Pending},
     stage::{self, side},
     table,
 };
-
-/// The most bytes a host file that reports a zero size streams.
-const DRAIN: u64 = 64 << 20;
-/// The most host files one import streams side by side.
-const PARALLEL: usize = 16;
-/// The most host files one group commit of an import takes.
-const BATCH: usize = 128;
 
 #[derive(Default)]
 pub(crate) struct Tally {
@@ -62,7 +56,8 @@ fn offset(value: u64) -> Result<i64> {
 
 /// Lists `(name, directory, file)` for one host directory.
 async fn entries(directory: &str) -> Result<Vec<(String, bool, bool)>> {
-    let mut listing = builtins::fs_stream::listdir(&layout::path(directory)?).await?;
+    let mut listing =
+        builtins::fs_stream::listdir(&layout::path(directory)?).await?;
     let mut output = Vec::new();
     while let Some(entry) = listing.try_next().await? {
         let name = entry.name().map_err(|_| ErrorKind::InvalidData)?;
@@ -88,8 +83,15 @@ struct Ingested {
 
 /// Reads one host file of up to [`table::INLINE`] bytes for its row, or
 /// streams a larger one into the staged object `stem`, one part at a time.
-async fn ingest(root: &str, source: &str, now: i64, stem: &str) -> Result<Ingested> {
-    let file = File::open(&layout::path(source)?, FileOptions::default().read_only()).await?;
+async fn ingest(
+    root: &str,
+    source: &str,
+    now: i64,
+    stem: &str,
+) -> Result<Ingested> {
+    let file =
+        File::open(&layout::path(source)?, FileOptions::default().read_only())
+            .await?;
     let modified = object::modified(&file.metadata);
     let size = file.metadata.size;
     if size > 0 && size <= table::INLINE {
@@ -101,11 +103,21 @@ async fn ingest(root: &str, source: &str, now: i64, stem: &str) -> Result<Ingest
         }
         closed?;
         let key = object::key(&bytes);
-        return Ok(Ingested { pending: None, key, size, modified, contents: Some(bytes) });
+        return Ok(Ingested {
+            pending: None,
+            key,
+            size,
+            modified,
+            contents: Some(bytes),
+        });
     }
     let streamed = async {
         let mut stream = object::Stream::open(root, stem).await?;
-        let filled = if file.metadata.size == 0 { drain(&file, &mut stream).await } else { parts(&file, &mut stream).await };
+        let filled = if file.metadata.size == 0 {
+            drain(&file, &mut stream).await
+        } else {
+            parts(&file, &mut stream).await
+        };
         match filled {
             Ok(()) => Ok(stream),
             Err(error) => {
@@ -126,17 +138,27 @@ async fn ingest(root: &str, source: &str, now: i64, stem: &str) -> Result<Ingest
     };
     let (staged, key, size) = stream.finish();
     let pending = object::adopt(root, key.clone(), size, staged, now).await?;
-    Ok(Ingested { pending, key, size, modified, contents: None })
+    Ok(Ingested {
+        pending,
+        key,
+        size,
+        modified,
+        contents: None,
+    })
 }
 
 /// Streams the `metadata.size` bytes of `file` part by part.
 async fn parts(file: &File, stream: &mut object::Stream) -> Result<()> {
     let size = file.metadata.size;
-    let mut buffer = Vec::with_capacity(usize::try_from(object::PART.min(size)).unwrap_or_default());
+    let mut buffer = Vec::with_capacity(
+        usize::try_from(object::PART.min(size)).unwrap_or_default(),
+    );
     let mut done = 0u64;
     while done < size {
         buffer.clear();
-        let received = file.read_buf(&mut buffer, offset(done)?, object::PART.min(size - done)).await?;
+        let received = file
+            .read_buf(&mut buffer, offset(done)?, object::PART.min(size - done))
+            .await?;
         if received == 0 {
             return Err(ErrorKind::UnexpectedEof.into());
         }
@@ -153,7 +175,14 @@ async fn drain(file: &File, stream: &mut object::Stream) -> Result<()> {
     let mut done = 0u64;
     loop {
         buffer.clear();
-        let received = builtins::pipe::pread(file.as_raw_fd(), offset(done)?, &mut buffer, 65_536, true).await?;
+        let received = builtins::pipe::pread(
+            file.as_raw_fd(),
+            offset(done)?,
+            &mut buffer,
+            65_536,
+            true,
+        )
+        .await?;
         if received == 0 {
             return Ok(());
         }
@@ -169,17 +198,24 @@ async fn drain(file: &File, stream: &mut object::Stream) -> Result<()> {
 async fn copy(source: &File, staged: &str, size: u64) -> Result<()> {
     let target = File::create(&layout::path(staged)?, false).await?;
     let result = async {
-        let mut buffer = Vec::with_capacity(usize::try_from(object::PART.min(size)).unwrap_or_default());
+        let mut buffer = Vec::with_capacity(
+            usize::try_from(object::PART.min(size)).unwrap_or_default(),
+        );
         let mut done = 0u64;
         while done < size {
             buffer.clear();
             let received = source
-                .read_buf(&mut buffer, offset(done)?, object::PART.min(size - done))
+                .read_buf(
+                    &mut buffer,
+                    offset(done)?,
+                    object::PART.min(size - done),
+                )
                 .await?;
             if received == 0 {
                 return Err(ErrorKind::UnexpectedEof.into());
             }
-            let written = target.write_to(offset(done)?, buffer.as_slice()).await?;
+            let written =
+                target.write_to(offset(done)?, buffer.as_slice()).await?;
             if written != received {
                 return Err(ErrorKind::WriteZero.into());
             }
@@ -196,7 +232,11 @@ async fn copy(source: &File, staged: &str, size: u64) -> Result<()> {
 /// Returns the stored size when the row for `name` describes the host
 /// file: same size and same modification time. Kernel files report a zero
 /// size and load on every import.
-async fn unchanged(root: &str, source: &str, name: &str) -> Result<Option<u64>> {
+async fn unchanged(
+    root: &str,
+    source: &str,
+    name: &str,
+) -> Result<Option<u64>> {
     let Some(row) = table::find(root, name, false).await? else {
         return Ok(None);
     };
@@ -211,13 +251,22 @@ async fn unchanged(root: &str, source: &str, name: &str) -> Result<Option<u64>> 
 /// files stay, the others stream into staged objects side by side, and one
 /// barrier makes every object and row durable. Answers the size of every
 /// file; `remove` unlinks each host file once its row stands.
-async fn import_batch(root: &str, files: &[(String, String)], remove: bool, now: i64) -> Result<Vec<u64>> {
+async fn import_batch(
+    root: &str,
+    files: &[(String, String)],
+    remove: bool,
+    now: i64,
+) -> Result<Vec<u64>> {
     let mut sizes = alloc::vec![0u64; files.len()];
     let mut moving = Vec::with_capacity(files.len());
     if remove {
         moving.extend(0..files.len());
     } else {
-        let standing = side(files.iter().map(|(path, name)| unchanged(root, path, name)), PARALLEL).await;
+        let standing = side(
+            files.iter().map(|(path, name)| unchanged(root, path, name)),
+            PARALLEL,
+        )
+        .await;
         for (index, outcome) in standing.into_iter().enumerate() {
             match outcome? {
                 Some(size) => sizes[index] = size,
@@ -278,7 +327,9 @@ async fn import_batch(root: &str, files: &[(String, String)], remove: bool, now:
     }
     if remove {
         let removed = side(
-            files.iter().map(|(path, _)| async move { builtins::fs::unlink(&layout::path(path)?).await }),
+            files.iter().map(|(path, _)| async move {
+                builtins::fs::unlink(&layout::path(path)?).await
+            }),
             PARALLEL,
         )
         .await;
@@ -300,11 +351,13 @@ pub(crate) async fn import(
     let metadata = builtins::fs::statx(&layout::path(source)?).await?;
     if !metadata.is_dir() {
         let file = [(source.to_string(), layout::file(name)?.to_string())];
-        tally.bytes = import_batch(root, &file, remove, now).await?.iter().sum();
+        tally.bytes =
+            import_batch(root, &file, remove, now).await?.iter().sum();
         tally.files = 1;
         return Ok(tally);
     }
-    let mut pending = alloc::vec![(source.to_string(), layout::directory(name)?.to_string())];
+    let mut pending =
+        alloc::vec![(source.to_string(), layout::directory(name)?.to_string())];
     let mut visited = Vec::new();
     while let Some((directory, prefix)) = pending.pop() {
         let mut files = Vec::new();
@@ -350,7 +403,9 @@ async fn put(staged: &str, bytes: &[u8]) -> Result<()> {
 
 async fn export_file(root: &str, name: &str, destination: &str) -> Result<u64> {
     let row = table::load(root, name, true).await?;
-    let parent = destination.rsplit_once('/').map_or(".", |(parent, _)| parent);
+    let parent = destination
+        .rsplit_once('/')
+        .map_or(".", |(parent, _)| parent);
     layout::mkdir(parent).await?;
     let staged = format!("{parent}/.{}.tmp", clock::token().await?);
     let copied = match &row.contents {
@@ -375,9 +430,16 @@ async fn export_file(root: &str, name: &str, destination: &str) -> Result<u64> {
 }
 
 /// Copies a file or a directory of files from the table to a host path.
-pub(crate) async fn export(root: &str, name: &str, destination: &str) -> Result<Tally> {
+pub(crate) async fn export(
+    root: &str,
+    name: &str,
+    destination: &str,
+) -> Result<Tally> {
     let mut tally = Tally::default();
-    if table::find(root, layout::file(name)?, false).await?.is_some() {
+    if table::find(root, layout::file(name)?, false)
+        .await?
+        .is_some()
+    {
         tally.bytes = export_file(root, name, destination).await?;
         tally.files = 1;
         return Ok(tally);
@@ -386,9 +448,17 @@ pub(crate) async fn export(root: &str, name: &str, destination: &str) -> Result<
     while let Some((directory, target)) = pending.pop() {
         for (entry, is_directory) in table::children(root, &directory).await? {
             if is_directory {
-                pending.push((join(&directory, &entry), format!("{target}/{entry}")));
+                pending.push((
+                    join(&directory, &entry),
+                    format!("{target}/{entry}"),
+                ));
             } else {
-                tally.bytes += export_file(root, &join(&directory, &entry), &format!("{target}/{entry}")).await?;
+                tally.bytes += export_file(
+                    root,
+                    &join(&directory, &entry),
+                    &format!("{target}/{entry}"),
+                )
+                .await?;
                 tally.files += 1;
             }
         }

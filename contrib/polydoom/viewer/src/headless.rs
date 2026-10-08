@@ -1,7 +1,9 @@
 //! Offscreen presentation: the same GPU palette stage renders into an RGBA8
 //! texture, and chosen frames return to the host as PNG screenshots.
 
-use std::time::Duration;
+use std::{io::Write, time::Duration};
+
+use wasm_direct_core::tracing::info;
 
 use crate::{
     Play,
@@ -9,13 +11,15 @@ use crate::{
     run::{Injector, Session, Shots, Stats},
 };
 
+/// Runs the guest and renders every new frame offscreen, writing the
+/// scheduled shots and the summary line on stdout.
 pub fn run(play: &Play) -> Result<(), String> {
     let mut injector = Injector::parse(&play.inject)?;
     let mut shots = Shots::new(play.shot_dir.clone(), play.shot_every)?;
     let instance = wgpu::Instance::default();
     let (adapter, device, queue) =
         pollster::block_on(gpu::open(&instance, None, play.fallback_adapter))?;
-    eprintln!(
+    info!(
         "polydoom-viewer: headless adapter {}",
         gpu::describe(&adapter)
     );
@@ -79,6 +83,7 @@ pub fn run(play: &Play) -> Result<(), String> {
         shots.save(frame, width, height, &rgb);
     }
     session.exited();
-    println!("{}", stats.summary(&session, &shots, "headless"));
-    Ok(())
+    let summary = stats.summary(&session, &shots, "headless");
+    writeln!(std::io::stdout().lock(), "{summary}")
+        .map_err(|error| format!("stdout: {error}"))
 }

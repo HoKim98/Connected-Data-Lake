@@ -3,6 +3,10 @@
 use alloc::vec::Vec;
 use core::net::Ipv4Addr;
 
+use crate::consts::x509::{
+    CERTIFICATE_BEGIN, CERTIFICATE_END, DEPTH_MAX, RSA_BITS, RSA_KEY_BEGIN,
+    RSA_KEY_END,
+};
 use p256::ecdsa::signature::hazmat::PrehashVerifier;
 use rsa::{BigUint, Pkcs1v15Sign, Pss, RsaPublicKey, traits::SignatureScheme};
 use sha2::{Digest, Sha256, Sha384, Sha512};
@@ -10,12 +14,6 @@ use wasm_direct_core::{
     error::{bail, error},
     result::Result,
 };
-
-/// The longest trust path the checker walks.
-const DEPTH_MAX: usize = 8;
-
-/// The RSA modulus sizes a signature key takes, in bits.
-const RSA_BITS: core::ops::RangeInclusive<usize> = 2048..=8192;
 
 /// A DER reader over one definite length encoding.
 struct Der<'a> {
@@ -90,7 +88,7 @@ impl<'a> Der<'a> {
 }
 
 /// The public key algorithm of a certificate.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum KeyKind {
     /// An RSA key.
     Rsa,
@@ -101,7 +99,7 @@ enum KeyKind {
 }
 
 /// The checksum and padding a signature uses.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SignatureKind {
     /// RSA PKCS#1 v1.5 with SHA-256.
     RsaPkcs1Sha256,
@@ -154,7 +152,7 @@ pub struct Certificate<'a> {
 }
 
 /// Reads the object identifier and parameters of an algorithm identifier.
-fn algorithm<'a>(contents: &'a [u8]) -> Result<(&'a [u8], &'a [u8])> {
+fn algorithm(contents: &[u8]) -> Result<(&[u8], &[u8])> {
     let mut reader = Der::new(contents);
     let (oid, _) = reader.expect(0x06)?;
     let parameters = if reader.is_empty() {
@@ -224,7 +222,7 @@ fn time(tag: u8, bytes: &[u8]) -> Result<i64> {
 impl<'a> Certificate<'a> {
     /// Parses one DER certificate.
     ///
-    /// An unknown algorithm stays `None` in place of a refusal: a trust
+    /// An unknown algorithm stays `None` in place of a failure: a trust
     /// anchor serves through its name and its key, and the path walk leaves
     /// the anchor's own signature aside.
     pub fn parse(bytes: &'a [u8]) -> Result<Self> {
@@ -487,7 +485,10 @@ fn rsa_accepts<S: SignatureScheme>(
         let mut body = Der::new(body);
         let (modulus, _) = body.expect(0x02)?;
         let (exponent, _) = body.expect(0x02)?;
-        Ok((BigUint::from_bytes_be(modulus), BigUint::from_bytes_be(exponent)))
+        Ok((
+            BigUint::from_bytes_be(modulus),
+            BigUint::from_bytes_be(exponent),
+        ))
     };
     let Ok((modulus, exponent)) = components() else {
         return false;
@@ -592,7 +593,10 @@ fn signature_kind(oid: &[u8], parameters: &[u8]) -> Result<SignatureKind> {
                 [0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x02, 0x03] => {
                     Ok(SignatureKind::RsaPssSha512)
                 }
-                _ => bail!(Unsupported, "the padding names another sum algorithm"),
+                _ => bail!(
+                    Unsupported,
+                    "the padding names another sum algorithm"
+                ),
             }
         }
         // ecdsa-with-SHA256
@@ -634,7 +638,9 @@ fn decode_base64(text: &[u8]) -> Result<Vec<u8>> {
         bits += 6;
         if bits >= 8 {
             bits -= 8;
-            output.push(u8::try_from((accumulator >> bits) & 0xff).unwrap_or_default());
+            output.push(
+                u8::try_from((accumulator >> bits) & 0xff).unwrap_or_default(),
+            );
         }
     }
     Ok(output)
@@ -642,18 +648,15 @@ fn decode_base64(text: &[u8]) -> Result<Vec<u8>> {
 
 /// Splits the certificates out of a PEM bundle.
 pub fn read_pem(bundle: &[u8]) -> Result<Vec<Vec<u8>>> {
-    const BEGIN: &[u8] = b"-----BEGIN CERTIFICATE-----";
-    const END: &[u8] = b"-----END CERTIFICATE-----";
-
     let mut roots = Vec::new();
     let mut offset = 0;
-    while let Some(start) = find(&bundle[offset..], BEGIN) {
-        let body = offset + start + BEGIN.len();
-        let Some(stop) = find(&bundle[body..], END) else {
+    while let Some(start) = find(&bundle[offset..], CERTIFICATE_BEGIN) {
+        let body = offset + start + CERTIFICATE_BEGIN.len();
+        let Some(stop) = find(&bundle[body..], CERTIFICATE_END) else {
             break;
         };
         roots.push(decode_base64(&bundle[body..body + stop])?);
-        offset = body + stop + END.len();
+        offset = body + stop + CERTIFICATE_END.len();
     }
     if roots.is_empty() {
         bail!(NotFound, "the trust bundle holds no certificate");
@@ -663,19 +666,18 @@ pub fn read_pem(bundle: &[u8]) -> Result<Vec<Vec<u8>>> {
 
 /// Decodes one PKCS#1 RSA private key and keeps its contents out of errors.
 pub fn read_rsa_key_pem(bundle: &[u8]) -> Result<Vec<u8>> {
-    const BEGIN: &[u8] = b"-----BEGIN RSA PRIVATE KEY-----";
-    const END: &[u8] = b"-----END RSA PRIVATE KEY-----";
     if bundle.len() > 32 * 1024 {
         bail!(InvalidInput, "the client private key is too large");
     }
-    let start = find(bundle, BEGIN).ok_or_else(|| {
+    let start = find(bundle, RSA_KEY_BEGIN).ok_or_else(|| {
         error!(Unsupported, "the client private key must be PKCS#1 RSA PEM")
     })?;
-    let body = start + BEGIN.len();
-    let stop = find(&bundle[body..], END).ok_or_else(|| {
+    let body = start + RSA_KEY_BEGIN.len();
+    let stop = find(&bundle[body..], RSA_KEY_END).ok_or_else(|| {
         error!(InvalidData, "the client private key PEM is incomplete")
     })?;
-    if find(&bundle[body + stop + END.len()..], BEGIN).is_some() {
+    if find(&bundle[body + stop + RSA_KEY_END.len()..], RSA_KEY_BEGIN).is_some()
+    {
         bail!(InvalidInput, "the client private key PEM has multiple keys");
     }
     decode_base64(&bundle[body..body + stop])

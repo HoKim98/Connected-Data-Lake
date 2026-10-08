@@ -8,8 +8,14 @@ use std::{
     time::Instant,
 };
 
+use wasm_direct_core::{
+    primitive::Primitive,
+    tracing::{debug, info, warn},
+};
+
 use crate::{
     Play,
+    consts::run::{NAMESPACE, WORK},
     frame::{self, Frame, FrameReader, InputWriter},
     keys,
 };
@@ -27,9 +33,6 @@ fn tie_to_viewer(command: &mut Command) -> &mut Command {
     }
 }
 
-pub const NAMESPACE: &str = "polydoom";
-pub const WORK: &str = "play";
-
 /// A spawned guest with its run directory and protocol endpoints.
 pub struct Session {
     pub dir: PathBuf,
@@ -41,18 +44,20 @@ pub struct Session {
     remove_dir: bool,
 }
 
+/// The canonical form of `path`; `what` names it in the error.
 fn absolute(path: &Path, what: &str) -> Result<PathBuf, String> {
     fs::canonicalize(path)
         .map_err(|error| format!("{what} {}: {error}", path.display()))
 }
 
 impl Session {
+    /// Prepares the run directory and spawns the guest under wasm-direct.
     pub fn start(play: &Play) -> Result<Self, String> {
-        let iwad = match (&play.iwad, &play.launcher) {
-            (Some(iwad), _) => Some(absolute(iwad, "iwad")?),
-            (None, Some(_)) => None,
-            (None, None) => return Err("name the IWAD with --iwad".into()),
-        };
+        let iwad = play
+            .iwad
+            .as_ref()
+            .ok_or_else(|| String::from("name the IWAD with --iwad"))
+            .and_then(|iwad| absolute(iwad, "iwad"))?;
 
         let remove_dir = play.run_dir.is_none();
         let dir = play.run_dir.clone().unwrap_or_else(|| {
@@ -66,35 +71,25 @@ impl Session {
                 .map_err(|error| format!("{name}: {error}"))
         };
 
-        let mut args = String::new();
-        if let Some(iwad) = &iwad {
-            let iwad_name = iwad
-                .file_name()
-                .ok_or_else(|| {
-                    format!("iwad {} has a file name", iwad.display())
-                })?
-                .to_owned();
-            args = format!("-iwad {}", iwad_name.to_string_lossy());
-            let link = dir.join(&iwad_name);
-            if link.symlink_metadata().is_ok() {
-                fs::remove_file(&link)
-                    .map_err(|error| format!("iwad link: {error}"))?;
-            }
-            std::os::unix::fs::symlink(iwad, &link)
+        let iwad_name = iwad
+            .file_name()
+            .ok_or_else(|| format!("iwad {} has a file name", iwad.display()))?
+            .to_owned();
+        let mut args = format!("-iwad {}", iwad_name.to_string_lossy());
+        let link = dir.join(&iwad_name);
+        if link.symlink_metadata().is_ok() {
+            fs::remove_file(&link)
                 .map_err(|error| format!("iwad link: {error}"))?;
         }
+        std::os::unix::fs::symlink(&iwad, &link)
+            .map_err(|error| format!("iwad link: {error}"))?;
         if !play.args.trim().is_empty() {
-            if !args.is_empty() {
-                args.push(' ');
-            }
+            args.push(' ');
             args.push_str(play.args.trim());
         }
         // The guest keeps the file protocol (RUN/frame, RUN/input) for the
         // viewer.
-        if !args.is_empty() {
-            args.push(' ');
-        }
-        args.push_str("-polydoom-files");
+        args.push_str(" -polydoom-files");
         args.push('\n');
         write("polydoom.args", args.as_bytes())?;
 
@@ -105,38 +100,25 @@ impl Session {
         let input = InputWriter::open(&dir.join("input"))
             .map_err(|error| format!("input: {error}"))?;
 
-        let child = match &play.launcher {
-            Some(launcher) => tie_to_viewer(&mut Command::new("sh"))
-                .current_dir(&dir)
-                .env("POLYDOOM_RUN", &dir)
-                .arg("-c")
-                .arg(format!("exec {launcher}"))
-                .spawn()
-                .map_err(|error| {
-                    format!("spawn launcher {launcher:?}: {error}")
-                })?,
-            None => {
-                let wasm_direct = play.wasm_direct.as_ref().ok_or(
-                    "name the runtime with --wasm-direct or pass --launcher",
-                )?;
-                let wasm_direct = absolute(wasm_direct, "wasm-direct")?;
-                let poly = absolute(
-                    play.poly.as_ref().ok_or(
-                        "name the guest with --poly or pass --launcher",
-                    )?,
-                    "guest",
-                )?;
-                tie_to_viewer(&mut Command::new(&wasm_direct))
-                    .current_dir(&dir)
-                    .args(["run", "--namespace", NAMESPACE, "--name", WORK])
-                    .arg(&poly)
-                    .spawn()
-                    .map_err(|error| {
-                        format!("spawn {}: {error}", wasm_direct.display())
-                    })?
-            }
-        };
-        eprintln!(
+        let wasm_direct = play
+            .wasm_direct
+            .as_ref()
+            .ok_or_else(|| String::from("name the runtime with --wasm-direct"))
+            .and_then(|path| absolute(path, "wasm-direct"))?;
+        let poly = play
+            .poly
+            .as_ref()
+            .ok_or_else(|| String::from("name the guest with --poly"))
+            .and_then(|path| absolute(path, "guest"))?;
+        let child = tie_to_viewer(&mut Command::new(&wasm_direct))
+            .current_dir(&dir)
+            .args(["run", "--namespace", NAMESPACE, "--name", WORK])
+            .arg(&poly)
+            .spawn()
+            .map_err(|error| {
+                format!("spawn {}: {error}", wasm_direct.display())
+            })?;
+        info!(
             "polydoom-viewer: run dir {} | args \"{}\" | guest pid {}",
             dir.display(),
             args.trim(),
@@ -161,6 +143,7 @@ impl Session {
         self.status
     }
 
+    /// The guest's exit status, or the viewer's stop.
     pub fn status_text(&self) -> String {
         match self.status {
             Some(status) => format!("exited({status})"),
@@ -232,13 +215,14 @@ impl Injector {
                 break;
             }
             match input.push(key, pressed) {
-                Ok(()) => eprintln!(
-                    "polydoom-viewer: inject tic {tic} (gametic {gametic}) key 0x{key:02x} {} -> ring count {}",
+                Ok(()) => debug!(
+                    "polydoom-viewer: inject tic {tic} (gametic {gametic}) \
+                     key 0x{key:02x} {} -> ring count {}",
                     if pressed { "down" } else { "up" },
                     input.count()
                 ),
                 Err(error) => {
-                    eprintln!("polydoom-viewer: inject write: {error}")
+                    warn!("polydoom-viewer: inject write: {error}");
                 }
             }
             self.next += 1;
@@ -255,6 +239,7 @@ pub struct Shots {
 }
 
 impl Shots {
+    /// A schedule writing into `dir` every `every` rendered frames.
     pub fn new(dir: Option<PathBuf>, every: u64) -> Result<Self, String> {
         if let Some(dir) = &dir {
             fs::create_dir_all(dir).map_err(|error| {
@@ -272,9 +257,11 @@ impl Shots {
     /// Shots cover the first rendered frame and every `every`-th one.
     pub fn due(&self, rendered: u64) -> bool {
         self.dir.is_some()
-            && (rendered == 1 || (self.every > 0 && rendered % self.every == 0))
+            && (rendered == 1
+                || (self.every > 0 && rendered.is_multiple_of(self.every)))
     }
 
+    /// Writes one PNG of `rgb` named after the frame.
     pub fn save(&mut self, frame: &Frame, width: u32, height: u32, rgb: &[u8]) {
         let Some(dir) = &self.dir else { return };
         let path = dir.join(format!(
@@ -282,14 +269,17 @@ impl Shots {
             frame.seq(),
             frame.gametic()
         ));
-        match std::fs::write(&path, polydoom_pure::png::encode_rgb(width, height, rgb)) {
+        match std::fs::write(
+            &path,
+            polydoom_pure::png::encode_rgb(width, height, rgb),
+        ) {
             Ok(()) => {
                 self.written += 1;
                 self.last_seq = Some(frame.seq());
-                eprintln!("polydoom-viewer: shot {}", path.display());
+                info!("polydoom-viewer: shot {}", path.display());
             }
             Err(error) => {
-                eprintln!("polydoom-viewer: shot {}: {error}", path.display())
+                warn!("polydoom-viewer: shot {}: {error}", path.display());
             }
         }
     }
@@ -304,12 +294,14 @@ pub struct Stats {
 }
 
 impl Stats {
+    /// Counts one rendered frame.
     pub fn observe(&mut self, frame: &Frame) {
         self.rendered += 1;
         self.seq = frame.seq();
         self.gametic = frame.gametic();
     }
 
+    /// The summary line of a run.
     pub fn summary(
         &self,
         session: &Session,
@@ -320,11 +312,13 @@ impl Stats {
         let per_second =
             |count: f64| if wall > 0.0 { count / wall } else { 0.0 };
         format!(
-            "polydoom-viewer summary: mode={mode} frames_seen={} seq={} gametic={} wall={wall:.3}s fps={:.2} guest_fps={:.2} tics_per_s={:.2} shots={} input_events={} guest={}",
+            "polydoom-viewer summary: mode={mode} frames_seen={} seq={} \
+             gametic={} wall={wall:.3}s fps={:.2} guest_fps={:.2} \
+             tics_per_s={:.2} shots={} input_events={} guest={}",
             self.rendered,
             self.seq,
             self.gametic,
-            per_second(self.rendered as f64),
+            per_second(self.rendered.to_f64_rounded()),
             per_second(f64::from(self.seq)),
             per_second(f64::from(self.gametic)),
             shots.written,

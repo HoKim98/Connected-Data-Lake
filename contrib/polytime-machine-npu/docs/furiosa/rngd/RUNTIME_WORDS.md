@@ -4,11 +4,11 @@ EDF가 힌트 콜리의 값 word 하나를 실행 시 읽어 class 안의 모든
 
 ## Runtime word (`classes.rs::runtime_words`)
 
-| warm-up 관측 | runtime word |
-|---|---|
-| bucket마다 값이 다른 값 word 하나 | 그 word |
-| 변형 사이 다른 word 여럿, 변형 안에서 다른 word 하나 | 그 word |
-| 값 집합 하나 | 바로 앞 다른 콜리 호출의 runtime word 값과 같은 값 word; 여럿이면(T=64·head 폭 64) word 순서로 법칙이 서는 첫 word |
+| warm-up 관측                                         | runtime word                                                                                                       |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| bucket마다 값이 다른 값 word 하나                    | 그 word                                                                                                            |
+| 변형 사이 다른 word 여럿, 변형 안에서 다른 word 하나 | 그 word                                                                                                            |
+| 값 집합 하나                                         | 바로 앞 다른 콜리 호출의 runtime word 값과 같은 값 word; 여럿이면(T=64·head 폭 64) word 순서로 법칙이 서는 첫 word |
 
 나머지 값 word는 즉시값이고 표 key다.
 

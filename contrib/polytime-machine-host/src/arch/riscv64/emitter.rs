@@ -15,7 +15,7 @@ use polytime_core::{
 };
 use wasm_direct_core::{
     error::{bail, error},
-    primitive::ShortPrimitive,
+    primitive::{ShortPrimitive, SplitPrimitive, U64Primitive},
 };
 
 use super::{
@@ -39,7 +39,7 @@ use crate::{
 };
 
 /// Which file one elementary operand or answer word sits in.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Seat {
     /// An integer guest register.
     Integer(::polyasm_format::register::Register),
@@ -47,7 +47,7 @@ enum Seat {
     Float(::polyasm_format::register::Register),
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Opened {
     record: u32,
     code: usize,
@@ -82,6 +82,7 @@ impl<'lent> Emission<'lent> {
     }
 
     /// Binds function ordinals to the guest PCs used by indirect calls.
+    #[cfg(target_arch = "riscv64")]
     pub fn bind_functions(&mut self, placements: &'lent [(u32, u32)]) {
         self.function_placements = placements;
     }
@@ -161,19 +162,25 @@ impl<'lent> Emission<'lent> {
         left: Seat,
         right: Option<Seat>,
     ) -> Result<()> {
-        for (argument, seat) in [(Register::A0, Some(left)), (Register::A1, right)] {
+        for (argument, seat) in
+            [(Register::A0, Some(left)), (Register::A1, right)]
+        {
             match seat {
                 None => {}
-                Some(Seat::Integer(register)) => self.assembler.load_guest(GuestLoad {
-                    destination: argument,
-                    source: register,
-                    width: Width::Doubleword,
-                })?,
-                Some(Seat::Float(register)) => self.assembler.ld(IntegerLoad {
-                    destination: argument,
-                    base: register_file(),
-                    offset: floating_offset(register)?,
-                })?,
+                Some(Seat::Integer(register)) => {
+                    self.assembler.load_guest(GuestLoad {
+                        destination: argument,
+                        source: register,
+                        width: Width::Doubleword,
+                    })?
+                }
+                Some(Seat::Float(register)) => {
+                    self.assembler.ld(IntegerLoad {
+                        destination: argument,
+                        base: register_file(),
+                        offset: floating_offset(register)?,
+                    })?
+                }
             }
         }
         self.assembler.addi(IntegerImmediate {
@@ -226,7 +233,11 @@ impl<'lent> Emission<'lent> {
     /// entry reads as the linear memory this thread publishes, and writes the
     /// status word in `a0` into guest register zero exactly where the call
     /// the row is answers.
-    fn operator(&mut self, row: Opcode, descriptor: ::polyasm_format::register::Register) -> Result<()> {
+    fn operator(
+        &mut self,
+        row: Opcode,
+        descriptor: ::polyasm_format::register::Register,
+    ) -> Result<()> {
         self.assembler.load_guest(GuestLoad {
             destination: Register::A0,
             source: descriptor,
@@ -338,6 +349,8 @@ impl Emitter for Emission<'_> {
     type Emit = ();
 
     const REGISTERS: usize = ::polyasm_format::executable::REGISTER_SET_WIDTH;
+
+    ::polyasm_format::operator_table!(host_operators);
 
     #[inline]
     fn emit_XSpill64(
@@ -1346,7 +1359,7 @@ impl Emitter for Emission<'_> {
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
             value: u64::from(
-                i8::from_ne_bytes(rhs.to_ne_bytes()) as i32 as u32,
+                i32::from(i8::from_ne_bytes(rhs.to_ne_bytes())).cast_unsigned(),
             ),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
@@ -1410,7 +1423,7 @@ impl Emitter for Emission<'_> {
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
             value: u64::from(
-                i8::from_ne_bytes(rhs.to_ne_bytes()) as i32 as u32,
+                i32::from(i8::from_ne_bytes(rhs.to_ne_bytes())).cast_unsigned(),
             ),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
@@ -1474,7 +1487,7 @@ impl Emitter for Emission<'_> {
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
             value: u64::from(
-                i8::from_ne_bytes(rhs.to_ne_bytes()) as i32 as u32,
+                i32::from(i8::from_ne_bytes(rhs.to_ne_bytes())).cast_unsigned(),
             ),
         })?;
         self.assembler.addiw(IntegerImmediate {
@@ -1558,7 +1571,7 @@ impl Emitter for Emission<'_> {
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
             value: u64::from(
-                i8::from_ne_bytes(rhs.to_ne_bytes()) as i32 as u32,
+                i32::from(i8::from_ne_bytes(rhs.to_ne_bytes())).cast_unsigned(),
             ),
         })?;
         self.assembler.addiw(IntegerImmediate {
@@ -1642,7 +1655,7 @@ impl Emitter for Emission<'_> {
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
             value: u64::from(
-                i8::from_ne_bytes(rhs.to_ne_bytes()) as i32 as u32,
+                i32::from(i8::from_ne_bytes(rhs.to_ne_bytes())).cast_unsigned(),
             ),
         })?;
         self.assembler.addiw(IntegerImmediate {
@@ -1726,7 +1739,7 @@ impl Emitter for Emission<'_> {
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
             value: u64::from(
-                i8::from_ne_bytes(rhs.to_ne_bytes()) as i32 as u32,
+                i32::from(i8::from_ne_bytes(rhs.to_ne_bytes())).cast_unsigned(),
             ),
         })?;
         self.assembler.addiw(IntegerImmediate {
@@ -2057,7 +2070,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::Equal,
@@ -2088,7 +2102,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::Equal,
@@ -2119,7 +2134,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::NotEqual,
@@ -2150,7 +2166,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::NotEqual,
@@ -2181,7 +2198,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::LessSigned,
@@ -2212,7 +2230,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::LessSigned,
@@ -2243,7 +2262,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::LessSigned,
@@ -2274,7 +2294,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::LessSigned,
@@ -2305,7 +2326,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::GreaterOrEqualSigned,
@@ -2336,7 +2358,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::GreaterOrEqualSigned,
@@ -2367,7 +2390,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i8::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i8::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::GreaterOrEqualSigned,
@@ -2398,7 +2422,8 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: i32::from_ne_bytes(rhs.to_ne_bytes()) as i64 as u64,
+            value: i64::from(i32::from_ne_bytes(rhs.to_ne_bytes()))
+                .cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::GreaterOrEqualSigned,
@@ -2679,7 +2704,7 @@ impl Emitter for Emission<'_> {
             let Some(landing) = *arm else { continue };
             self.assembler.immediate(Immediate {
                 destination: second_scratch(),
-                value: ordinal as u64,
+                value: ordinal.to_u64(),
             })?;
             let transfer = self.assembler.pending_branch(Branch {
                 condition: BranchCondition::Equal,
@@ -2747,7 +2772,7 @@ impl Emitter for Emission<'_> {
         let carried::Xconst8 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -2764,7 +2789,7 @@ impl Emitter for Emission<'_> {
         let carried::Xconst16 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -2781,7 +2806,7 @@ impl Emitter for Emission<'_> {
         let carried::Xconst32 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -2798,7 +2823,7 @@ impl Emitter for Emission<'_> {
         let carried::Xconst64 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: immediate as i64 as u64,
+            value: immediate.cast_unsigned(),
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -3357,7 +3382,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.mul(IntegerRegisters {
             destination: scratch(),
@@ -3398,7 +3423,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.mul(IntegerRegisters {
             destination: scratch(),
@@ -3464,7 +3489,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.mul(IntegerRegisters {
             destination: scratch(),
@@ -3495,7 +3520,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.mul(IntegerRegisters {
             destination: scratch(),
@@ -3984,7 +4009,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: by as i64 as u64,
+            value: i64::from(by).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -4041,7 +4066,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: by as i64 as u64,
+            value: i64::from(by).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -4056,7 +4081,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: rhs as i64 as u64,
+            value: i64::from(rhs).cast_unsigned(),
         })?;
         let transfer = self.assembler.pending_branch(Branch {
             condition: BranchCondition::NotEqual,
@@ -5735,7 +5760,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -5776,7 +5801,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -5827,7 +5852,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -5868,7 +5893,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -5919,7 +5944,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -5960,7 +5985,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6001,7 +6026,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6042,7 +6067,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6083,7 +6108,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6124,7 +6149,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6176,7 +6201,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6228,7 +6253,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6290,7 +6315,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6342,7 +6367,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6404,7 +6429,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6456,7 +6481,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6508,7 +6533,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6560,7 +6585,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6612,7 +6637,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6664,7 +6689,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6728,7 +6753,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6792,7 +6817,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6866,7 +6891,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -6930,7 +6955,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -7004,7 +7029,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -7068,7 +7093,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -7132,7 +7157,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -7196,7 +7221,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -7260,7 +7285,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -7324,7 +7349,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -8238,7 +8263,7 @@ impl Emitter for Emission<'_> {
             })?;
             self.assembler.immediate(Immediate {
                 destination: second_scratch(),
-                value: offset as i64 as u64,
+                value: offset.cast_unsigned(),
             })?;
             self.assembler.add(IntegerRegisters {
                 destination: second_scratch(),
@@ -8332,7 +8357,7 @@ impl Emitter for Emission<'_> {
             };
             self.assembler.immediate(Immediate {
                 destination: second_scratch(),
-                value: offset as i64 as u64,
+                value: offset.cast_unsigned(),
             })?;
             self.assembler.add(IntegerRegisters {
                 destination: second_scratch(),
@@ -9108,7 +9133,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.and(IntegerRegisters {
             destination: scratch(),
@@ -9149,7 +9174,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.and(IntegerRegisters {
             destination: scratch(),
@@ -9215,7 +9240,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.and(IntegerRegisters {
             destination: scratch(),
@@ -9246,7 +9271,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.and(IntegerRegisters {
             destination: scratch(),
@@ -9312,7 +9337,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.or(IntegerRegisters {
             destination: scratch(),
@@ -9353,7 +9378,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.or(IntegerRegisters {
             destination: scratch(),
@@ -9419,7 +9444,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.or(IntegerRegisters {
             destination: scratch(),
@@ -9450,7 +9475,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.or(IntegerRegisters {
             destination: scratch(),
@@ -9516,7 +9541,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.xor(IntegerRegisters {
             destination: scratch(),
@@ -9557,7 +9582,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.xor(IntegerRegisters {
             destination: scratch(),
@@ -9623,7 +9648,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.xor(IntegerRegisters {
             destination: scratch(),
@@ -9654,7 +9679,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: immediate as i64 as u64,
+            value: i64::from(immediate).cast_unsigned(),
         })?;
         self.assembler.xor(IntegerRegisters {
             destination: scratch(),
@@ -10160,10 +10185,10 @@ impl Emitter for Emission<'_> {
         let Some(declared) = fault(Opcode::Trap) else {
             bail!(
                 InvalidData,
-                "the registry answers no refusal for its unconditional trap"
+                "the registry answers no reason for its unconditional trap"
             )
         };
-        self.assembler.fault(declared.refusal().code())
+        self.assembler.fault(declared.reason().code())
     }
 
     #[inline]
@@ -10831,7 +10856,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -10916,7 +10941,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -11021,7 +11046,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -11146,7 +11171,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -11351,7 +11376,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -11437,7 +11462,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -11563,7 +11588,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -11769,7 +11794,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -11896,7 +11921,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12103,7 +12128,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12230,7 +12255,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12437,7 +12462,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12479,7 +12504,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12521,7 +12546,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12563,7 +12588,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12605,7 +12630,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12647,7 +12672,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12689,7 +12714,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12731,7 +12756,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12784,7 +12809,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12837,7 +12862,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12890,7 +12915,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -12943,7 +12968,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13008,7 +13033,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13073,7 +13098,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13138,7 +13163,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13203,7 +13228,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13245,7 +13270,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13297,7 +13322,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13359,7 +13384,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13421,7 +13446,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13495,7 +13520,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13569,7 +13594,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -13746,7 +13771,7 @@ impl Emitter for Emission<'_> {
         let carried::FConst64 { into, immediate } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: immediate as u64,
+            value: immediate.cast_unsigned(),
         })?;
         let offset = floating_offset(into.register)?;
         self.assembler.sd(IntegerStore {
@@ -16424,11 +16449,11 @@ impl Emitter for Emission<'_> {
         let carried::Vconst128 { into, value } = *operands;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: value as u64,
+            value: value.low_half(),
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: (value >> 64) as u64,
+            value: value.high_half(),
         })?;
         let destination = vector_offset(into.register)?;
         self.assembler.sd(IntegerStore {
@@ -16476,7 +16501,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -16532,7 +16557,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -16588,7 +16613,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -16644,7 +16669,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -16700,7 +16725,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -16756,7 +16781,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17225,7 +17250,7 @@ impl Emitter for Emission<'_> {
             let lane_offset = i32::try_from(lane).map_err(|_| {
                 error!(InvalidData, "an RV64 vector lane is too wide")
             })?;
-            let selected = ((mask >> (lane * 8)) & 0xff) as u32;
+            let selected = u32::from(mask.to_le_bytes()[lane.to_usize()]);
             let (source, shift) = match selected {
                 0..=7 => (Register::A0, selected * 8),
                 8..=15 => (Register::A1, (selected - 8) * 8),
@@ -17487,7 +17512,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17530,7 +17555,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17573,7 +17598,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17661,7 +17686,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17704,7 +17729,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17832,7 +17857,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -17875,7 +17900,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18083,7 +18108,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18126,7 +18151,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18169,7 +18194,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18257,7 +18282,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18300,7 +18325,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18428,7 +18453,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18471,7 +18496,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18680,7 +18705,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -18839,7 +18864,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -19034,7 +19059,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -19329,7 +19354,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -19459,7 +19484,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -19769,7 +19794,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -19859,7 +19884,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20289,7 +20314,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20428,7 +20453,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20598,7 +20623,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20868,7 +20893,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -20973,7 +20998,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -21258,7 +21283,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -21333,7 +21358,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -21748,7 +21773,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -21887,7 +21912,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -22057,7 +22082,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -22327,7 +22352,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -22432,7 +22457,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -22717,7 +22742,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -22792,7 +22817,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23207,7 +23232,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23346,7 +23371,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23516,7 +23541,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23786,7 +23811,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -23891,7 +23916,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24176,7 +24201,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24251,7 +24276,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24666,7 +24691,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24810,7 +24835,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -24985,7 +25010,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -25260,7 +25285,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -25370,7 +25395,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -25660,7 +25685,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -25740,7 +25765,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26160,7 +26185,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26299,7 +26324,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26469,7 +26494,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26739,7 +26764,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -26844,7 +26869,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -27129,7 +27154,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -27204,7 +27229,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -27619,7 +27644,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -27758,7 +27783,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -27928,7 +27953,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -28198,7 +28223,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -28303,7 +28328,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -28588,7 +28613,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -28663,7 +28688,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29078,7 +29103,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29217,7 +29242,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29387,7 +29412,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29657,7 +29682,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -29762,7 +29787,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -30047,7 +30072,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -30122,7 +30147,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -30537,7 +30562,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -30732,7 +30757,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -30958,7 +30983,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -31284,7 +31309,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -31445,7 +31470,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -31786,7 +31811,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -31897,7 +31922,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -32348,7 +32373,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -32543,7 +32568,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -32769,7 +32794,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -33095,7 +33120,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -33256,7 +33281,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -33597,7 +33622,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -33708,7 +33733,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -34159,7 +34184,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -34334,7 +34359,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -34540,7 +34565,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -34846,7 +34871,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -34987,7 +35012,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -35308,7 +35333,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -35419,7 +35444,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -35870,7 +35895,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -36045,7 +36070,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -36251,7 +36276,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -36557,7 +36582,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -36698,7 +36723,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -37019,7 +37044,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -37130,7 +37155,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -37627,7 +37652,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -37679,7 +37704,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -37740,9 +37765,9 @@ impl Emitter for Emission<'_> {
         })?;
         for lane in 0..16_i32 {
             let (left, right, shift) = if lane < 8 {
-                (Register::A0, Register::A2, lane as u32 * 8)
+                (Register::A0, Register::A2, lane.cast_unsigned() * 8)
             } else {
-                (Register::A1, Register::A3, (lane as u32 - 8) * 8)
+                (Register::A1, Register::A3, (lane.cast_unsigned() - 8) * 8)
             };
             self.assembler.srli(ShiftImmediate {
                 destination: scratch(),
@@ -37938,9 +37963,9 @@ impl Emitter for Emission<'_> {
         })?;
         for lane in 0..16_i32 {
             let (index_half, index_shift) = if lane < 8 {
-                (Register::A2, lane as u32 * 8)
+                (Register::A2, lane.cast_unsigned() * 8)
             } else {
-                (Register::A3, (lane as u32 - 8) * 8)
+                (Register::A3, (lane.cast_unsigned() - 8) * 8)
             };
             self.assembler.srli(ShiftImmediate {
                 destination: scratch(),
@@ -38076,9 +38101,9 @@ impl Emitter for Emission<'_> {
         })?;
         for lane in 0..16_i32 {
             let (left, shift) = if lane < 8 {
-                (Register::A0, lane as u32 * 8)
+                (Register::A0, lane.cast_unsigned() * 8)
             } else {
-                (Register::A1, (lane as u32 - 8) * 8)
+                (Register::A1, (lane.cast_unsigned() - 8) * 8)
             };
             self.assembler.srli(ShiftImmediate {
                 destination: scratch(),
@@ -38144,9 +38169,9 @@ impl Emitter for Emission<'_> {
         })?;
         for lane in 0..16_i32 {
             let (left, shift) = if lane < 8 {
-                (Register::A0, lane as u32 * 8)
+                (Register::A0, lane.cast_unsigned() * 8)
             } else {
-                (Register::A1, (lane as u32 - 8) * 8)
+                (Register::A1, (lane.cast_unsigned() - 8) * 8)
             };
             self.assembler.srli(ShiftImmediate {
                 destination: scratch(),
@@ -38216,9 +38241,9 @@ impl Emitter for Emission<'_> {
         })?;
         for lane in 0..16_i32 {
             let (left, shift) = if lane < 8 {
-                (Register::A0, lane as u32 * 8)
+                (Register::A0, lane.cast_unsigned() * 8)
             } else {
-                (Register::A1, (lane as u32 - 8) * 8)
+                (Register::A1, (lane.cast_unsigned() - 8) * 8)
             };
             self.assembler.srli(ShiftImmediate {
                 destination: scratch(),
@@ -38287,7 +38312,7 @@ impl Emitter for Emission<'_> {
             let lane_offset = i32::try_from(lane).map_err(|_| {
                 error!(InvalidData, "an RV64 vector lane is too wide")
             })?;
-            let selected = ((mask >> (lane * 8)) & 0xff) as u32;
+            let selected = u32::from(mask.to_le_bytes()[lane.to_usize()]);
             let (source, shift) = match selected {
                 0..=7 => (Register::A0, selected * 8),
                 8..=15 => (Register::A1, (selected - 8) * 8),
@@ -38340,9 +38365,9 @@ impl Emitter for Emission<'_> {
         })?;
         for lane in 0..16_i32 {
             let (left, right, shift) = if lane < 8 {
-                (Register::A0, Register::A2, lane as u32 * 8)
+                (Register::A0, Register::A2, lane.cast_unsigned() * 8)
             } else {
-                (Register::A1, Register::A3, (lane as u32 - 8) * 8)
+                (Register::A1, Register::A3, (lane.cast_unsigned() - 8) * 8)
             };
             self.assembler.srli(ShiftImmediate {
                 destination: scratch(),
@@ -38424,9 +38449,9 @@ impl Emitter for Emission<'_> {
         })?;
         for lane in 0..16_i32 {
             let (left, right, shift) = if lane < 8 {
-                (Register::A0, Register::A2, lane as u32 * 8)
+                (Register::A0, Register::A2, lane.cast_unsigned() * 8)
             } else {
-                (Register::A1, Register::A3, (lane as u32 - 8) * 8)
+                (Register::A1, Register::A3, (lane.cast_unsigned() - 8) * 8)
             };
             self.assembler.srli(ShiftImmediate {
                 destination: scratch(),
@@ -38513,9 +38538,9 @@ impl Emitter for Emission<'_> {
         })?;
         for lane in 0..16_i32 {
             let (left, right, shift) = if lane < 8 {
-                (Register::A0, Register::A2, lane as u32 * 8)
+                (Register::A0, Register::A2, lane.cast_unsigned() * 8)
             } else {
-                (Register::A1, Register::A3, (lane as u32 - 8) * 8)
+                (Register::A1, Register::A3, (lane.cast_unsigned() - 8) * 8)
             };
             self.assembler.srli(ShiftImmediate {
                 destination: scratch(),
@@ -38587,9 +38612,9 @@ impl Emitter for Emission<'_> {
         })?;
         for lane in 0..16_i32 {
             let (left, right, shift) = if lane < 8 {
-                (Register::A0, Register::A2, lane as u32 * 8)
+                (Register::A0, Register::A2, lane.cast_unsigned() * 8)
             } else {
-                (Register::A1, Register::A3, (lane as u32 - 8) * 8)
+                (Register::A1, Register::A3, (lane.cast_unsigned() - 8) * 8)
             };
             self.assembler.srli(ShiftImmediate {
                 destination: scratch(),
@@ -38693,7 +38718,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -38738,7 +38763,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -39202,7 +39227,7 @@ impl Emitter for Emission<'_> {
                 let lane_offset = i32::try_from(lane).map_err(|_| {
                     error!(InvalidData, "an RV64 vector lane is too wide")
                 })?;
-                let selected = ((mask >> (lane * 8)) & 0xff) as u32;
+                let selected = u32::from(mask.to_le_bytes()[lane.to_usize()]);
                 let (source, shift) = match selected {
                     0..=7 => (Register::A0, selected * 8),
                     8..=15 => (Register::A1, (selected - 8) * 8),
@@ -39283,7 +39308,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -39328,7 +39353,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -39792,7 +39817,7 @@ impl Emitter for Emission<'_> {
                 let lane_offset = i32::try_from(lane).map_err(|_| {
                     error!(InvalidData, "an RV64 vector lane is too wide")
                 })?;
-                let selected = ((mask >> (lane * 8)) & 0xff) as u32;
+                let selected = u32::from(mask.to_le_bytes()[lane.to_usize()]);
                 let (source, shift) = match selected {
                     0..=7 => (Register::A0, selected * 8),
                     8..=15 => (Register::A1, (selected - 8) * 8),
@@ -39837,7 +39862,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -39878,7 +39903,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -39929,7 +39954,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -39970,7 +39995,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40021,7 +40046,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40062,7 +40087,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40103,7 +40128,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40144,7 +40169,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40185,7 +40210,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40226,7 +40251,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40290,7 +40315,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40354,7 +40379,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40428,7 +40453,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40492,7 +40517,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40566,7 +40591,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40630,7 +40655,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40694,7 +40719,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40758,7 +40783,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40822,7 +40847,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40886,7 +40911,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40927,7 +40952,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -40979,7 +41004,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41043,7 +41068,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41162,7 +41187,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41226,7 +41251,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41267,7 +41292,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: second_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41395,7 +41420,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41457,7 +41482,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41529,7 +41554,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41591,7 +41616,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41663,7 +41688,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41725,7 +41750,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41787,7 +41812,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41849,7 +41874,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41911,7 +41936,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -41973,7 +41998,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42035,7 +42060,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42097,7 +42122,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42159,7 +42184,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42231,7 +42256,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42293,7 +42318,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42365,7 +42390,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42427,7 +42452,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42489,7 +42514,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42551,7 +42576,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42613,7 +42638,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42675,7 +42700,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -42737,7 +42762,7 @@ impl Emitter for Emission<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: third_scratch(),
-            value: displacement as i64 as u64,
+            value: i64::from(displacement).cast_unsigned(),
         })?;
         self.assembler.add(IntegerRegisters {
             destination: scratch(),
@@ -43271,7 +43296,7 @@ impl Emitter for Emission<'_> {
             .ok_or_else(|| error!(InvalidData, "data address has no bound placement: {target_index}+{target_offset}"))?;
         self.assembler.immediate(Immediate {
             destination: scratch(),
-            value: u64::from(address),
+            value: address,
         })?;
         self.assembler.store_guest(GuestStore {
             destination: into.register,
@@ -43290,7 +43315,9 @@ impl Emitter for Emission<'_> {
             target_index,
             target_offset,
         } = *operands;
-        if let Some((_, address)) = self.function_placements.iter()
+        if let Some((_, address)) = self
+            .function_placements
+            .iter()
             .find(|(record, _)| *record == target_index)
         {
             self.assembler.immediate(Immediate {
@@ -43413,163 +43440,306 @@ impl Emitter for Emission<'_> {
     #[inline]
     fn emit_Fexp64(&mut self, operands: &carried::Fexp64<'_>) -> Result<()> {
         let carried::Fexp64 { into, from } = *operands;
-        self.elementary(Opcode::Fexp64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fexp64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Flog32` through its elementary host entry.
     #[inline]
     fn emit_Flog32(&mut self, operands: &carried::Flog32<'_>) -> Result<()> {
         let carried::Flog32 { into, from } = *operands;
-        self.elementary(Opcode::Flog32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Flog32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Flog64` through its elementary host entry.
     #[inline]
     fn emit_Flog64(&mut self, operands: &carried::Flog64<'_>) -> Result<()> {
         let carried::Flog64 { into, from } = *operands;
-        self.elementary(Opcode::Flog64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Flog64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fsin32` through its elementary host entry.
     #[inline]
     fn emit_Fsin32(&mut self, operands: &carried::Fsin32<'_>) -> Result<()> {
         let carried::Fsin32 { into, from } = *operands;
-        self.elementary(Opcode::Fsin32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fsin32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fsin64` through its elementary host entry.
     #[inline]
     fn emit_Fsin64(&mut self, operands: &carried::Fsin64<'_>) -> Result<()> {
         let carried::Fsin64 { into, from } = *operands;
-        self.elementary(Opcode::Fsin64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fsin64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fcos32` through its elementary host entry.
     #[inline]
     fn emit_Fcos32(&mut self, operands: &carried::Fcos32<'_>) -> Result<()> {
         let carried::Fcos32 { into, from } = *operands;
-        self.elementary(Opcode::Fcos32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fcos32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fcos64` through its elementary host entry.
     #[inline]
     fn emit_Fcos64(&mut self, operands: &carried::Fcos64<'_>) -> Result<()> {
         let carried::Fcos64 { into, from } = *operands;
-        self.elementary(Opcode::Fcos64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fcos64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
-
-    ::polyasm_format::operator_table!(host_operators);
 
     /// Answers `Ftanh32` through its elementary host entry.
     #[inline]
     fn emit_Ftanh32(&mut self, operands: &carried::Ftanh32<'_>) -> Result<()> {
         let carried::Ftanh32 { into, from } = *operands;
-        self.elementary(Opcode::Ftanh32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Ftanh32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Ftanh64` through its elementary host entry.
     #[inline]
     fn emit_Ftanh64(&mut self, operands: &carried::Ftanh64<'_>) -> Result<()> {
         let carried::Ftanh64 { into, from } = *operands;
-        self.elementary(Opcode::Ftanh64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Ftanh64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Ferf32` through its elementary host entry.
     #[inline]
     fn emit_Ferf32(&mut self, operands: &carried::Ferf32<'_>) -> Result<()> {
         let carried::Ferf32 { into, from } = *operands;
-        self.elementary(Opcode::Ferf32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Ferf32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Ferf64` through its elementary host entry.
     #[inline]
     fn emit_Ferf64(&mut self, operands: &carried::Ferf64<'_>) -> Result<()> {
         let carried::Ferf64 { into, from } = *operands;
-        self.elementary(Opcode::Ferf64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Ferf64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fround32` through its elementary host entry.
     #[inline]
-    fn emit_Fround32(&mut self, operands: &carried::Fround32<'_>) -> Result<()> {
+    fn emit_Fround32(
+        &mut self,
+        operands: &carried::Fround32<'_>,
+    ) -> Result<()> {
         let carried::Fround32 { into, from } = *operands;
-        self.elementary(Opcode::Fround32, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fround32,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fround64` through its elementary host entry.
     #[inline]
-    fn emit_Fround64(&mut self, operands: &carried::Fround64<'_>) -> Result<()> {
+    fn emit_Fround64(
+        &mut self,
+        operands: &carried::Fround64<'_>,
+    ) -> Result<()> {
         let carried::Fround64 { into, from } = *operands;
-        self.elementary(Opcode::Fround64, Seat::Float(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Fround64,
+            Seat::Float(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Fpow32` through its elementary host entry.
     #[inline]
     fn emit_Fpow32(&mut self, operands: &carried::Fpow32<'_>) -> Result<()> {
         let carried::Fpow32 { into, lhs, rhs } = *operands;
-        self.elementary(Opcode::Fpow32, Seat::Float(into.register), Seat::Float(lhs.register), Some(Seat::Float(rhs.register)))
+        self.elementary(
+            Opcode::Fpow32,
+            Seat::Float(into.register),
+            Seat::Float(lhs.register),
+            Some(Seat::Float(rhs.register)),
+        )
     }
 
     /// Answers `Fpow64` through its elementary host entry.
     #[inline]
     fn emit_Fpow64(&mut self, operands: &carried::Fpow64<'_>) -> Result<()> {
         let carried::Fpow64 { into, lhs, rhs } = *operands;
-        self.elementary(Opcode::Fpow64, Seat::Float(into.register), Seat::Float(lhs.register), Some(Seat::Float(rhs.register)))
+        self.elementary(
+            Opcode::Fpow64,
+            Seat::Float(into.register),
+            Seat::Float(lhs.register),
+            Some(Seat::Float(rhs.register)),
+        )
     }
 
     /// Answers `F32FromF16` through its elementary host entry.
     #[inline]
-    fn emit_F32FromF16(&mut self, operands: &carried::F32FromF16<'_>) -> Result<()> {
+    fn emit_F32FromF16(
+        &mut self,
+        operands: &carried::F32FromF16<'_>,
+    ) -> Result<()> {
         let carried::F32FromF16 { into, from } = *operands;
-        self.elementary(Opcode::F32FromF16, Seat::Float(into.register), Seat::Integer(from.register), None)
+        self.elementary(
+            Opcode::F32FromF16,
+            Seat::Float(into.register),
+            Seat::Integer(from.register),
+            None,
+        )
     }
 
     /// Answers `F32FromBf16` through its elementary host entry.
     #[inline]
-    fn emit_F32FromBf16(&mut self, operands: &carried::F32FromBf16<'_>) -> Result<()> {
+    fn emit_F32FromBf16(
+        &mut self,
+        operands: &carried::F32FromBf16<'_>,
+    ) -> Result<()> {
         let carried::F32FromBf16 { into, from } = *operands;
-        self.elementary(Opcode::F32FromBf16, Seat::Float(into.register), Seat::Integer(from.register), None)
+        self.elementary(
+            Opcode::F32FromBf16,
+            Seat::Float(into.register),
+            Seat::Integer(from.register),
+            None,
+        )
     }
 
     /// Answers `F32FromF8E4m3` through its elementary host entry.
     #[inline]
-    fn emit_F32FromF8E4m3(&mut self, operands: &carried::F32FromF8E4m3<'_>) -> Result<()> {
+    fn emit_F32FromF8E4m3(
+        &mut self,
+        operands: &carried::F32FromF8E4m3<'_>,
+    ) -> Result<()> {
         let carried::F32FromF8E4m3 { into, from } = *operands;
-        self.elementary(Opcode::F32FromF8E4m3, Seat::Float(into.register), Seat::Integer(from.register), None)
+        self.elementary(
+            Opcode::F32FromF8E4m3,
+            Seat::Float(into.register),
+            Seat::Integer(from.register),
+            None,
+        )
     }
 
     /// Answers `F32FromF8E5m2` through its elementary host entry.
     #[inline]
-    fn emit_F32FromF8E5m2(&mut self, operands: &carried::F32FromF8E5m2<'_>) -> Result<()> {
+    fn emit_F32FromF8E5m2(
+        &mut self,
+        operands: &carried::F32FromF8E5m2<'_>,
+    ) -> Result<()> {
         let carried::F32FromF8E5m2 { into, from } = *operands;
-        self.elementary(Opcode::F32FromF8E5m2, Seat::Float(into.register), Seat::Integer(from.register), None)
+        self.elementary(
+            Opcode::F32FromF8E5m2,
+            Seat::Float(into.register),
+            Seat::Integer(from.register),
+            None,
+        )
     }
 
     /// Answers `F16FromF32` through its elementary host entry.
     #[inline]
-    fn emit_F16FromF32(&mut self, operands: &carried::F16FromF32<'_>) -> Result<()> {
+    fn emit_F16FromF32(
+        &mut self,
+        operands: &carried::F16FromF32<'_>,
+    ) -> Result<()> {
         let carried::F16FromF32 { into, from } = *operands;
-        self.elementary(Opcode::F16FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::F16FromF32,
+            Seat::Integer(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `Bf16FromF32` through its elementary host entry.
     #[inline]
-    fn emit_Bf16FromF32(&mut self, operands: &carried::Bf16FromF32<'_>) -> Result<()> {
+    fn emit_Bf16FromF32(
+        &mut self,
+        operands: &carried::Bf16FromF32<'_>,
+    ) -> Result<()> {
         let carried::Bf16FromF32 { into, from } = *operands;
-        self.elementary(Opcode::Bf16FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::Bf16FromF32,
+            Seat::Integer(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `F8E4m3FromF32` through its elementary host entry.
     #[inline]
-    fn emit_F8E4m3FromF32(&mut self, operands: &carried::F8E4m3FromF32<'_>) -> Result<()> {
+    fn emit_F8E4m3FromF32(
+        &mut self,
+        operands: &carried::F8E4m3FromF32<'_>,
+    ) -> Result<()> {
         let carried::F8E4m3FromF32 { into, from } = *operands;
-        self.elementary(Opcode::F8E4m3FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::F8E4m3FromF32,
+            Seat::Integer(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     /// Answers `F8E5m2FromF32` through its elementary host entry.
     #[inline]
-    fn emit_F8E5m2FromF32(&mut self, operands: &carried::F8E5m2FromF32<'_>) -> Result<()> {
+    fn emit_F8E5m2FromF32(
+        &mut self,
+        operands: &carried::F8E5m2FromF32<'_>,
+    ) -> Result<()> {
         let carried::F8E5m2FromF32 { into, from } = *operands;
-        self.elementary(Opcode::F8E5m2FromF32, Seat::Integer(into.register), Seat::Float(from.register), None)
+        self.elementary(
+            Opcode::F8E5m2FromF32,
+            Seat::Integer(into.register),
+            Seat::Float(from.register),
+            None,
+        )
     }
 
     #[inline]
@@ -43938,7 +44108,7 @@ impl Emitter for Emission<'_> {
                 opened.record
             )
         }
-        while self.assembler.written % vector_bytes() != 0 {
+        while !self.assembler.written.is_multiple_of(vector_bytes()) {
             self.assembler.nop()?;
         }
         self.private = crate::private::Layout::default();
@@ -44015,7 +44185,7 @@ impl Emitter for Emission<'_> {
 
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        self.assembler.fault(trapped.refusal.code())
+        self.assembler.fault(trapped.reason.code())
     }
 }
 

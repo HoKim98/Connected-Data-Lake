@@ -3,7 +3,7 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -e -o pipefail
 
 ###########################################################
@@ -37,16 +37,16 @@ echo
 #   Create a CXL plane file                               #
 ###########################################################
 
-# Validate size
+# Check size
 if [[ -e "${CXL_PLANE_PATH}" ]]; then
     cur_b=$(stat -c %s "${CXL_PLANE_PATH}")
     if [[ "${cur_b}" == "${CXL_PLANE_SIZE_B}" ]]; then
-        # Already exists; do nothing
+        # The plane exists at the expected size
         exit 0
     fi
     echo "* ERROR: ${CXL_PLANE_PATH} exists but its size (${cur_b}) != expected (${CXL_PLANE_SIZE})." >&2
-    echo "* NOTE: Recreating it would discard any data the VMs previously wrote." >&2
-    echo "* NOTE: Remove it manually if you intend to reset:  rm -f '${CXL_PLANE_PATH}'" >&2
+    echo "* Recreating it discards the data the VMs wrote into it." >&2
+    echo "* Reset it with:  rm -f '${CXL_PLANE_PATH}'" >&2
     exit 1
 fi
 

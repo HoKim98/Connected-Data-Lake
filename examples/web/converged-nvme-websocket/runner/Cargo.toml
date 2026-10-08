@@ -1,14 +1,23 @@
 [package]
-name = "converged-nvme-websocket-runner"
-version = "0.1.0"
-edition = "2024"
-default-run = "converged-nvme-websocket-runner"
+name = "wasm-direct-example-web-converged-nvme-websocket"
+default-run = "wasm-direct-example-web-converged-nvme-websocket"
+edition.workspace = true
+version.workspace = true
 
 [dependencies]
-example-runner = { workspace = true }
-clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
-wasm-direct-core = { path = "../../../../crates/wasm-direct-core", features = ["std", "macros", "runtime", "edma-blocking", "builtins-socket", "builtins-stdio", "builtins-clock", "dylib-wasm-wasmtime", "nvme"] }
-libc = "0.2"
-
-
-example-web = { path = "../../base" }
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+libc = { workspace = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = [
+    "builtins-clock",
+    "builtins-socket",
+    "builtins-stdio",
+    "dylib-wasm-wasmtime",
+    "edma-blocking",
+    "macros",
+    "nvme",
+    "runtime",
+    "std",
+] }
+wasm-direct-example-base = { workspace = true }
+wasm-direct-example-web = { workspace = true }
+wasm-direct-example-web-converged-nvme-websocket-guest = { workspace = true }

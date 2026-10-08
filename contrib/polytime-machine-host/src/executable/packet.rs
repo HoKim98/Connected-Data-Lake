@@ -1,5 +1,6 @@
 //! A standalone process owns packet storage separately from linear memory.
 
+pub(crate) use crate::consts::executable::packet::ADDRESS;
 use alloc::vec::Vec;
 use polyasm_format::register::Register;
 use polytime_core::{Result, packet::Context};
@@ -12,9 +13,6 @@ pub struct Input<'a> {
     /// Initial scalar arguments; R0 is reserved for the context token.
     pub registers: &'a [(Register, u64)],
 }
-
-/// A distinct read-only segment, outside the process's guest linear memory.
-pub(crate) const ADDRESS: u64 = 0x0000_0002_0000_0000;
 
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Bound {

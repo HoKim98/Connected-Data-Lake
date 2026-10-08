@@ -35,7 +35,7 @@ unsafe extern "C" {
     fn msleep(msecs: u32);
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Layout {
     silicon: u64,
     nec: u64,
@@ -222,7 +222,7 @@ fn layout(chip: u32) -> Result<Layout, i32> {
     })
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Control {
     physical: u32,
     local: u32,

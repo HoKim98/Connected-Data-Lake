@@ -3,7 +3,7 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -e -o pipefail
 
 ###########################################################
@@ -69,7 +69,7 @@ for line in $(cat "${LINUX_KERNEL_CONFIG_PATH}"); do
 done
 
 ###########################################################
-#   Detect and Validate Host OS                           #
+#   Detect and Check Host OS                              #
 ###########################################################
 
 if ! cat /etc/os-release | grep -Posq '^ID_LIKE=debian$' ||
@@ -160,7 +160,7 @@ fi
 # Patch ABI version
 sed -Ei "1s/\(([0-9]+\.[0-9]+\.[0-9]+)-[0-9]+\./(\1-${LINUX_KERNEL_BUILD_ABI}./" "${CHANGELOG}"
 
-# Validate flavour
+# Check flavour
 LINUX_KERNEL_ARCH_MK="${DEBIAN}/rules.d/${LINUX_KERNEL_ARCH}.mk"
 if [ -f "${LINUX_KERNEL_ARCH_MK}" ]; then
     SUPPORTED_FLAVOURS="$(sed -ne 's/^[[:space:]]*flavours[[:space:]]*=[[:space:]]*//p' "${LINUX_KERNEL_ARCH_MK}")"
@@ -215,8 +215,7 @@ if [ "x${LINUX_KERNEL_INCLUDE_TOOLS}" == 'x1' ]; then
     BUILD_TARGETS+=(binary-perarch)
 fi
 
-# Disable `config-check` step
-# NOTE: The patched config must be valid!
+# Skip the `config-check` step; the patched config holds a valid configuration
 if [ -f "${BUILD_ANNO}" ] && ! grep -Posq '__CKSKIP__' "${BUILD_ANNO}"; then
     sed -i '1a if "--check" in __import__("sys").argv: __import__("sys").exit(0)  # __CKSKIP__' "${BUILD_ANNO}"
 fi

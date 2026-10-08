@@ -18,6 +18,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
+pub(crate) use crate::consts::group::OPEN;
 use crate::{
     layout,
     lock::Lock,
@@ -25,11 +26,6 @@ use crate::{
     stage::{self, Hold, Staged, side},
     table::{self, Row},
 };
-
-/// The most staged objects, and the most staged rows, a batch keeps open up
-/// to its barrier; the others become durable right after their write and
-/// close.
-pub(crate) const OPEN: usize = 256;
 
 /// One file of a group commit.
 pub(crate) struct Entry<'a> {
@@ -65,9 +61,22 @@ impl Entry<'_> {
 
     /// Stages the row file of this file as row `index` of the batch
     /// `token`, with its first write at `created`.
-    async fn stage(&self, root: &str, token: &str, index: usize, created: i64, hold: Hold) -> Result<Staged> {
+    async fn stage(
+        &self,
+        root: &str,
+        token: &str,
+        index: usize,
+        created: i64,
+        hold: Hold,
+    ) -> Result<Staged> {
         let bytes = self.row(created).encode_with(self.contents);
-        Staged::write(&layout::holder(root, self.name), &stage::stem(token, 'r', index), &bytes, hold).await
+        Staged::write(
+            &layout::holder(root, self.name),
+            &stage::stem(token, 'r', index),
+            &bytes,
+            hold,
+        )
+        .await
     }
 }
 
@@ -77,7 +86,12 @@ impl Entry<'_> {
 /// standing rows, and so do the rows of the first [`OPEN`] entries as rows
 /// of new names; a standing row rewrites the staged row with its `created`.
 /// A failure removes every staged file of the batch it leaves unpublished.
-pub(crate) async fn commit<F>(root: &str, token: &str, objects: F, entries: &[Entry<'_>]) -> Result<Vec<Option<Row>>>
+pub(crate) async fn commit<F>(
+    root: &str,
+    token: &str,
+    objects: F,
+    entries: &[Entry<'_>],
+) -> Result<Vec<Option<Row>>>
 where
     F: Future<Output = Result<Vec<Pending>>>,
 {
@@ -86,7 +100,9 @@ where
         .map(|entry| layout::table(root, layout::parent(entry.name)))
         .collect();
     let early = side(
-        entries.iter().take(OPEN).enumerate().map(|(index, entry)| entry.stage(root, token, index, entry.modified, Hold::Open)),
+        entries.iter().take(OPEN).enumerate().map(|(index, entry)| {
+            entry.stage(root, token, index, entry.modified, Hold::Open)
+        }),
         object::WIDTH,
     );
     let locked = async {
@@ -184,7 +200,13 @@ async fn publish(
 
 /// The new row of every entry from the rows standing under the locks.
 async fn plan(root: &str, entries: &[Entry<'_>]) -> Result<Vec<Option<Row>>> {
-    let standing = side(entries.iter().map(|entry| table::find(root, entry.name, false)), object::WIDTH).await;
+    let standing = side(
+        entries
+            .iter()
+            .map(|entry| table::find(root, entry.name, false)),
+        object::WIDTH,
+    )
+    .await;
     let mut planned = Vec::with_capacity(entries.len());
     for (entry, previous) in entries.iter().zip(standing) {
         let previous = previous?;
@@ -193,11 +215,15 @@ async fn plan(root: &str, entries: &[Entry<'_>]) -> Result<Vec<Option<Row>>> {
         {
             bail!(ResourceBusy, "file changed since it was read");
         }
-        if entry.keep && previous.as_ref().is_some_and(|row| row.object == entry.key) {
+        if entry.keep
+            && previous.as_ref().is_some_and(|row| row.object == entry.key)
+        {
             planned.push(None);
             continue;
         }
-        planned.push(Some(entry.row(previous.map_or(entry.modified, |row| row.created))));
+        planned.push(Some(
+            entry.row(previous.map_or(entry.modified, |row| row.created)),
+        ));
     }
     Ok(planned)
 }
@@ -218,7 +244,13 @@ enum Settle {
 /// Brings every staged row in line with its planned row, side by side, and
 /// answers each beside its table path. The rewrite of an early row keeps
 /// its length, since `created` is a fixed-width value.
-async fn settle(root: &str, token: &str, early: Vec<Staged>, entries: &[Entry<'_>], planned: &[Option<Row>]) -> Result<Vec<(Staged, String)>> {
+async fn settle(
+    root: &str,
+    token: &str,
+    early: Vec<Staged>,
+    entries: &[Entry<'_>],
+    planned: &[Option<Row>],
+) -> Result<Vec<(Staged, String)>> {
     let mut early = early.into_iter();
     let steps: Vec<(usize, Settle)> = planned
         .iter()
@@ -228,7 +260,11 @@ async fn settle(root: &str, token: &str, early: Vec<Staged>, entries: &[Entry<'_
             let step = match (file, row) {
                 (Some(file), None) => Settle::Drop(file),
                 (None, None) => Settle::Skip,
-                (Some(file), Some(row)) if row.created == entries[index].modified => Settle::Ready(file),
+                (Some(file), Some(row))
+                    if row.created == entries[index].modified =>
+                {
+                    Settle::Ready(file)
+                }
                 (Some(file), Some(row)) => Settle::Rewrite(file, row.created),
                 (None, Some(row)) => Settle::Late(row.created),
             };
@@ -248,7 +284,11 @@ async fn settle(root: &str, token: &str, early: Vec<Staged>, entries: &[Entry<'_
                     }
                     file
                 }
-                Settle::Late(created) => entry.stage(root, token, index, created, Hold::Synced).await?,
+                Settle::Late(created) => {
+                    entry
+                        .stage(root, token, index, created, Hold::Synced)
+                        .await?
+                }
                 Settle::Drop(file) => {
                     file.discard().await;
                     return Ok(None);

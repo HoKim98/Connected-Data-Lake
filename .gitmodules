@@ -1,27 +1,161 @@
+[submodule "3rd/RustPython"]
+branch = feat/polyasm
+path = 3rd/RustPython
+url = git@github.com:ulagbulag/polyasm-RustPython.git
+
+[submodule "3rd/aho-corasick"]
+branch = feat/polyasm
+path = 3rd/aho-corasick
+url = git@github.com:ulagbulag/polyasm-aho-corasick.git
+
+[submodule "3rd/arrayvec"]
+branch = feat/polyasm
+path = 3rd/arrayvec
+url = git@github.com:ulagbulag/polyasm-arrayvec.git
+
+[submodule "3rd/arrow-rs"]
+branch = feat/polyasm
+path = 3rd/arrow-rs
+url = git@github.com:ulagbulag/polyasm-arrow-rs.git
+
+[submodule "3rd/aws-sign-v4"]
+branch = feat/polyasm
+path = 3rd/aws-sign-v4
+url = git@github.com:ulagbulag/polyasm-aws-sign-v4.git
+
+[submodule "3rd/dlmalloc-rs"]
+branch = feat/polyasm
+path = 3rd/dlmalloc-rs
+url = git@github.com:ulagbulag/polyasm-dlmalloc-rs.git
+
 [submodule "3rd/fio"]
 path = 3rd/fio
 url = git@github.com:axboe/fio.git
 
+[submodule "3rd/futures-rs"]
+branch = feat/polyasm
+path = 3rd/futures-rs
+url = git@github.com:ulagbulag/polyasm-futures-rs.git
+
+[submodule "3rd/getrandom"]
+branch = feat/polyasm
+path = 3rd/getrandom
+url = git@github.com:ulagbulag/polyasm-getrandom.git
+
+[submodule "3rd/httparse"]
+branch = feat/polyasm
+path = 3rd/httparse
+url = git@github.com:ulagbulag/polyasm-httparse.git
+
 [submodule "3rd/io-uring"]
+branch = feat/polyasm
 path = 3rd/io-uring
-url = git@github.com:ulagbulag/io-uring.git
+url = git@github.com:ulagbulag/polyasm-io-uring.git
+
+[submodule "3rd/jiff"]
+branch = feat/polyasm
+path = 3rd/jiff
+url = git@github.com:ulagbulag/polyasm-jiff.git
+
+[submodule "3rd/json"]
+branch = feat/polyasm
+path = 3rd/json
+url = git@github.com:ulagbulag/polyasm-json.git
+
+[submodule "3rd/memchr"]
+branch = feat/polyasm
+path = 3rd/memchr
+url = git@github.com:ulagbulag/polyasm-memchr.git
+
+[submodule "3rd/num-bigint"]
+branch = feat/polyasm
+path = 3rd/num-bigint
+url = git@github.com:ulagbulag/polyasm-num-bigint.git
+
+[submodule "3rd/num-traits"]
+branch = feat/polyasm
+path = 3rd/num-traits
+url = git@github.com:ulagbulag/polyasm-num-traits.git
+
+[submodule "3rd/portable-atomic"]
+branch = feat/polyasm
+path = 3rd/portable-atomic
+url = git@github.com:ulagbulag/polyasm-portable-atomic.git
+
+[submodule "3rd/pprof-rs"]
+branch = feat/polyasm
+path = 3rd/pprof-rs
+url = git@github.com:ulagbulag/polyasm-pprof-rs.git
+
+[submodule "3rd/regex"]
+branch = feat/polyasm
+path = 3rd/regex
+url = git@github.com:ulagbulag/polyasm-regex.git
+
+[submodule "3rd/ring"]
+branch = feat/polyasm
+path = 3rd/ring
+url = git@github.com:ulagbulag/polyasm-ring.git
 
 [submodule "3rd/rust"]
+branch = feat/polyasm
 path = 3rd/rust
-url = git@github.com:ulagbulag/rust.git
+url = git@github.com:ulagbulag/polyasm-rust.git
+
+[submodule "3rd/rust-bio"]
+branch = feat/polyasm
+path = 3rd/rust-bio
+url = git@github.com:ulagbulag/polyasm-rust-bio.git
+
+[submodule "3rd/rust-smallvec"]
+branch = feat/polyasm
+path = 3rd/rust-smallvec
+url = git@github.com:ulagbulag/polyasm-rust-smallvec.git
+
+[submodule "3rd/rust-snappy"]
+branch = feat/polyasm
+path = 3rd/rust-snappy
+url = git@github.com:ulagbulag/polyasm-rust-snappy.git
+
+[submodule "3rd/serde"]
+branch = feat/polyasm
+path = 3rd/serde
+url = git@github.com:ulagbulag/polyasm-serde.git
+
+[submodule "3rd/slab"]
+branch = feat/polyasm
+path = 3rd/slab
+url = git@github.com:ulagbulag/polyasm-slab.git
+
+[submodule "3rd/smartx-k8s"]
+branch = feat/polyasm
+path = 3rd/smartx-k8s
+url = git@github.com:ulagbulag/polyasm-smartx-k8s.git
+
+[submodule "3rd/string-combiner"]
+branch = feat/polyasm
+path = 3rd/string-combiner
+url = git@github.com:ulagbulag/polyasm-string-combiner.git
+
+[submodule "3rd/ubpf"]
+path = 3rd/ubpf
+url = https://github.com/iovisor/ubpf.git
 
 [submodule "3rd/wamr-rust-sdk"]
+branch = feat/polyasm
 path = 3rd/wamr-rust-sdk
-url = git@github.com:bytecodealliance/wamr-rust-sdk.git
+url = git@github.com:ulagbulag/polyasm-wamr-rust-sdk.git
 
 [submodule "3rd/wasi-sdk"]
 path = 3rd/wasi-sdk
-url = git@github.com:ulagbulag/wasi-sdk.git
+url = https://github.com/WebAssembly/wasi-sdk.git
 
 [submodule "3rd/wasmtime"]
+branch = feat/polyasm
 path = 3rd/wasmtime
-url = git@github.com:bytecodealliance/wasmtime.git
+url = git@github.com:ulagbulag/polyasm-wasmtime.git
 
-[submodule "3rd/xnvme"]
-path = 3rd/xnvme
-url = git@github.com:xnvme/xnvme.git
+[submodule "3rd/zerocopy"]
+branch = feat/polyasm
+path = 3rd/zerocopy
+url = git@github.com:ulagbulag/polyasm-zerocopy.git

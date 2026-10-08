@@ -1,0 +1,35 @@
+[package]
+name = "wasm-direct-example-python"
+
+authors = { workspace = true }
+description = "Runs a Python file on the PolyASM RustPython interpreter on wasm-direct"
+documentation = { workspace = true }
+edition = { workspace = true }
+homepage = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "unicode",
+    "usage",
+] }
+nix = { workspace = true, features = ["resource", "signal"] }
+serde-json = { workspace = true, features = ["std"] }
+wasm-direct-example-base = { workspace = true }
+wasm-direct-fs = { workspace = true, features = ["store"] }

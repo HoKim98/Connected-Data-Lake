@@ -10,6 +10,9 @@
 //! guest's own X11 client: `play.sh` runs `wasm-direct run` alone, and the
 //! viewer starts the guest with `-polydoom-files`.
 
+#![feature(const_trait_impl)]
+
+mod consts;
 mod frame;
 mod gpu;
 mod headless;
@@ -17,11 +20,20 @@ mod keys;
 mod run;
 mod window;
 
-use std::{path::PathBuf, process::ExitCode};
+use std::{
+    io::Write,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use polydoom_pure::png;
+use wasm_direct_core::{
+    primitive::Primitive,
+    tracing::{error, info},
+};
 
+/// The command line.
 #[derive(Parser)]
 #[command(
     name = "polydoom-viewer",
@@ -33,10 +45,10 @@ struct Cli {
     command: Command,
 }
 
+/// The subcommands.
 #[derive(Subcommand)]
 enum Command {
-    /// Spawn the guest under wasm-direct (or a --launcher command) and present
-    /// its frames.
+    /// Spawn the guest under wasm-direct and present its frames.
     Play(Play),
     /// Convert one frame file to PNG on the CPU.
     Snap {
@@ -48,28 +60,16 @@ enum Command {
 }
 
 /// Window presentation path.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum Present {
     /// surface; host/TCP displays (ssh -Y gives localhost:10.0) point to
     /// play.sh.
     Auto,
     /// winit window with a wgpu (Vulkan) surface.
     Surface,
-    /// The guest's own X11 client (play.sh).
-    X11,
 }
 
-/// Where the x11 presenter gets its RGB pixels.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
-pub enum X11Source {
-    /// gpu with a discrete or integrated adapter, cpu otherwise.
-    Auto,
-    /// Offscreen wgpu palette pass and readback.
-    Gpu,
-    /// Direct palette expansion on the CPU.
-    Cpu,
-}
-
+/// The options of `play`.
 #[derive(Args)]
 pub struct Play {
     /// The wasm-direct runtime binary (the default guest runner).
@@ -81,12 +81,6 @@ pub struct Play {
     /// The IWAD; the run directory links it under its own file name.
     #[arg(long)]
     pub iwad: Option<PathBuf>,
-    /// A shell command line that runs the guest in place of wasm-direct, for
-    /// example "polydoom-rngd --backend emulate --poly guest.poly --fast". It
-    /// starts in the run directory with POLYDOOM_RUN set to it and speaks the
-    /// same RUN/frame and RUN/input protocol.
-    #[arg(long, allow_hyphen_values = true)]
-    pub launcher: Option<String>,
     /// Extra DOOM arguments, appended after "-iwad <name>".
     #[arg(long, default_value = "", allow_hyphen_values = true)]
     pub args: String,
@@ -122,45 +116,50 @@ pub struct Play {
     /// Window presentation path.
     #[arg(long, value_enum, default_value_t = Present::Auto)]
     pub present: Present,
-    /// Pixel source of the x11 presenter.
-    #[arg(long, value_enum, default_value_t = X11Source::Auto)]
-    pub x11_source: X11Source,
-    /// Seconds between x11 presenter statistics lines on stderr (0 = summary
-    /// only).
-    #[arg(long, default_value_t = 5.0)]
-    pub stats_every: f64,
 }
 
 impl Play {
+    /// The target size in pixels: the frame (or its 4:3 picture) times the
+    /// scale.
     pub fn target_size(&self) -> (u32, u32) {
         let scale = self.scale.max(1);
-        let height = if self.aspect { 240 } else { frame::HEIGHT };
+        let height = if self.aspect {
+            frame::ASPECT_HEIGHT
+        } else {
+            frame::HEIGHT
+        };
         (frame::WIDTH * scale, height * scale)
     }
 
+    /// The picture's width over its height.
     pub fn aspect_ratio(&self) -> f32 {
-        if self.aspect {
-            4.0 / 3.0
+        let height = if self.aspect {
+            frame::ASPECT_HEIGHT
         } else {
-            frame::WIDTH as f32 / frame::HEIGHT as f32
-        }
+            frame::HEIGHT
+        };
+        frame::WIDTH.to_f32_rounded() / height.to_f32_rounded()
     }
 }
 
-fn snap(input: &PathBuf, out: &PathBuf) -> Result<(), String> {
+/// Converts one frame file to a PNG on the CPU and writes the result line on
+/// stdout.
+fn snap(input: &Path, out: &Path) -> Result<(), String> {
     let frame = frame::Frame::read(input)
         .map_err(|error| format!("{}: {error}", input.display()))?;
-    std::fs::write(out, png::encode_rgb(frame::WIDTH, frame::HEIGHT, &frame.rgb()))
+    let image = png::encode_rgb(frame::WIDTH, frame::HEIGHT, &frame.rgb());
+    std::fs::write(out, image)
         .map_err(|error| format!("{}: {error}", out.display()))?;
-    println!(
+    writeln!(
+        std::io::stdout().lock(),
         "polydoom-viewer snap: seq={} gametic={} -> {} ({}x{})",
         frame.seq(),
         frame.gametic(),
         out.display(),
         frame::WIDTH,
         frame::HEIGHT
-    );
-    Ok(())
+    )
+    .map_err(|error| format!("stdout: {error}"))
 }
 
 /// True when DISPLAY names a host or TCP display ("localhost:10.0",
@@ -173,31 +172,30 @@ pub fn display_is_remote(display: &str) -> bool {
     !(host.is_empty() || host == "unix" || host.starts_with('/'))
 }
 
-/// Forwarded displays: the guest draws through its own X11 client.
+/// The hint for forwarded displays: the guest draws through its own X11
+/// client.
 fn guest_x11_hint() -> String {
-    "the X11 window for ssh -Y displays comes from the guest itself: run contrib/polydoom/play.sh \
-     (wasm-direct run with its own X11 client, RENDER scaling and keysym input)"
+    "the X11 window for ssh -Y displays comes from the guest itself: run \
+     contrib/polydoom/play.sh (wasm-direct run with its own X11 client, \
+     RENDER scaling and keysym input)"
         .into()
 }
 
+/// Runs the windowed presentation path `play` names.
 fn windowed(play: &Play) -> Result<(), String> {
     let display = std::env::var("DISPLAY").unwrap_or_default();
     let wayland = std::env::var_os("WAYLAND_DISPLAY")
         .is_some_and(|value| !value.is_empty());
-    let present = match play.present {
+    match play.present {
         Present::Auto if display_is_remote(&display) => {
-            eprintln!(
-                "polydoom-viewer: DISPLAY {display} crosses a network link"
-            );
-            Present::X11
+            info!("polydoom-viewer: DISPLAY {display} crosses a network link");
+            Err(guest_x11_hint())
         }
-        Present::Auto if display.is_empty() && !wayland => {
-            return Err("DISPLAY is empty: log in with ssh -Y -C (X11 forwarding) or start an X server".into());
-        }
-        other => other,
-    };
-    match present {
-        Present::X11 => Err(guest_x11_hint()),
+        Present::Auto if display.is_empty() && !wayland => Err(
+            "DISPLAY is empty: log in with ssh -Y -C (X11 forwarding) or \
+             start an X server"
+                .into(),
+        ),
         Present::Surface => {
             window::run(play).map_err(window::Failure::into_text)
         }
@@ -219,8 +217,8 @@ fn main() -> ExitCode {
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("polydoom-viewer: {error}");
+        Err(text) => {
+            error!("polydoom-viewer: {text}");
             ExitCode::FAILURE
         }
     }

@@ -13,17 +13,12 @@
 
 use ::core::num::NonZeroUsize;
 
-use crate::{
-    access::Span,
-    executable::{AbiParam, Extension, Opcode, Purpose, ScalarType},
-    register::Register,
-    syscall::Param,
-};
+use crate::{access::Span, executable::Opcode, register::Register};
 
 /// Stable report bits allowed in serialized `AlwaysScope` metadata.
 ///
-/// This mask validates the format only; it does not make reported bits trusted
-/// proof evidence for execution or target admission.
+/// This mask bounds the format alone; execution and target admission read
+/// the bits through their own analysis.
 pub const ALWAYS_CAPABILITY_MASK: u32 = u32::from(u16::MAX);
 
 /// The encoded bytes of one `Always` scope record.
@@ -163,10 +158,10 @@ macro_rules! heap_boundaries {
 /// this linker places the heap, this format states where, and a guest that
 /// reads the wasm spelling is reading a name whose owner never linked it.
 ///
-/// It names an address and never an object. Nothing may define it, and a
-/// definition in an input object is refused rather than placed, because two
-/// answers to where the heap starts is one heap the allocator and the linker
-/// disagree about.
+/// It names an address and never an object. The linker alone places it, and
+/// a definition in an input object stops the link, because two answers to
+/// where the heap starts is one heap the allocator and the linker disagree
+/// about.
 pub const HEAP_BASE_SYMBOL: &str = crate::heap_symbol!(base);
 
 /// The symbol the linker places the byte past the guest heap on.
@@ -465,10 +460,9 @@ pub const LOCATION_SIZE: usize = 16;
 
 /// Maximum functions in one canonical executable section.
 ///
-/// The one count this format states as a number, and it is here for
-/// [`polytime-plugin-cost`], which reads it to price a record: a plugin is
-/// where a bound that refuses a body belongs, so the plugin owns the refusal
-/// and this owns only the number it prices against.
+/// The one count this format states as a number. A bound that stops a body
+/// belongs to a plugin, so the plugin owns the stop and this owns only the
+/// number it counts against.
 ///
 /// Every other count this format carries is bounded by what encodes it. A
 /// count goes through a `try_from` into the field that holds it, so a count
@@ -476,17 +470,15 @@ pub const LOCATION_SIZE: usize = 16;
 /// it is written. A decoder bounds a count by the bytes in front of it.
 /// Neither is a ceiling, and a ceiling on top of either would be a policy
 /// this format leaves to a plugin.
-///
-/// [`polytime-plugin-cost`]: https://docs.rs/polytime-plugin-cost
 pub const MAX_EXECUTABLE_FUNCTIONS: usize = usize::from(u16::MAX);
 
 /// Maximum bytes of linear memory one image may declare, per guest.
 ///
 /// Two to the forty-eighth, which is where the userspace virtual address
 /// range stops on every supported host, x86-64's canonical low half, AArch64
-/// at a 48-bit VA and RISC-V Sv48. This is not a policy but a property of the
-/// machine that would map it, so the refusal lives with the mapping, in
-/// `polytime-machine-host`, and no decoder repeats it. Declared in bytes
+/// at a 48-bit VA and RISC-V Sv48. This is a property of the machine that
+/// maps it, so the check lives with the mapping, in `polytime-machine-host`,
+/// and the decoders leave it there. Declared in bytes
 /// because the header is: there is one unit for the size of a memory, and no
 /// second one that has to agree with it.
 pub const MAX_MEMORY_BYTES: u64 = 1 << 48;
@@ -506,23 +498,21 @@ pub const NO_ENTRY: u32 = u32::MAX;
 ///
 /// Every one of a lifecycle's five roles is a `u32` record index and all five
 /// are required, so unlike the other reserved spellings in this file this one
-/// is never carried: [`crate::work::verify`] refuses a role that holds it.
+/// is never carried: [`crate::work::verify`] stops on a role that holds it.
 /// It is reserved rather than merely out of range because `u32::MAX` is what
 /// the container's entry field spells absence with, and a role resolved
 /// against a table that had a record there would enter whatever the absent
 /// entry happened to sit beside.
 ///
 /// It is public because a producer needs it as much as a reader does: a
-/// linker that writes this into a role learns so here rather than from a
-/// refusal at load time, which is the shape of defect that puts `u32::MAX`
-/// into an image's entry field.
+/// linker reads here which index a role keeps clear of, before load time.
 pub const NO_FUNCTION: u32 = u32::MAX;
 
 /// The parent field a root debug scope is encoded as.
 ///
 /// A scope index is a position in the function's own scope table, and a table
-/// that reaches this many entries is refused by the section limits, so the
-/// reserved spelling can never name a real scope. It
+/// that reaches this many entries stops at the section limits, so the
+/// reserved spelling never names a real scope. It
 /// stops at the decoder: the model carries `Option<u32>`.
 pub const NO_PARENT_SCOPE: u32 = u32::MAX;
 
@@ -575,8 +565,8 @@ pub const NO_SOURCE: u32 = u32::MAX;
 /// The fourth through eighth bytes of a parameter record are its struct size
 /// and every parameter writes them, so a parameter that is not a struct
 /// argument has to put something there. Zero is that something, and it can
-/// never collide with a real size because a struct argument of no bytes is
-/// refused by the same check that reads this. It stops at the decoder: the
+/// never collide with a real size because a struct argument of no bytes
+/// stops at the same check that reads this. It stops at the decoder: the
 /// model carries `Option<u32>`.
 pub const NO_STRUCT_SIZE: u32 = 0;
 
@@ -596,8 +586,8 @@ pub const NO_SYSCALL_ID: u16 = u16::MAX;
 /// is relative to the function holding it
 /// ([`crate::executable::RelocationTarget::FunctionOffset`]) names no index at
 /// all. `u32::MAX` is what those four bytes carry, and verification requires
-/// exactly it, so a relocation that left a stale index behind is refused rather
-/// than resolved against whatever the index happened to name.
+/// exactly it, so a relocation that left a stale index behind stops instead
+/// of resolving against whatever the index happened to name.
 pub const NO_TARGET_INDEX: u32 = u32::MAX;
 
 /// How many registers one packed-register operand carries.
@@ -644,8 +634,8 @@ pub const PACKED_SHIFT_AMOUNT_MASK: u16 = 0x3f;
 
 /// The four bytes a `.poly` container file begins with.
 ///
-/// `POLY`, so a reader can reject a file that is not one before it trusts any
-/// length in the header. Named for the bytes it spells, because
+/// `POLY`, so a reader stops on another file before it trusts any length in
+/// the header. Named for the bytes it spells, because
 /// `PXE2_MAGIC` is also a magic in this crate, and a bare `MAGIC`
 /// in either module could not say which file it opened.
 pub const POLY_MAGIC: [u8; 4] = *b"POLY";
@@ -674,8 +664,7 @@ pub const RECORD_FUNCTION_HEADER_BYTES: usize = 36;
 ///
 /// A target that could not index a file this wide could not name a register
 /// at all, so the second arm answers zero: every name is then out of range
-/// and is refused where a name is checked, with no wide bound letting
-/// a name through that nothing could address.
+/// and stops where a name is checked.
 pub const REGISTER_SET_WIDTH: usize = match usize::try_from(u32::BITS) {
     Ok(width) => width,
     Err(_) => 0,
@@ -710,14 +699,10 @@ pub const SOURCE_HEADER_SIZE: usize = 8;
 ///
 /// # Why a name and not the number thirty
 ///
-/// A `usize` thirty stood here and every reader that held a register had to
-/// leave the closed set to ask whether it was this one. [`crate::register`]
-/// declares that a register is a name and not an integer, and names two
-/// silences the tree already paid for; a stack pointer spelled as a number
-/// was the third, because `register == 30` type-checks against a count, a
-/// byte length and a displacement alike. Naming the variant puts the
-/// comparison back inside the set, and thirty survives only in the file's own
-/// list.
+/// [`crate::register`] declares that a register is a name instead of an
+/// integer, and the stack pointer follows: `register == STACK_POINTER`
+/// compares two names inside the closed set, and thirty stays in the file's
+/// own list.
 pub const STACK_POINTER: Register = Register::R30;
 
 /// Bytes one pushed machine word occupies on the guest stack.
@@ -772,6 +757,10 @@ pub const VECTOR_ARGUMENT_REGISTERS: usize = 16;
 /// four-byte forms.
 pub const WHOLE_REGISTER_BYTES: u8 = 4;
 
+/// The encoded bytes of one ABI parameter in a `.poly` executable.
+///
+/// The scalar type, the extension and the purpose as one byte each, one
+/// reserved byte, and the struct size as a `u32`: eight bytes, so a
 /// parameter list is an indexed array.
 pub(crate) const ABI_PARAM_BYTES: usize = 8;
 
@@ -782,32 +771,6 @@ pub(crate) const ABI_PARAM_BYTES: usize = 8;
 /// and the relocation count as `u32`s: sixteen bytes. The name, the bytes and
 /// the relocations follow at the lengths this header gives.
 pub(crate) const DATA_HEADER_BYTES: usize = 16;
-
-/// An argument list of eight machine words.
-///
-/// The widest all-word signature in the table. Eight is also the number of
-/// integer argument registers the host ABI passes in, so a call of this shape
-/// is still made without touching the stack.
-pub(crate) const EIGHT_I64: &[Param] = &[
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-];
-
-/// An argument list of four machine words.
-///
-/// The shape of the eDMA transfers: source, destination, length and flags.
-pub(crate) const FOUR_I64: &[Param] = &[
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-];
 
 /// The encoded bytes preceding one instruction's operands in a `.poly`
 /// executable.
@@ -822,8 +785,6 @@ pub(crate) const FOUR_I64: &[Param] = &[
 /// because the encoder writes it: a doc naming four fields and a constant
 /// naming ten bytes disagree by two, and a reader who trusts the enumeration
 /// over the number places every operand two bytes early.
-/// `executable::tests::one_frame_is_the_bytes_this_constant_names` holds the
-/// encoder to it.
 pub(crate) const FRAME_HEADER_BYTES: usize = 10;
 
 /// The architecture a function record carries where it requests none.
@@ -848,20 +809,15 @@ pub const NO_ARCHITECTURE: u8 = 0;
 /// because the two differ once a body is linked, and a reader that had only
 /// the length could not tell how much room the body occupies.
 ///
-/// The byte at offset 5 was reserved and written zero, which is where the
-/// offload request's claims now live: [`crate::ir::Attributes`] is what a
-/// producer claims of one body, every declared claim fits in a byte, and the
-/// record already spent the byte. A claim this build does not name is refused
-/// at the decoder rather than carried, the same refusal the zero check made
-/// before it.
+/// The byte at offset 5 holds the offload request's claims:
+/// [`crate::ir::Attributes`] is what a producer claims of one body, and every
+/// declared claim fits in a byte. A claim this build leaves unnamed stops at
+/// the decoder.
 ///
-/// The byte at offset 6 is the other half of the same request and the reason
-/// this header grew by one: a guest's marker names a property **and** a
-/// target, `offload::<Accelerator, arch::Npu, _>`, and a record carrying only
-/// the property states a claim nobody asked anything of. The two bytes are
-/// adjacent because they are one value, [`crate::ir::Request`], and a reader
-/// that took one without the other would be reading half of what the guest
-/// wrote.
+/// The byte at offset 6 is the other half of the same request: a guest's
+/// marker names a property **and** a target,
+/// `offload::<Accelerator, arch::Npu, _>`. The two bytes are adjacent because
+/// they are one value, [`crate::ir::Request`], and a reader takes both.
 pub(crate) const FUNCTION_HEADER_BYTES: usize = 32;
 
 /// The encoded bytes of a `.poly` executable section's own header.
@@ -872,93 +828,11 @@ pub(crate) const FUNCTION_HEADER_BYTES: usize = 32;
 /// assume.
 pub(crate) const HEADER_BYTES: usize = 16;
 
-/// One ordinary thirty-two-bit ABI parameter.
-///
-/// The shape of every descriptor, count, and status in the table. `normal`
-/// means no extension and no special purpose, which is what a value narrower
-/// than a register gets when the ABI does not care about its upper bits.
-pub(crate) const I32: AbiParam = AbiParam::normal(ScalarType::I32);
-
-/// A return list of one thirty-two-bit value.
-///
-/// The shape of a call that answers a status or a descriptor and nothing else.
-pub(crate) const I32_RESULT: &[Param] = &[Param::Scalar(I32)];
-
-/// One ordinary sixty-four-bit ABI parameter.
-///
-/// The shape of every guest address, length and timestamp in the table, a full
-/// machine word, so no extension question arises.
-pub(crate) const I64: AbiParam = AbiParam::normal(ScalarType::I64);
-
-/// A return list of one sixty-four-bit value.
-///
-/// The shape of a call that answers a length, an address or a time.
-pub(crate) const I64_RESULT: &[Param] = &[Param::Scalar(I64)];
-
-/// Every `wasm-direct::` import [`crate::syscall::DESCRIPTORS`] declares, in
-/// the order the table declares them.
-///
-/// Written out rather than counted. This is the guest's whole production
-/// import surface, so what the test guards is that nobody widens it by
-/// accident, and a count cannot guard that: a hand-written number beside the
-/// table it describes is satisfied by raising the number, which is exactly
-/// what happened when `time::sleep-raw` is added and the assertion read
-/// `31 != 30`. A name has to be typed here by the same person who typed it
-/// into the table, so widening the surface is stated twice on purpose and
-/// cannot happen once by accident.
-///
-/// Order is the table's, not alphabetical, so a diff of this list reads
-/// against a diff of the table.
-#[cfg(test)]
-pub(crate) const PRODUCTION_WASM_DIRECT_IMPORTS: &[&str] = &[
-    "wasm-direct::interface::pipe::pread-raw",
-    "wasm-direct::interface::pipe::pwrite-raw",
-    "wasm-direct::interface::pipe::copy-piped",
-    "wasm-direct::interface::pipe::close",
-    "wasm-direct::interface::pipe::get-max-pipe-size",
-    "wasm-direct::interface::pipe::get-pipe-size",
-    "wasm-direct::interface::pipe::read-raw",
-    "wasm-direct::interface::pipe::write-raw",
-    "wasm-direct::interface::socket::recv-raw",
-    "wasm-direct::interface::socket::send-raw",
-    "wasm-direct::interface::socket-stream::accept-multishot-raw",
-    "wasm-direct::interface::socket::bind-tcp-raw",
-    "wasm-direct::interface::socket::connect-tcp-raw",
-    "wasm-direct::interface::socket::listen",
-    "wasm-direct::interface::filesystem::open-file-raw",
-    "wasm-direct::interface::filesystem::open-file-with-statx-raw",
-    "wasm-direct::interface::filesystem::statx-raw",
-    "wasm-direct::interface::filesystem::mkdir-raw",
-    "wasm-direct::interface::filesystem::unlink-raw",
-    "wasm-direct::interface::filesystem::fsync",
-    "wasm-direct::interface::filesystem::rmdir-raw",
-    "wasm-direct::interface::filesystem::flock",
-    "wasm-direct::interface::filesystem::read-link-raw",
-    "wasm-direct::interface::filesystem::rename-raw",
-    "wasm-direct::interface::filesystem-stream::listdir-raw",
-    "wasm-direct::interface::clock::wall-clock-now-raw",
-    "wasm-direct::interface::time::sleep-raw",
-    "wasm-direct::interface::clock::fill-random-raw",
-    "wasm-direct::interface::process::spawn-raw",
-    "wasm-direct::interface::process::status",
-    "wasm-direct::interface::process::terminate",
-    "wasm-direct::interface::process::release",
-];
-
-/// The prefix every name in the guest's production import surface carries.
-///
-/// Split out because the inventory test filters
-/// [`crate::syscall::DESCRIPTORS`] by it and the same spelling decides what
-/// [`PRODUCTION_WASM_DIRECT_IMPORTS`] has to list; two literals could drift
-/// apart and leave a whole family of imports unguarded.
-#[cfg(test)]
-pub(crate) const PRODUCTION_WASM_DIRECT_PREFIX: &str = "wasm-direct::";
-
 /// The four bytes a `.poly` executable section begins with.
 ///
 /// `PXE2`, spelling the PolyASM eXecutable at its second revision, so a reader
-/// rejects a section whose framing it cannot walk before it trusts any length
-/// inside. Named for the bytes it spells, because
+/// stops on a section whose framing it cannot walk before it trusts any
+/// length inside. Named for the bytes it spells, because
 /// `POLY_MAGIC` is also a magic in this crate, and a bare `MAGIC` in either
 /// module could not say which thing it opened.
 pub(crate) const PXE2_MAGIC: [u8; 4] = *b"PXE2";
@@ -972,191 +846,12 @@ pub(crate) const PXE2_MAGIC: [u8; 4] = *b"PXE2";
 /// what it is computed relative to, and a relative kind needs both.
 pub(crate) const RELOCATION_HEADER_BYTES: usize = 28;
 
-/// The plain return list: one status.
-///
-/// Almost every call in the table answers exactly this, so it is the default
-/// shape and the longer `RET_*` lists are the exceptions that carry an
-/// out-value alongside the status.
-pub(crate) const RET: &[Param] = &[Param::Address];
-
-/// A return list of a status and one guest address.
-pub(crate) const RET_ADDR: &[Param] = &[Param::Address, Param::Scalar(I64)];
-
-/// A return list of a status and one descriptor.
-pub(crate) const RET_FD: &[Param] = &[Param::Address, Param::Scalar(I32)];
-
-/// A return list of a status, a descriptor and a backlog depth.
-pub(crate) const RET_FD_BACKLOG: &[Param] =
-    &[Param::Address, Param::Scalar(I32), Param::Scalar(I32)];
-
-/// A return list of a status, a descriptor and a path address.
-pub(crate) const RET_PATH: &[Param] =
-    &[Param::Address, Param::Address, Param::Scalar(I64)];
-
-/// A return list of a status, a descriptor and a lock operation word.
-pub(crate) const RET_FD_OPERATION: &[Param] =
-    &[Param::Address, Param::Scalar(I32), Param::Scalar(I32)];
-
-/// A return list of a status and one host process handle.
-pub(crate) const RET_HANDLE: &[Param] = &[Param::Address, Param::Scalar(I64)];
-
-/// A return list of a status, one host process handle and a deadline in
-/// milliseconds.
-pub(crate) const RET_HANDLE_DEADLINE: &[Param] =
-    &[Param::Address, Param::Scalar(I64), Param::Scalar(I32)];
-
-/// A return list of a status and two path spans, each an address and a
-/// length: the source and destination of a rename, or a link path and the
-/// buffer its target is read into.
-pub(crate) const RET_PATH_PAIR: &[Param] = &[
-    Param::Address,
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Address,
-    Param::Scalar(I64),
-];
-
-/// A return list of a status, a descriptor, a path address, a mode and a
-/// recursive flag.
-///
-/// The flag is [`I8_U`] rather than `I32` because it is a boolean and the ABI
-/// has to say that its upper bits are zero, not sign.
-pub(crate) const RET_PATH_MODE_RECURSIVE: &[Param] = &[
-    Param::Address,
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Scalar(I32),
-    Param::Scalar(I8_U),
-];
-
-/// A return list of a status, a descriptor, a path address and an options word.
-pub(crate) const RET_PATH_OPTIONS: &[Param] = &[
-    Param::Address,
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Scalar(I32),
-];
-
-/// A return list for a pipe copy: a status, the two descriptors and offsets it
-/// names, and the byte count moved.
-pub(crate) const RET_PIPE_COPY: &[Param] = &[
-    Param::Address,
-    Param::Scalar(I32),
-    Param::Scalar(I64),
-    Param::Scalar(I32),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-];
-
-/// A return list for a pipe read: a status, a descriptor, a buffer address, a
-/// length, an offset and a blocking flag.
-pub(crate) const RET_PIPE_READ: &[Param] = &[
-    Param::Address,
-    Param::Scalar(I32),
-    Param::Scalar(I64),
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Scalar(I8_U),
-];
-
-/// A return list for a sequential pipe read: a status, the source descriptor,
-/// the destination buffer address, a length and a blocking flag.
-pub(crate) const RET_PIPE_READ_SEQUENTIAL: &[Param] = &[
-    Param::Address,
-    Param::Scalar(I32),
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Scalar(I8_U),
-];
-
-/// A return list for a sequential pipe write: a status, the source buffer
-/// address, the destination descriptor, a length and a blocking flag.
-pub(crate) const RET_PIPE_WRITE_SEQUENTIAL: &[Param] = &[
-    Param::Address,
-    Param::Address,
-    Param::Scalar(I32),
-    Param::Scalar(I64),
-    Param::Scalar(I8_U),
-];
-
-/// A return list for a pipe write: a status, a descriptor, a length, a buffer
-/// address, an offset and a blocking flag.
-pub(crate) const RET_PIPE_WRITE: &[Param] = &[
-    Param::Address,
-    Param::Address,
-    Param::Scalar(I32),
-    Param::Scalar(I64),
-    Param::Scalar(I64),
-    Param::Scalar(I8_U),
-];
-
-/// A return list for a process spawn: a status and five spans, each an
-/// address and a length, naming the program, the NUL-separated arguments, the
-/// working directory and the two output paths.
-pub(crate) const RET_PROCESS_SPAWN: &[Param] = &[
-    Param::Address,
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Address,
-    Param::Scalar(I64),
-];
-
-/// A return list for a random fill: a status, a length and a buffer address.
-pub(crate) const RET_RANDOM_FILL: &[Param] =
-    &[Param::Address, Param::Address, Param::Scalar(I64)];
-
-/// A return list for a sleep: a status, the nanoseconds requested and the
-/// remaining count.
-pub(crate) const RET_SLEEP: &[Param] =
-    &[Param::Address, Param::Scalar(I64), Param::Scalar(I32)];
-
-/// A return list for a socket receive: a status, a descriptor, a length, a
-/// buffer address and a blocking flag.
-pub(crate) const RET_SOCKET_READ: &[Param] = &[
-    Param::Address,
-    Param::Scalar(I32),
-    Param::Address,
-    Param::Scalar(I64),
-    Param::Scalar(I8_U),
-];
-
-/// A return list for a socket send: a status, a descriptor, a length, a buffer
-/// address and a blocking flag.
-pub(crate) const RET_SOCKET_WRITE: &[Param] = &[
-    Param::Address,
-    Param::Address,
-    Param::Scalar(I32),
-    Param::Scalar(I64),
-    Param::Scalar(I8_U),
-];
-
-/// An argument list of three machine words.
-///
-/// The shape of the ePipe transfers: a buffer address, a length and an
-/// endpoint.
-pub(crate) const THREE_I64: &[Param] =
-    &[Param::Scalar(I64), Param::Scalar(I64), Param::Scalar(I64)];
-
 /// The encoded bytes of one work record's fixed header.
 ///
 /// The seven `u32` fields a work lifecycle names (its id, the records that
 /// begin, step and end it, and the counts that follow) at four bytes each. The
 /// JSON payload follows at the length the header gives.
 pub(crate) const WORK_HEADER_SIZE: usize = 28;
-
-/// The work identifier the work-table tests build their fixtures around.
-///
-/// Any value would do; it is seven rather than zero or one so that a test which
-/// accidentally reads a default or an index instead of the id fails visibly
-/// rather than passing by coincidence.
-#[cfg(test)]
-pub(crate) const WORK_ID: u32 = 7;
 
 /// Fixed byte size of the work table's own header.
 ///
@@ -1176,19 +871,6 @@ pub(crate) const WORK_TABLE_HEADER_SIZE: usize = 12;
 /// enum: a fifteenth operation added without widening the run would silently
 /// overlap whatever follows it.
 const ATOMIC_OPERATIONS: u16 = 14;
-
-/// One unsigned eight-bit ABI parameter.
-///
-/// The only sub-word parameter the syscall table uses, and it is explicitly
-/// unsigned because an eight-bit value passed in a machine register has to say
-/// how the upper bits are filled; a signed spelling would sign-extend a boolean
-/// flag into all ones. It is the shape every boolean syscall argument takes.
-const I8_U: AbiParam = AbiParam {
-    extension: Extension::Unsigned,
-    purpose: Purpose::Normal,
-    struct_size: None,
-    ty: ScalarType::I8,
-};
 
 /// Holds the atomic run to the order [`FIRST_ATOMIC_OPCODE`] describes.
 ///
@@ -1239,14 +921,10 @@ const _: () = assert!(
 /// second statement of the registry's numbering, which is the shape every
 /// declaration in this crate exists to remove.
 ///
-/// The span for the narrow width now names a row at every tag it holds. That
-/// is the whole reason this assertion exists. A row added to the family
-/// cannot go beside its siblings any more, and the failure a silent
-/// continuation would produce is not a compile error but a decode: the tag
-/// after the narrow span's last is the first of the next width's, so a
-/// seventeenth narrow row would be numbered as that width's splat and every
-/// image carrying it would run the wrong instruction at the wrong register
-/// size.
+/// The span for the narrow width names a row at every tag it holds, and that
+/// is the whole reason this assertion exists: the tag after the narrow span's
+/// last is the first of the next width's, so a seventeenth narrow row would
+/// be numbered as that width's splat. This assertion stops that build.
 ///
 /// [`Opcode::VectorXorX128`] is the row that overflowed. It stands at a tag
 /// aligned to the span and past the last of the three, so it opens a span of
@@ -1280,3 +958,450 @@ const _: () = {
         tag += 1;
     }
 };
+
+pub(crate) mod board {
+    use crate::board::{AtomicImplementation, FpgaBoard};
+
+    /// Writes one constant per board and the two tables over them from
+    /// [`crate::polyasm_for_each_fpga_board!`].
+    macro_rules! define_boards {
+        ($(
+            $architecture:ident, $constant:ident => {
+                diagnostic_item: $diagnostic_item:literal,
+                target: $target:literal,
+                clock_hz: $clock_hz:literal,
+                atomic: $atomic:ident,
+                cycles: $cycles:expr
+            }
+        ),+ $(,)?) => {
+            $(
+                #[doc = concat!("Immutable board ABI for `", $target, "`.")]
+                pub const $constant: FpgaBoard = FpgaBoard {
+                    atomic: AtomicImplementation::$atomic,
+                    clock_hz: $clock_hz,
+                    cycles: $cycles,
+                    diagnostic_item: $diagnostic_item,
+                    target: $target,
+                };
+            )+
+
+            /// Every registered FPGA board in stable target order.
+            pub const FPGA_BOARDS: &[FpgaBoard] = &[$($constant),+];
+
+            /// Stable FPGA target names accepted by compiler and runtime layers.
+            pub const FPGA_TARGET_NAMES: &[&str] = &[$($target),+];
+        };
+    }
+
+    crate::polyasm_for_each_fpga_board!(define_boards);
+}
+
+pub(crate) mod executable {
+
+    /// What the wire writes where a data object asks no alignment of a
+    /// placement.
+    ///
+    /// Zero, which is the one figure no object can be asking for: an alignment
+    /// is a modulus and zero is not one. The in-memory type is
+    /// [`Option<u32>`] and this spelling exists only between the encoder
+    /// and the decoder, so a reader that takes the field as a number never
+    /// sees a modulus it cannot divide by.
+    pub(crate) const NO_ALIGNMENT: u32 = 0;
+}
+
+pub(crate) mod library {
+
+    /// The prefix of every instruction symbol a codegen backend calls.
+    pub const PREFIX: &str = "__polyasm_";
+}
+
+pub(crate) mod operator {
+    use crate::executable::Opcode;
+
+    /// Words one operand record of a descriptor spans.
+    pub const OPERAND_WORDS: usize = 16;
+
+    /// Axes one operand names at most.
+    pub const RANK: usize = 6;
+
+    /// Operand records one descriptor carries at most.
+    pub const OPERANDS: usize = 8;
+
+    /// Attribute words one descriptor carries at most.
+    pub const ATTRIBUTES: usize = 16;
+
+    /// Words the longest descriptor spans.
+    pub const WORDS: usize = 1 + OPERANDS * OPERAND_WORDS + ATTRIBUTES;
+
+    /// Writes [`ROWS`] from [`crate::operator_table!`].
+    macro_rules! rows {
+        ($($method:ident => $row:ident;)+) => {
+            /// Every operator row, in registry order.
+            pub const ROWS: [Opcode; [$(Opcode::$row),+].len()] =
+                [$(Opcode::$row),+];
+        };
+    }
+
+    crate::operator_table!(rows);
+
+    /// Where each field of an operand record sits, from the record's first
+    /// word.
+    pub mod field {
+        /// The guest byte address of element `(0, .., 0)`.
+        pub const ADDRESS: usize = 0;
+        /// The encoding word: code, scale slot, rounding and zero slot.
+        pub const ENCODING: usize = 1;
+        /// How many axes the operand names.
+        pub const RANK: usize = 2;
+        /// The first of six extents, outermost first.
+        pub const EXTENTS: usize = 3;
+        /// The first of six signed strides, in elements.
+        pub const STRIDES: usize = 9;
+        /// What the row does with the operand.
+        pub const ROLE: usize = 15;
+    }
+}
+
+pub(crate) mod syscall {
+    use crate::{
+        executable::{AbiParam, Extension, Purpose, ScalarType},
+        syscall::{Descriptor, Id, Param},
+    };
+
+    /// An argument list of eight machine words.
+    ///
+    /// The widest all-word signature in the table. Eight is also the number of
+    /// integer argument registers the host ABI passes in, so a call of this shape
+    /// is still made without touching the stack.
+    const EIGHT_I64: &[Param] = &[
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+    ];
+
+    /// An argument list of four machine words.
+    ///
+    /// The shape of the eDMA transfers: source, destination, length and flags.
+    const FOUR_I64: &[Param] = &[
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+    ];
+
+    /// One ordinary thirty-two-bit ABI parameter.
+    ///
+    /// The shape of every descriptor, count, and status in the table. `normal`
+    /// means no extension and no special purpose, which is what a value narrower
+    /// than a register gets when the ABI does not care about its upper bits.
+    const I32: AbiParam = AbiParam::normal(ScalarType::I32);
+
+    /// A return list of one thirty-two-bit value.
+    ///
+    /// The shape of a call that answers a status or a descriptor and nothing else.
+    const I32_RESULT: &[Param] = &[Param::Scalar(I32)];
+
+    /// One ordinary sixty-four-bit ABI parameter.
+    ///
+    /// The shape of every guest address, length and timestamp in the table, a full
+    /// machine word, so no extension question arises.
+    const I64: AbiParam = AbiParam::normal(ScalarType::I64);
+
+    /// A return list of one sixty-four-bit value.
+    ///
+    /// The shape of a call that answers a length, an address or a time.
+    const I64_RESULT: &[Param] = &[Param::Scalar(I64)];
+
+    /// The plain return list: one status.
+    ///
+    /// Almost every call in the table answers exactly this, so it is the default
+    /// shape and the longer `RET_*` lists are the exceptions that carry an
+    /// out-value alongside the status.
+    const RET: &[Param] = &[Param::Address];
+
+    /// A return list of a status and one guest address.
+    const RET_ADDR: &[Param] = &[Param::Address, Param::Scalar(I64)];
+
+    /// A return list of a status and one descriptor.
+    const RET_FD: &[Param] = &[Param::Address, Param::Scalar(I32)];
+
+    /// A return list of a status, a descriptor and a backlog depth.
+    const RET_FD_BACKLOG: &[Param] =
+        &[Param::Address, Param::Scalar(I32), Param::Scalar(I32)];
+
+    /// A return list of a status, a descriptor and a path address.
+    const RET_PATH: &[Param] =
+        &[Param::Address, Param::Address, Param::Scalar(I64)];
+
+    /// A return list of a status, a descriptor and a lock operation word.
+    const RET_FD_OPERATION: &[Param] =
+        &[Param::Address, Param::Scalar(I32), Param::Scalar(I32)];
+
+    /// A return list of a status and one host process handle.
+    const RET_HANDLE: &[Param] = &[Param::Address, Param::Scalar(I64)];
+
+    /// A return list of a status, one host process handle and a deadline in
+    /// milliseconds.
+    const RET_HANDLE_DEADLINE: &[Param] =
+        &[Param::Address, Param::Scalar(I64), Param::Scalar(I32)];
+
+    /// A return list of a status and two path spans, each an address and a
+    /// length: the source and destination of a rename, or a link path and the
+    /// buffer its target is read into.
+    const RET_PATH_PAIR: &[Param] = &[
+        Param::Address,
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Address,
+        Param::Scalar(I64),
+    ];
+
+    /// A return list of a status, a descriptor, a path address, a mode and a
+    /// recursive flag.
+    ///
+    /// The flag is [`I8_U`] rather than `I32` because it is a boolean and the ABI
+    /// has to say that its upper bits are zero, not sign.
+    const RET_PATH_MODE_RECURSIVE: &[Param] = &[
+        Param::Address,
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Scalar(I32),
+        Param::Scalar(I8_U),
+    ];
+
+    /// A return list of a status, a descriptor, a path address and an options word.
+    const RET_PATH_OPTIONS: &[Param] = &[
+        Param::Address,
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Scalar(I32),
+    ];
+
+    /// A return list for a pipe copy: a status, the two descriptors and offsets it
+    /// names, and the byte count moved.
+    const RET_PIPE_COPY: &[Param] = &[
+        Param::Address,
+        Param::Scalar(I32),
+        Param::Scalar(I64),
+        Param::Scalar(I32),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+    ];
+
+    /// A return list for a pipe read: a status, a descriptor, a buffer address, a
+    /// length, an offset and a blocking flag.
+    const RET_PIPE_READ: &[Param] = &[
+        Param::Address,
+        Param::Scalar(I32),
+        Param::Scalar(I64),
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Scalar(I8_U),
+    ];
+
+    /// A return list for a sequential pipe read: a status, the source descriptor,
+    /// the destination buffer address, a length and a blocking flag.
+    const RET_PIPE_READ_SEQUENTIAL: &[Param] = &[
+        Param::Address,
+        Param::Scalar(I32),
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Scalar(I8_U),
+    ];
+
+    /// A return list for a sequential pipe write: a status, the source buffer
+    /// address, the destination descriptor, a length and a blocking flag.
+    const RET_PIPE_WRITE_SEQUENTIAL: &[Param] = &[
+        Param::Address,
+        Param::Address,
+        Param::Scalar(I32),
+        Param::Scalar(I64),
+        Param::Scalar(I8_U),
+    ];
+
+    /// A return list for a pipe write: a status, a descriptor, a length, a buffer
+    /// address, an offset and a blocking flag.
+    const RET_PIPE_WRITE: &[Param] = &[
+        Param::Address,
+        Param::Address,
+        Param::Scalar(I32),
+        Param::Scalar(I64),
+        Param::Scalar(I64),
+        Param::Scalar(I8_U),
+    ];
+
+    /// A return list for a process spawn: a status and five spans, each an
+    /// address and a length, naming the program, the NUL-separated arguments, the
+    /// working directory and the two output paths.
+    const RET_PROCESS_SPAWN: &[Param] = &[
+        Param::Address,
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Address,
+        Param::Scalar(I64),
+    ];
+
+    /// A return list for a random fill: a status, a length and a buffer address.
+    const RET_RANDOM_FILL: &[Param] =
+        &[Param::Address, Param::Address, Param::Scalar(I64)];
+
+    /// A return list for a sleep: a status, the nanoseconds requested and the
+    /// remaining count.
+    const RET_SLEEP: &[Param] =
+        &[Param::Address, Param::Scalar(I64), Param::Scalar(I32)];
+
+    /// A return list for a socket receive: a status, a descriptor, a length, a
+    /// buffer address and a blocking flag.
+    const RET_SOCKET_READ: &[Param] = &[
+        Param::Address,
+        Param::Scalar(I32),
+        Param::Address,
+        Param::Scalar(I64),
+        Param::Scalar(I8_U),
+    ];
+
+    /// A return list for a socket send: a status, a descriptor, a length, a buffer
+    /// address and a blocking flag.
+    const RET_SOCKET_WRITE: &[Param] = &[
+        Param::Address,
+        Param::Address,
+        Param::Scalar(I32),
+        Param::Scalar(I64),
+        Param::Scalar(I8_U),
+    ];
+
+    /// An argument list of three machine words.
+    ///
+    /// The shape of the ePipe transfers: a buffer address, a length and an
+    /// endpoint.
+    const THREE_I64: &[Param] =
+        &[Param::Scalar(I64), Param::Scalar(I64), Param::Scalar(I64)];
+
+    /// One unsigned eight-bit ABI parameter.
+    ///
+    /// The only sub-word parameter the syscall table uses, and it is explicitly
+    /// unsigned because an eight-bit value passed in a machine register has to say
+    /// how the upper bits are filled; a signed spelling would sign-extend a boolean
+    /// flag into all ones. It is the shape every boolean syscall argument takes.
+    const I8_U: AbiParam = AbiParam {
+        extension: Extension::Unsigned,
+        purpose: Purpose::Normal,
+        struct_size: None,
+        ty: ScalarType::I8,
+    };
+
+    /// Writes [`DESCRIPTORS`] from one line per syscall: its id, its name, its
+    /// parameter list and its return list.
+    macro_rules! descriptors {
+        ($($id:ident, $name:literal, $params:ident, $returns:ident;)+) => {
+            /// Complete closed syscall table in numeric-ID order.
+            pub const DESCRIPTORS: &[Descriptor] = &[
+                $(Descriptor {
+                    id: Id::$id,
+                    name: $name,
+                    params: $params,
+                    returns: $returns,
+                },)+
+            ];
+        };
+    }
+
+    descriptors! {
+        EdmaRead, "polyasm::edma::read", FOUR_I64, I64_RESULT;
+        EdmaWrite, "polyasm::edma::write", FOUR_I64, I64_RESULT;
+        EpipeReceive, "polyasm::epipe::receive", THREE_I64, I64_RESULT;
+        EpipeSend, "polyasm::epipe::send", THREE_I64, I64_RESULT;
+        PipePreadRaw, "wasm-direct::interface::pipe::pread-raw", RET_PIPE_READ, I32_RESULT;
+        PipePwriteRaw, "wasm-direct::interface::pipe::pwrite-raw", RET_PIPE_WRITE, I32_RESULT;
+        PipeCopyPiped, "wasm-direct::interface::pipe::copy-piped", RET_PIPE_COPY, I32_RESULT;
+        PipeClose, "wasm-direct::interface::pipe::close", RET_FD, I32_RESULT;
+        PipeGetMaxPipeSize, "wasm-direct::interface::pipe::get-max-pipe-size", RET, I32_RESULT;
+        PipeGetPipeSize, "wasm-direct::interface::pipe::get-pipe-size", RET_FD, I32_RESULT;
+        PipeReadRaw, "wasm-direct::interface::pipe::read-raw", RET_PIPE_READ_SEQUENTIAL, I32_RESULT;
+        PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", RET_PIPE_WRITE_SEQUENTIAL, I32_RESULT;
+        SocketRecvRaw, "wasm-direct::interface::socket::recv-raw", RET_SOCKET_READ, I32_RESULT;
+        SocketSendRaw, "wasm-direct::interface::socket::send-raw", RET_SOCKET_WRITE, I32_RESULT;
+        SocketAcceptMultishotRaw, "wasm-direct::interface::socket-stream::accept-multishot-raw", RET_FD, I32_RESULT;
+        SocketBindTcpRaw, "wasm-direct::interface::socket::bind-tcp-raw", RET_ADDR, I32_RESULT;
+        SocketConnectTcpRaw, "wasm-direct::interface::socket::connect-tcp-raw", RET_ADDR, I32_RESULT;
+        SocketListen, "wasm-direct::interface::socket::listen", RET_FD_BACKLOG, I32_RESULT;
+        SocketConnectUnixRaw, "wasm-direct::interface::socket::connect-unix-raw", RET_PATH, I32_RESULT;
+        SocketBindUdpRaw, "wasm-direct::interface::socket::bind-udp-raw", RET_ADDR, I32_RESULT;
+        SocketConnectUdpRaw, "wasm-direct::interface::socket::connect-udp-raw", RET_ADDR, I32_RESULT;
+        FilesystemOpenFileRaw, "wasm-direct::interface::filesystem::open-file-raw", RET_PATH_OPTIONS, I32_RESULT;
+        FilesystemOpenFileWithStatxRaw, "wasm-direct::interface::filesystem::open-file-with-statx-raw", RET_PATH_OPTIONS, I32_RESULT;
+        FilesystemStatxRaw, "wasm-direct::interface::filesystem::statx-raw", RET_PATH, I32_RESULT;
+        FilesystemMkdirRaw, "wasm-direct::interface::filesystem::mkdir-raw", RET_PATH_MODE_RECURSIVE, I32_RESULT;
+        FilesystemUnlinkRaw, "wasm-direct::interface::filesystem::unlink-raw", RET_PATH, I32_RESULT;
+        FilesystemFsync, "wasm-direct::interface::filesystem::fsync", RET_FD, I32_RESULT;
+        FilesystemRmdirRaw, "wasm-direct::interface::filesystem::rmdir-raw", RET_PATH, I32_RESULT;
+        FilesystemFlock, "wasm-direct::interface::filesystem::flock", RET_FD_OPERATION, I32_RESULT;
+        FilesystemReadLinkRaw, "wasm-direct::interface::filesystem::read-link-raw", RET_PATH_PAIR, I32_RESULT;
+        FilesystemRenameRaw, "wasm-direct::interface::filesystem::rename-raw", RET_PATH_PAIR, I32_RESULT;
+        FilesystemStreamListdirRaw, "wasm-direct::interface::filesystem-stream::listdir-raw", RET_PATH, I32_RESULT;
+        ClockWallClockNowRaw, "wasm-direct::interface::clock::wall-clock-now-raw", RET, I32_RESULT;
+        TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", RET_SLEEP, I32_RESULT;
+        ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw", RET_RANDOM_FILL, I32_RESULT;
+        EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT;
+        ProcessSpawnRaw, "wasm-direct::interface::process::spawn-raw", RET_PROCESS_SPAWN, I32_RESULT;
+        ProcessStatus, "wasm-direct::interface::process::status", RET_HANDLE, I32_RESULT;
+        ProcessWait, "wasm-direct::interface::process::wait", RET_HANDLE_DEADLINE, I32_RESULT;
+        ProcessTerminate, "wasm-direct::interface::process::terminate", RET_HANDLE, I32_RESULT;
+        ProcessRelease, "wasm-direct::interface::process::release", RET_HANDLE, I32_RESULT;
+    }
+}
+
+pub(crate) mod width {
+    use crate::executable::Opcode;
+
+    /// The six rows that state a seating and nothing else.
+    ///
+    /// [`crate::width::extension`] states what an extension reads, and this is
+    /// the list of rows it answers for. Six entries so
+    /// [`crate::width::seating_row`] searches six rows instead of sixty-five
+    /// thousand.
+    pub(crate) const EXTENSION_ROWS: [Opcode; 6] = [
+        Opcode::Zext8,
+        Opcode::Zext16,
+        Opcode::Zext32,
+        Opcode::Sext8,
+        Opcode::Sext16,
+        Opcode::Sext32,
+    ];
+}
+
+pub(crate) mod work {
+
+    /// What every lifecycle record of a guest work is named under.
+    ///
+    /// The compiler names the five records of a work
+    /// `wasm-direct::guest::<namespace>::<name>::<role>`, the spelling
+    /// `wasm_direct_core::dylib::get_symbol` writes.
+    pub const GUEST_SYMBOL_PREFIX: &str = "wasm-direct::guest::";
+
+    /// What separates the namespace, the name and the role in a work symbol.
+    pub const SYMBOL_SEPARATOR: &str = "::";
+
+    /// The symbol kind a guest library publishes a work's manifest length
+    /// under.
+    ///
+    /// A host reads the manifest through this reader and
+    /// [`MANIFEST_POINTER_KIND`], beside the five lifecycle roles of
+    /// [`crate::work::Work::kind`].
+    pub const MANIFEST_LENGTH_KIND: &str = "manifest-len";
+
+    /// The symbol kind a guest library publishes a work's manifest address
+    /// under.
+    pub const MANIFEST_POINTER_KIND: &str = "manifest-ptr";
+}

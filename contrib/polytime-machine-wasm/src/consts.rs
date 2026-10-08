@@ -14,7 +14,7 @@
 /// The address width the directive this machine is handed can express.
 ///
 /// Four. A wasm memory argument names a thirty-two-bit offset, so an
-/// eight-byte address is refused at this module's access classification
+/// eight-byte address ends with an error at this module's access classification
 /// rather than emitted as an argument that would drop the upper half.
 ///
 /// It is named here so the restriction reads as a decision about this
@@ -64,14 +64,14 @@ pub const PADDED_LEB_BYTES: usize = 5;
 /// learns it before it walks.
 pub const PAGE_BYTES: u32 = 1 << PAGE_BYTES_SHIFT;
 
-/// The kind a refused body reports before it stops.
+/// The kind a body reports when it stops with an error.
 ///
 /// One, because PolyASM's `Trap` carries no operand (its schema names none), so
-/// the number a refusal is reported with is this machine's to state, and one
+/// the number an error is reported with is this machine's to state, and one
 /// rather than zero because zero is what a body that ran to its end reports. A
-/// directive stream is handed a kind by the guard that decided on the refusal;
+/// directive stream is handed a kind by the guard that decided on the error;
 /// a selection sees only the step, so this is what it names.
-pub const REFUSED_KIND: u32 = 1;
+pub const ERROR_KIND: u32 = 1;
 
 /// The lowest address the guest stack pointer may name by default.
 ///
@@ -188,7 +188,7 @@ pub(crate) const FUNCTION_RUNTIME_WORK_WAKE: u32 = 2;
 /// The imported function that wakes the current runtime work.
 pub(crate) const FUNCTION_RUNTIME_WORK_WAKE_CURRENT: u32 = 3;
 
-/// The function index of the seam a refusal goes through.
+/// The function index of the seam an error goes through.
 pub(crate) const FUNCTION_TRAP: u32 = 5;
 
 /// How many locally defined closed seam functions stand before the records.
@@ -205,7 +205,7 @@ pub(crate) const IMPORT_FUNC: u8 = 0x00;
 /// Every defined record's function index is this plus the record's ordinal,
 /// which is what lets a call be written before the callee is opened.  They
 /// comprise the standard runtime work imports served by `wasm-direct` and the
-/// three local refusing stubs for host, trap and foreign-machine operations.
+/// three local error stubs for host, trap and foreign-machine operations.
 pub(crate) const RUNTIME_FUNCTIONS: u32 = IMPORTED_FUNCTIONS + CLOSED_FUNCTIONS;
 
 /// The WebAssembly import module carrying every runtime work operation.
@@ -416,13 +416,16 @@ pub(crate) const ATOMIC_I64_RMW16_OR_U: u32 = 0x38;
 /// The threads selector for a double word disjunction.
 pub(crate) const ATOMIC_I64_RMW_OR: u32 = 0x34;
 
-/// The threads selector for an unsigned i64-resulting byte exclusive disjunction.
+/// The threads selector for an unsigned i64-resulting byte exclusive
+/// disjunction.
 pub(crate) const ATOMIC_I64_RMW8_XOR_U: u32 = 0x3e;
 
-/// The threads selector for an unsigned i64-resulting half word exclusive disjunction.
+/// The threads selector for an unsigned i64-resulting half word exclusive
+/// disjunction.
 pub(crate) const ATOMIC_I64_RMW16_XOR_U: u32 = 0x3f;
 
-/// The threads selector for an unsigned i64-resulting word exclusive disjunction.
+/// The threads selector for an unsigned i64-resulting word exclusive
+/// disjunction.
 pub(crate) const ATOMIC_I64_RMW32_XOR_U: u32 = 0x40;
 
 /// The threads selector for a double word exclusive disjunction.
@@ -440,7 +443,8 @@ pub(crate) const ATOMIC_I64_RMW_EXCHANGE: u32 = 0x42;
 /// The threads selector for an unsigned i64-resulting byte compare-exchange.
 pub(crate) const ATOMIC_I64_RMW8_COMPARE_EXCHANGE_U: u32 = 0x4c;
 
-/// The threads selector for an unsigned i64-resulting half word compare-exchange.
+/// The threads selector for an unsigned i64-resulting half word
+/// compare-exchange.
 pub(crate) const ATOMIC_I64_RMW16_COMPARE_EXCHANGE_U: u32 = 0x4d;
 
 /// The threads selector for a double word compare-exchange.
@@ -457,7 +461,7 @@ pub(crate) const WORK_READY: i64 = 1;
 /// Four, which is what the widest step here holds at once: a widening
 /// multiply keeps both operands and both halves of the product. Declared as
 /// one number so the count and the highest index named cannot drift; a body
-/// that named a local it had not declared is a module a validator refuses
+/// that named a local it had not declared is a module a validator fails
 /// whole, and every record in the module would go down with it.
 pub(crate) const SCRATCH_LOCALS: u64 = 4;
 
@@ -465,35 +469,35 @@ pub(crate) const SCRATCH_LOCALS: u64 = 4;
 pub(crate) const PRIVATE_LOCAL_BASE: u32 = 1 + SCRATCH_LOCALS as u32;
 
 /// The prefixed selector answering a thirty-two-bit float as a signed
-/// thirty-two-bit integer, clamped rather than refused.
+/// thirty-two-bit integer, clamped to its range.
 pub(crate) const MISC_I32_TRUNC_SAT_F32_S: u32 = 0;
 
 /// The prefixed selector answering a thirty-two-bit float as an unsigned
-/// thirty-two-bit integer, clamped rather than refused.
+/// thirty-two-bit integer, clamped to its range.
 pub(crate) const MISC_I32_TRUNC_SAT_F32_U: u32 = 1;
 
 /// The prefixed selector answering a sixty-four-bit float as a signed
-/// thirty-two-bit integer, clamped rather than refused.
+/// thirty-two-bit integer, clamped to its range.
 pub(crate) const MISC_I32_TRUNC_SAT_F64_S: u32 = 2;
 
 /// The prefixed selector answering a sixty-four-bit float as an unsigned
-/// thirty-two-bit integer, clamped rather than refused.
+/// thirty-two-bit integer, clamped to its range.
 pub(crate) const MISC_I32_TRUNC_SAT_F64_U: u32 = 3;
 
 /// The prefixed selector answering a thirty-two-bit float as a signed
-/// sixty-four-bit integer, clamped rather than refused.
+/// sixty-four-bit integer, clamped to its range.
 pub(crate) const MISC_I64_TRUNC_SAT_F32_S: u32 = 4;
 
 /// The prefixed selector answering a thirty-two-bit float as an unsigned
-/// sixty-four-bit integer, clamped rather than refused.
+/// sixty-four-bit integer, clamped to its range.
 pub(crate) const MISC_I64_TRUNC_SAT_F32_U: u32 = 5;
 
 /// The prefixed selector answering a sixty-four-bit float as a signed
-/// sixty-four-bit integer, clamped rather than refused.
+/// sixty-four-bit integer, clamped to its range.
 pub(crate) const MISC_I64_TRUNC_SAT_F64_S: u32 = 6;
 
 /// The prefixed selector answering a sixty-four-bit float as an unsigned
-/// sixty-four-bit integer, clamped rather than refused.
+/// sixty-four-bit integer, clamped to its range.
 pub(crate) const MISC_I64_TRUNC_SAT_F64_U: u32 = 7;
 
 /// The prefixed selector that copies one run of memory over another.
@@ -1045,7 +1049,7 @@ pub(crate) const OP_RETURN: u8 = 0x0f;
 /// The instruction that answers one of two values by a condition.
 pub(crate) const OP_SELECT: u8 = 0x1b;
 
-/// The instruction that refuses to go on.
+/// The instruction that stops the run where it stands.
 pub(crate) const OP_UNREACHABLE: u8 = 0x00;
 
 /// How many digits an ordinal's decimal spelling may take.
@@ -1084,9 +1088,9 @@ pub(crate) const REGISTER_BANKS: u64 = 2;
 ///
 /// Three. The vector bank is `v128` and not `i64`, so it cannot share a
 /// declaration with the other two, and a module written for an engine without
-/// the simd proposal must not declare it at all: a `v128` global is refused
-/// whole, taking every record down with it. That is why this is a second count
-/// and not a flag beside the first.
+/// the simd proposal declares none of it: such an engine fails to load a
+/// module with a `v128` global, taking every record down with it. That is why
+/// this is a second count and not a flag beside the first.
 pub(crate) const REGISTER_BANKS_VECTOR: u64 = 3;
 
 /// [`REGISTER_BANKS`] as an index into the module's globals.
@@ -1107,6 +1111,9 @@ pub(crate) const REGISTER_BYTES: u32 = 8;
 
 /// The section that carries every function body.
 pub(crate) const SECTION_CODE: u8 = 0x0a;
+
+/// The WebAssembly section that initializes linear memory.
+pub(crate) const SECTION_DATA: u8 = 0x0b;
 
 /// The section that fills the table an indirect call reads.
 pub(crate) const SECTION_ELEMENT: u8 = 0x09;
@@ -1137,6 +1144,9 @@ pub(crate) const SIGNATURE_FOREIGN: u32 = 2;
 
 /// The type index of a function taking one ordinal.
 pub(crate) const SIGNATURE_HOST: u32 = 1;
+
+/// The type index of a manifest reader, after the standalone signatures.
+pub(crate) const SIGNATURE_MANIFEST: u32 = 9;
 
 /// The type index every record's function has.
 ///
@@ -1176,6 +1186,23 @@ pub(crate) const WORK_SYMBOL_PREFIX: &str =
 /// The five lifecycle suffixes in function-index order.
 pub(crate) const WORK_SYMBOLS: [&str; EXPORTED_WORK_FUNCTIONS as usize] =
     ["alloc", "start", "poll", "drop", "dealloc"];
+
+/// Two manifest readers follow every linked work's five lifecycle entries.
+pub(crate) const LINKED_WORK_FUNCTIONS: u32 = EXPORTED_WORK_FUNCTIONS + 2;
+
+/// The fixed prefix before an original linked namespace and name.
+pub(crate) const LINKED_WORK_SYMBOL_PREFIX: &str = "wasm-direct::guest::";
+
+/// The suffixes every linked work publishes after its lifecycle entries.
+pub(crate) const LINKED_WORK_SYMBOLS: [&str; 7] = [
+    "alloc",
+    "start",
+    "poll",
+    "drop",
+    "dealloc",
+    "manifest-ptr",
+    "manifest-len",
+];
 
 /// How many globals the guest stack pointer takes.
 ///
@@ -1320,8 +1347,8 @@ pub const VECTOR_BYTES: u32 = 16;
 /// How many lanes a byte shuffle may index into.
 ///
 /// Thirty-two: the two operands laid end to end. A lane naming anything
-/// further is refused rather than written, because the format has no meaning
-/// for it and an engine refuses the module whole.
+/// further ends with an error before it is written, because the format
+/// gives it no meaning and an engine fails the module whole.
 pub(crate) const SHUFFLE_REACH: u8 = 32;
 
 /// How many bits one shuffle lane index occupies in the wide immediate.

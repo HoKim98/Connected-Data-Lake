@@ -1237,6 +1237,11 @@ pub fn scaled_dot_product_attention(
 /// its written operand stores every element a later read reaches.
 #[cfg(feature = "alloc")]
 #[must_use]
+#[allow(
+    clippy::uninit_vec,
+    reason = "the operator row writes every element before any read, as \
+              the reference's freshly allocated output"
+)]
 pub fn empty<T: Copy>(count: usize) -> heap::vec::Vec<T> {
     let mut storage = heap::vec::Vec::with_capacity(count);
     // SAFETY: the capacity holds `count` elements of a plain `Copy` type;

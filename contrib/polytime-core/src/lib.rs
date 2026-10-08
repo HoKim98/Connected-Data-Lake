@@ -47,109 +47,17 @@
 //! format.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`,
-//! and anything said is said through `tracing` behind the `tracing` and
-//! `tracing-debug` features. Nothing here prints.
+//! and anything said is said through `::wasm_direct_core::tracing`. Nothing
+//! here prints.
 
 #![feature(const_convert)]
 #![feature(const_trait_impl)]
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
-
-/// Answers a refusal that states its words and its place, without returning.
-///
-/// `wasm_direct_core::error::bail!` states its own words now: to a `tracing`
-/// event where one is linked, to standard error where `std` is linked and
-/// `tracing` is not. This does not defer to it, and that is a decision the
-/// feature graph makes rather than a preference.
-///
-/// Which arm that macro takes follows `wasm-direct-core`'s own `std`, and the
-/// `std` of *this* crate does not name it: `polytime-core/std` is
-/// `polyasm-format/std` and `wasm-direct-core/foreign-lang-items`, so a
-/// `cargo tree -p polytime-core --features std -e features -i
-/// wasm-direct-core` finds `wasm-direct-core feature "std"` zero times. A
-/// hosted build of this crate on its own would therefore take the silent arm.
-/// Deferring here would trade a refusal that speaks in every hosted build for
-/// one that speaks only where some other crate happened to ask for it.
-///
-/// Its sibling in `wasm-direct-dylib-polytime` defers, because that crate's
-/// `std` names `wasm-direct-core/std` outright and the arm follows its own
-/// feature. Two crates, two answers, and the graph decides which.
-///
-/// Nothing is said twice: the value is built with `Error::from_kind`, which
-/// is the constructor that states nothing, and never with the one that does.
-///
-/// [`::core::panic::Location::caller`] is read at the expansion site rather
-/// than through a `#[track_caller]` helper, so the coordinate names the branch
-/// that refused and not one line every branch shares.
-///
-/// A build with no `std` states nothing, because there is no stream to state
-/// it on. The words are still written at the call site and still checked by
-/// the compiler, so the two builds cannot drift into refusing for different
-/// reasons.
-macro_rules! refused {
-    ($kind:ident, $($arg:tt)*) => {{
-        $crate::stated($crate::Stated {
-            origin: ::core::panic::Location::caller(),
-            words: ::core::format_args!($($arg)*),
-        });
-        ::wasm_direct_core::error::Error::from_kind(
-            ::wasm_direct_core::error::ErrorKind::$kind,
-        )
-    }};
-}
-
-/// Breaks the procedure with a refusal that states its words and its place.
-///
-/// The propagating half of [`refused`], and the same text: a refusal cannot
-/// say one thing where it is returned and another where it is held.
-macro_rules! refuse {
-    ($($arg:tt)*) => {
-        return ::core::result::Result::Err(refused!($($arg)*))
-    };
-}
-
-/// One refusal's words and the place they were written at.
-pub(crate) struct Stated<'words> {
-    /// The place in this tree that refused.
-    pub origin: &'static ::core::panic::Location<'static>,
-    /// What it said, formatted at the call site.
-    pub words: ::core::fmt::Arguments<'words>,
-}
-
-/// States one refusal as an event a subscriber may hold.
-///
-/// The words go to `tracing` and to nothing else: a stream written to
-/// directly is a second road out of this tree that no build can turn off,
-/// and a measurement that captures standard error would read it as the
-/// program's own answer.
-#[cfg(feature = "tracing")]
-#[inline]
-pub(crate) fn stated(stated: Stated<'_>) {
-    let Stated { origin, words } = stated;
-    ::tracing::error!("polytime-core: {words}, refused at {origin}");
-}
-
-/// Answers the same call on a build that links no subscriber to state them to.
-///
-/// The words are still written at the call site and still type-checked, so a
-/// build without `tracing` and one with it refuse in the same places for the
-/// same stated reasons, and only one of them has somewhere to say it.
-///
-/// Both halves are still read out here, which is what keeps the two arms
-/// agreeing that a refusal carries them: a build that only ever wrote them
-/// would have the compiler report them as fields nothing reads, and the
-/// report would be right.
-#[cfg(not(feature = "tracing"))]
-#[inline]
-pub(crate) fn stated(stated: Stated<'_>) {
-    let Stated {
-        origin: _origin,
-        words: _words,
-    } = stated;
-}
 
 pub mod consts;
 pub mod elementary;

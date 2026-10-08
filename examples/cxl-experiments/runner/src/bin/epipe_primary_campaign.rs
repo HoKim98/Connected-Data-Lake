@@ -87,7 +87,7 @@ const SCHEDULE_CSV_HEADER: &str =
 const MAX_OBSERVATION_DURATION: Duration = Duration::from_secs(1740);
 const MAX_OBSERVATION_WITH_CLEANUP: Duration = Duration::from_secs(1800);
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Arm {
     Guest,
     Host,
@@ -114,7 +114,7 @@ impl fmt::Display for Arm {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 enum Fold {
     Fnv,
     Crc32c,
@@ -509,7 +509,7 @@ impl Config {
             }
         }
 
-        let current = example_runner::working_directory()?;
+        let current = wasm_direct_example_base::working_directory()?;
         let repo = path_value(&mut values, "--repo")
             .unwrap_or(current)
             .canonicalize()
@@ -1068,7 +1068,7 @@ fn is_final_build_override(key: &str) -> bool {
 }
 
 fn validate_final_build_environment(config: &Config) -> AppResult<()> {
-    let mut overrides: Vec<_> = example_runner::environment()
+    let mut overrides: Vec<_> = wasm_direct_example_base::environment()
         .filter_map(|(key, value)| {
             let name = key.to_string_lossy();
             is_final_build_override(&name)
@@ -1084,7 +1084,7 @@ fn validate_final_build_environment(config: &Config) -> AppResult<()> {
         .into());
     }
 
-    let home = example_runner::setting_os("HOME")
+    let home = wasm_direct_example_base::setting_os("HOME")
         .map(PathBuf::from)
         .ok_or(
             "transport-confirmatory fresh builds require an absolute HOME",
@@ -1096,7 +1096,7 @@ fn validate_final_build_environment(config: &Config) -> AppResult<()> {
         );
     }
     let default_cargo_home = home.join(".cargo");
-    if let Some(value) = example_runner::setting_os("CARGO_HOME") {
+    if let Some(value) = wasm_direct_example_base::setting_os("CARGO_HOME") {
         let cargo_home = PathBuf::from(value);
         if !cargo_home.is_absolute()
             || canonicalize_with_missing(&cargo_home)?
@@ -1230,8 +1230,8 @@ fn parse_contract(text: &str) -> AppResult<BTreeMap<String, String>> {
         let value = if let Some(variable) =
             value.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
         {
-            resolved =
-                example_runner::setting(variable).map_err(|e| e.to_string())?;
+            resolved = wasm_direct_example_base::setting(variable)
+                .map_err(|e| e.to_string())?;
             resolved.as_str()
         } else {
             value
@@ -1987,7 +1987,7 @@ impl<'a> JsonParser<'a> {
     }
 }
 
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct CargoPackage {
     id: String,
     name: String,
@@ -2121,7 +2121,7 @@ fn capture_cargo_metadata(
         (
             "experiments",
             "examples/cxl-experiments/runner/Cargo.toml",
-            "cxl-experiments",
+            "wasm-direct-example-cxl-experiments",
             host_triple,
             false,
         ),
@@ -4120,7 +4120,7 @@ fn capture_host_evidence(
             )?;
         }
     }
-    let mut build_environment: Vec<_> = example_runner::environment()
+    let mut build_environment: Vec<_> = wasm_direct_example_base::environment()
         .filter(|(key, _)| {
             let key = key.to_string_lossy();
             key == "RUSTFLAGS"
@@ -4387,7 +4387,7 @@ fn build_and_freeze(
                 .arg(&config.profile)
                 .args([
                     "-p",
-                    "cxl-experiments",
+                    "wasm-direct-example-cxl-experiments",
                     "--bin",
                     "exp-foldpipe",
                     "--bin",
@@ -9564,11 +9564,12 @@ fn run_campaign(config: Config) -> AppResult<bool> {
 }
 
 fn real_main() -> AppResult<bool> {
-    Config::parse(example_runner::arguments_os()).and_then(run_campaign)
+    Config::parse(wasm_direct_example_base::arguments_os())
+        .and_then(run_campaign)
 }
 
 fn main() {
-    if example_runner::arguments_os()
+    if wasm_direct_example_base::arguments_os()
         .any(|argument| argument == "--help" || argument == "-h")
     {
         print_help();
@@ -9603,7 +9604,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        let path = example_runner::temporary_root().join(format!(
+        let path = wasm_direct_example_base::temporary_root().join(format!(
             "epipe-primary-{label}-{}-{nonce}",
             ::std::process::id()
         ));
@@ -10692,13 +10693,14 @@ mod tests {
     )]
     fn process_tree_helper() {
         let Some(marker) =
-            example_runner::setting_os("EPIPE_PRIMARY_TREE_HELPER")
+            wasm_direct_example_base::setting_os("EPIPE_PRIMARY_TREE_HELPER")
         else {
             return;
         };
-        let escape_session =
-            example_runner::setting_os("EPIPE_PRIMARY_ESCAPE_SESSION")
-                .is_some();
+        let escape_session = wasm_direct_example_base::setting_os(
+            "EPIPE_PRIMARY_ESCAPE_SESSION",
+        )
+        .is_some();
         let mut command = Command::new("/bin/sleep");
         command.arg("30");
         if escape_session {
@@ -10727,7 +10729,7 @@ mod tests {
 
     #[test]
     fn inherited_listener_fd_exec_helper() {
-        let Some(raw_fd) = example_runner::setting_os(
+        let Some(raw_fd) = wasm_direct_example_base::setting_os(
             "EPIPE_PRIMARY_INHERITED_LISTENER_HELPER",
         ) else {
             return;
@@ -10754,8 +10756,9 @@ mod tests {
         let fd = listener.as_raw_fd();
         assert!(fd > ::libc::STDERR_FILENO);
 
-        let mut command =
-            Command::new(example_runner::current_executable().unwrap());
+        let mut command = Command::new(
+            wasm_direct_example_base::current_executable().unwrap(),
+        );
         command
             .arg("--exact")
             .arg("tests::inherited_listener_fd_exec_helper")
@@ -10815,8 +10818,9 @@ mod tests {
         assert_eq!(subreaper, 0);
         let root = temporary_root("process-tree");
         let marker = root.join("descendant.pid");
-        let mut command =
-            Command::new(example_runner::current_executable().unwrap());
+        let mut command = Command::new(
+            wasm_direct_example_base::current_executable().unwrap(),
+        );
         command
             .args(["--exact", "tests::process_tree_helper", "--nocapture"])
             .env("EPIPE_PRIMARY_TREE_HELPER", &marker)
@@ -10864,8 +10868,9 @@ mod tests {
         assert_eq!(subreaper, 0);
         let root = temporary_root("escaped-session");
         let marker = root.join("escapee.pid");
-        let mut command =
-            Command::new(example_runner::current_executable().unwrap());
+        let mut command = Command::new(
+            wasm_direct_example_base::current_executable().unwrap(),
+        );
         command
             .args(["--exact", "tests::process_tree_helper", "--nocapture"])
             .env("EPIPE_PRIMARY_TREE_HELPER", &marker)

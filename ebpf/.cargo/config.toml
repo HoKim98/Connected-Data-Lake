@@ -1,8 +1,7 @@
-# `bpfel-unknown-none` is a tier-3 target: rustup ships no precompiled `core`
-# for it, so the build compiles one. That is the whole reason this setting
-# exists. It sits here because `[unstable] build-std` applies to every target
-# in an invocation, so naming it at the repo root makes every host build
-# compile its own standard library too.
+# `bpfel-unknown-none` is a tier-3 target, so the build compiles its `core`
+# from source. The setting sits here because `[unstable] build-std` applies to
+# every target of an invocation: at the repo root it would compile a standard
+# library for every host build too.
 #
 # The `[target.bpfel-unknown-none]` rustflags this build wants come from
 # `../.cargo/config.toml`, which cargo reads as well: config files merge from

@@ -1,27 +1,23 @@
+pub use crate::consts::m_fixed::{FRACBITS, FRACUNIT, INT_MAX, INT_MIN};
 use core::ops::{
-    Add, AddAssign, BitAnd, BitXor, Div, DivAssign, Mul, MulAssign, Neg, Rem, Shl, ShlAssign, Shr,
-    ShrAssign, Sub, SubAssign,
+    Add, AddAssign, BitAnd, BitXor, Div, DivAssign, Mul, MulAssign, Neg, Rem,
+    Shl, ShlAssign, Shr, ShrAssign, Sub, SubAssign,
 };
-
-pub const FRACBITS: u32 = 16;
-pub const INT_MAX: i32 = i32::MAX;
-pub const INT_MIN: i32 = i32::MIN;
 
 /// A 16.16 fixed-point number (`fixed_t` in the original).
 ///
-/// Addition, subtraction and negation work on two `Fixed` values, and scaling by a plain integer
-/// uses `*` and `/`. Multiplying or dividing two `Fixed` values is deliberately NOT an operator:
-/// use [`fixed_mul`] / [`fixed_div`], so the shift is always visible at the call site.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+/// Addition, subtraction and negation work on two `Fixed` values, and scaling
+/// by a plain integer uses `*` and `/`. Multiplying or dividing two `Fixed`
+/// values is deliberately NOT an operator: use [`fixed_mul`] / [`fixed_div`],
+/// so the shift is always visible at the call site.
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 #[repr(transparent)]
 pub struct Fixed(pub i32);
 
-pub const FRACUNIT: Fixed = Fixed(1 << FRACBITS);
-
 impl Fixed {
-    pub const ZERO: Self = Self(0);
     pub const MAX: Self = Self(i32::MAX);
     pub const MIN: Self = Self(i32::MIN);
+    pub const ZERO: Self = Self(0);
 
     /// The raw 16.16 bit pattern.
     #[inline(always)]
@@ -41,8 +37,8 @@ impl Fixed {
         self.0 >> FRACBITS
     }
 
-    /// The blockmap cell this coordinate falls in (`>> MAPBLOCKSHIFT`, i.e. 7 bits above the
-    /// integer part).
+    /// The blockmap cell this coordinate falls in (`>> MAPBLOCKSHIFT`, i.e. 7
+    /// bits above the integer part).
     #[inline(always)]
     pub const fn to_block(self) -> i32 {
         self.0 >> (FRACBITS + 7)
@@ -62,6 +58,7 @@ impl Fixed {
 
 impl Add for Fixed {
     type Output = Self;
+
     #[inline(always)]
     fn add(self, rhs: Self) -> Self {
         Self(self.0 + rhs.0)
@@ -70,6 +67,7 @@ impl Add for Fixed {
 
 impl Sub for Fixed {
     type Output = Self;
+
     #[inline(always)]
     fn sub(self, rhs: Self) -> Self {
         Self(self.0 - rhs.0)
@@ -78,6 +76,7 @@ impl Sub for Fixed {
 
 impl Neg for Fixed {
     type Output = Self;
+
     #[inline(always)]
     fn neg(self) -> Self {
         Self(-self.0)
@@ -101,6 +100,7 @@ impl SubAssign for Fixed {
 /// Scale by a plain integer.
 impl Mul<i32> for Fixed {
     type Output = Self;
+
     #[inline(always)]
     fn mul(self, rhs: i32) -> Self {
         Self(self.0 * rhs)
@@ -109,6 +109,7 @@ impl Mul<i32> for Fixed {
 
 impl Mul<Fixed> for i32 {
     type Output = Fixed;
+
     #[inline(always)]
     fn mul(self, rhs: Fixed) -> Fixed {
         Fixed(self * rhs.0)
@@ -124,6 +125,7 @@ impl MulAssign<i32> for Fixed {
 
 impl Div<i32> for Fixed {
     type Output = Self;
+
     #[inline(always)]
     fn div(self, rhs: i32) -> Self {
         Self(self.0 / rhs)
@@ -137,9 +139,11 @@ impl DivAssign<i32> for Fixed {
     }
 }
 
-/// Truncating integer quotient of two fixed-point values (a plain number, not a `Fixed`).
+/// Truncating integer quotient of two fixed-point values (a plain number, not a
+/// `Fixed`).
 impl Div for Fixed {
     type Output = i32;
+
     #[inline(always)]
     fn div(self, rhs: Self) -> i32 {
         self.0 / rhs.0
@@ -148,6 +152,7 @@ impl Div for Fixed {
 
 impl Rem<i32> for Fixed {
     type Output = i32;
+
     #[inline(always)]
     fn rem(self, rhs: i32) -> i32 {
         self.0 % rhs
@@ -156,6 +161,7 @@ impl Rem<i32> for Fixed {
 
 impl Shl<u32> for Fixed {
     type Output = Self;
+
     #[inline(always)]
     fn shl(self, rhs: u32) -> Self {
         Self(self.0 << rhs)
@@ -171,6 +177,7 @@ impl ShlAssign<u32> for Fixed {
 
 impl BitXor for Fixed {
     type Output = Self;
+
     #[inline(always)]
     fn bitxor(self, rhs: Self) -> Self {
         Self(self.0 ^ rhs.0)
@@ -179,6 +186,7 @@ impl BitXor for Fixed {
 
 impl Shr<u32> for Fixed {
     type Output = Self;
+
     #[inline(always)]
     fn shr(self, rhs: u32) -> Self {
         Self(self.0 >> rhs)
@@ -194,6 +202,7 @@ impl ShrAssign<u32> for Fixed {
 
 impl BitAnd<i32> for Fixed {
     type Output = Self;
+
     #[inline(always)]
     fn bitand(self, rhs: i32) -> Self {
         Self(self.0 & rhs)

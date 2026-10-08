@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -21,11 +21,6 @@ workspace = true
 
 [features]
 default = []
-runtime = [
-    "wasm-direct-core/runtime",
-    "wasm-direct-http/runtime",
-    "wasm-direct-s3v4/runtime",
-]
 std = [
     "cdl-model-s3/std",
     "itertools/use_std",

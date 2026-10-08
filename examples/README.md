@@ -69,7 +69,7 @@ SQL은 각 예제의 `sql/`에 둡니다. 예제 안의 shell·Python 등 자동
 
 ```sh
 cargo test --locked --offline \
-  -p polyasm-examples --all-features --test programs
+  -p wasm-direct-example-polyasm-examples --all-features --test programs
 ```
 
 이 시험은 짧은 Ethernet 헤더, 네트워크 바이트 순서, 원자적 순환, 빈 체크섬 버퍼를 포함한 네 가지 동작을 검사합니다.
@@ -82,17 +82,17 @@ cargo test --locked --offline \
 env CARGO_TARGET_DIR=target/example-polyasm-xdp \
   RUSTFLAGS=-Zcodegen-backend=cranelift \
   cargo +polyasm-stage1 build --locked --offline --release --lib \
-  --target polyasm64-unknown-unknown -p polyasm-xdp-example
+  --target polyasm64-unknown-unknown -p wasm-direct-example-polyasm-xdp-guest
 
 env CARGO_TARGET_DIR=target/example-polyasm-atomic \
   RUSTFLAGS=-Zcodegen-backend=cranelift \
   cargo +polyasm-stage1 build --locked --offline --release --lib \
-  --target polyasm32-unknown-unknown -p polyasm-atomic-example
+  --target polyasm32-unknown-unknown -p wasm-direct-example-polyasm-atomic-guest
 
 env CARGO_TARGET_DIR=target/example-polyasm-checksum \
   RUSTFLAGS=-Zcodegen-backend=cranelift \
   cargo +polyasm-stage1 build --locked --offline --release --lib \
-  --target polyasm32-unknown-unknown -p polyasm-checksum-example
+  --target polyasm32-unknown-unknown -p wasm-direct-example-polyasm-checksum-guest
 ```
 
 성공하면 각 대상의 `release` 디렉터리에 `.poly` 파일이 생깁니다. 세 소스에는 `require_always` 증명이 있으며, 지원하지 않는 명령이 증명 범위에 들어오면 PolyASM 컴파일 자체가 실패합니다.
@@ -103,7 +103,7 @@ Linux XDP 시험은 `sudo -n`, `ip`, veth와 커널 eBPF 기능이 필요합니�
 
 ```sh
 cargo test --locked --offline \
-  -p polyasm-examples --features std,compiler-tests \
+  -p wasm-direct-example-polyasm-examples --features std,compiler-tests \
   --test xdp -- --nocapture
 ```
 
@@ -146,7 +146,7 @@ GUI 예제는 `Always<Accelerator, arch::Gpu>` 증명을 소스에 표시합니�
 
 ```sh
 cargo test --locked --offline \
-  -p polyasm-examples --features std,compiler-tests --test shaders
+  -p wasm-direct-example-polyasm-examples --features std,compiler-tests --test shaders
 ```
 
 브라우저의 WebGPU 계산과 canvas 표시도 [같은 예제의 브라우저 시험](../examples/polyasm-examples/runner/README.md#브라우저-webgpu)으로 확인할 수 있습니다.

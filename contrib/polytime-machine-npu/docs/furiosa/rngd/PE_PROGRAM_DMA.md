@@ -2,20 +2,20 @@
 
 `runtime/pe_bootstrap.rs::copy_program(destination,source,bytes)`는 PE local DMA와 scalar load/store를 결합한다. `bytes&~255` 영역은 256B descriptor로 전송하고 `bytes&255` 영역은 두 주소의 정렬에 따라 8B 또는 1B 접근으로 기록한다. HBM page는 Device 속성 `0x409`, 상주 프로그램 cache page는 Normal write-back 속성 `0x407`, runtime 영역은 `0x403`을 사용한다.
 
-| 주소·필드 | 값과 소비 지점 |
-|---|---|
-| `STATE+0x200` | 256B local DMA descriptor |
-| descriptor `+0x10/+0x18` | source/destination u64 |
+| 주소·필드                | 값과 소비 지점                           |
+| ------------------------ | ---------------------------------------- |
+| `STATE+0x200`            | 256B local DMA descriptor                |
+| descriptor `+0x10/+0x18` | source/destination u64                   |
 | descriptor `+0x20/+0x50` | 256B flit 개수; `+0x30/+0x60` stride 256 |
-| PE DMA `0x00c00000+0x48` | SQ tail; SQ entry `+0x100+8*tail` |
-| PE DMA `+0x58/+0x50` | CQ tail/head; index modulo 32 |
+| PE DMA `0x00c00000+0x48` | SQ tail; SQ entry `+0x100+8*tail`        |
+| PE DMA `+0x58/+0x50`     | CQ tail/head; index modulo 32            |
 
 `copy_descriptor_clear`는 descriptor 256B를 비우고 두 주소·limit·stride를 쓴다. SQ 게시 식은 `(tail+1)&31`이고, CQ 소비는 tail과 게시값의 일치를 기다려 head에 게시값을 기록한다. 원형 SDK PEOS `0x151dc..0x151f4`는 HBM base `0xc000000000`을 image source에 더해 helper `0x16178`로 전달한다. `0x16270..0x16284`는 descriptor의 `+0x10/+0x18/+0x20/+0x50`, `0x14be8..0x14c48`은 256B count·stride, `0x25aa0..0x25ae0`과 `0x18dd4..0x18e44`는 SQ/CQ 인덱스를 설정한다.
 
-| host frame opcode | byte 배열 | PE 분기 |
-|---|---|---|
-| COPY 4 | 16B header + 24B 레코드 배열 | `copy_hbm_record` |
-| RUN_COPIES 5 | 16B header + argv count u32 + copy count u32 + argv u64 배열 + 24B 레코드 배열 | `run_copy_record` → `run_program` |
+| host frame opcode | byte 배열                                                                      | PE 분기                           |
+| ----------------- | ------------------------------------------------------------------------------ | --------------------------------- |
+| COPY 4            | 16B header + 24B 레코드 배열                                                   | `copy_hbm_record`                 |
+| RUN_COPIES 5      | 16B header + argv count u32 + copy count u32 + argv u64 배열 + 24B 레코드 배열 | `run_copy_record` → `run_program` |
 
 복사 레코드는 `{source:u64,destination:u64,length:u64}`다. 두 PE 분기는 각 레코드를 최대 8MiB 구간으로 나눠 `copy_program`에 제출한다. `RngdSession::copy_hbm_many`는 opcode 4 레코드를 묶는다. `run_tasks_with_copies`는 단일 lead 작업과 1000B 이내 프레임을 opcode 5로 결합하고, 그 밖의 task 배열에는 COPY와 RUN 프레임을 발행한다. 응답 byte 16/24의 u64은 복사·작업 CNT tick을 담는다. resident cache의 활성 범위 밖 구간 복사도 같은 HBM 주소 체계와 PE ATU 창을 사용한다.
 

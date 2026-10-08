@@ -2,12 +2,12 @@
 
 `guest/src/kmod/node.rs::node_open`은 fused physical PE mask를 독점 점유한다. `pe.rs::Slot`은 physical PE별 `{address,size,raw}` image record를 보관한다. 채널 ioctl 4의 `packed_ids` bit31은 자체 image, bit30은 NEC·PEC 준비 요청, 하위 8bit는 PE mask다. 준비 요청은 `size=32`, `user=&reserved[8]`을 사용한다.
 
-| 입력 | 커널 함수 | 소유 결과 |
-|---|---|---|
-| `0xc0000000|mask` | `node.rs::channel_ioctl → native_boot::prepare` | PE별 clock·reset·PEC와 `reserved[physical]` |
-| `0x80000000|(1<<pe)`, image | `pe.rs::stage_raw → native_boot::stage` | 물리 SPM DMA 및 `{address=1,size,raw=true}` |
-| 정식 image, mask | `pe.rs::stage` | HBM image address·size |
-| fused PE node open | `pe.rs::start` | 대표 PE의 host CQ, SQ, worker, core 소유권 |
+| 입력                         | 커널 함수                                       | 소유 결과                                   |
+| ---------------------------- | ----------------------------------------------- | ------------------------------------------- |
+| `0xc0000000\|mask`           | `node.rs::channel_ioctl → native_boot::prepare` | PE별 clock·reset·PEC와 `reserved[physical]` |
+| `0x80000000\|(1<<pe)`, image | `pe.rs::stage_raw → native_boot::stage`         | 물리 SPM DMA 및 `{address=1,size,raw=true}` |
+| 정식 image, mask             | `pe.rs::stage`                                  | HBM image address·size                      |
+| fused PE node open           | `pe.rs::start`                                  | 대표 PE의 host CQ, SQ, worker, core 소유권  |
 
 사용자 경로 `runtime/driver.rs::upload_bootstrap`은 ATU 설정, ioctl 준비, `sfr::group_controls`의 64bit 제어 word(PE가 EL3에서 게시)와 관리 명령 101의 PE별 SPM image를 결합한다([DEVICE_CLAIM.md](DEVICE_CLAIM.md)). `start_pe`는 mask의 최하위 PE를 대표 file로 연다. `pe.rs::start`는 4096B coherent host CQ를 만들고 SQ queue `virtual_npu_id*8+representative_pe`를 선택한다. 관리 명령 1 payload `{physical_PE,CQ_IOVA_lo,CQ_IOVA_hi,function_id}`가 CQ를 관리 firmware에 등록한다.
 

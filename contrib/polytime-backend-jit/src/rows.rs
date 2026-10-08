@@ -22,7 +22,7 @@
 //! written from the names and the **sources**. A table copied into this crate
 //! was a second statement of the first, and a second statement is short by
 //! exactly the row somebody added since it was copied — which is what the
-//! frame-save word and the refusal site had just become.
+//! frame-save word and the stop site had just become.
 //!
 //! What this crate still owns is [`operand`], which is the other half of a
 //! source: `polyasm-format` says *which field of the decoded step* an operand
@@ -92,8 +92,8 @@ pub struct Issue {
     /// Where in the body this row is issued.
     ///
     /// The counter the step itself sits at, which is what the `Trap` row
-    /// spells its refusal against: a refusal names the place it is written,
-    /// and a machine handed nothing would have to refuse at whichever counter
+    /// spells its stop against: a stop names the place it is written,
+    /// and a machine handed nothing would have to stop at whichever counter
     /// it last heard about.
     pub site: u32,
     /// The directed step this row's transfer lands on, where it has one.
@@ -129,7 +129,7 @@ pub struct Issue {
 ///
 /// A row whose signature names a landing is only ever directed by a walk that
 /// resolved one, so an absence here is the walk having issued a transfer it
-/// never named a landing for, and that is a refusal rather than a jump to
+/// never named a landing for, and that is a stop rather than a jump to
 /// somewhere.
 pub fn target(issue: &Issue) -> Result<u32> {
     let Some(target) = issue.target else {
@@ -187,7 +187,7 @@ pub struct Slotted<'a> {
 ///
 /// A row whose signature names a register in that slot is only ever issued by
 /// a walk that resolved one, so an absence here is the walk having spelled a
-/// row without the register its schema names — which is a refusal rather than
+/// row without the register its schema names — which is a stop rather than
 /// register zero. That substitution is the whole reason the slots are
 /// `Option<Register>` and not a `u8` array: an unnamed slot decoded as zero,
 /// and zero is `R0`'s own number.
@@ -219,7 +219,7 @@ where
     })
 }
 
-/// Answers the wide constant one row carries, or refuses where there is none.
+/// Answers the wide constant one row carries, or stops where there is none.
 pub fn wide(issue: &Issue) -> Result<u128> {
     let Some(wide) = issue.wide else {
         bail!(
@@ -235,7 +235,7 @@ pub fn wide(issue: &Issue) -> Result<u128> {
 ///
 /// The decoder reads every signed field into one word, so a row naming a byte
 /// or a half word is narrowed here, where the narrowing is visible and names
-/// the row it refused rather than dropping the high bytes without saying so.
+/// the row it stopped rather than dropping the high bytes without saying so.
 /// Which width to narrow to is the signature's own answer and arrives as the
 /// parameter's type, so no list of widths stands here.
 pub fn signed<T>(issue: &Issue) -> Result<T>
@@ -280,7 +280,7 @@ where
 /// zero: a frame that reserves nothing is a frame that is not there, and the
 /// registry says so in the type rather than leaving every reader to know that
 /// one particular number means "no frame". A width that will not fit an
-/// unsigned word is a refusal, because a negative reservation is a frame
+/// unsigned word is a stop, because a negative reservation is a frame
 /// growing the wrong way and there is no honest narrowing of it.
 pub fn extent(issue: &Issue) -> Result<Option<::core::num::NonZeroU32>> {
     let Ok(width) = u32::try_from(issue.immediate) else {
@@ -294,7 +294,7 @@ pub fn extent(issue: &Issue) -> Result<Option<::core::num::NonZeroU32>> {
     Ok(::core::num::NonZeroU32::new(width))
 }
 
-/// Refuses the landings of a table this walk expands rather than directs.
+/// Stops the landings of a table this walk expands rather than directs.
 ///
 /// A jump table becomes one equality branch per arm and an unconditional
 /// transfer to the last, because the last arm is what the format says an index
@@ -302,7 +302,7 @@ pub fn extent(issue: &Issue) -> Result<Option<::core::num::NonZeroU32>> {
 /// machine: what a machine sees is the transfers it became, and an [`Issue`]
 /// carries no arms because the walk has no table left to put in one.
 ///
-/// It is a refusal of the *operand* and not an arm of the fan-out, so the
+/// It is a stop of the *operand* and not an arm of the fan-out, so the
 /// table row calls its own method like every other row and the reason it
 /// cannot be answered is a value the caller reads.
 pub fn arms(issue: &Issue) -> Result<&'static [Option<u32>]> {
@@ -319,7 +319,7 @@ pub fn arms(issue: &Issue) -> Result<&'static [Option<u32>]> {
 /// The whole of what this crate says about operands. `polyasm-format` states
 /// which field of the decoded step each operand was read into, and this says
 /// where that field sits here — one arm per source, eleven of them, and none
-/// of them naming a row. A source that can be absent refuses through the
+/// of them naming a row. A source that can be absent stops through the
 /// caller's own `?`, so which operands are fallible is the source's answer and
 /// not a list.
 macro_rules! operand {
@@ -423,7 +423,7 @@ macro_rules! directed {
         /// The one place a walk names an instruction. Which method is called
         /// is the row, and the row alone: no tag crosses into a machine, and a
         /// machine that has not answered a row is named by the compiler at the
-        /// method rather than by a refusal at run time.
+        /// method rather than by a stop at run time.
         pub fn issue<M>(directed: Directing<'_, M>) -> Result<()>
         where
             M: Emitter + ?Sized,

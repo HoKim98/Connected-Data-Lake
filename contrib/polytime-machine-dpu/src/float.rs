@@ -1,9 +1,7 @@
 //! What a floating-point step becomes on a data-path unit.
 //!
-//! The unit is an AArch64 core and AArch64 has a full floating-point file.
-//! This crate wrote none of it and its capabilities claimed none of it, which
-//! is not a lie but is a placeholder: a machine whose answer to a whole
-//! register file is a refusal has not been asked the question.
+//! The unit is an AArch64 core and AArch64 has a full floating-point file,
+//! which this module spells.
 //!
 //! # One file, two spellings
 //!
@@ -37,7 +35,7 @@
 //! are the wrong instructions, an assembler takes all six alike, and only
 //! executing them on a NaN tells them apart.
 //!
-//! # Why eight rows are refused
+//! # Why eight rows end with an error
 //!
 //! `fcvtzs` and `fcvtzu` **saturate**: `1e30` becomes `2147483647` and a NaN
 //! becomes zero, which was measured and not assumed. That makes them exactly
@@ -47,8 +45,8 @@
 //! has no trapping conversion, and the bounds test that would stand in for
 //! one needs two float constants and a register to hold them, which a walk
 //! handing over one step at a time has none of. So the eight saturating rows
-//! are written and the eight trapping rows are refused by name, rather than
-//! written as the saturating instruction and reported as emitted.
+//! are written and the eight trapping rows end with an error that names
+//! them, since the saturating instruction computes a different answer.
 
 use ::polyasm_format::{
     access::{Value, access},
@@ -59,7 +57,7 @@ use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
 use crate::{
-    consts::{BODY, FLOAT_SLOTS, SCRATCH},
+    consts::{BODY, FLOAT_REGISTERS, FLOAT_SLOTS, SCRATCH},
     sink::Sink,
 };
 
@@ -101,7 +99,7 @@ impl Width {
     /// general register rather than its low half.
     ///
     /// `fmov` pairs a `s` with a `w` and a `d` with an `x`, and pairing them
-    /// any other way is an instruction the assembler refuses. It is answered
+    /// any other way is an instruction the assembler stops at. It is answered
     /// here so the two places that move bits between the files read one
     /// statement of it.
     #[inline]
@@ -261,9 +259,10 @@ pub enum Shape {
 
 /// Answers what one opcode becomes, or nothing where it is no float step.
 ///
-/// `None` is not a refusal: an integer opcode reaches here and answers
+/// `None` is not an error: an integer opcode reaches here and answers
 /// nothing, and the caller goes on to its own tables. A float row this
-/// machine has no spelling for is refused by [`refuse`] instead, so the two
+/// machine has no spelling for ends with an error in [`unsupported`]
+/// instead, so the two
 /// questions never collapse into one answer that means both.
 pub fn shape(opcode: Opcode) -> Option<Shape> {
     let binary = |mnemonic, width| Some(Shape::Binary { mnemonic, width });
@@ -412,10 +411,10 @@ pub fn spells(opcode: Opcode) -> bool {
     shape(opcode).is_some() || accessed(opcode).is_some()
 }
 
-/// Refuses a register the floating file has not.
+/// Stops with an error at a register the floating file has not.
 ///
 /// AArch64 numbers thirty-two of them and the guest may name more, so the
-/// refusal names the register rather than leaving an assembler to answer
+/// error names the register rather than leaving an assembler to answer
 /// about text nobody wrote by hand. The general file's own reservations
 /// ([`crate::emit::admits`]) do not apply: nothing in this convention spends
 /// a floating register on the window, the scratch pair or the frame pointer.
@@ -425,7 +424,7 @@ pub fn spells(opcode: Opcode) -> bool {
 /// and is the whole [`FLOAT_REGISTERS`] where a caller asked for no packed
 /// bank. It is a parameter and not a constant because the two banks are views
 /// of one file: a machine asked for sixteen packed registers has sixteen
-/// floating ones, and a refusal that still named thirty-two would let a guest
+/// floating ones, and an error that still named thirty-two would let a guest
 /// assemble `d20` onto a register the packed bank owns.
 pub fn admits(register: u8, held: u8) -> Result<()> {
     if register >= held {
@@ -437,13 +436,6 @@ pub fn admits(register: u8, held: u8) -> Result<()> {
     }
     Ok(())
 }
-
-/// How many registers the AArch64 floating-point file holds.
-///
-/// Thirty-two, which is the architecture's number and not a policy: `v0`
-/// through `v31` are what the encoding can name, and a guest register past
-/// them has no spelling at all.
-pub const FLOAT_REGISTERS: u8 = 32;
 
 /// Writes the instructions one floating-point step becomes.
 ///
@@ -620,12 +612,12 @@ pub fn transfer(
     sink.newline()
 }
 
-/// Refuses a float step this machine has no spelling for.
+/// Stops with an error at a float step this machine has no spelling for.
 ///
-/// Named separately from [`spells`] so the refusal carries the opcode and,
+/// Named separately from [`spells`] so the error carries the opcode and,
 /// for the eight conversions the format ends a record on, says what is
 /// missing rather than only that nothing is written.
-pub fn refuse(opcode: Opcode) -> Result<()> {
+pub fn unsupported(opcode: Opcode) -> Result<()> {
     if traps_rather_than_saturating(opcode) {
         bail!(
             Unsupported,
@@ -633,7 +625,7 @@ pub fn refuse(opcode: Opcode) -> Result<()> {
              AArch64 has only `fcvtzs`, which saturates: it answers \
              2147483647 for 1e30 and zero for a NaN, which was measured on \
              this machine. The saturating row beside this one is written; \
-             this one is refused rather than spelled as an instruction that \
+             this one ends with an error rather than spelling an instruction that \
              answers a number where the format ends the body"
         )
     }

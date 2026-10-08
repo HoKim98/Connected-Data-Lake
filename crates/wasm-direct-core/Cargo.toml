@@ -421,9 +421,13 @@ dlmalloc = { workspace = true, optional = true, features = ["global"] }
 
 [target.'cfg(target_os = "hyperlight")'.dependencies]
 # Dynamic Linking
-hyperlight-common = { version = "=0.13", default-features = false }
-hyperlight-guest = { version = "=0.13" }
-hyperlight-guest-bin = { version = "=0.13" }
+hyperlight-common = { workspace = true }
+hyperlight-guest = { workspace = true }
+hyperlight-guest-bin = { workspace = true, features = [
+    "libc",
+    "macros",
+    "printf",
+] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # eDMA / io-uring

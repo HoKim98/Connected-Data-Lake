@@ -1,14 +1,12 @@
 [package]
-name = "polyverse-palette-runner"
-version.workspace = true
+name = "wasm-direct-example-polyverse-palette"
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
+rust-version.workspace = true
+version.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
-example-runner = { workspace = true, features = ["gui"] }
-clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
-guest = { package = "polyverse-palette-example", path = "../guest", features = ["std"] }
+wasm-direct-example-base = { workspace = true, features = ["gui"] }

@@ -15,7 +15,7 @@ use polylogy_graph::{Calibration, Graph, Group, Plan};
 use crate::{Report, Result, namespace::Claim};
 
 /// Where the work of one group runs.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Endpoint {
     /// In the calling process: the group sits on this machine in the
     /// physical form.
@@ -49,8 +49,18 @@ pub struct Deployment {
 }
 
 impl Deployment {
-    pub(crate) const fn new(plan: Plan, held: Vec<Held>, graph: Graph, calibration: Calibration) -> Self {
-        Self { plan, held, graph, calibration }
+    pub(crate) const fn new(
+        plan: Plan,
+        held: Vec<Held>,
+        graph: Graph,
+        calibration: Calibration,
+    ) -> Self {
+        Self {
+            plan,
+            held,
+            graph,
+            calibration,
+        }
     }
 
     /// The plan the deployment holds.

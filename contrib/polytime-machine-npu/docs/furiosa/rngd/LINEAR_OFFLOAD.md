@@ -2,15 +2,15 @@
 
 32-bit guest의 힌트 콜리 가운데 정적 이식성 검사가 이슈를 내는 콜리(간접 호출, 쓰기 가능한 static, 함수 주소, 원자 접근, 중첩 힌트, 호스트 서비스)와 인자를 레지스터로 받는 콜리는 linear 클래스로 장치에 간다. 장치는 guest linear block 전체를 CPU와 같은 주소에 두고 콜리의 closure 전체를 그 위에서 실행한다. 매개변수 하나(인자 word 배열 주소)를 받는 이슈 0개 콜리는 port 클래스([HINTED_DEPLOYMENT.md](HINTED_DEPLOYMENT.md))로 가고, 64-bit 주소 이미지와 packet 문맥은 port 클래스에 남는다.
 
-경로: `lane.rs::emit` → `offload.rs::open` → `hinted::hinted_callees`(`CalleeClass::Linear`, `SourcePlan::linear_admission`) → `offload/linear.rs::open`(binding, 배치 스레드 시작) → `offload/cache.rs::prepare_linear` → `polytime_machine_npu::compiler::linear::compile`.
+경로: `lane.rs::emit` → `offload.rs::open` → `offload/discover.rs::discover`(`CalleeClass::Linear`, `SourcePlan::linear_admission`) → `offload/linear.rs::open`(binding, 배치 스레드 시작) → `offload/cache.rs::prepare_linear` → `polytime_machine_npu::compiler::linear::compile`.
 
 ## 분류
 
-| 조건 | 클래스 |
-|---|---|
-| `admissions` 이슈 0개, 매개변수 하나 | port |
-| 이슈 있음 또는 레지스터 인자, 32-bit 포인터, `Packet*` 0개 | linear |
-| 그 밖 | CPU 본문 |
+| 조건                                                       | 클래스   |
+| ---------------------------------------------------------- | -------- |
+| `admissions` 이슈 0개, 매개변수 하나                       | port     |
+| 이슈 있음 또는 레지스터 인자, 32-bit 포인터, `Packet*` 0개 | linear   |
+| 그 밖                                                      | CPU 본문 |
 
 ## 컴파일 (`contrib/polytime-machine-npu/src/compiler/linear.rs`)
 
@@ -34,38 +34,38 @@ lsr w24, w24, #16
 strb wzr, [x23, x24]            (log[granule] = 0)
 ```
 
-| 항목 | 값 |
-|---|---|
-| granule | 64 KiB (`PAGE_LOG_GRANULE_SHIFT` 16) |
-| log 크기 | 65,536 B, 기본값 0xff, 표시 0 |
-| log base | X23 (`PAGE_LOG_REGISTER`), 본문이 보존 |
-| 표시 scratch | X24 (`PAGE_LOG_SCRATCH`) |
+| 항목         | 값                                     |
+| ------------ | -------------------------------------- |
+| granule      | 64 KiB (`PAGE_LOG_GRANULE_SHIFT` 16)   |
+| log 크기     | 65,536 B, 기본값 0xff, 표시 0          |
+| log base     | X23 (`PAGE_LOG_REGISTER`), 본문이 보존 |
+| 표시 scratch | X24 (`PAGE_LOG_SCRATCH`)               |
 
-## Launcher (`linear::LAUNCHER`, 119 word, resident task 1)
+## Launcher (`linear::launcher`, 119 word, resident task 1)
 
-| word | 내용 | word | 내용 |
-|---|---|---|---|
-| 0 | linear block VA (WB alias) | 7 | 쓴 granule 목록 VA (u32) |
-| 1 | text VA | 8 | call block VA |
-| 2 | 레코드 text offset (X2) | 9 | flags |
-| 3 | 레지스터 파일 VA | 10 | upload 목록 VA (start, bytes) |
-| 4 | 레지스터 파일 bytes | 11 | upload 수 |
-| 5 | native stack top VA | 12 | guest R30 |
-| 6 | page log VA | 13, 14.. | argc, R0.. |
+| word | 내용                       | word     | 내용                          |
+| ---- | -------------------------- | -------- | ----------------------------- |
+| 0    | linear block VA (WB alias) | 7        | 쓴 granule 목록 VA (u32)      |
+| 1    | text VA                    | 8        | call block VA                 |
+| 2    | 레코드 text offset (X2)    | 9        | flags                         |
+| 3    | 레지스터 파일 VA           | 10       | upload 목록 VA (start, bytes) |
+| 4    | 레지스터 파일 bytes        | 11       | upload 수                     |
+| 5    | native stack top VA        | 12       | guest R30                     |
+| 6    | page log VA                | 13, 14.. | argc, R0..                    |
 
 flags: bit0 `ic iallu`, bit1 upload 목록 `dc ivac`, bit2 본문 건너뜀, bit3 쓴 granule마다 `dc civac`.
 본문 반환 뒤 call block = (status, R0, R1, granule 수). launcher는 log를 8 B씩 읽어 0 byte의 granule을 목록에 넣고 0xff로 되돌린 뒤 log, 목록, call block을 `dc civac`하고 `[0xfb000 + 0x4fc0]`으로 나간다.
 
 ## 장치 영역
 
-| offset | 내용 |
-|---|---|
-| `[0, 4 GiB)` | guest block (CPU guest memory와 같은 주소) |
+| offset           | 내용                                                                                                               |
+| ---------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `[0, 4 GiB)`     | guest block (CPU guest memory와 같은 주소)                                                                         |
 | `[4 GiB, 6 GiB)` | 간격: native 주소 store의 표시 `(주소 - linear) mod 2^32`가 guest 주소 공간 가운데(granule 0x8000 부근)에 떨어진다 |
-| `6 GiB` | 레지스터 파일 + native stack 8 MiB |
-| 다음 | page log 64 KiB |
-| 64 KiB 정렬 | text |
-| 다음 | granule 목록 256 KiB, call block 4 KiB, upload 목록 1 MiB |
+| `6 GiB`          | 레지스터 파일 + native stack 8 MiB                                                                                 |
+| 다음             | page log 64 KiB                                                                                                    |
+| 64 KiB 정렬      | text                                                                                                               |
+| 다음             | granule 목록 256 KiB, call block 4 KiB, upload 목록 1 MiB                                                          |
 
 내린 granule은 64 B 단위로 host와 비교해 다른 블록만 guest memory에 쓴다. 읽기 전용 page와 native 주소 표시가 가리킨 page는 그대로 남는다.
 
@@ -86,11 +86,11 @@ flags: bit0 `ic iallu`, bit1 upload 목록 `dc ivac`, bit2 본문 건너뜀, bit
 콜리마다 첫 호출:
 1. launch 전에 죽은 guest 프레임 `[호출자 SP - frame_bytes, 호출자 SP)`에 host byte를 올린다.
 2. 장치가 돈다.
-3. 호출 전 guest memory의 사본(`MAP_NORESERVE` 4 GiB, page마다 첫 접근 때 host에서 복사)에서 인터프리터가 같은 인자 레지스터와 R30으로 같은 레코드를 돈다. 호스트 연산에 닿은 호출은 거절된다.
+3. 호출 전 guest memory의 사본(`MAP_NORESERVE` 4 GiB, page마다 첫 접근 때 host에서 복사)에서 인터프리터가 같은 인자 레지스터와 R30으로 같은 레코드를 돈다. 호스트 연산에 닿은 호출은 CPU 본문으로 돈다.
 4. 장치가 쓴 granule과 인터프리터가 쓴 page를 죽은 프레임 `[heap 끝, 호출자 SP)` 밖에서 byte 단위로 맞추고, 값을 반환하는 콜리는 R0도 맞춘다.
 5. 같으면 콜리는 승인되고 이 호출의 장치 결과가 그대로 답한다. 다르면 첫 차이 주소(장치 값, 인터프리터 값)와 차이 byte 수를 출력하고, 장치 block을 host byte로 되돌리고, CPU 본문이 답한다.
 
-`POLYTIME_NPU_DUMP=<dir>`는 거절된 admission의 장치·인터프리터 granule byte를 남긴다. host가 동기화 밖에서 쓴 영역(되돌림, 0 채움, 죽은 프레임)은 다음 launch의 upload 목록에 들어가 PE cache에서 버려진다.
+`POLYTIME_NPU_DUMP=<dir>`는 불일치 admission의 장치·인터프리터 granule byte를 남긴다. host가 동기화 밖에서 쓴 영역(되돌림, 0 채움, 죽은 프레임)은 다음 launch의 upload 목록에 들어가 PE cache에서 버려진다.
 
 ## 호출 규약 (LLVM 레인 `lower.rs::call`)
 
@@ -104,11 +104,11 @@ linear binding(`OffloadBinding::linear`)은 콜리의 live-in 정수 레지스�
 
 linear 콜리의 호출마다 lane 본문, 그 콜리와 일치하는 host kernel(`offload/native.rs::standby`, interpreter probe로 승인), NPU 가운데 하나가 답한다. `efficiency` 정책은 `E = host / (device + transfer + launch)`를 polylogy `offload_efficiency`로 계산한다(`runtime/efficiency.rs::OffloadRoute`, 이 machine의 graph에서 host vertex → 임차한 카드의 경로).
 
-| 항 | 값 |
-|---|---|
-| host, device | 콜리의 앞선 호출이 잰 operand byte당 시간 × 이번 호출의 operand byte |
-| transfer | leaf 콜리: 읽기 객체마다 `valid` 밖 page의 upload와 그 page가 host refill 때 낼 쓰기 fault를 한 몫으로 묶어 객체의 남은 읽기 수로 나눈다. 그 밖의 콜리: 마지막 동기화 이후 쓰인 guest byte. 장치가 돌려줄 byte를 더하고 경로 대역으로 나눈다(측정 upload가 calibration class를 갱신) |
-| launch | 측정한 호출당 고정 비용(쓰기 scan, download, 병합) |
+| 항           | 값                                                                                                                                                                                                                                                                                   |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| host, device | 콜리의 앞선 호출이 잰 operand byte당 시간 × 이번 호출의 operand byte                                                                                                                                                                                                                 |
+| transfer     | leaf 콜리: 읽기 객체마다 `valid` 밖 page의 upload와 그 page가 host refill 때 낼 쓰기 fault를 한 몫으로 묶어 객체의 남은 읽기 수로 나눈다. 그 밖의 콜리: 마지막 동기화 이후 쓰인 guest byte. 장치가 돌려줄 byte를 더하고 경로 대역으로 나눈다(측정 upload가 calibration class를 갱신) |
+| launch       | 측정한 호출당 고정 비용(쓰기 scan, download, 병합)                                                                                                                                                                                                                                   |
 
 재사용 항(`placement.rs::Reuse`, `linear.rs::{settle, count_reads, pending}`): 객체는 leaf 읽기 범위의 page 범위다. 세대는 객체 byte가 바뀐 뒤 다음 변화까지의 읽기 수다. 변화는 호출 앞 `settle`이 거둔다: 그 사이 host 연산이 닿은 범위(`note_host_call`)와 카드가 가진 page에 닿은 쓰기(`take_written_runs`, 그 page는 `valid`에서 빠진다). 끝난 세대는 page 수로 무게를 단 길이 분포(새 세대 무게 1/64)에 들어간다. 읽기 `r`번을 지난 객체의 남은 읽기는 `r`보다 긴 세대의 평균 남은 길이, 그런 세대가 없으면 `max(r, 1)`이다. 호출의 `reuse`는 객체 pending byte로 무게를 단 조화 평균이고 `refill`은 page당 쓰기 fault(write watch가 열릴 때 256 page scratch에서 잰 값) × page 수다. polylogy `Offload::{reuse, refill_seconds}`가 `(upload + refill) / reuse`를 transfer에 넣는다. 한 번만 읽히는 data는 길이 1 세대만 남기므로 `reuse` 1이고 upload 전체가 그 호출에 실린다.
 
@@ -116,8 +116,8 @@ polylogy가 승인하면(`E > 1`) NPU가, 그 밖에는 host kernel이, kernel�
 
 ## 노브
 
-| 변수 | 값 |
-|---|---|
-| `POLYTIME_NPU` | `device`(기본), `emulate` |
-| `POLYTIME_NPU_WAIT` | `1`이면 linear 호출이 배치를 기다린다 |
-| `POLYTIME_NPU_DUMP` | 거절된 admission의 장치·인터프리터 byte를 남길 디렉터리 |
+| 변수                | 값                                                      |
+| ------------------- | ------------------------------------------------------- |
+| `POLYTIME_NPU`      | `device`(기본), `emulate`                               |
+| `POLYTIME_NPU_WAIT` | `1`이면 linear 호출이 배치를 기다린다                   |
+| `POLYTIME_NPU_DUMP` | 불일치 admission의 장치·인터프리터 byte를 남길 디렉터리 |

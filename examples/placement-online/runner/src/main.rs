@@ -18,27 +18,28 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let executable = match args.executable {
         Some(path) => path,
         None => {
-            example_runner::build(
+            wasm_direct_example_base::build(
                 "crates/wasm-direct/Cargo.toml",
                 &["--no-default-features", "--features", "bench"],
             )?;
-            example_runner::target().join("release/wasm-direct")
+            wasm_direct_example_base::target().join("release/wasm-direct")
         }
     };
     let module = match args.module {
         Some(path) => path,
         None => {
-            example_runner::build(
+            wasm_direct_example_base::build(
                 "examples/placement-online/guest/Cargo.toml",
                 &["--features", "std"],
             )?;
-            example_runner::target()
+            wasm_direct_example_base::target()
                 .join("release/libplacement_online_guest.so")
         }
     };
     let root = match args.output {
         Some(path) => path,
-        None => example_runner::work_dir("placement-online")?.join("output"),
+        None => wasm_direct_example_base::work_dir("placement-online")?
+            .join("output"),
     };
     fs::create_dir(&root)?;
     let repetitions = args.repetitions as usize;

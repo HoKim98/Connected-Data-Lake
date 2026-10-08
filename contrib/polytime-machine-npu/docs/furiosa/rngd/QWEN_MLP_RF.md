@@ -4,21 +4,21 @@
 
 RF module byte i는 Main `+0x448+i`, operation byte는 `+0x450+i`다. 설치 b7 ELF formatter `0x3b35b50`은 pointer 표 `0xa639748`와 길이 표 `0x787108`에서 이름을 읽는다.
 
-| raw | module | raw | module |
-|---:|---|---:|---|
-| 10 | FpFma | 15 | ReduceFpDiv |
-| 11 | FpFpu | 16 | ClipAdd |
-| 12 | FpExp | 17 | ClipMax |
-| 13 | FpMul0 | 18 | ClipMin |
-| 14 | FpMul1 | 19 | SplitLayer |
+| raw | module | raw | module      |
+| --: | ------ | --: | ----------- |
+| 10  | FpFma  | 15  | ReduceFpDiv |
+| 11  | FpFpu  | 16  | ClipAdd     |
+| 12  | FpExp  | 17  | ClipMax     |
+| 13  | FpMul0 | 18  | ClipMin     |
+| 14  | FpMul1 | 19  | SplitLayer  |
 
 Reader4의 operation `0x23`은 OperandRead/access unit2, writer5 `0x02`는 OperandWrite다. Writer formatter `0x82e92e0`의 operation enum은 Nop0, Write1, OperandWrite2이며 reader formatter `0x82ea270`은 Nop0, BroadcastRead1, ContiguousRead2, OperandRead3이다.
 
-| SPM Main | route·mode | RF reader4/writer5 | 저장 값 |
-|---|---|---|---|
-| `0xef00/0xf4e8` | VRU `0x0143`, DPE | module 0/0 | BF16 UP projection |
+| SPM Main         | route·mode                                                | RF reader4/writer5          | 저장 값                  |
+| ---------------- | --------------------------------------------------------- | --------------------------- | ------------------------ |
+| `0xef00/0xf4e8`  | VRU `0x0143`, DPE                                         | module 0/0                  | BF16 UP projection       |
 | `0xfb50/0x10078` | VRU `0x3145`, FPU `0xf0000106`, Mul0 `0x00f0000000010021` | module13/19, operation23/02 | BF16 SiLU, SRAM `0xaa00` |
-| `0x105a0` | FP route `0x100006`, FMA `0x0088000000020023` | module10/10, operation23/02 | BF16 activated |
+| `0x105a0`        | FP route `0x100006`, FMA `0x0088000000020023`             | module10/10, operation23/02 | BF16 activated           |
 
 SPM `0xfb50/0x10078`의 FP route는 cluster input→FPU hardware mode6→Mul0→cluster output이다. ELF unary producer는 mode6을 sigmoid에 연결한다. `+0x3f2/+0x3f3=1/1`은 split/concat layer mode다. Reader4는 FpMul0, writer5는 SplitLayer이며 같은 RF base `0x480/0x880`에서 FP32 gate operand를 공급한다. Main commit 변환 1과 32/16-B 폭은 SRAM `0xaa00`의 BF16 SiLU 저장을 만든다.
 

@@ -1,18 +1,21 @@
 //! Linux ELF load segments and process termination numbers.
 
-use crate::executable::{Architecture, Plan};
 use alloc::{vec, vec::Vec};
+
 use polyasm_format::register::Register;
 use polytime_core::Result;
-use wasm_direct_core::error::{bail, error};
+use wasm_direct_core::{
+    error::{bail, error},
+    primitive::U64Primitive,
+};
 
-const PAGE: usize = 4096;
-const LOAD_ADDRESS: u64 = 0x0040_0000;
-pub(crate) const TEXT_ADDRESS: u64 = LOAD_ADDRESS + PAGE as u64;
-pub(crate) const EXIT_X86_64: u64 = 60;
-pub(crate) const EXIT_AARCH64: u64 = 93;
-pub(crate) const EXIT_RISCV64: u64 = 93;
-pub(crate) const TRAPPED: u64 = 125;
+pub(crate) use crate::consts::sys::linux::executable::{
+    EXIT_AARCH64, EXIT_RISCV64, EXIT_X86_64, TEXT_ADDRESS, TRAPPED,
+};
+use crate::{
+    consts::{executable::PAGE, sys::linux::executable::LOAD_ADDRESS},
+    executable::{Architecture, Plan},
+};
 
 pub(crate) struct Layout {
     pub(crate) file_offset: usize,
@@ -25,13 +28,14 @@ impl Layout {
             .checked_add(text_bytes)
             .and_then(|end| end.checked_next_multiple_of(PAGE))
             .ok_or_else(|| error!(OutOfMemory, "ELF text extent overflowed"))?;
-        let register_file = LOAD_ADDRESS + file_offset as u64;
+        let register_file = LOAD_ADDRESS + file_offset.to_u64();
         Ok(Self {
             file_offset,
             register_file,
             linear_memory: register_file
-                + crate::file::register_file_bytes().next_multiple_of(16)
-                    as u64,
+                + crate::file::register_file_bytes()
+                    .next_multiple_of(16)
+                    .to_u64(),
         })
     }
 }
@@ -59,9 +63,9 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
         .checked_add(plan.memory_bytes.max(plan.stack_top))
         .filter(|bytes| layout.register_file.checked_add(*bytes).is_some())
         .ok_or_else(|| error!(OutOfMemory, "ELF memory extent overflowed"))?;
-    let packet_offset = length.checked_next_multiple_of(PAGE).ok_or_else(|| {
-        error!(OutOfMemory, "ELF packet offset overflowed")
-    })?;
+    let packet_offset = length
+        .checked_next_multiple_of(PAGE)
+        .ok_or_else(|| error!(OutOfMemory, "ELF packet offset overflowed"))?;
     let file_length = match &plan.packet {
         Some(packet) => {
             if layout.register_file + mapped_memory_bytes
@@ -69,9 +73,11 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
             {
                 bail!(InvalidInput, "linear memory overlaps the packet segment")
             }
-            packet_offset.checked_add(packet.bytes.len().max(1)).ok_or_else(|| {
-                error!(OutOfMemory, "ELF packet length overflowed")
-            })?
+            packet_offset
+                .checked_add(packet.bytes.len().max(1))
+                .ok_or_else(|| {
+                    error!(OutOfMemory, "ELF packet length overflowed")
+                })?
         }
         None => length,
     };
@@ -85,7 +91,7 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
     };
     elf[18..20].copy_from_slice(&machine.to_le_bytes());
     elf[20..24].copy_from_slice(&1_u32.to_le_bytes());
-    elf[24..32].copy_from_slice(&(LOAD_ADDRESS + PAGE as u64).to_le_bytes());
+    elf[24..32].copy_from_slice(&(LOAD_ADDRESS + PAGE.to_u64()).to_le_bytes());
     elf[32..40].copy_from_slice(&64_u64.to_le_bytes());
     elf[52..54].copy_from_slice(&64_u16.to_le_bytes());
     elf[54..56].copy_from_slice(&56_u16.to_le_bytes());
@@ -95,7 +101,13 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
     // Both load segments have the same file-to-address mapping; text is RX,
     // register banks and linear memory are RW. BSS is zeroed by the loader.
     for (header, offset, file_bytes, memory_bytes, flags) in [
-        (64, 0, PAGE + text.len(), (PAGE + text.len()) as u64, 5_u32),
+        (
+            64,
+            0,
+            PAGE + text.len(),
+            (PAGE + text.len()).to_u64(),
+            5_u32,
+        ),
         (
             120,
             layout.file_offset,
@@ -107,39 +119,40 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
         elf[header..header + 4].copy_from_slice(&1_u32.to_le_bytes());
         elf[header + 4..header + 8].copy_from_slice(&flags.to_le_bytes());
         elf[header + 8..header + 16]
-            .copy_from_slice(&(offset as u64).to_le_bytes());
+            .copy_from_slice(&offset.to_u64().to_le_bytes());
         elf[header + 16..header + 24]
-            .copy_from_slice(&(LOAD_ADDRESS + offset as u64).to_le_bytes());
+            .copy_from_slice(&(LOAD_ADDRESS + offset.to_u64()).to_le_bytes());
         elf[header + 24..header + 32]
-            .copy_from_slice(&(LOAD_ADDRESS + offset as u64).to_le_bytes());
+            .copy_from_slice(&(LOAD_ADDRESS + offset.to_u64()).to_le_bytes());
         elf[header + 32..header + 40]
-            .copy_from_slice(&(file_bytes as u64).to_le_bytes());
+            .copy_from_slice(&file_bytes.to_u64().to_le_bytes());
         elf[header + 40..header + 48]
             .copy_from_slice(&memory_bytes.to_le_bytes());
         elf[header + 48..header + 56]
-            .copy_from_slice(&(PAGE as u64).to_le_bytes());
+            .copy_from_slice(&PAGE.to_u64().to_le_bytes());
     }
     elf[PAGE..PAGE + text.len()].copy_from_slice(text);
     if let Some(packet) = &plan.packet {
         let header = 176;
         let address = crate::executable::packet::ADDRESS;
-        let size = packet.bytes.len().max(1) as u64;
+        let size = packet.bytes.len().max(1).to_u64();
         elf[header..header + 4].copy_from_slice(&1_u32.to_le_bytes());
         elf[header + 4..header + 8].copy_from_slice(&4_u32.to_le_bytes());
         elf[header + 8..header + 16]
-            .copy_from_slice(&(packet_offset as u64).to_le_bytes());
+            .copy_from_slice(&packet_offset.to_u64().to_le_bytes());
         elf[header + 16..header + 24].copy_from_slice(&address.to_le_bytes());
         elf[header + 24..header + 32].copy_from_slice(&address.to_le_bytes());
         elf[header + 32..header + 40].copy_from_slice(&size.to_le_bytes());
         elf[header + 40..header + 48].copy_from_slice(&size.to_le_bytes());
         elf[header + 48..header + 56]
-            .copy_from_slice(&(PAGE as u64).to_le_bytes());
+            .copy_from_slice(&PAGE.to_u64().to_le_bytes());
         elf[packet_offset..packet_offset + packet.bytes.len()]
             .copy_from_slice(&packet.bytes);
         elf[layout.file_offset..layout.file_offset + 8]
             .copy_from_slice(&packet.bound.token.to_le_bytes());
         for (register, value) in &packet.registers {
-            let offset = layout.file_offset + usize::from(register.number()) * 8;
+            let offset =
+                layout.file_offset + usize::from(register.number()) * 8;
             elf[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
         }
     }
@@ -150,7 +163,7 @@ pub(crate) fn pack(packing: Packing<'_>) -> Result<Vec<u8>> {
     let dispatch_slot =
         layout.file_offset + crate::file::Region::IndirectDispatch.offset();
     elf[dispatch_slot..dispatch_slot + 8]
-        .copy_from_slice(&(TEXT_ADDRESS + dispatcher as u64).to_le_bytes());
+        .copy_from_slice(&(TEXT_ADDRESS + dispatcher.to_u64()).to_le_bytes());
     elf[linear_offset..length].copy_from_slice(&plan.data);
     Ok(elf)
 }

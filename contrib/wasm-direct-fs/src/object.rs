@@ -11,6 +11,8 @@ use wasm_direct_core::{
     result::Result,
 };
 
+pub(crate) use crate::consts::object::{ALGORITHM, PART, RETAIN, WIDTH};
+use crate::consts::object::{OVERLAP, RESERVE, STALE};
 use crate::{
     clock,
     key::ContentKey,
@@ -18,12 +20,6 @@ use crate::{
     lock::Lock,
     stage::{Hold, Staged, settle, side},
 };
-
-pub(crate) const ALGORITHM: &str = "sha256";
-/// An object past this age is republished before a row write reuses it.
-const STALE: i64 = 3_600_000_000;
-/// `collect` removes unreferenced objects past this age.
-pub(crate) const RETAIN: i64 = 7_200_000_000;
 
 /// Whether `key` has the form of an object key: 64 hex digits.
 pub(crate) fn is_key(key: &str) -> bool {
@@ -51,9 +47,19 @@ pub(crate) async fn publish(staged: &str, destination: &str) -> Result<()> {
 /// How the object `key` of `length` bytes stands: `None` for a copy written
 /// inside the `STALE` window, which a write reuses, `Some(true)` for an
 /// older or different copy, `Some(false)` for an absent one.
-async fn standing(root: &str, key: &str, length: u64, now: i64) -> Result<Option<bool>> {
-    match builtins::fs::statx(&layout::path(&layout::object(root, key))?).await {
-        Ok(metadata) if metadata.size == length && now - modified(&metadata) < STALE => Ok(None),
+async fn standing(
+    root: &str,
+    key: &str,
+    length: u64,
+    now: i64,
+) -> Result<Option<bool>> {
+    match builtins::fs::statx(&layout::path(&layout::object(root, key))?).await
+    {
+        Ok(metadata)
+            if metadata.size == length && now - modified(&metadata) < STALE =>
+        {
+            Ok(None)
+        }
         Ok(_) => Ok(Some(true)),
         Err(error) if layout::missing(&error) => Ok(Some(false)),
         Err(error) => Err(error),
@@ -75,7 +81,8 @@ impl Pending {
         if !self.stale {
             return self.staged.publish(&destination).await;
         }
-        let lock = match Lock::directory(&layout::shard(root, &self.key)).await {
+        let lock = match Lock::directory(&layout::shard(root, &self.key)).await
+        {
             Ok(lock) => lock,
             Err(error) => {
                 self.staged.discard().await;
@@ -89,16 +96,18 @@ impl Pending {
     }
 }
 
-/// The largest object whose staged write runs side by side with the look
-/// at its standing copy: a larger one looks first, so a fresh copy spares
-/// its write.
-const OVERLAP: u64 = 1 << 16;
-
 /// Stages `bytes` under their `key` in its shard as the file `stem`, or
 /// answers `None` when a fresh copy stands. Up to [`OVERLAP`] bytes, the
 /// look at the standing copy and the staged write run side by side, and a
 /// fresh copy removes the staged file. `hold` treats the descriptor.
-pub(crate) async fn prepare(root: &str, key: String, bytes: &[u8], now: i64, stem: &str, hold: Hold) -> Result<Option<Pending>> {
+pub(crate) async fn prepare(
+    root: &str,
+    key: String,
+    bytes: &[u8],
+    now: i64,
+    stem: &str,
+    hold: Hold,
+) -> Result<Option<Pending>> {
     let length = u64::try_from(bytes.len()).unwrap_or(u64::MAX);
     let shard = layout::shard(root, &key);
     if length > OVERLAP {
@@ -108,9 +117,15 @@ pub(crate) async fn prepare(root: &str, key: String, bytes: &[u8], now: i64, ste
         let staged = Staged::write(&shard, stem, bytes, hold).await?;
         return Ok(Some(Pending { key, staged, stale }));
     }
-    let (standing, staged) = join(standing(root, &key, length, now), Staged::write(&shard, stem, bytes, hold)).await;
+    let (standing, staged) = join(
+        standing(root, &key, length, now),
+        Staged::write(&shard, stem, bytes, hold),
+    )
+    .await;
     match (standing, staged) {
-        (Ok(Some(stale)), Ok(staged)) => Ok(Some(Pending { key, staged, stale })),
+        (Ok(Some(stale)), Ok(staged)) => {
+            Ok(Some(Pending { key, staged, stale }))
+        }
         (Ok(None), Ok(staged)) => {
             staged.discard().await;
             Ok(None)
@@ -125,7 +140,13 @@ pub(crate) async fn prepare(root: &str, key: String, bytes: &[u8], now: i64, ste
 
 /// Keeps a streamed object of `size` bytes for its batch, or removes it
 /// when a fresh copy stands under its key.
-pub(crate) async fn adopt(root: &str, key: String, size: u64, staged: Staged, now: i64) -> Result<Option<Pending>> {
+pub(crate) async fn adopt(
+    root: &str,
+    key: String,
+    size: u64,
+    staged: Staged,
+    now: i64,
+) -> Result<Option<Pending>> {
     match standing(root, &key, size, now).await {
         Ok(Some(stale)) => Ok(Some(Pending { key, staged, stale })),
         Ok(None) => {
@@ -151,7 +172,8 @@ impl Stream {
     /// Opens the staged file `stem` under `objects/`.
     pub(crate) async fn open(root: &str, stem: &str) -> Result<Self> {
         Ok(Self {
-            staged: Staged::create(&layout::join(root, "objects", ""), stem).await?,
+            staged: Staged::create(&layout::join(root, "objects", ""), stem)
+                .await?,
             context: ContentKey::new(),
             size: 0,
         })
@@ -175,15 +197,22 @@ impl Stream {
     }
 }
 
-/// The most publishes and row reads one batch keeps in flight.
-pub(crate) const WIDTH: usize = 32;
-
 /// The group commit of one batch: one barrier makes every staged object
 /// and row durable, then the objects get published, then the rows, each
 /// with one rename. The caller holds the lock of every table directory a
 /// row lands in. A failure removes every staged file it leaves unpublished.
-pub(crate) async fn commit(root: &str, objects: Vec<Pending>, rows: Vec<(Staged, String)>) -> Result<()> {
-    let settled = settle(objects.iter().map(|pending| &pending.staged).chain(rows.iter().map(|(staged, _)| staged))).await;
+pub(crate) async fn commit(
+    root: &str,
+    objects: Vec<Pending>,
+    rows: Vec<(Staged, String)>,
+) -> Result<()> {
+    let settled = settle(
+        objects
+            .iter()
+            .map(|pending| &pending.staged)
+            .chain(rows.iter().map(|(staged, _)| staged)),
+    )
+    .await;
     if let Err(error) = settled {
         for pending in objects {
             pending.staged.discard().await;
@@ -193,29 +222,40 @@ pub(crate) async fn commit(root: &str, objects: Vec<Pending>, rows: Vec<(Staged,
         }
         return Err(error);
     }
-    let published: Result<()> = side(objects.into_iter().map(|pending| pending.publish(root)), WIDTH)
-        .await
-        .into_iter()
-        .collect();
+    let published: Result<()> = side(
+        objects.into_iter().map(|pending| pending.publish(root)),
+        WIDTH,
+    )
+    .await
+    .into_iter()
+    .collect();
     if let Err(error) = published {
         for (staged, _) in rows {
             staged.discard().await;
         }
         return Err(error);
     }
-    side(rows.into_iter().map(|(staged, destination)| async move { staged.publish(&destination).await }), WIDTH)
-        .await
-        .into_iter()
-        .collect()
+    side(
+        rows.into_iter().map(|(staged, destination)| async move {
+            staged.publish(&destination).await
+        }),
+        WIDTH,
+    )
+    .await
+    .into_iter()
+    .collect()
 }
-
-/// The largest span one host read moves; larger reads run in parts.
-pub(crate) const PART: u64 = 1 << 20;
 
 /// Reads `length` bytes of the object `key` from `offset`, clamped to its
 /// `size` from the table row: one open and one read per [`PART`], with no
 /// metadata call.
-pub(crate) async fn read_known(root: &str, key: &str, size: u64, offset: u64, length: Option<u64>) -> Result<Vec<u8>> {
+pub(crate) async fn read_known(
+    root: &str,
+    key: &str,
+    size: u64,
+    offset: u64,
+    length: Option<u64>,
+) -> Result<Vec<u8>> {
     let start = offset.min(size);
     let count = length.map_or(size - start, |length| length.min(size - start));
     let mut bytes = Vec::new();
@@ -224,7 +264,11 @@ pub(crate) async fn read_known(root: &str, key: &str, size: u64, offset: u64, le
     }
     // The row names the size, so the whole room comes in one reservation and
     // the reads land in place with zero regrowth copies.
-    bytes.try_reserve_exact(usize::try_from(count).map_err(|_| ErrorKind::OutOfMemory)?).map_err(|_| ErrorKind::OutOfMemory)?;
+    bytes
+        .try_reserve_exact(
+            usize::try_from(count).map_err(|_| ErrorKind::OutOfMemory)?,
+        )
+        .map_err(|_| ErrorKind::OutOfMemory)?;
     if read_into(root, key, start, count, &mut bytes).await? != count {
         bail!(UnexpectedEof, "object ended before its row size");
     }
@@ -234,7 +278,13 @@ pub(crate) async fn read_known(root: &str, key: &str, size: u64, offset: u64, le
 /// Appends up to `length` bytes of the object `key` from `offset` to
 /// `buffer` and answers how many it appended: fewer at the end of the
 /// object.
-pub(crate) async fn read_into(root: &str, key: &str, offset: u64, length: u64, buffer: &mut Vec<u8>) -> Result<u64> {
+pub(crate) async fn read_into(
+    root: &str,
+    key: &str,
+    offset: u64,
+    length: u64,
+    buffer: &mut Vec<u8>,
+) -> Result<u64> {
     let fd = builtins::fs::open_file(
         &layout::path(&layout::object(root, key))?,
         FileOptions::default().read_only(),
@@ -248,20 +298,31 @@ pub(crate) async fn read_into(root: &str, key: &str, offset: u64, length: u64, b
     Ok(done)
 }
 
-/// The largest span that gets its whole room in one reservation before
-/// the reads; a longer span grows part by part.
-const RESERVE: u64 = 1 << 26;
-
 /// Appends up to `length` bytes of the open file `fd` from `offset` to
 /// `buffer`, one [`PART`] per read, and answers how many it appended.
-pub(crate) async fn read_fd(fd: RawFd, offset: u64, length: u64, buffer: &mut Vec<u8>) -> Result<u64> {
+pub(crate) async fn read_fd(
+    fd: RawFd,
+    offset: u64,
+    length: u64,
+    buffer: &mut Vec<u8>,
+) -> Result<u64> {
     buffer
-        .try_reserve_exact(usize::try_from(length.min(RESERVE)).unwrap_or_default())
+        .try_reserve_exact(
+            usize::try_from(length.min(RESERVE)).unwrap_or_default(),
+        )
         .map_err(|_| ErrorKind::OutOfMemory)?;
     let mut done = 0u64;
     while done < length {
-        let position = i64::try_from(offset + done).map_err(|_| ErrorKind::InvalidInput)?;
-        let received = builtins::pipe::pread(fd, position, buffer, PART.min(length - done), false).await?;
+        let position = i64::try_from(offset + done)
+            .map_err(|_| ErrorKind::InvalidInput)?;
+        let received = builtins::pipe::pread(
+            fd,
+            position,
+            buffer,
+            PART.min(length - done),
+            false,
+        )
+        .await?;
         if received == 0 {
             break;
         }
@@ -273,7 +334,11 @@ pub(crate) async fn read_fd(fd: RawFd, offset: u64, length: u64, buffer: &mut Ve
 /// Hands the bytes of the object `key` to `visit` one part of at most
 /// [`PART`] bytes at a time, in order, through one reused buffer; answers
 /// the number of bytes read.
-pub(crate) async fn read_parts(root: &str, key: &str, visit: &mut dyn FnMut(&[u8]) -> Result<()>) -> Result<u64> {
+pub(crate) async fn read_parts(
+    root: &str,
+    key: &str,
+    visit: &mut dyn FnMut(&[u8]) -> Result<()>,
+) -> Result<u64> {
     let file = File::open(
         &layout::path(&layout::object(root, key))?,
         FileOptions::default().read_only(),
@@ -281,12 +346,17 @@ pub(crate) async fn read_parts(root: &str, key: &str, visit: &mut dyn FnMut(&[u8
     .await?;
     let size = file.metadata.size;
     let result = async {
-        let mut buffer = Vec::with_capacity(usize::try_from(PART.min(size)).unwrap_or_default());
+        let mut buffer = Vec::with_capacity(
+            usize::try_from(PART.min(size)).unwrap_or_default(),
+        );
         let mut done = 0u64;
         while done < size {
             buffer.clear();
-            let position = i64::try_from(done).map_err(|_| ErrorKind::InvalidInput)?;
-            let received = file.read_buf(&mut buffer, position, PART.min(size - done)).await?;
+            let position =
+                i64::try_from(done).map_err(|_| ErrorKind::InvalidInput)?;
+            let received = file
+                .read_buf(&mut buffer, position, PART.min(size - done))
+                .await?;
             if received == 0 {
                 bail!(UnexpectedEof, "file ended early");
             }

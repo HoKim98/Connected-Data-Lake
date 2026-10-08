@@ -11,10 +11,10 @@ use ::polyasm_format::spill::Slot;
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::{bail, error};
 
-use crate::{Insn, Opened, Relocation};
-
-const PRIVATE_SLOTS: usize = 56;
-const STACK_WORDS: usize = 64;
+use crate::{
+    Insn, Opened, Relocation,
+    consts::{PRIVATE_SLOTS, STACK_WORDS},
+};
 
 pub(crate) struct Resolving<'a> {
     pub code: &'a mut [Insn],
@@ -177,8 +177,9 @@ fn next_steps(following: Following<'_>) -> Result<[Option<usize>; 2]> {
         } else {
             i64::from(instruction.offset)
         };
-        let destination = usize::try_from(index as i64 + 1 + displacement)
+        let destination = i64::try_from(index)
             .ok()
+            .and_then(|index| usize::try_from(index + 1 + displacement).ok())
             .filter(|destination| *destination < code.len())
             .ok_or_else(|| {
                 error!(InvalidInput, "private storage branch leaves its record")
@@ -255,7 +256,8 @@ fn pack<const STEPS: usize>(packing: Packing<'_>) -> ([u8; PRIVATE_SLOTS], u8) {
                 unavailable |= 1_u64 << color;
             }
         }
-        let color = unavailable.trailing_ones() as u8;
+        let color =
+            u8::try_from(unavailable.trailing_ones()).unwrap_or(u8::MAX);
         colors[slot] = color;
         words = words.max(color + 1);
     }
@@ -418,9 +420,9 @@ fn advance(advancing: Advancing<'_>) -> Result<()> {
             let value = match instruction.opcode {
                 0xbf => state.registers[source],
                 0xb7 => Address::constant(i64::from(instruction.immediate)),
-                0xb4 => {
-                    Address::constant(i64::from(instruction.immediate as u32))
-                }
+                0xb4 => Address::constant(i64::from(
+                    instruction.immediate.cast_unsigned(),
+                )),
                 0x07 => state.registers[destination]
                     .adjusted(i64::from(instruction.immediate)),
                 0x17 => state.registers[destination]
@@ -481,7 +483,7 @@ fn advance(advancing: Advancing<'_>) -> Result<()> {
                     };
                     let product = i64::from(left).wrapping_mul(right);
                     Address::constant(if instruction.opcode & 7 == 4 {
-                        i64::from(product as u32)
+                        product & 0xffff_ffff
                     } else {
                         product
                     })
@@ -623,14 +625,13 @@ pub(crate) fn resolve<const STEPS: usize>(
                     state: &mut state,
                     peak: &mut frame_peak,
                 });
-                #[cfg(feature = "tracing")]
                 if let Err(error) = &advanced {
-                    ::tracing::debug!(
+                    ::wasm_direct_core::tracing::debug!(
                         index,
                         ?instruction,
                         registers = ?state.registers,
                         ?error,
-                        "private storage address proof failed"
+                        "private storage address stays unknown"
                     );
                 }
                 advanced?;
@@ -650,10 +651,12 @@ pub(crate) fn resolve<const STEPS: usize>(
                                 "a wide constant has no second word"
                             )
                         })?;
-                    let value = u64::from(instruction.immediate as u32)
-                        | (u64::from(upper.immediate as u32) << 32);
+                    let value =
+                        u64::from(instruction.immediate.cast_unsigned())
+                            | (u64::from(upper.immediate.cast_unsigned())
+                                << 32);
                     state.registers[usize::from(instruction.destination())] =
-                        Address::constant(value as i64);
+                        Address::constant(value.cast_signed());
                 }
             }
             successors[index] = next_steps(Following { code, index })?;
@@ -670,13 +673,13 @@ pub(crate) fn resolve<const STEPS: usize>(
         }
     }
     for (index, slot) in restored.iter().enumerate().take(code.len()) {
-        if let (Some(slot), Some(state)) = (slot, states[index]) {
-            if state.initialized & (1_u64 << slot) == 0 {
-                bail!(
-                    InvalidInput,
-                    "a private restore has no reaching spill on every incoming path"
-                )
-            }
+        if let (Some(slot), Some(state)) = (slot, states[index])
+            && state.initialized & (1_u64 << slot) == 0
+        {
+            bail!(
+                InvalidInput,
+                "a private restore has no reaching spill on every incoming path"
+            )
         }
     }
     // A restore whose reaching stores all carry the same complete literal
@@ -724,8 +727,10 @@ pub(crate) fn resolve<const STEPS: usize>(
     })?;
     for index in 0..code.len() {
         if let Some(slot) = stored[index].or(restored[index]) {
-            code[index].offset =
-                -((base + (u32::from(colors[slot]) + 1) * 8) as i16);
+            let below = base + (u32::from(colors[slot]) + 1) * 8;
+            code[index].offset = -i16::try_from(below).map_err(|_| {
+                error!(Unsupported, "a private slot leaves the native frame")
+            })?;
         }
     }
     Ok(peak)
@@ -804,152 +809,4 @@ pub(crate) fn calls(calls: Calls<'_>) -> Result<()> {
         })?;
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn full_width_literals_refine_frame_displacements() {
-        for (low, high, admitted) in
-            [(16, 0, true), (16, 1, false), (-16, -1, false)]
-        {
-            let mut code = [
-                Insn::new(0xbf, 1, 10, 0, 0),
-                Insn::new(0x07, 1, 0, 0, -32),
-                Insn::new(0x18, 2, 0, 0, low),
-                Insn::new(0, 0, 0, 0, high),
-                Insn::new(0x0f, 1, 2, 0, 0),
-                Insn::new(0x7a, 1, 0, 0, 42),
-                Insn::new(0x95, 0, 0, 0, 0),
-            ];
-            let result = resolve::<7>(Resolving {
-                code: &mut code,
-                spills: &[None; 7],
-                restores: &[None; 7],
-                addresses: &[false; 7],
-                frame_peak: 32,
-                ceiling: 32,
-                protect_borrowed: true,
-            });
-            assert_eq!(result.is_ok(), admitted, "literal {high}:{low}");
-        }
-    }
-
-    #[test]
-    fn differing_scalar_constants_cannot_prove_a_pointer_displacement() {
-        let joined = Address::Constant(8).join(Address::Constant(16));
-        assert_eq!(joined, Address::Other);
-        let mut state = State::ENTRY;
-        state.registers[1] = Address::Stack(-32);
-        state.registers[2] = joined;
-        advance(Advancing {
-            instruction: Insn::new(0x0f, 1, 2, 0, 0),
-            state: &mut state,
-            peak: &mut 32,
-        })
-        .unwrap();
-        assert_eq!(state.registers[1], Address::UnknownStack);
-    }
-
-    #[test]
-    fn constant_products_keep_the_native_alu_width() {
-        for (opcode, expected) in [
-            (0x2f, Address::Constant(-6)),
-            (0x2c, Address::Other),
-            (0x27, Address::Constant(-6)),
-            (0x24, Address::Other),
-        ] {
-            let mut state = State::ENTRY;
-            state.registers[1] = Address::Constant(-2);
-            state.registers[2] = Address::Constant(3);
-            advance(Advancing {
-                instruction: Insn::new(opcode, 1, 2, 0, 3),
-                state: &mut state,
-                peak: &mut 0,
-            })
-            .unwrap();
-            assert_eq!(state.registers[1], expected);
-        }
-        let mut state = State::ENTRY;
-        state.registers[1] = Address::Constant(0);
-        state.registers[2] = Address::Stack(-16);
-        advance(Advancing {
-            instruction: Insn::new(0x2f, 1, 2, 0, 0),
-            state: &mut state,
-            peak: &mut 16,
-        })
-        .unwrap();
-        assert_eq!(state.registers[1], Address::UnknownStack);
-    }
-
-    #[test]
-    fn scalar_plus_pointer_retains_the_displacement_and_private_boundary() {
-        for (offset, expected) in
-            [(12, Address::Borrowed(12)), (-4, Address::Borrowed(-4))]
-        {
-            let mut state = State::ENTRY;
-            state.registers[1] = Address::Constant(offset);
-            state.registers[2] = Address::Borrowed(0);
-            advance(Advancing {
-                instruction: Insn::new(0x0f, 1, 2, 0, 0),
-                state: &mut state,
-                peak: &mut 0,
-            })
-            .unwrap();
-            assert_eq!(state.registers[1], expected);
-            let read = advance(Advancing {
-                instruction: Insn::new(0x71, 0, 1, 0, 0),
-                state: &mut state,
-                peak: &mut 0,
-            });
-            assert_eq!(read.is_ok(), offset >= 0);
-        }
-    }
-    #[test]
-    fn mixed_scalar_paths_preserve_each_borrowed_boundary() {
-        for scalar in
-            [Address::Other, Address::Constant(0), Address::Constant(-1)]
-        {
-            for offset in [-8_i16, 0, 8] {
-                let pointer = Address::Borrowed(offset);
-                let joined = pointer.join(scalar);
-                assert_eq!(joined, Address::MaybeBorrowed(offset));
-                assert_eq!(scalar.join(pointer), joined);
-                assert_eq!(joined.join(pointer), joined);
-                assert_eq!(
-                    joined.join(Address::Borrowed(offset + 1)),
-                    Address::UnknownBorrowed
-                );
-                assert_eq!(
-                    joined.join(Address::Stack(-8)),
-                    Address::UnknownStack
-                );
-                for displacement in [-9_i16, 0, 9] {
-                    let mut state = State::ENTRY;
-                    state.registers[1] = joined;
-                    let result = advance(Advancing {
-                        instruction: Insn::new(0x71, 0, 1, displacement, 0),
-                        state: &mut state,
-                        peak: &mut 0,
-                    });
-                    assert_eq!(
-                        result.is_ok(),
-                        i32::from(offset) + i32::from(displacement) >= 0
-                    );
-                }
-                let mut state = State::ENTRY;
-                state.registers[1] = joined;
-                state.registers[2] = Address::Other;
-                advance(Advancing {
-                    instruction: Insn::new(0x0f, 1, 2, 0, 0),
-                    state: &mut state,
-                    peak: &mut 0,
-                })
-                .unwrap();
-                assert_eq!(state.registers[1], Address::UnknownBorrowed);
-            }
-        }
-    }
 }

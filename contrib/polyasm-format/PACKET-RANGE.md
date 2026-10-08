@@ -1,6 +1,8 @@
-# Packet range contract
+# Packet range
 
-`PacketDataRange` is tag **5396** (`0x1514`). It tests one constant prefix of one contiguous packet window. It does not read packet bytes or choose a packet action.
+`PacketDataRange` is tag **5396** (`0x1514`). It tests one constant prefix of
+one contiguous packet window, and leaves packet bytes and the packet action
+to other rows.
 
 ```rust
 PacketDataRange {
@@ -11,19 +13,46 @@ PacketDataRange {
 }
 ```
 
-The `PacketRange` wire schema is the three register bytes `answer`, `start`, `end`, followed by `length` in four little-endian bytes. The two-byte tag is little-endian. The complete instruction occupies nine code bytes. Register fields use the register enum; their byte representation is only a wire encoding.
+The `PacketRange` wire schema is the three register bytes `answer`, `start`,
+`end`, followed by `length` in four little-endian bytes. The two-byte tag is
+little-endian, and the complete instruction occupies nine code bytes.
+Register fields use the register enum; their byte form is the wire encoding.
 
-`start` is the original `PacketDataStart` pointer and `end` its matching `PacketDataEnd` pointer. Both retain the full 64-bit address and one live context's provenance. Their contiguous window excludes separately allocated fragments and headroom preceding data. Missing or mismatched provenance is an invalid packet environment and must never grant a proof.
+`start` is the original `PacketDataStart` pointer and `end` its matching
+`PacketDataEnd` pointer. Both keep the full 64-bit address and one live
+context's provenance. Their contiguous window covers the packet data alone,
+apart from separately allocated fragments and the headroom before it. A
+proof comes from a valid packet environment with matching provenance.
 
-For that window, the instruction writes **1** exactly when `start <= end`, unsigned `start + length` does not overflow, and the sum is at or before `end`. Otherwise it writes **0**. The answer is canonical across the complete integer register; both operands are read before the answer is written. A zero-length prefix succeeds in a valid empty window. Reversed boundaries, overflowing sums, and insufficient contiguous bytes fail. There is no signed offset or alternate packet origin in this opcode. The existing eighteen ABS/IND instructions retain their signed offsets, fragment access, and whole-invocation zero termination.
+For that window, the instruction writes **1** exactly when `start <= end`,
+unsigned `start + length` stays in range, and the sum is at or before `end`;
+otherwise it writes **0**. The answer is canonical across the complete
+integer register, and both operands are read before the answer is written. A
+zero-length prefix succeeds in a valid empty window. The opcode measures from
+the original packet origin with an unsigned length; the eighteen ABS/IND
+instructions keep their signed offsets, fragment access and whole-invocation
+zero termination.
 
-Both predicate outcomes continue execution. The caller may select `Drop = 1`, another result, or another path. The opcode's packet effect is `Action::DataRange`, `Reads::StartAndEnd`, `Control::ContinueWithRangeProof`, and `Written::One(Field::Answer)`. It has no linear-memory access, memory run, or intrinsic fault. A machine may reject an invalid environment separately.
+Both predicate outcomes continue execution, and the caller selects
+`Drop = 1`, another result or another path. The opcode's packet effect is
+`Action::DataRange`, `Reads::StartAndEnd`, `Control::ContinueWithRangeProof`
+and `Written::One(Field::Answer)`. It works on registers alone and always
+completes.
 
-A true answer proves exactly `[start, start + length)` readable through the original pointer. This proof follows the precise boolean and the original pointer through branches, moves, spills and calls. False gives no additional range. Replacing the predicate with scalar subtraction, reloading DataStart after the check, speculating a protected load, or dropping the proof-bearing instruction as a pure scalar calculation is invalid. Register allocation must preserve native packet pointer types in spills; scalar serialization is insufficient.
+A true answer proves exactly `[start, start + length)` readable through the
+original pointer. The proof follows the precise boolean and the original
+pointer through branches, moves, spills and calls; a false answer leaves the
+known ranges as they were. Register allocation keeps native packet pointer types in spills.
 
 ## Rust
 
-The 64-bit PolyASM core API exposes an opaque `PacketContext` and `PacketWindow<'packet>` with private original boundary fields. `PacketContext::window()` borrows that pair. `PacketWindow::prefix::<LENGTH>()` returns `Option<&'packet [u8; LENGTH]>` through the dedicated intrinsic. It never converts the window to a scalar length. Copies keep the original pointers. The reference cannot outlive the borrowed context, and safe code cannot construct a context or forge a window.
+The 64-bit PolyASM core API exposes an opaque `PacketContext` and
+`PacketWindow<'packet>` with private original boundary fields.
+`PacketContext::window()` borrows that pair, and
+`PacketWindow::prefix::<LENGTH>()` returns `Option<&'packet [u8; LENGTH]>`
+through the dedicated intrinsic. Copies keep the original pointers, the
+reference lives within the borrowed context, and safe code reaches a context
+and a window through the runtime alone.
 
 ```rust
 fn filter(header: &[u8; 14]) -> u32 {
@@ -39,20 +68,41 @@ fn polyasm_entry(context: &core::polyasm::PacketContext) -> u32 {
 }
 ```
 
-The intrinsic is `packet_data_range::<LENGTH>(PacketDataRange { window }) -> bool`. `LENGTH: usize` must fit `u32`; both direct intrinsic calls and prefix calls reject larger constants at compile time. The prefix method has an inline const assertion, while compiler lowering must enforce the direct-call rule. No ordinary runtime function definition implements the intrinsic.
+The intrinsic is `packet_data_range::<LENGTH>(PacketDataRange { window }) -> bool`.
+`LENGTH: usize` fits `u32`: the prefix method holds that with an inline const
+assertion, and compiler lowering holds it for direct calls.
 
 ## Compiler lowering
 
-Core diagnostic items are `polyasm_packet_window` and `polyasm_packet_data_range_operands`. HIR accepts one constant generic parameter, the named operand struct, and a bool result. Lowering obtains the nested `window.start` and `window.end` by field identity and evaluated layout, including randomized Rust layouts. Neither tuple ABI order nor source field offsets may be assumed.
+Core diagnostic items are `polyasm_packet_window` and
+`polyasm_packet_data_range_operands`. HIR accepts one constant generic
+parameter, the named operand struct, and a bool result. Lowering reads the
+nested `window.start` and `window.end` by field identity and evaluated layout,
+randomized Rust layouts included.
 
-LLVM uses one declaration, `__polyasm_packet_data_range`, with `i1 (ptr start, ptr end, i32 length)`. The final i32 is an **unsigned constant**, including values above `i32::MAX`; reject a wider constant before narrowing. The LLVM frontend consumes that declaration directly as opcode 5396 and canonicalizes the boolean across the PolyASM integer register. There must be no linked helper body. Keep the declaration effectful and non-speculatable: `readnone`, `readonly`, pure memory effects, or transformations into end-minus-start cannot preserve its verifier proof. The true-path pointer must be the exact input pointer. No changes are permitted to the existing packet load termination model.
+LLVM uses one declaration, `__polyasm_packet_data_range`, with
+`i1 (ptr start, ptr end, i32 length)`. The final `i32` is an **unsigned
+constant**, values above `i32::MAX` included. The LLVM frontend reads that
+declaration directly as opcode 5396 and canonicalizes the boolean across the
+PolyASM integer register. The declaration stays effectful and
+non-speculatable, and the true-path pointer is the exact input pointer.
 
-Cranelift uses the same dedicated symbol contract with two pointer-width arguments, a constant I32 length, and a canonical I8 boolean result. The instruction-carrying call/relocation becomes exactly `PacketDataRange`, not generic comparison opcodes. Preserve the effect and original operands through optimization and register allocation, zero-extending the result to the whole integer file. LLVM and Cranelift symbol lowering are separate subsequent crate tasks.
+Cranelift uses the same dedicated symbol with two pointer-width arguments, a
+constant `I32` length and a canonical `I8` boolean result. The
+instruction-carrying call becomes exactly `PacketDataRange`, and optimization
+and register allocation keep the effect and the original operands, with the
+result zero-extended to the whole integer file.
 
-`Always<XDP, arch::Xdp>` analysis must follow the actual entry/filter function or closure. Recognize the opaque context/window provenance, the fixed unsigned prefix, and byte-array loads dominated by the true proof. Do not grant a blanket proof to arbitrary raw pointers, mixed windows, or integer-derived lengths. The ordinary `filter(&[u8; 14])` can still carry its own actual callable proof. Capability restrictions of a particular machine's encodings must be checked before granting Always. The alias or type alone is not proof of the function body.
+`Always<XDP, arch::Xdp>` analysis follows the actual entry or filter function
+or closure. It recognizes the opaque context and window provenance, the fixed
+unsigned prefix, and byte-array loads dominated by the true proof. The
+ordinary `filter(&[u8; 14])` carries its own callable proof, and a machine's
+encoding capabilities are checked before `Always` is granted.
 
-## Native Linux verification
+## Native lowering
 
-The direct instruction experiment on Linux `7.0.0-30-generic` preserves the successful pointer through canonical boolean branches, boolean and pointer spills, boolean inversion, nullable pointer conversion and spill, BPF-to-BPF calls, nullable packet-pointer returns, and caller-stack window returns. All nine positive variants pass verifier load and return the expected result for lengths 14, 15, 16, and 64 with a checked prefix of 16. Reloading the packet start after the check, reading on the false path, and overwriting the predicate to force success are rejected. This establishes the boolean design's viability; it does not replace subsequent compiler and machine integration tests.
-
-The machine emitter may emit a fixed sequence of native conditional instructions; its Rust `emit_PacketDataRange` method must remain a direct, inline, single-opcode implementation without emitter selector arguments or delegation to generic emission helpers. The exact predicate and path-sensitive proof must survive aliases among the answer and operand registers. Other machines must implement the same unsigned overflow and range behavior using their native operations, or make an explicit per-machine capability refusal.
+A machine emitter writes a fixed sequence of native conditional instructions
+in a direct, inline, single-opcode `emit_PacketDataRange`. The exact predicate
+and path-sensitive proof hold under aliases among the answer and operand
+registers. Every other machine implements the same unsigned overflow and range
+behaviour with its native operations.

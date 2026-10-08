@@ -24,7 +24,7 @@ use std::{
 };
 fn main() -> io::Result<()> {
     let root = PathBuf::from(
-        example_runner::arguments()
+        wasm_direct_example_base::arguments()
             .into_iter()
             .nth(1)
             .expect("NEW_OUTPUT_DIRECTORY"),

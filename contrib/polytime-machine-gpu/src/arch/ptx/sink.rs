@@ -108,8 +108,8 @@ impl<'a> Sink<'a> {
     /// What a PTX floating literal is: `0f` and `0d` are followed by the
     /// exact bit pattern at the full width of the type, so a shorter
     /// spelling is a syntax error rather than a smaller number. `digits` is
-    /// therefore a width and never a minimum, and a value wider than it is
-    /// refused rather than truncated into a different constant.
+    /// therefore a width and never a minimum, and a value wider than it
+    /// ends with an error and keeps its constant intact.
     pub fn hexadecimal(&mut self, value: u64, digits: usize) -> Result<()> {
         let mut spelled = [b'0'; DIGITS];
         let Some(room) = spelled.get_mut(..digits) else {

@@ -1,5 +1,5 @@
 [package]
-name = "lakehouse-q6-runner"
+name = "wasm-direct-example-lakehouse-q6"
 workspace = "../../.."
 
 edition.workspace = true
@@ -12,21 +12,17 @@ default = ["wasmtime"]
 # draws on `wasm-direct-core` through the per-functionality features
 # listed in `[dependencies]`, and `clap` is pinned to its own `std`
 # outright.  The `wasm-direct-core` `std` suite is never forwarded.
-std = []
 polyasm = [
     "dep:polyasm",
     "dep:polytime",
     "dep:wasm-direct-dylib-polytime",
 ]
+std = []
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
-tracing = { workspace = true }
-tracing-subscriber = { version = "=0.3.23", default-features = false, features = ["fmt", "std"] }
-arrow-array = { version = "=58.1.0", default-features = false }
-arrow-schema = { version = "=58.1.0", default-features = false }
-parquet = { version = "=58.1.0", default-features = false, features = ["std", "arrow", "snap"] }
-example-runner = { workspace = true }
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
 clap = { workspace = true, features = [
     "color",
     "derive",
@@ -38,11 +34,13 @@ clap = { workspace = true, features = [
     "unicode",
     "usage",
 ] }
+parquet = { workspace = true, features = ["arrow", "snap", "std"] }
 polyasm = { workspace = true, optional = true }
 polytime = { workspace = true, optional = true, features = [
     "runtime-portable",
 ] }
-wasm-direct-dylib-polytime = { workspace = true, optional = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 wasm-direct-core = { workspace = true, features = [
     "tracing",
     "builtins-fs",
@@ -50,3 +48,5 @@ wasm-direct-core = { workspace = true, features = [
     "clap",
     "edma-io-uring",
 ] }
+wasm-direct-dylib-polytime = { workspace = true, optional = true }
+wasm-direct-example-base = { workspace = true }

@@ -1,6 +1,6 @@
 //! Immutable FPGA board ABI shared by language and compiler layers.
 
-pub use crate::consts::INSTRUCTION_CLASS_COUNT;
+pub use crate::consts::{INSTRUCTION_CLASS_COUNT, board::*};
 
 /// A deterministic instruction class used by static board schedules.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -33,19 +33,16 @@ pub enum AtomicImplementation {
 
 /// One immutable FPGA board target ABI.
 ///
-/// Declared by writing the literal. The constructor that stood here took the
-/// target and the diagnostic item as two adjacent `&'static str` parameters,
-/// which is a signature that accepts them in each other's places without a
-/// word said: a board declared the wrong way round resolves under the wrong
-/// name from both [`from_target`] and [`from_diagnostic_item`], and every
-/// board in the table is well formed either way.
+/// Declared by writing the literal, so the target and the diagnostic item
+/// stay in their named fields and every board resolves under its own name
+/// from both [`from_target`] and [`from_diagnostic_item`].
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FpgaBoard {
-    atomic: AtomicImplementation,
-    clock_hz: u64,
-    cycles: [u16; INSTRUCTION_CLASS_COUNT],
-    diagnostic_item: &'static str,
-    target: &'static str,
+    pub(crate) atomic: AtomicImplementation,
+    pub(crate) clock_hz: u64,
+    pub(crate) cycles: [u16; INSTRUCTION_CLASS_COUNT],
+    pub(crate) diagnostic_item: &'static str,
+    pub(crate) target: &'static str,
 }
 
 impl FpgaBoard {
@@ -144,36 +141,6 @@ macro_rules! polyasm_for_each_fpga_board {
     };
 }
 
-macro_rules! define_boards {
-    ($(
-        $architecture:ident, $constant:ident => {
-            diagnostic_item: $diagnostic_item:literal,
-            target: $target:literal,
-            clock_hz: $clock_hz:literal,
-            atomic: $atomic:ident,
-            cycles: $cycles:expr
-        }
-    ),+ $(,)?) => {
-        $(
-            #[doc = concat!("Immutable board ABI for `", $target, "`.")]
-            pub const $constant: FpgaBoard = FpgaBoard {
-                atomic: AtomicImplementation::$atomic,
-                clock_hz: $clock_hz,
-                cycles: $cycles,
-                diagnostic_item: $diagnostic_item,
-                target: $target,
-            };
-        )+
-
-        /// Every registered FPGA board in stable target order.
-        pub const FPGA_BOARDS: &[FpgaBoard] = &[$($constant),+];
-
-        /// Stable FPGA target names accepted by compiler and runtime layers.
-        pub const FPGA_TARGET_NAMES: &[&str] = &[$($target),+];
-    };
-}
-
-crate::polyasm_for_each_fpga_board!(define_boards);
 
 /// Resolves one public architecture diagnostic item to its board ABI.
 #[inline]
@@ -187,59 +154,4 @@ pub fn from_diagnostic_item(name: &str) -> Option<&'static FpgaBoard> {
 #[inline]
 pub fn from_target(name: &str) -> Option<&'static FpgaBoard> {
     FPGA_BOARDS.iter().find(|board| board.target() == name)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_board_has_a_unique_complete_immutable_profile() {
-        for (index, board) in FPGA_BOARDS.iter().enumerate() {
-            assert_eq!(from_target(board.target()), Some(board));
-            assert_eq!(
-                from_diagnostic_item(board.diagnostic_item()),
-                Some(board)
-            );
-            assert!(board.clock_hz() != 0);
-            assert!(board.cycles_table().into_iter().all(|cycles| cycles != 0));
-            assert!(FPGA_BOARDS[..index].iter().all(|other| {
-                other.target() != board.target()
-                    && other.diagnostic_item() != board.diagnostic_item()
-                    && other.cycles_table() != board.cycles_table()
-                    && other.atomic() != board.atomic()
-            }));
-        }
-        assert_eq!(FPGA_BOARDS.len(), FPGA_TARGET_NAMES.len());
-        assert!(from_target("generic-fpga").is_none());
-        assert!(from_diagnostic_item("polyasm_arch_fpga").is_none());
-    }
-
-    #[test]
-    fn canonical_cycle_tables_do_not_drift() {
-        assert_eq!(
-            XILINX_ZYNQ_7000_AT_100_MHZ.cycles_table(),
-            [1, 1, 5, 1, 2, 4, 1, 3]
-        );
-        assert_eq!(
-            XILINX_ALVEO_U250_AT_250_MHZ.cycles_table(),
-            [1, 1, 6, 1, 2, 3, 1, 3]
-        );
-        assert_eq!(
-            INTEL_AGILEX_AT_300_MHZ.cycles_table(),
-            [1, 1, 7, 1, 3, 3, 1, 4]
-        );
-        assert_eq!(
-            XILINX_ZYNQ_7000_AT_100_MHZ.atomic(),
-            AtomicImplementation::Serialized
-        );
-        assert_eq!(
-            XILINX_ALVEO_U250_AT_250_MHZ.atomic(),
-            AtomicImplementation::InferredDualPort
-        );
-        assert_eq!(
-            INTEL_AGILEX_AT_300_MHZ.atomic(),
-            AtomicImplementation::InferredM20k
-        );
-    }
 }

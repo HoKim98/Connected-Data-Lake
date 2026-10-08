@@ -16,8 +16,17 @@
 //! `artifacts/stages/<poly key>/profile.json` ([`super::cache`]), so a later
 //! process ranks and selects at open.
 
-use alloc::{string::String, sync::{Arc, Weak}, vec::Vec};
-use std::{cell::RefCell, collections::BTreeMap, sync::atomic::{AtomicBool, AtomicU64, Ordering}, time::Instant};
+use alloc::{
+    string::String,
+    sync::{Arc, Weak},
+    vec::Vec,
+};
+use std::{
+    cell::RefCell,
+    collections::BTreeMap,
+    sync::atomic::{AtomicBool, AtomicU64, Ordering},
+    time::Instant,
+};
 
 use serde_json::{Value, json};
 
@@ -27,8 +36,13 @@ use super::Execution;
 /// outermost candidate time; `POLYTIME_PROFILE_SHARE` sets another count.
 pub(super) fn share() -> u64 {
     static SHARE: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *SHARE.get_or_init(|| std::env::var("POLYTIME_PROFILE_SHARE").ok().and_then(|value| value.parse().ok())
-        .filter(|&share| share > 0).unwrap_or(100))
+    *SHARE.get_or_init(|| {
+        std::env::var("POLYTIME_PROFILE_SHARE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .filter(|&share| share > 0)
+            .unwrap_or(100)
+    })
 }
 
 /// Counters of the bound candidates of one execution, by candidate ordinal.
@@ -44,41 +58,79 @@ pub(super) struct Profile {
 impl Profile {
     pub fn new(records: Vec<u32>) -> Self {
         let count = records.len();
-        Self { records, calls: (0..count).map(|_| AtomicU64::new(0)).collect(),
+        Self {
+            records,
+            calls: (0..count).map(|_| AtomicU64::new(0)).collect(),
             nanos: (0..count).map(|_| AtomicU64::new(0)).collect(),
-            selected: (0..count).map(|_| AtomicBool::new(false)).collect(), outer: AtomicU64::new(0) }
+            selected: (0..count).map(|_| AtomicBool::new(false)).collect(),
+            outer: AtomicU64::new(0),
+        }
     }
 
     pub fn selected(&self, ordinal: usize) -> bool {
-        self.selected.get(ordinal).is_some_and(|selected| selected.load(Ordering::Acquire))
+        self.selected
+            .get(ordinal)
+            .is_some_and(|selected| selected.load(Ordering::Acquire))
     }
 
     /// Ordinals whose inclusive time reaches [`share`] of the outermost
     /// time, the widest first.
     pub fn ranking(&self) -> Vec<usize> {
         let outer = self.outer.load(Ordering::Acquire);
-        let mut ranked = (0..self.records.len()).map(|ordinal| (ordinal, self.nanos[ordinal].load(Ordering::Acquire)))
-            .filter(|&(_, nanos)| nanos > 0 && nanos.saturating_mul(share()) >= outer).collect::<Vec<_>>();
-        ranked.sort_by_key(|&(ordinal, nanos)| (core::cmp::Reverse(nanos), ordinal));
+        let mut ranked = (0..self.records.len())
+            .map(|ordinal| {
+                (ordinal, self.nanos[ordinal].load(Ordering::Acquire))
+            })
+            .filter(|&(_, nanos)| {
+                nanos > 0 && nanos.saturating_mul(share()) >= outer
+            })
+            .collect::<Vec<_>>();
+        ranked.sort_by_key(|&(ordinal, nanos)| {
+            (core::cmp::Reverse(nanos), ordinal)
+        });
         ranked.into_iter().map(|(ordinal, _)| ordinal).collect()
     }
 
     /// The profile as stored: records with their calls and inclusive time.
     pub fn json(&self, names: &dyn Fn(u32) -> String) -> Value {
-        let rows = (0..self.records.len()).filter(|&ordinal| self.calls[ordinal].load(Ordering::Acquire) > 0)
-            .map(|ordinal| json!({"record": self.records[ordinal], "entry": names(self.records[ordinal]),
-                "calls": self.calls[ordinal].load(Ordering::Acquire),
-                "inclusive_ns": self.nanos[ordinal].load(Ordering::Acquire),
-                "selected": self.selected(ordinal)})).collect::<Vec<_>>();
-        json!({"outer_ns": self.outer.load(Ordering::Acquire), "share": share(), "records": rows})
+        let rows = (0..self.records.len())
+            .filter(|&ordinal| self.calls[ordinal].load(Ordering::Acquire) > 0)
+            .map(|ordinal| {
+                json!({
+                    "record": self.records[ordinal],
+                    "entry": names(self.records[ordinal]),
+                    "calls": self.calls[ordinal].load(Ordering::Acquire),
+                    "inclusive_ns": self.nanos[ordinal].load(Ordering::Acquire),
+                    "selected": self.selected(ordinal),
+                })
+            })
+            .collect::<Vec<_>>();
+        json!({
+            "outer_ns": self.outer.load(Ordering::Acquire),
+            "share": share(),
+            "records": rows,
+        })
     }
 }
 
 /// Inclusive time per record and the outermost time of a stored profile.
 pub(super) fn stored(value: &Value) -> (BTreeMap<u32, u64>, u64) {
-    let rows = value.get("records").and_then(Value::as_array).into_iter().flatten().filter_map(|row| Some((
-        u32::try_from(row.get("record")?.as_u64()?).ok()?, row.get("inclusive_ns")?.as_u64()?))).collect();
-    (rows, value.get("outer_ns").and_then(Value::as_u64).unwrap_or(0))
+    let rows = value
+        .get("records")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                u32::try_from(row.get("record")?.as_u64()?).ok()?,
+                row.get("inclusive_ns")?.as_u64()?,
+            ))
+        })
+        .collect();
+    (
+        rows,
+        value.get("outer_ns").and_then(Value::as_u64).unwrap_or(0),
+    )
 }
 
 /// One bound call still running.
@@ -98,10 +150,16 @@ std::thread_local! {
 /// The call `open` returned at `now`: its time joins its candidate, and its
 /// execution completes the capture the call left pending.
 fn returned(open: Open, outermost: bool, now: Instant) {
-    let Some(execution) = open.execution.upgrade() else { return };
+    let Some(execution) = open.execution.upgrade() else {
+        return;
+    };
     let nanos = now.saturating_duration_since(open.started).as_nanos() as u64;
-    if let Some(total) = execution.profile.nanos.get(open.ordinal) { total.fetch_add(nanos, Ordering::Relaxed); }
-    if outermost { execution.profile.outer.fetch_add(nanos, Ordering::Relaxed); }
+    if let Some(total) = execution.profile.nanos.get(open.ordinal) {
+        total.fetch_add(nanos, Ordering::Relaxed);
+    }
+    if outermost {
+        execution.profile.outer.fetch_add(nanos, Ordering::Relaxed);
+    }
     execution.complete_pending(open.ordinal, open.stack);
 }
 
@@ -109,33 +167,75 @@ fn returned(open: Open, outermost: bool, now: Instant) {
 /// `stack` from a site in record `caller`: every open call outside of which
 /// it runs has returned. Answers whether an open call of the same execution
 /// covers this one.
-pub(super) fn arrive(execution: &Arc<Execution>, ordinal: usize, stack: u64, caller: u32) -> Option<usize> {
+pub(super) fn arrive(
+    execution: &Arc<Execution>,
+    ordinal: usize,
+    stack: u64,
+    caller: u32,
+) -> Option<usize> {
     let now = Instant::now();
-    if let Some(calls) = execution.profile.calls.get(ordinal) { calls.fetch_add(1, Ordering::Relaxed); }
+    if let Some(calls) = execution.profile.calls.get(ordinal) {
+        calls.fetch_add(1, Ordering::Relaxed);
+    }
     let (left, covered) = OPEN.with(|open| {
-        let Ok(mut open) = open.try_borrow_mut() else { return (Vec::new(), None) };
+        let Ok(mut open) = open.try_borrow_mut() else {
+            return (Vec::new(), None);
+        };
         let mut left = Vec::new();
-        let inside = |held: &Open| held.stack > stack && held.execution.upgrade().is_some_and(|owner|
-            owner.closures.get(held.ordinal).is_some_and(|closure| closure.binary_search(&caller).is_ok()));
+        let inside = |held: &Open| {
+            held.stack > stack
+                && held.execution.upgrade().is_some_and(|owner| {
+                    owner.closures.get(held.ordinal).is_some_and(|closure| {
+                        closure.binary_search(&caller).is_ok()
+                    })
+                })
+        };
         while open.last().is_some_and(|held| !inside(held)) {
-            if let Some(held) = open.pop() { left.push(held); }
+            if let Some(held) = open.pop() {
+                left.push(held);
+            }
         }
         let own = Arc::downgrade(execution);
-        let covered = open.iter().find(|held| held.covering && held.execution.ptr_eq(&own)).map(|held| held.ordinal);
+        let covered = open
+            .iter()
+            .find(|held| held.covering && held.execution.ptr_eq(&own))
+            .map(|held| held.ordinal);
         let outermost = left.len();
-        let base = open.iter().filter(|held| held.execution.ptr_eq(&own)).count();
-        open.push(Open { execution: own, ordinal, stack, started: now, covering: false });
-        (left.into_iter().enumerate().map(|(index, held)| (held, base == 0 && index + 1 == outermost))
-            .collect::<Vec<_>>(), covered)
+        let base = open
+            .iter()
+            .filter(|held| held.execution.ptr_eq(&own))
+            .count();
+        open.push(Open {
+            execution: own,
+            ordinal,
+            stack,
+            started: now,
+            covering: false,
+        });
+        (
+            left.into_iter()
+                .enumerate()
+                .map(|(index, held)| {
+                    (held, base == 0 && index + 1 == outermost)
+                })
+                .collect::<Vec<_>>(),
+            covered,
+        )
     });
-    for (held, outermost) in left { returned(held, outermost, now); }
+    for (held, outermost) in left {
+        returned(held, outermost, now);
+    }
     covered
 }
 
 /// The latest arrived call binds a plan: it covers the calls it makes.
 pub(super) fn cover() {
-    OPEN.with(|open| if let Ok(mut open) = open.try_borrow_mut() && let Some(last) = open.last_mut() {
-        last.covering = true;
+    OPEN.with(|open| {
+        if let Ok(mut open) = open.try_borrow_mut()
+            && let Some(last) = open.last_mut()
+        {
+            last.covering = true;
+        }
     });
 }
 
@@ -143,10 +243,15 @@ pub(super) fn cover() {
 /// answer follows them.
 pub(super) fn leave_all() {
     let now = Instant::now();
-    let left = OPEN.with(|open| open.try_borrow_mut().map(|mut open| core::mem::take(&mut *open))
-        .unwrap_or_default());
+    let left = OPEN.with(|open| {
+        open.try_borrow_mut()
+            .map(|mut open| core::mem::take(&mut *open))
+            .unwrap_or_default()
+    });
     let count = left.len();
-    for (index, held) in left.into_iter().enumerate().rev() { returned(held, index == 0 && count > 0, now); }
+    for (index, held) in left.into_iter().enumerate().rev() {
+        returned(held, index == 0 && count > 0, now);
+    }
 }
 
 /// Whether this thread holds an open bound call.

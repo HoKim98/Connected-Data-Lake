@@ -183,7 +183,7 @@ enum Spelling {
     ///
     /// It reads three operands and is neither the one-operand shape nor the
     /// two-operand one, which is why the directive that carries it is its own
-    /// and the two that carry the others refuse it by name.
+    /// and the two that carry the others name it in an error.
     Conditional,
 
     /// `left * right + addend`, at the row's width.
@@ -550,10 +550,10 @@ pub fn performed(
     }))
 }
 
-/// Answers the divisor a division of one width names, or refuses.
+/// Answers the divisor a division of one width names, or an error.
 ///
 /// [`Width::divisor`] is the format's statement that a division by zero has
-/// no answer in PolyASM. The refusal is spelled here once so the four
+/// no answer in PolyASM. The error is spelled here once so the four
 /// division rows cannot disagree about it, and it names the divisor rather
 /// than the row, because the row is not the thing that is wrong.
 fn divisor(at: Width, named: u64) -> Result<u64> {

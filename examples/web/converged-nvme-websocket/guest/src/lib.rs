@@ -1,18 +1,24 @@
-#![feature(type_alias_impl_trait)]
+//! Serves CNV1 block requests over a WebSocket inside a Wasm guest.
+
 #![cfg_attr(not(feature = "std"), no_std)]
+#![feature(type_alias_impl_trait)]
+
 extern crate alloc;
+
 use alloc::{format, vec, vec::Vec};
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha1::{Digest, Sha1};
-use wasm_direct_core::{
-    builtins::socket, error::bail, print::println, result::Result,
-};
-#[path = "protocol.rs"]
-mod protocol;
-use protocol::*;
+use wasm_direct_core::{builtins::socket, error::bail, result::Result};
+
+use self::protocol::*;
+
+mod consts;
+pub mod protocol;
 
 // Unlike recv_buf_exact in the existing scenario, these loops tolerate TCP
 // short reads and writes. A slice remains borrowed until each eDMA await ends.
+/// Fills `dst` from socket `fd`, tolerating short reads.
 async fn receive(fd: i32, mut dst: &mut [u8]) -> Result<()> {
     while !dst.is_empty() {
         let n = unsafe {
@@ -34,6 +40,7 @@ async fn receive(fd: i32, mut dst: &mut [u8]) -> Result<()> {
     }
     Ok(())
 }
+/// Writes all of `src` to socket `fd`, tolerating short writes.
 async fn send(fd: i32, mut src: &[u8]) -> Result<()> {
     while !src.is_empty() {
         let n = socket::send(src, fd, src.len() as u64, false).await? as usize;
@@ -45,6 +52,7 @@ async fn send(fd: i32, mut src: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// Answers the WebSocket upgrade request on `fd`.
 async fn upgrade(fd: i32) -> Result<()> {
     // Read only through CRLFCRLF so a pipelined first frame is never discarded.
     let mut bytes = Vec::new();
@@ -111,6 +119,7 @@ async fn upgrade(fd: i32) -> Result<()> {
     send(fd, format!("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\nSec-WebSocket-Protocol: converged-nvme-v1\r\n\r\n").as_bytes()).await
 }
 
+/// Writes one unmasked WebSocket frame of opcode `op`.
 async fn frame(fd: i32, op: u8, data: &[u8]) -> Result<()> {
     let mut header = vec![0x80 | op];
     if data.len() < 126 {
@@ -125,21 +134,19 @@ async fn frame(fd: i32, op: u8, data: &[u8]) -> Result<()> {
     send(fd, &header).await?;
     send(fd, data).await
 }
+/// Sends a close frame with `code` and answers it.
 async fn close(fd: i32, code: u16) -> Result<u32> {
     frame(fd, 8, &code.to_be_bytes()).await?;
     Ok(u32::from(code))
 }
-async fn trace(conn: u32, id: u32, stage: &str) {
-    let time = wasm_direct_core::builtins::clock::wall_clock_now()
-        .await
-        .ok()
-        .map(|t| t.as_millisecond());
-    let time = time.map_or_else(
-        || alloc::string::String::from("null"),
-        |t| format!("{t}"),
-    );
-    println!(
-        "{{\"connection\":{conn},\"id\":{id},\"stage\":\"{stage}\",\"actor\":\"wasm\",\"timeUnixMs\":{time}}}"
+/// Records the stage one request of connection `conn` reaches.
+fn trace(conn: u32, id: u32, stage: &str) {
+    ::wasm_direct_core::tracing::info!(
+        actor = "wasm",
+        connection = conn,
+        id,
+        stage,
+        "CNV1 stage"
     );
 }
 
@@ -228,21 +235,21 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
             Ok(r) => r,
             Err(_) => return close(fd, 1002).await,
         };
-        trace(conn, request.id, "websocket-receive").await;
+        trace(conn, request.id, "websocket-receive");
         let status = if request.id <= last_id {
             Err(BAD_ID)
         } else {
             last_id = request.id;
-            request.validate(data.len(), capacity, block_size, nsid, readonly)
+            request.admit(data.len(), capacity, block_size, nsid, readonly)
         };
         let response = match status {
             Err(status) => {
-                trace(conn, request.id, "wasm-reject").await;
+                trace(conn, request.id, "wasm-reject");
                 request.response(status, &[])
             }
             Ok(expected) => {
-                trace(conn, request.id, "wasm-validate").await;
-                trace(conn, request.id, "edma-submit").await;
+                trace(conn, request.id, "wasm-admit");
+                trace(conn, request.id, "edma-submit");
                 send(backend, &(data.len() as u32).to_le_bytes()).await?;
                 send(backend, &data).await?;
                 let mut size = [0; 4];
@@ -270,11 +277,11 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
                         "backend completion correlation mismatch"
                     );
                 }
-                trace(conn, request.id, "edma-complete").await;
+                trace(conn, request.id, "edma-complete");
                 response
             }
         };
         frame(fd, 2, &response).await?;
-        trace(conn, request.id, "websocket-send").await;
+        trace(conn, request.id, "websocket-send");
     }
 }

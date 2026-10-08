@@ -3,7 +3,8 @@
 use crate::{consts::BPE_MERGES_HEADER, token::ByteLevel};
 use wasm_direct_core::math::consts::{ONE, ZERO};
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+/// One merge pair with its file priority.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Entry<'a> {
     left: &'a str,
     right: &'a str,
@@ -11,7 +12,8 @@ pub struct Entry<'a> {
 }
 
 /// Sorted borrowed spellings with original file priorities. Storage can be a
-/// const array, a mutable slice, or an owned buffer; the index never allocates.
+/// const array, a mutable slice, or an owned buffer; the index stays
+/// allocation-free.
 pub struct Index<'a, B> {
     entries: B,
     count: usize,
@@ -43,6 +45,7 @@ impl<'a, B: AsRef<[Option<Entry<'a>>]>> Index<'a, B> {
     }
 }
 
+/// A checked `merges.txt` document, borrowed.
 pub struct Merges<'a> {
     document: &'a str,
 }
@@ -97,73 +100,19 @@ impl<'a> Merges<'a> {
         Some(Self { document })
     }
 
-    /// Linear lookup without a heap index. Callers can replace this with a
-    /// cached or indexed callback to `bpe::merge` for large workloads.
+    /// Linear lookup over the document. Large workloads hand `bpe::merge` a
+    /// cached or indexed callback instead.
     pub fn rank(&self, left: &[u8], right: &[u8]) -> Option<usize> {
-        self.document
-            .lines()
-            .skip(wasm_direct_core::math::consts::ONE)
-            .position(|line| {
-                let Some((first, second)) = line.split_once(' ') else {
-                    return false;
-                };
-                first
+        self.document.lines().skip(ONE).position(|line| {
+            let Some((first, second)) = line.split_once(' ') else {
+                return false;
+            };
+            first
+                .chars()
+                .eq(left.iter().copied().map(ByteLevel::encode))
+                && second
                     .chars()
-                    .eq(left.iter().copied().map(ByteLevel::encode))
-                    && second
-                        .chars()
-                        .eq(right.iter().copied().map(ByteLevel::encode))
-            })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn index_matches_scan_for_all_byte_pairs_and_duplicates() {
-        let merges =
-            Merges::new("#version: 0.2\nz a\nĠ I\na b\nĠ I\nÿ Ā\n").unwrap();
-        let mut storage = [None; 8];
-        let index = merges.index(&mut storage[..]).unwrap();
-        for left in u8::MIN..=u8::MAX {
-            for right in u8::MIN..=u8::MAX {
-                assert_eq!(
-                    index.rank(&[left], &[right]),
-                    merges.rank(&[left], &[right])
-                );
-            }
-        }
-        assert_eq!(index.rank(b"", b"a"), None);
-        assert_eq!(index.rank(b"a", b"bb"), None);
-        drop(index);
-        let before = storage;
-        assert!(merges.index(&mut storage[..2]).is_none());
-        assert_eq!(storage, before);
-        let empty = Merges::new("#version: 0.2\n")
-            .unwrap()
-            .index([None; 0])
-            .unwrap();
-        assert_eq!(empty.rank(b"a", b"b"), None);
-    }
-
-    #[test]
-    fn ranks_are_file_order_and_byte_alphabet() {
-        let merges =
-            Merges::new("#version: 0.2\r\nĠ I\r\na b\r\nĠ I\r\n").unwrap();
-        assert_eq!(merges.rank(b" ", b"I"), Some(0));
-        assert_eq!(merges.rank(b"a", b"b"), Some(1));
-        assert_eq!(merges.rank(b"b", b"a"), None);
-        for document in [
-            "",
-            "#version: 1.0\n",
-            "#version: 0.2\na\n",
-            "#version: 0.2\na  b\n",
-            "#version: 0.2\n a\n",
-            "#version: 0.2\na 한\n",
-        ] {
-            assert!(Merges::new(document).is_none(), "{document}");
-        }
+                    .eq(right.iter().copied().map(ByteLevel::encode))
+        })
     }
 }

@@ -5,7 +5,7 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
+include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
@@ -19,30 +19,14 @@ workspace = true
 
 [features]
 default = []
-# `std` gates no item of this crate. `clap` links `std` unconditionally, so a
-# `wasm-direct-core` without `foreign-lang-items` defines `panic_impl` a second
-# time and every configuration answers E0152; the dependency below names that
-# feature for that reason rather than this feature deciding it, because a
-# feature that decided it would leave the empty default unbuildable.
 std = []
-tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
-tracing-debug = [
-    "tracing",
-    "polytime-core/tracing-debug",
-    "wasm-direct-core/tracing-debug",
-]
+tracing = ["wasm-direct-core/tracing"]
+tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, optional = true, features = ["attributes"] }
-# `clap` above is not optional and links `std`, which owns `panic_impl` and the
-# global allocator, so there is no configuration of this crate in which those
-# lang items lack an owner. `foreign-lang-items` hands them over. It is named
-# here rather than behind a feature because a feature would leave the empty
-# default this crate declares refusing to compile with E0152.
+# `clap` links `std`, which owns `panic_impl` and the global allocator in every
+# configuration of this crate, so `foreign-lang-items` hands both over here.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }
-
-[dev-dependencies]
-polytime-plugin-fuel = { workspace = true }

@@ -1,4 +1,5 @@
-#[derive(Copy, Clone, PartialEq, Eq)]
+use crate::consts::d_event::MAXEVENTS;
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum GameAction {
     Nothing,
     LoadLevel,
@@ -11,7 +12,7 @@ pub enum GameAction {
     WorldDone,
     Screenshot,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum GameScreenState {
     Level,
     Intermission,
@@ -19,7 +20,7 @@ pub enum GameScreenState {
     Demoscreen,
     Wipped,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum EvType {
     Keydown,
     Keyup,
@@ -27,7 +28,7 @@ pub enum EvType {
     Joystick,
     Quit,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Event {
     pub kind: EvType,
     pub data1: i32,
@@ -35,7 +36,6 @@ pub struct Event {
     pub data3: i32,
     pub data4: i32,
 }
-const MAXEVENTS: usize = 64;
 
 pub struct DEventState {
     events: [Event; MAXEVENTS],

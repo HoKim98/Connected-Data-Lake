@@ -2,10 +2,10 @@
 
 Qwen first T128 EDF member `7482236ed330efa3c9df12377cc7f3a5.edf`의 PE image는 EDF byte 1753에 있다. RMS mean Main SPM `0x8e40`과 reciprocal Main SPM `0x9468`은 standalone FP divider를 Main `+0x3d8`에 둔다. Attention softmax Main `0x8d90`은 FPU mode 1을 Main `+0x360`에 둔다. 두 unit은 서로 다른 vector route다.
 
-| Main | FP divider `+0x3d8` | scalar `+0x3e0` | split/concat `+0x3f2/+0x3f3` | 식 |
-|---|---|---|---|---|
-| RMS mean `0x8e40` | `0xf0000101` | `0x44600000`=896 FP32 | 1/1 | sum/896 |
-| RMS reciprocal `0x9468` | `0xf0000121` | `0x3f800000`=1 FP32 | 1/1 | 1/sqrt(mean) |
+| Main                    | FP divider `+0x3d8` | scalar `+0x3e0`       | split/concat `+0x3f2/+0x3f3` | 식           |
+| ----------------------- | ------------------- | --------------------- | ---------------------------- | ------------ |
+| RMS mean `0x8e40`       | `0xf0000101`        | `0x44600000`=896 FP32 | 1/1                          | sum/896      |
+| RMS reciprocal `0x9468` | `0xf0000121`        | `0x3f800000`=1 FP32   | 1/1                          | 1/sqrt(mean) |
 
 Reciprocal Main의 `+0x3f8=0x4000`은 Clip IO route다. 원본 byte는 `0x8e40+0x3d8`에서 `01 01 00 f0 00 00 00 00 00 00 60 44`, `0x9468+0x3d8`에서 `21 01 00 f0 00 00 00 00 00 00 80 3f`다. BinaryArgMode parser `0x79cb510..b68f`는 raw 0/1/2/3을 operand pair Mode01/Mode00/Mode10/Mode11에 매핑한다. Reciprocal raw mode2는 scalar1을 좌항, sqrt stream을 우항에 둔다. Mean은 폭 scalar896을 분모로 사용한다.
 

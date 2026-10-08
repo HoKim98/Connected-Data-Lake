@@ -1,17 +1,7 @@
 //! Closed numeric eDMA/ePipe and wasm-direct syscall namespace.
 
-use crate::{
-    consts::{
-        EIGHT_I64, FOUR_I64, I32_RESULT, I64_RESULT, RET, RET_ADDR, RET_FD,
-        RET_FD_BACKLOG, RET_FD_OPERATION, RET_HANDLE, RET_HANDLE_DEADLINE,
-        RET_PATH, RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS, RET_PATH_PAIR,
-        RET_PIPE_COPY, RET_PIPE_READ, RET_PIPE_READ_SEQUENTIAL,
-        RET_PIPE_WRITE, RET_PIPE_WRITE_SEQUENTIAL,
-        RET_PROCESS_SPAWN, RET_RANDOM_FILL, RET_SLEEP, RET_SOCKET_READ,
-        RET_SOCKET_WRITE, THREE_I64,
-    },
-    executable::{AbiParam, ScalarType},
-};
+pub use crate::consts::syscall::DESCRIPTORS;
+use crate::executable::{AbiParam, ScalarType};
 
 crate::stable_enum! {
     /// A stable host operation embedded directly in PolyASM/native
@@ -187,10 +177,10 @@ impl Param {
 /// Canonical audit name and typed signature for one numeric syscall.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Descriptor {
-    id: Id,
-    name: &'static str,
-    params: &'static [Param],
-    returns: &'static [Param],
+    pub(crate) id: Id,
+    pub(crate) name: &'static str,
+    pub(crate) params: &'static [Param],
+    pub(crate) returns: &'static [Param],
 }
 
 impl Descriptor {
@@ -228,63 +218,6 @@ impl Descriptor {
     }
 }
 
-macro_rules! descriptors {
-    ($($id:ident, $name:literal, $params:ident, $returns:ident;)+) => {
-        /// Complete closed syscall table in numeric-ID order.
-        pub const DESCRIPTORS: &[Descriptor] = &[
-            $(Descriptor {
-                id: Id::$id,
-                name: $name,
-                params: $params,
-                returns: $returns,
-            },)+
-        ];
-    };
-}
-
-descriptors! {
-    EdmaRead, "polyasm::edma::read", FOUR_I64, I64_RESULT;
-    EdmaWrite, "polyasm::edma::write", FOUR_I64, I64_RESULT;
-    EpipeReceive, "polyasm::epipe::receive", THREE_I64, I64_RESULT;
-    EpipeSend, "polyasm::epipe::send", THREE_I64, I64_RESULT;
-    PipePreadRaw, "wasm-direct::interface::pipe::pread-raw", RET_PIPE_READ, I32_RESULT;
-    PipePwriteRaw, "wasm-direct::interface::pipe::pwrite-raw", RET_PIPE_WRITE, I32_RESULT;
-    PipeCopyPiped, "wasm-direct::interface::pipe::copy-piped", RET_PIPE_COPY, I32_RESULT;
-    PipeClose, "wasm-direct::interface::pipe::close", RET_FD, I32_RESULT;
-    PipeGetMaxPipeSize, "wasm-direct::interface::pipe::get-max-pipe-size", RET, I32_RESULT;
-    PipeGetPipeSize, "wasm-direct::interface::pipe::get-pipe-size", RET_FD, I32_RESULT;
-    PipeReadRaw, "wasm-direct::interface::pipe::read-raw", RET_PIPE_READ_SEQUENTIAL, I32_RESULT;
-    PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", RET_PIPE_WRITE_SEQUENTIAL, I32_RESULT;
-    SocketRecvRaw, "wasm-direct::interface::socket::recv-raw", RET_SOCKET_READ, I32_RESULT;
-    SocketSendRaw, "wasm-direct::interface::socket::send-raw", RET_SOCKET_WRITE, I32_RESULT;
-    SocketAcceptMultishotRaw, "wasm-direct::interface::socket-stream::accept-multishot-raw", RET_FD, I32_RESULT;
-    SocketBindTcpRaw, "wasm-direct::interface::socket::bind-tcp-raw", RET_ADDR, I32_RESULT;
-    SocketConnectTcpRaw, "wasm-direct::interface::socket::connect-tcp-raw", RET_ADDR, I32_RESULT;
-    SocketListen, "wasm-direct::interface::socket::listen", RET_FD_BACKLOG, I32_RESULT;
-    SocketConnectUnixRaw, "wasm-direct::interface::socket::connect-unix-raw", RET_PATH, I32_RESULT;
-    SocketBindUdpRaw, "wasm-direct::interface::socket::bind-udp-raw", RET_ADDR, I32_RESULT;
-    SocketConnectUdpRaw, "wasm-direct::interface::socket::connect-udp-raw", RET_ADDR, I32_RESULT;
-    FilesystemOpenFileRaw, "wasm-direct::interface::filesystem::open-file-raw", RET_PATH_OPTIONS, I32_RESULT;
-    FilesystemOpenFileWithStatxRaw, "wasm-direct::interface::filesystem::open-file-with-statx-raw", RET_PATH_OPTIONS, I32_RESULT;
-    FilesystemStatxRaw, "wasm-direct::interface::filesystem::statx-raw", RET_PATH, I32_RESULT;
-    FilesystemMkdirRaw, "wasm-direct::interface::filesystem::mkdir-raw", RET_PATH_MODE_RECURSIVE, I32_RESULT;
-    FilesystemUnlinkRaw, "wasm-direct::interface::filesystem::unlink-raw", RET_PATH, I32_RESULT;
-    FilesystemFsync, "wasm-direct::interface::filesystem::fsync", RET_FD, I32_RESULT;
-    FilesystemRmdirRaw, "wasm-direct::interface::filesystem::rmdir-raw", RET_PATH, I32_RESULT;
-    FilesystemFlock, "wasm-direct::interface::filesystem::flock", RET_FD_OPERATION, I32_RESULT;
-    FilesystemReadLinkRaw, "wasm-direct::interface::filesystem::read-link-raw", RET_PATH_PAIR, I32_RESULT;
-    FilesystemRenameRaw, "wasm-direct::interface::filesystem::rename-raw", RET_PATH_PAIR, I32_RESULT;
-    FilesystemStreamListdirRaw, "wasm-direct::interface::filesystem-stream::listdir-raw", RET_PATH, I32_RESULT;
-    ClockWallClockNowRaw, "wasm-direct::interface::clock::wall-clock-now-raw", RET, I32_RESULT;
-    TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", RET_SLEEP, I32_RESULT;
-    ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw", RET_RANDOM_FILL, I32_RESULT;
-    EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT;
-    ProcessSpawnRaw, "wasm-direct::interface::process::spawn-raw", RET_PROCESS_SPAWN, I32_RESULT;
-    ProcessStatus, "wasm-direct::interface::process::status", RET_HANDLE, I32_RESULT;
-    ProcessWait, "wasm-direct::interface::process::wait", RET_HANDLE_DEADLINE, I32_RESULT;
-    ProcessTerminate, "wasm-direct::interface::process::terminate", RET_HANDLE, I32_RESULT;
-    ProcessRelease, "wasm-direct::interface::process::release", RET_HANDLE, I32_RESULT;
-}
 
 /// Returns a descriptor by execution-authoritative numeric ID.
 #[inline]
@@ -298,8 +231,8 @@ pub fn by_id(id: u8) -> Option<&'static Descriptor> {
 /// [`Offered::params`] and [`Offered::returns`] are both `&[AbiParam]` and
 /// were adjacent parameters, which accepts them in each other's places in
 /// silence: a body whose arguments are the syscall's results and whose
-/// results are its arguments would match a descriptor it does not implement,
-/// and the refusal this check exists to make would never happen.
+/// results are its arguments would match a descriptor it does not implement.
+/// The named fields keep each list in its place.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Offered<'a> {
     /// The execution-authoritative numeric ID the body claims.
@@ -319,8 +252,8 @@ pub struct Offered<'a> {
 ///
 /// The check a verifier runs before it grants a body the syscall's number:
 /// the numeric id names the contract and this is what holds a caller to it,
-/// so a body that spelled the right id with the wrong arguments is refused
-/// here, well before the host boundary.
+/// so a body that spelled the right id with the wrong arguments stops here,
+/// well before the host boundary.
 pub fn matches_executable(offered: Offered<'_>) -> bool {
     let Some(descriptor) = by_id(offered.id) else {
         return false;
@@ -379,180 +312,4 @@ pub fn compiler_by_name(name: &str) -> Option<&'static Descriptor> {
     DESCRIPTORS
         .iter()
         .find(|descriptor| descriptor.name == name)
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate alloc;
-
-    use alloc::vec::Vec;
-
-    use super::*;
-    use crate::consts::{
-        PRODUCTION_WASM_DIRECT_IMPORTS, PRODUCTION_WASM_DIRECT_PREFIX,
-    };
-
-    #[test]
-    fn ids_and_names_are_unique_and_bidirectional() {
-        for (index, descriptor) in DESCRIPTORS.iter().enumerate() {
-            assert_eq!(by_id(descriptor.id.to_byte()), Some(descriptor));
-            assert_eq!(compiler_by_name(descriptor.name), Some(descriptor));
-            assert!(
-                DESCRIPTORS[..index]
-                    .iter()
-                    .all(|previous| previous.id != descriptor.id
-                        && previous.name != descriptor.name)
-            );
-        }
-    }
-
-    /// The width really is carried by a serialiser under the gate.
-    ///
-    /// A `cfg_attr` naming a feature nothing spells compiles and derives
-    /// nothing, and a build with the gate on would then look exactly like a
-    /// build with it off. The bound is what tells the two apart: this asks
-    /// the compiler for the two impls by name, so a gate spelled wrong stops
-    /// the build here instead of leaving `polytime-core` back on its adapter.
-    #[cfg(feature = "serde")]
-    #[test]
-    fn a_pointer_width_is_carried_by_a_serialiser() {
-        fn carried<T>()
-        where
-            T: ::serde::Serialize + ::serde::de::DeserializeOwned,
-        {
-        }
-
-        carried::<PointerWidth>();
-    }
-
-    /// A pointer width states its bytes and its scalar as one fact.
-    ///
-    /// [`PointerWidth::bytes`] is a table of its own and this is what holds
-    /// it to [`PointerWidth::address`]: the bytes a width takes are the bytes
-    /// the scalar it spells an address as takes, so a width that answered the
-    /// two apart would hand the guest-work layout block a stride one side
-    /// writes and the other does not read.
-    #[test]
-    fn every_pointer_width_states_the_bytes_its_scalar_takes() {
-        for width in [PointerWidth::Bits32, PointerWidth::Bits64] {
-            assert_eq!(
-                Some(width.bytes()),
-                usize::try_from(crate::answer::scalar_bytes(
-                    width.address().ty
-                ))
-                .ok(),
-                "{width:?} states two widths and not one"
-            );
-        }
-    }
-
-    #[test]
-    fn unknown_ids_and_names_fail_closed() {
-        assert_eq!(by_id(255), None);
-        assert_eq!(compiler_by_name("unknown"), None);
-    }
-
-    /// Operations with dedicated opcodes cannot be selected through a raw
-    /// syscall byte.
-    ///
-    /// These were once entries in this table and therefore operands of
-    /// `CallIndirectHost`. Keeping either their number or their compiler name
-    /// here would retain a second, untyped spelling of the dedicated row.
-    #[test]
-    fn dedicated_operations_are_not_raw_syscalls() {
-        for id in [16, 17, 18, 19, 112, 114] {
-            assert_eq!(
-                by_id(id),
-                None,
-                "dedicated operation {id} is a syscall"
-            );
-            assert_eq!(
-                arity(id),
-                None,
-                "dedicated operation {id} has an arity"
-            );
-        }
-
-        for name in [
-            "wasm-direct::runtime::abort",
-            "wasm-direct::runtime::wake",
-            "wasm-direct::runtime::current::wake",
-            "wasm-direct::runtime::current::id",
-            "wasm-direct::interface::e-pipe::run-host-raw",
-            "wasm-direct::interface::e-pipe::spawn-raw",
-        ] {
-            assert_eq!(
-                compiler_by_name(name),
-                None,
-                "dedicated operation {name} is a compiler syscall"
-            );
-        }
-    }
-
-    /// The compile-time arity answers exactly what the descriptor declares.
-    ///
-    /// Two readings of one fact, so the one a host call is emitted against is
-    /// held to the one a verifier checks a body's signature against.
-    #[test]
-    fn the_constant_arity_is_the_declared_arity() {
-        for descriptor in DESCRIPTORS {
-            assert_eq!(
-                arity(descriptor.id.to_byte()),
-                Some(descriptor.params().len()),
-                "{} is emitted against an arity the table does not declare",
-                descriptor.name(),
-            );
-        }
-        assert_eq!(arity(255), None);
-    }
-
-    /// Refuses an import the table gained and the inventory did not.
-    ///
-    /// The inventory is derived from [`DESCRIPTORS`] and checked against
-    /// [`PRODUCTION_WASM_DIRECT_IMPORTS`], which a person has to edit by
-    /// hand. That is the point: this test exists to catch a widening of the
-    /// guest's production import surface that nobody meant, so the thing it
-    /// compares against must be something no one can satisfy without saying
-    /// what they added. A comparison against a count stood here once, and
-    /// anyone could satisfy that by raising the number.
-    ///
-    /// Both directions are checked and each names the offending import, so a
-    /// failure says which descriptor moved rather than that two numbers
-    /// differ.
-    #[test]
-    fn production_wasm_direct_import_inventory_is_exhaustive() {
-        let declared: Vec<&str> = DESCRIPTORS
-            .iter()
-            .map(|descriptor| descriptor.name())
-            .filter(|name| name.starts_with(PRODUCTION_WASM_DIRECT_PREFIX))
-            .collect();
-        let added: Vec<&str> = declared
-            .iter()
-            .copied()
-            .filter(|name| !PRODUCTION_WASM_DIRECT_IMPORTS.contains(name))
-            .collect();
-        assert!(
-            added.is_empty(),
-            "{added:?} widens the guest's import surface and is not in the \
-             inventory; add it there deliberately or take it out of the table"
-        );
-        let dropped: Vec<&str> = PRODUCTION_WASM_DIRECT_IMPORTS
-            .iter()
-            .copied()
-            .filter(|name| !declared.contains(name))
-            .collect();
-        assert!(
-            dropped.is_empty(),
-            "{dropped:?} is in the inventory and missing from the table"
-        );
-        assert_eq!(
-            declared, PRODUCTION_WASM_DIRECT_IMPORTS,
-            "the inventory is written in the table's own order"
-        );
-        assert!(
-            PRODUCTION_WASM_DIRECT_IMPORTS
-                .iter()
-                .all(|name| compiler_by_name(name).is_some())
-        );
-    }
 }

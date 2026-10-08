@@ -1,9 +1,12 @@
+//! The `CopyObject` and `PutObject` guest of the S3 service.
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
 
 use cdl::prelude::{models::api::copy_object::CopyObjectResult, *};
 use wasm_direct_service_s3_object_post::put_object;
 
+/// Serves `CopyObject` when `X-Amz-Copy-Source` names a source, and
+/// `PutObject` otherwise.
 #[cfg_attr(
     feature = "export",
     offload(

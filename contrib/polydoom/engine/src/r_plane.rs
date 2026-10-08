@@ -2,9 +2,9 @@ use crate::doomdef::SCREENWIDTH;
 use crate::game_state::GameState;
 use crate::i_system::error;
 use crate::index::ToIndex;
+use crate::m_fixed::Fixed;
 use crate::m_fixed::fixed_div;
 use crate::m_fixed::fixed_mul;
-use crate::m_fixed::Fixed;
 use crate::r_draw::RDrawState;
 use crate::r_main::RMainState;
 use crate::r_sky::RSkyState;
@@ -18,9 +18,10 @@ use crate::r_main::LIGHTZSHIFT;
 use crate::r_main::MAXLIGHTZ;
 use crate::r_segs::MAXDRAWSEGS;
 
+pub use crate::consts::r_plane::{ANGLETOSKYSHIFT, MAXVISPLANES};
+use crate::tables::ANG90;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
-use crate::tables::ANG90;
 use crate::w_wad::lump_bytes;
 use crate::w_wad::release_lump_num;
 
@@ -52,6 +53,7 @@ impl RPlaneState {
     pub fn ceilingplane(&self) -> usize {
         self.ceilingplane.expect("no ceiling plane is being built")
     }
+
     /// The visplane being built for the floor of the wall in progress.
     pub fn floorplane(&self) -> usize {
         self.floorplane.expect("no floor plane is being built")
@@ -84,9 +86,6 @@ impl Default for RPlaneState {
         }
     }
 }
-
-pub const ANGLETOSKYSHIFT: u32 = 22;
-pub const MAXVISPLANES: usize = 128;
 pub fn map_plane(state: &mut GameState, y: i32, x1: i32, x2: i32) {
     if x2 < x1
         || x1 < 0
@@ -95,32 +94,41 @@ pub fn map_plane(state: &mut GameState, y: i32, x1: i32, x2: i32) {
     {
         error(&format!("R_MapPlane: {x1}, {x2} at {y}"));
     }
-    let distance: Fixed =
-        if state.render.r_plane.planeheight == state.render.r_plane.cachedheight[y.idx()] {
-            state.render.r_draw.ds_xstep = state.render.r_plane.cachedxstep[y.idx()];
-            state.render.r_draw.ds_ystep = state.render.r_plane.cachedystep[y.idx()];
-            state.render.r_plane.cacheddistance[y.idx()]
-        } else {
-            state.render.r_plane.cachedheight[y.idx()] = state.render.r_plane.planeheight;
-            state.render.r_plane.cacheddistance[y.idx()] = fixed_mul(
-                state.render.r_plane.planeheight,
-                state.render.r_plane.yslope[y.idx()],
-            );
-            let distance = state.render.r_plane.cacheddistance[y.idx()];
-            state.render.r_plane.cachedxstep[y.idx()] =
-                fixed_mul(distance, state.render.r_plane.basexscale);
-            state.render.r_draw.ds_xstep = state.render.r_plane.cachedxstep[y.idx()];
-            state.render.r_plane.cachedystep[y.idx()] =
-                fixed_mul(distance, state.render.r_plane.baseyscale);
-            state.render.r_draw.ds_ystep = state.render.r_plane.cachedystep[y.idx()];
-            distance
-        };
-    let length: Fixed = fixed_mul(distance, state.render.r_plane.distscale[x1.idx()]);
-    let angle: usize =
-        (state.render.r_main.viewangle + state.render.r_main.xtoviewangle[x1.idx()]).fine();
+    let distance: Fixed = if state.render.r_plane.planeheight
+        == state.render.r_plane.cachedheight[y.idx()]
+    {
+        state.render.r_draw.ds_xstep =
+            state.render.r_plane.cachedxstep[y.idx()];
+        state.render.r_draw.ds_ystep =
+            state.render.r_plane.cachedystep[y.idx()];
+        state.render.r_plane.cacheddistance[y.idx()]
+    } else {
+        state.render.r_plane.cachedheight[y.idx()] =
+            state.render.r_plane.planeheight;
+        state.render.r_plane.cacheddistance[y.idx()] = fixed_mul(
+            state.render.r_plane.planeheight,
+            state.render.r_plane.yslope[y.idx()],
+        );
+        let distance = state.render.r_plane.cacheddistance[y.idx()];
+        state.render.r_plane.cachedxstep[y.idx()] =
+            fixed_mul(distance, state.render.r_plane.basexscale);
+        state.render.r_draw.ds_xstep =
+            state.render.r_plane.cachedxstep[y.idx()];
+        state.render.r_plane.cachedystep[y.idx()] =
+            fixed_mul(distance, state.render.r_plane.baseyscale);
+        state.render.r_draw.ds_ystep =
+            state.render.r_plane.cachedystep[y.idx()];
+        distance
+    };
+    let length: Fixed =
+        fixed_mul(distance, state.render.r_plane.distscale[x1.idx()]);
+    let angle: usize = (state.render.r_main.viewangle
+        + state.render.r_main.xtoviewangle[x1.idx()])
+    .fine();
     state.render.r_draw.ds_xfrac =
         state.render.r_main.viewx + fixed_mul(fine_cosine(angle), length);
-    state.render.r_draw.ds_yfrac = -state.render.r_main.viewy - fixed_mul(fine_sine(angle), length);
+    state.render.r_draw.ds_yfrac =
+        -state.render.r_main.viewy - fixed_mul(fine_sine(angle), length);
     if let Some(colormap) = state.render.r_main.fixedcolormap {
         state.render.r_draw.ds_colormap = colormap;
     } else {
@@ -136,7 +144,11 @@ pub fn map_plane(state: &mut GameState, y: i32, x1: i32, x2: i32) {
     state.render.r_draw.ds_x2 = x2;
     state.render.r_main.spanfunc.draw(state);
 }
-pub fn clear_planes(r_draw: &RDrawState, r_main: &RMainState, r_plane: &mut RPlaneState) {
+pub fn clear_planes(
+    r_draw: &RDrawState,
+    r_main: &RMainState,
+    r_plane: &mut RPlaneState,
+) {
     for i in 0..r_draw.viewwidth.idx() {
         r_plane.floorclip[i] = r_draw.viewheight as i16;
         r_plane.ceilingclip[i] = -1_i16;
@@ -161,7 +173,11 @@ pub fn find_plane(
     }
     if let Some(found) = r_plane.visplanes[..r_plane.lastvisplane]
         .iter()
-        .position(|pl| height == pl.height && picnum == pl.picnum && lightlevel == pl.lightlevel)
+        .position(|pl| {
+            height == pl.height
+                && picnum == pl.picnum
+                && lightlevel == pl.lightlevel
+        })
     {
         return found;
     }
@@ -179,7 +195,12 @@ pub fn find_plane(
     pl.clear_top();
     check
 }
-pub fn check_plane(r_plane: &mut RPlaneState, pl: usize, start: i32, stop: i32) -> usize {
+pub fn check_plane(
+    r_plane: &mut RPlaneState,
+    pl: usize,
+    start: i32,
+    stop: i32,
+) -> usize {
     let plv = &mut r_plane.visplanes[pl];
     let (intrl, unionl) = if start < plv.minx {
         (plv.minx, start)
@@ -259,9 +280,11 @@ pub fn draw_planes(state: &mut GameState) {
         if plv.minx <= plv.maxx {
             if plv.picnum == state.render.r_sky.skyflatnum {
                 state.render.r_draw.dc_iscale =
-                    state.render.r_things.pspriteiscale >> state.render.r_main.detailshift;
+                    state.render.r_things.pspriteiscale
+                        >> state.render.r_main.detailshift;
                 state.render.r_draw.dc_colormap = Some(0);
-                state.render.r_draw.dc_texturemid = state.render.r_sky.skytexturemid;
+                state.render.r_draw.dc_texturemid =
+                    state.render.r_sky.skytexturemid;
                 for x in plv.minx..=plv.maxx {
                     state.render.r_draw.dc_yl = i32::from(plv.top(x));
                     state.render.r_draw.dc_yh = i32::from(plv.bottom(x));
@@ -269,7 +292,8 @@ pub fn draw_planes(state: &mut GameState) {
                         let angle: i32 = ((state.render.r_main.viewangle
                             + state.render.r_main.xtoviewangle[x.idx()])
                         .to_bits()
-                            >> ANGLETOSKYSHIFT) as i32;
+                            >> ANGLETOSKYSHIFT)
+                            as i32;
                         state.render.r_draw.dc_x = x;
                         state.render.r_draw.dc_source = Some(get_column(
                             &*state.assets.fs,
@@ -289,9 +313,10 @@ pub fn draw_planes(state: &mut GameState) {
                     lump: lumpnum,
                     offset: 0,
                 });
-                state.render.r_plane.planeheight = (plv.height - state.render.r_main.viewz).abs();
-                let mut light: i32 =
-                    (plv.lightlevel >> LIGHTSEGSHIFT) + state.render.r_main.extralight;
+                state.render.r_plane.planeheight =
+                    (plv.height - state.render.r_main.viewz).abs();
+                let mut light: i32 = (plv.lightlevel >> LIGHTSEGSHIFT)
+                    + state.render.r_main.extralight;
                 if light >= LIGHTLEVELS {
                     light = LIGHTLEVELS - 1;
                 }

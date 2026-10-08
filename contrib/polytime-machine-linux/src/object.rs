@@ -1,15 +1,16 @@
 //! The machine's ELF64 `EM_BPF` data-object profile.
 
 use ::alloc::{vec, vec::Vec};
-use ::wasm_direct_core::{error::bail, result::Result};
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{BigPrimitive, Primitive},
+    result::Result,
+};
 
-use crate::{LinkedData, LinkedProgram, MapValueRelocation, Program};
-
-const ELF_HEADER: usize = 64;
-const SECTION_BYTES: usize = 64;
-const SECTION_COUNT: usize = 7;
-const NAMES: &[u8] =
-    b"\0.text\0.data\0.rel.text\0.symtab\0.strtab\0.shstrtab\0";
+use crate::{
+    LinkedData, LinkedProgram, MapValueRelocation, Program,
+    consts::object::{ELF_HEADER, NAMES, SECTION_BYTES, SECTION_COUNT},
+};
 
 struct Section<'a> {
     bytes: &'a [u8],
@@ -18,7 +19,7 @@ struct Section<'a> {
     flags: u64,
     link: u32,
     info: u32,
-    alignment: u64,
+    alignment: usize,
     entry_bytes: u64,
 }
 
@@ -27,9 +28,9 @@ pub(super) fn encode(program: &Program, data: &LinkedData) -> Vec<u8> {
     let mut relocations = Vec::with_capacity(data.relocations.len() * 16);
     for relocation in &data.relocations {
         instructions[relocation.instruction].immediate =
-            relocation.data_offset as i32;
+            relocation.data_offset.cast_signed();
         relocations.extend_from_slice(
-            &(relocation.instruction as u64 * 8).to_le_bytes(),
+            &(u64::from_usize(relocation.instruction) * 8).to_le_bytes(),
         );
         relocations.extend_from_slice(&0x1_0000_0001_u64.to_le_bytes());
     }
@@ -105,25 +106,31 @@ pub(super) fn encode(program: &Program, data: &LinkedData) -> Vec<u8> {
     image[16..18].copy_from_slice(&1_u16.to_le_bytes()); // ET_REL
     image[18..20].copy_from_slice(&247_u16.to_le_bytes()); // EM_BPF
     image[20..24].copy_from_slice(&1_u32.to_le_bytes());
-    image[52..54].copy_from_slice(&(ELF_HEADER as u16).to_le_bytes());
-    image[58..60].copy_from_slice(&(SECTION_BYTES as u16).to_le_bytes());
-    image[60..62].copy_from_slice(&(SECTION_COUNT as u16).to_le_bytes());
+    for (field, value) in
+        [(52, ELF_HEADER), (58, SECTION_BYTES), (60, SECTION_COUNT)]
+    {
+        let value = value.try_to_u16().unwrap_or(u16::MAX);
+        image[field..field + 2].copy_from_slice(&value.to_le_bytes());
+    }
     image[62..64].copy_from_slice(&6_u16.to_le_bytes());
     let mut headers = vec![0_u8; SECTION_BYTES];
     for section in sections {
-        while !image.len().is_multiple_of(section.alignment as usize) {
+        while !image.len().is_multiple_of(section.alignment) {
             image.push(0);
         }
         let mut header = [0_u8; SECTION_BYTES];
         header[0..4].copy_from_slice(&section.name.to_le_bytes());
         header[4..8].copy_from_slice(&section.kind.to_le_bytes());
         header[8..16].copy_from_slice(&section.flags.to_le_bytes());
-        header[24..32].copy_from_slice(&(image.len() as u64).to_le_bytes());
-        header[32..40]
-            .copy_from_slice(&(section.bytes.len() as u64).to_le_bytes());
+        header[24..32]
+            .copy_from_slice(&u64::from_usize(image.len()).to_le_bytes());
+        header[32..40].copy_from_slice(
+            &u64::from_usize(section.bytes.len()).to_le_bytes(),
+        );
         header[40..44].copy_from_slice(&section.link.to_le_bytes());
         header[44..48].copy_from_slice(&section.info.to_le_bytes());
-        header[48..56].copy_from_slice(&section.alignment.to_le_bytes());
+        header[48..56]
+            .copy_from_slice(&u64::from_usize(section.alignment).to_le_bytes());
         header[56..64].copy_from_slice(&section.entry_bytes.to_le_bytes());
         headers.extend_from_slice(&header);
         image.extend_from_slice(section.bytes);
@@ -131,7 +138,7 @@ pub(super) fn encode(program: &Program, data: &LinkedData) -> Vec<u8> {
     while !image.len().is_multiple_of(8) {
         image.push(0);
     }
-    let section_offset = image.len() as u64;
+    let section_offset = u64::from_usize(image.len());
     image[40..48].copy_from_slice(&section_offset.to_le_bytes());
     image.extend_from_slice(&headers);
     image
@@ -222,7 +229,7 @@ pub(super) fn decode(image: &[u8]) -> Result<Program> {
     }
     let mut instructions = crate::program::decode_instructions(text)?;
     let mut relocations = Vec::with_capacity(relocation_bytes.len() / 16);
-    for entry in relocation_bytes.chunks_exact(16) {
+    for entry in relocation_bytes.as_chunks::<16>().0 {
         let offset = unsigned(Field {
             bytes: entry,
             offset: 0,

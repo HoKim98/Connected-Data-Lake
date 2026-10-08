@@ -1,7 +1,7 @@
 //! Execute independent instruction artifacts with their owned guest memory.
 
-use super::consts::UBPF_INSTRUCTION_CAPACITY;
 use super::*;
+use crate::consts::machine::ubpf::UBPF_INSTRUCTION_CAPACITY;
 use polytime_backend_jit::allocation::{self, Allocating};
 
 pub(super) struct ProgramExecution<'a> {
@@ -209,7 +209,8 @@ impl Selection {
         if self.machine_record.is_some() {
             bail!(
                 InvalidInput,
-                "a raw BPF artifact starts at its first instruction and has no record table"
+                "a raw BPF artifact starts at its first instruction and has no \
+                 record table"
             )
         }
         let bytes = std::fs::read(source)?;

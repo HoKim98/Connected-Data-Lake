@@ -3,15 +3,13 @@
 
 use alloc::{format, string::String};
 
+pub(crate) use crate::consts::layout::{BUCKETS, SUFFIX};
 use wasm_direct_core::{
     builtins,
     error::{ErrorKind, bail},
     path::PathBuf,
     result::Result,
 };
-
-pub(crate) const SUFFIX: &str = ".parquet";
-pub(crate) const BUCKETS: &[u8; 32] = b"0123456789abcdefghijklmnopqrstuv";
 
 /// Accepts a relative `a/b/c` name whose segments are plain file names.
 pub(crate) fn file(name: &str) -> Result<&str> {

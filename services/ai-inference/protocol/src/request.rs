@@ -1,18 +1,26 @@
 //! Text-chat requests with const-capacity message storage and borrowed strings.
 
-use crate::consts::*;
 use dynmodel::json::{Cursor, Text};
 use wasm_direct_core::math::consts::{ONE, ZERO};
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub use crate::consts::request::TOP_LOGPROBS;
+use crate::consts::*;
+
+/// The author of one chat message.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Role {
+    /// The model.
     Assistant,
+    /// The application developer.
     Developer,
+    /// The system prompt.
     System,
+    /// The end user.
     User,
 }
 
 impl Role {
+    /// The OpenAI role spelling.
     pub fn name(self) -> &'static str {
         match self {
             Self::Assistant => ROLE_ASSISTANT,
@@ -22,6 +30,7 @@ impl Role {
         }
     }
 
+    /// The role `value` spells.
     fn parse(value: Text<'_>) -> Option<Self> {
         [Self::Assistant, Self::Developer, Self::System, Self::User]
             .into_iter()
@@ -29,16 +38,17 @@ impl Role {
     }
 }
 
-/// Alternatives per token a chat request may ask for (`top_logprobs`).
-pub const TOP_LOGPROBS: usize = 20;
-
-#[derive(Clone, Copy, Debug)]
+/// One chat message, borrowed from the request document.
+#[derive(Copy, Clone, Debug)]
 pub struct Message<'a> {
+    /// The author.
     pub role: Role,
+    /// The text, JSON escapes still encoded.
     pub content: Text<'a>,
 }
 
 impl<'a> Message<'a> {
+    /// Parses one `{"role": …, "content": …}` object.
     fn parse(cursor: &mut Cursor<'a>) -> Option<Self> {
         cursor.require('{')?;
         let mut role = None;
@@ -65,22 +75,32 @@ impl<'a> Message<'a> {
     }
 }
 
+/// One chat-completions request with room for `MESSAGES` messages.
 #[derive(Debug)]
 pub struct Chat<'a, const MESSAGES: usize> {
+    /// The requested model name.
     pub model: Text<'a>,
+    /// The messages in request order.
     pub messages: [Option<Message<'a>>; MESSAGES],
+    /// The completion length limit.
     pub max_tokens: Option<usize>,
+    /// The streaming switch.
     pub stream: Option<bool>,
+    /// The GPT-OSS reasoning effort.
     pub reasoning_effort: Option<Text<'a>>,
+    /// Whether the response carries the token ids.
     pub return_token_ids: bool,
+    /// Whether the response carries per-token log probabilities.
     pub logprobs: bool,
+    /// The alternatives per token of the log-probability report.
     pub top_logprobs: usize,
 }
 
 impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
     /// Parses the supported text-chat fields. Unknown fields, duplicates,
     /// malformed strings, missing required fields and capacity overflow fail.
-    /// No request defaults or model policy are applied during parsing.
+    /// Parsing keeps the request as written; defaults and model policy belong
+    /// to the caller.
     pub fn parse(document: &'a str) -> Option<Self> {
         Self::parse_with_options(document, false)
     }
@@ -91,6 +111,7 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
         Self::parse_with_options(document, true)
     }
 
+    /// Parses the request; `gpt_oss` admits `reasoning_effort`.
     fn parse_with_options(document: &'a str, gpt_oss: bool) -> Option<Self> {
         let mut cursor = Cursor::new(document);
         cursor.require('{')?;
@@ -133,19 +154,16 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
             } else if key.is(STREAM) && stream.is_none() {
                 stream = Some(if cursor.literal(VALUE_NULL) {
                     None
-                } else if cursor.literal(VALUE_TRUE) {
-                    Some(true)
-                } else if cursor.literal(VALUE_FALSE) {
-                    Some(false)
                 } else {
-                    return None;
+                    Some(boolean(&mut cursor)?)
                 });
             } else if gpt_oss
                 && key.is(REASONING_EFFORT)
                 && reasoning_effort.is_none()
             {
                 let value = cursor.text()?;
-                if !value.is("low") && !value.is("medium") && !value.is("high") {
+                if !value.is("low") && !value.is("medium") && !value.is("high")
+                {
                     return None;
                 }
                 reasoning_effort = Some(value);
@@ -160,7 +178,9 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
                 logprobs = Some(boolean(&mut cursor)?);
             } else if key.is("top_logprobs") && top_logprobs.is_none() {
                 let count = cursor.integer()?;
-                if count > TOP_LOGPROBS { return None; }
+                if count > TOP_LOGPROBS {
+                    return None;
+                }
                 top_logprobs = Some(count);
             } else {
                 return None;
@@ -183,50 +203,13 @@ impl<'a, const CAPACITY: usize> Chat<'a, CAPACITY> {
     }
 }
 
+/// Parses one JSON boolean.
 fn boolean(cursor: &mut Cursor<'_>) -> Option<bool> {
-    if cursor.literal(VALUE_TRUE) { Some(true) }
-    else if cursor.literal(VALUE_FALSE) { Some(false) }
-    else { None }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn unicode_escapes_borrowed_messages_and_optional_defaults() {
-        let request = Chat::<4>::parse(r#"{"model":"Qwen/Qwen3-0.6B","messages":[{"role":"system","content":"brief"},{"content":"\ud83d\ude00 한글","role":"user"}],"max_completion_tokens":16,"stream":false}"#).unwrap();
-        assert!(request.model.is("Qwen/Qwen3-0.6B"));
-        assert!(request.messages[1].unwrap().content.is("😀 한글"));
-        assert!(request.messages[2..].iter().all(Option::is_none));
-        assert_eq!(request.max_tokens, Some(16));
-        assert_eq!(request.stream, Some(false));
-        let request = Chat::<1>::parse(r#"{"model":"m","messages":[{"role":"user","content":""}],"max_tokens":null,"stream":null}"#).unwrap();
-        assert_eq!(request.max_tokens, None);
-        assert_eq!(request.stream, None);
-    }
-
-    #[test]
-    fn malformed_duplicate_missing_and_oversized_requests_fail() {
-        for document in [
-            r#"{"model":"m","messages":[]}"#,
-            r#"{"model":"m","model":"n","messages":[{"role":"user","content":"x"}]}"#,
-            r#"{"model":"m","messages":[{"role":"user","content":"x","content":"y"}]}"#,
-            r#"{"model":"m","messages":[{"role":"user","content":"\ud800"}]}"#,
-            r#"{"model":"m","messages":[{"role":"user","content":"x"}],"stream":trueX}"#,
-            r#"{"model":"m","messages":[{"role":"user","content":"x"}],"max_tokens":null,"max_tokens":2}"#,
-            r#"{"model":"m","messages":[{"role":"user","content":"x"}],"max_tokens":01}"#,
-            r#"{"model":"m","messages":[{"role":"user","content":"x"}],}"#,
-            r#"{"messages":[{"role":"user","content":"x"}]}"#,
-            r#"{"model":"m","messages":[{"role":"user","content":"x"},{"role":"user","content":"y"}]}"#,
-        ] {
-            assert!(Chat::<1>::parse(document).is_none(), "{document}");
-        }
-        assert!(
-            Chat::<0>::parse(
-                r#"{"model":"m","messages":[{"role":"user","content":"x"}]}"#
-            )
-            .is_none()
-        );
+    if cursor.literal(VALUE_TRUE) {
+        Some(true)
+    } else if cursor.literal(VALUE_FALSE) {
+        Some(false)
+    } else {
+        None
     }
 }

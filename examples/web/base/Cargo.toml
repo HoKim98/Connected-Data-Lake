@@ -1,12 +1,12 @@
 [package]
-name = "example-web"
-version.workspace = true
+name = "wasm-direct-example-web"
 edition.workspace = true
 license.workspace = true
+version.workspace = true
 
 [dependencies]
-example-runner = { workspace = true }
 base64 = { workspace = true, features = ["std"] }
-sha1 = "0.10"
-sha2 = "0.10"
 serde-json = { workspace = true, features = ["std"] }
+sha1 = { workspace = true, features = ["std"] }
+sha2 = { workspace = true, features = ["std"] }
+wasm-direct-example-base = { workspace = true }

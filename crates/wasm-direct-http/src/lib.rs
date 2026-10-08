@@ -1,3 +1,7 @@
+#![cfg_attr(
+    all(feature = "runtime", feature = "std", feature = "tracing"),
+    feature(macro_attr)
+)]
 #![feature(const_clone)]
 #![feature(const_cmp)]
 #![feature(const_convert)]

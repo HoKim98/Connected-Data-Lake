@@ -1,7 +1,7 @@
-//! The mailbox: one `#[repr(C)]` block in guest linear memory that every
-//! polydoom backend (CPU async work, emulated PE, real PE) shares with the
-//! guest's pure entries `polydoom_boot`, `polydoom_frame`, `polydoom_tic` and
-//! `polydoom_render`.
+//! The mailbox: one `#[repr(C)]` block in guest linear memory that the CPU
+//! work, the native bench and every offloaded call of the guest's pure entries
+//! `polydoom_boot`, `polydoom_frame`, `polydoom_tic` and `polydoom_render`
+//! share.
 //!
 //! All fields are little-endian and naturally aligned; the block starts on a
 //! 64-byte boundary and spans [`MAILBOX_BYTES`] = 69696 bytes (1089 x 64).
@@ -13,12 +13,12 @@
 //! | 8 | `state` u32, guest pointer to `GameState` once booted | guest |
 //! | 12 | `status` u32, see `STATUS_*` | guest |
 //! | 16 | `clock_ms` u32, monotonic wall clock | backend |
-//! | 20 | `tic_limit` u32, 0 = unlimited | backend, or guest from `-polydoom-tics` |
+//! | 20 | `tic_limit` u32, 0 = unlimited | backend, guest (`-polydoom-tics`) |
 //! | 24 | `gametic` u32 | guest |
-//! | 28 | `wad_ptr` u32, `wad_len` u32 (32): IWAD bytes in linear memory | backend |
+//! | 28 | `wad_ptr` u32, `wad_len` u32 (32): IWAD bytes | backend |
 //! | 36 | `args_ptr` u32, `args_len` u32 (40): UTF-8 DOOM arguments | backend |
 //! | 44 | `input_write` u32 | backend |
-//! | 48 | `input_ring` [u16; 256]: low 8 bits key code, bit 15 = release | backend |
+//! | 48 | `input_ring` [u16; 256]: key code, bit 15 = release | backend |
 //! | 560 | `input_read` u32 | guest |
 //! | 564 | `frame_seq` u32 | guest |
 //! | 568 | `frame_tic` u32 | guest |
@@ -36,37 +36,20 @@ use alloc::{
     alloc::{alloc_zeroed, handle_alloc_error},
     boxed::Box,
 };
-use core::{alloc::Layout, mem::offset_of};
+use core::alloc::Layout;
 
 use wasm_direct_core::primitive::{
     ShortPrimitive, SplitPrimitive, U64Primitive,
 };
 
-use crate::protocol::{FRAME_BYTES, INPUT_BYTES, INPUT_RING};
-
-/// `'P','O','D','M'` read as a little-endian u32.
-pub const MAGIC: u32 = 0x4d44_4f50;
-/// The layout this module describes.
-pub const LAYOUT: u32 = 1;
-
-/// The guest runs frames.
-pub const STATUS_RUNNING: u32 = 0;
-/// The player confirmed the quit prompt.
-pub const STATUS_QUIT: u32 = 1;
-/// `gametic` reached `tic_limit`, or a `-timedemo` ran its last tic.
-pub const STATUS_TIC_LIMIT: u32 = 2;
-/// The mailbox carries a wrong magic or layout, the IWAD bytes are absent, or
-/// a frame entry ran before a successful boot.
-pub const STATUS_BOOT_FAILURE: u32 = 3;
-
-pub const INPUT_SLOTS: usize = INPUT_RING.to_usize();
-/// Input word flag of a mouse event: bits 10..13 buttons (bit 0 left,
-/// bit 1 right, bit 2 middle), bit 13 the axis (0 x, 1 y), bits 0..10 a
-/// signed motion step.
-pub const INPUT_MOUSE: u16 = 0x4000;
-pub const PALETTE_BYTES: usize = 256 * 4;
-pub const PIXEL_BYTES: usize = 320 * 200;
-pub const CONSOLE_BYTES: usize = 4096;
+pub use crate::consts::mailbox::{
+    CONSOLE_BYTES, INPUT_MOUSE, INPUT_SLOTS, LAYOUT, MAGIC, MAILBOX_BYTES,
+    OFF_FRAME_SEQ, OFF_INPUT_WRITE, STATUS_BOOT_FAILURE, STATUS_QUIT,
+    STATUS_RUNNING, STATUS_TIC_LIMIT,
+};
+use crate::protocol::{
+    FRAME_BYTES, INPUT_BYTES, INPUT_RING, PALETTE_BYTES, SCREEN_PIXELS,
+};
 
 /// The shared block. Field order and widths follow the table above.
 #[repr(C, align(64))]
@@ -88,34 +71,10 @@ pub struct Mailbox {
     pub frame_seq: u32,
     pub frame_tic: u32,
     pub frame_palette: [u8; PALETTE_BYTES],
-    pub frame_pixels: [u8; PIXEL_BYTES],
+    pub frame_pixels: [u8; SCREEN_PIXELS],
     pub console_len: u32,
     pub console: [u8; CONSOLE_BYTES],
 }
-
-pub const MAILBOX_BYTES: usize = size_of::<Mailbox>();
-pub const MAILBOX_ALIGN: usize = align_of::<Mailbox>();
-
-pub const OFF_MAGIC: usize = offset_of!(Mailbox, magic);
-pub const OFF_LAYOUT: usize = offset_of!(Mailbox, layout);
-pub const OFF_STATE: usize = offset_of!(Mailbox, state);
-pub const OFF_STATUS: usize = offset_of!(Mailbox, status);
-pub const OFF_CLOCK_MS: usize = offset_of!(Mailbox, clock_ms);
-pub const OFF_TIC_LIMIT: usize = offset_of!(Mailbox, tic_limit);
-pub const OFF_GAMETIC: usize = offset_of!(Mailbox, gametic);
-pub const OFF_WAD_PTR: usize = offset_of!(Mailbox, wad_ptr);
-pub const OFF_WAD_LEN: usize = offset_of!(Mailbox, wad_len);
-pub const OFF_ARGS_PTR: usize = offset_of!(Mailbox, args_ptr);
-pub const OFF_ARGS_LEN: usize = offset_of!(Mailbox, args_len);
-pub const OFF_INPUT_WRITE: usize = offset_of!(Mailbox, input_write);
-pub const OFF_INPUT_RING: usize = offset_of!(Mailbox, input_ring);
-pub const OFF_INPUT_READ: usize = offset_of!(Mailbox, input_read);
-pub const OFF_FRAME_SEQ: usize = offset_of!(Mailbox, frame_seq);
-pub const OFF_FRAME_TIC: usize = offset_of!(Mailbox, frame_tic);
-pub const OFF_FRAME_PALETTE: usize = offset_of!(Mailbox, frame_palette);
-pub const OFF_FRAME_PIXELS: usize = offset_of!(Mailbox, frame_pixels);
-pub const OFF_CONSOLE_LEN: usize = offset_of!(Mailbox, console_len);
-pub const OFF_CONSOLE: usize = offset_of!(Mailbox, console);
 
 impl Mailbox {
     /// A zeroed mailbox on the heap, 64-byte aligned, with `magic` and
@@ -193,18 +152,6 @@ impl Mailbox {
         }
     }
 
-    /// Takes the oldest pending key event: `(pressed, key code)`.
-    #[inline]
-    pub fn pop_key(&mut self) -> Option<(bool, u8)> {
-        self.catch_up();
-        if self.input_read == self.input_write {
-            return None;
-        }
-        let event = self.input_ring[self.input_read.to_usize() % INPUT_SLOTS];
-        self.input_read = self.input_read.wrapping_add(1);
-        Some((event & 0x8000 == 0, event.low_half()))
-    }
-
     /// Takes the oldest pending input word (key or mouse).
     #[inline]
     pub fn pop_word(&mut self) -> Option<u16> {
@@ -215,21 +162,5 @@ impl Mailbox {
         let word = self.input_ring[self.input_read.to_usize() % INPUT_SLOTS];
         self.input_read = self.input_read.wrapping_add(1);
         Some(word)
-    }
-
-    /// The key code of the oldest pending press, leaving the ring as it
-    /// stands.
-    #[inline]
-    pub fn first_pending_press(&mut self) -> Option<u8> {
-        self.catch_up();
-        let mut read = self.input_read;
-        while read != self.input_write {
-            let event = self.input_ring[read.to_usize() % INPUT_SLOTS];
-            if event & (0x8000 | INPUT_MOUSE) == 0 {
-                return Some(event.low_half());
-            }
-            read = read.wrapping_add(1);
-        }
-        None
     }
 }

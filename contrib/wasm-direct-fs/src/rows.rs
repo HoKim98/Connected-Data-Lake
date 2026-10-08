@@ -47,7 +47,9 @@ impl Values {
     fn column(&self) -> Column<'_> {
         match self {
             Self::Text(values) => Column::Text(values.clone()),
-            Self::Integer(values) | Self::Micros(values) => Column::Numbers(values),
+            Self::Integer(values) | Self::Micros(values) => {
+                Column::Numbers(values)
+            }
         }
     }
 }
@@ -56,7 +58,11 @@ impl Filesystem {
     /// Publishes `columns` as one row file under `area` and answers its
     /// name. Every column holds the same number of rows, and the file is a
     /// plain fs file, so `list`, `columns` and `read_column` serve it.
-    pub async fn publish_rows(&self, area: &str, columns: &[(&str, Values)]) -> Result<String> {
+    pub async fn publish_rows(
+        &self,
+        area: &str,
+        columns: &[(&str, Values)],
+    ) -> Result<String> {
         let rows = columns.first().map_or(0, |(_, values)| values.len());
         if rows == 0 || columns.iter().any(|(_, values)| values.len() != rows) {
             bail!(InvalidInput, "row columns of unequal or zero length");
@@ -64,9 +70,16 @@ impl Filesystem {
         let at = clock::micros().await?;
         let (date, time) = clock::civil(at);
         let token = clock::token().await?;
-        let name = format!("{area}/date={date}/{time}-{:06}-{token}.parquet", at.rem_euclid(1_000_000));
-        let schema: Vec<(&str, Kind)> = columns.iter().map(|(column, values)| (*column, values.kind())).collect();
-        let encoded: Vec<Column<'_>> = columns.iter().map(|(_, values)| values.column()).collect();
+        let name = format!(
+            "{area}/date={date}/{time}-{:06}-{token}.parquet",
+            at.rem_euclid(1_000_000)
+        );
+        let schema: Vec<(&str, Kind)> = columns
+            .iter()
+            .map(|(column, values)| (*column, values.kind()))
+            .collect();
+        let encoded: Vec<Column<'_>> =
+            columns.iter().map(|(_, values)| values.column()).collect();
         let bytes = parquet::encode(&schema, &encoded, rows);
         self.write_if(&name, &bytes, None).await?;
         Ok(name)

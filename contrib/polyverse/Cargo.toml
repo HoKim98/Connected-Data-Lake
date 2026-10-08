@@ -13,10 +13,11 @@ workspace = true
 default = []
 render = ["dep:polyverse-render"]
 std = ["polytime-machine-shader/std", "polyverse-render?/std", "polyverse-window?/std"]
-tracing = ["polytime-machine-shader/tracing", "polyverse-render?/tracing", "polyverse-window?/tracing"]
+tracing = ["wasm-direct-core/tracing"]
 window = ["dep:polyverse-window", "render"]
 
 [dependencies]
 polytime-machine-shader = { workspace = true }
-polyverse-render = { path = "../polyverse-render", optional = true }
-polyverse-window = { path = "../polyverse-window", optional = true }
+polyverse-render = { workspace = true, optional = true }
+polyverse-window = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true }

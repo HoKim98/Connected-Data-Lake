@@ -1,5 +1,4 @@
-//! Named dense initializers from an ONNX ModelProto, without executing its
-//! graph.
+//! Named dense initializers from an ONNX ModelProto; the graph stays idle.
 
 use crate::{
     consts::*,
@@ -12,14 +11,15 @@ use wasm_direct_core::math::{
     weights::Dtype,
 };
 
-#[derive(Clone, Copy, Debug)]
+/// The graph of an ONNX ModelProto, borrowed.
+#[derive(Copy, Clone, Debug)]
 pub struct Onnx<'a> {
     graph: &'a [u8],
 }
 
 impl<'a> Onnx<'a> {
-    /// Locates one graph and validates outer protobuf framing. This is a weight
-    /// importer, not an ONNX operator/schema validator.
+    /// Locates one graph and checks the outer protobuf framing. This imports
+    /// weights; operators and schemas stay with ONNX runtimes.
     pub fn new(bytes: &'a [u8]) -> Option<Self> {
         let mut fields = Cursor::new(bytes);
         let mut graph = None;
@@ -35,9 +35,8 @@ impl<'a> Onnx<'a> {
     }
 
     /// Imports the requested F32/F16/BF16 raw-data initializer. Repeated/packed
-    /// dimensions are accepted. Duplicate matching names are rejected.
-    /// External files require `tensor_with`; sparse and typed repeated data
-    /// remain unsupported.
+    /// dimensions are accepted. Duplicate matching names answer `None`.
+    /// External files take `tensor_with`; the tensor is dense `raw_data`.
     pub fn tensor<const RANK: usize>(
         &self,
         name: &str,
@@ -46,9 +45,9 @@ impl<'a> Onnx<'a> {
     }
 
     /// Resolves external locations using a caller-owned byte source. The reader
-    /// receives a validated relative path and returns the complete file bytes.
-    /// Offsets/lengths are checked here. Checksummed external data is currently
-    /// rejected; the importer does not claim to verify a checksum.
+    /// receives a checked relative path and returns the complete file bytes.
+    /// Offsets/lengths are checked here, and the external data carries its
+    /// location, offset and length alone.
     pub fn tensor_with<const RANK: usize>(
         &self,
         name: &str,
@@ -142,9 +141,7 @@ fn tensor<'a, const RANK: usize>(
                     return None;
                 }
                 let value = value.integer()?;
-                if value != u64::try_from(ZERO).ok()?
-                    && value != ONNX_LOCATION_EXTERNAL
-                {
+                if value != PROTO_ZERO && value != ONNX_LOCATION_EXTERNAL {
                     return None;
                 }
                 location = Some(value);

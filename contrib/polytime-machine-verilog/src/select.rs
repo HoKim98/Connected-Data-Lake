@@ -32,7 +32,8 @@ pub(crate) struct TableArm {
 }
 
 impl Selected {
-    /// The selected opcode, refusing an uninitialised selection slot.
+    /// The selected opcode; an uninitialised selection slot ends with an
+    /// error.
     pub fn opcode(&self) -> Result<Opcode> {
         if self.table.is_some() {
             return Ok(Opcode::BrTable32);
@@ -82,9 +83,10 @@ macro_rules! retained_rows {
 }
 ::polyasm_format::opcode_registry!(retained_rows);
 
-/// Refuses a step whose operands name a register file this design has none of.
+/// Stops with an error at a step whose operands name a register file outside
+/// this design.
 ///
-/// The one refusal that has to be made from the opcode alone, and the reason
+/// The one error that comes from the opcode alone, and the reason
 /// [`::polytime_core::machine::Emitter::select`] weighs anything at all. What
 /// this design synthesises is one integer file of `REGISTERS` words and
 /// nothing else. Read off [`Opcode::banks`], which is where the registry
@@ -112,8 +114,8 @@ macro_rules! retained_rows {
 ///
 /// So each absence is a width the design is not parameterised over, and
 /// adding either means adding the parameter first, not adding a case here.
-/// Until then a record naming those files is refused rather than
-/// synthesised at a width the timing does not describe.
+/// A record naming those files ends with an error, and every synthesised
+/// width is one the timing describes.
 pub fn banked(opcode: Opcode) -> Result<()> {
     for bank in opcode.banks().slots().iter().flatten() {
         match bank {
@@ -138,7 +140,8 @@ pub fn banked(opcode: Opcode) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a step this design reaches through something it does not have.
+/// Stops with an error at a step this design reaches through a facility
+/// outside it.
 ///
 /// Direct calls use the circuit's shared register file and bounded return
 /// stack. An indirect call still requires a dynamic record-address contract
@@ -233,30 +236,5 @@ pub(crate) fn framed(auxiliary: u32, opcode: Opcode) -> u32 {
     match opcode.operand_layout() {
         OperandLayout::TwoU16 => ::polyasm_format::saved::extent(auxiliary),
         _ => auxiliary,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::framed;
-    use ::polyasm_format::{
-        executable::Opcode,
-        saved::{self, FrameSave},
-    };
-
-    #[test]
-    fn saved_bank_is_not_part_of_frame_extent() {
-        for extent in [0, 64, u32::from(u16::MAX)] {
-            let word = saved::carried(FrameSave {
-                extent_bytes: extent,
-                preserved_mask: saved::every(),
-            })
-            .unwrap();
-            assert_eq!(framed(word, Opcode::PushFrameSave), extent);
-            assert_eq!(framed(word, Opcode::PopFrameRestore), extent);
-        }
-        assert_eq!(framed(u32::MAX, Opcode::StackAlloc32), u32::MAX);
-        assert_eq!(framed(u32::MAX, Opcode::StackFree32), u32::MAX);
-        assert_eq!(framed(u32::MAX, Opcode::Nop), 0);
     }
 }

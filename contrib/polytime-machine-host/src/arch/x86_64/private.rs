@@ -39,7 +39,7 @@ impl super::Emitter<'_> {
             memory: Register::Rsp.field(),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: bytes as i32,
+            value: i32::from(bytes),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -69,7 +69,7 @@ impl super::Emitter<'_> {
                 register: MoveExtension::Immediate.field(),
                 memory: Memory {
                     base: Register::R15,
-                    displacement: offset as i32,
+                    displacement: i32::from(offset),
                 },
             })?;
             self.assembler
@@ -94,7 +94,7 @@ impl super::Emitter<'_> {
             memory: Register::Rsp.field(),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: bytes as i32,
+            value: i32::from(bytes),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Doubleword,

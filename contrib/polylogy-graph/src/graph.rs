@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Vertices and edges, as one fragment or as the merged whole.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Graph {
     #[serde(default)]
     pub vertices: Vec<Vertex>,
@@ -24,7 +24,7 @@ pub struct Graph {
 }
 
 /// Vertex and edge counts per kind.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct Summary {
     pub vertices: usize,
     pub edges: usize,
@@ -51,7 +51,11 @@ impl Graph {
     /// Adds one edge once per (from, to, kind); a later one replaces the
     /// data and a solid observation keeps the line solid.
     pub fn connect(&mut self, edge: Edge) {
-        match self.edges.iter_mut().find(|known| known.key() == edge.key()) {
+        match self
+            .edges
+            .iter_mut()
+            .find(|known| known.key() == edge.key())
+        {
             Some(known) => replace_edge(known, edge),
             None => self.edges.push(edge),
         }
@@ -108,7 +112,10 @@ impl Graph {
             .iter()
             .enumerate()
             .map(|(index, edge)| {
-                ((edge.from.clone(), edge.to.clone(), edge.body.kind()), index)
+                (
+                    (edge.from.clone(), edge.to.clone(), edge.body.kind()),
+                    index,
+                )
             })
             .collect();
         for mut edge in other.edges {
@@ -168,7 +175,9 @@ impl Graph {
                     .filter(|edge| {
                         matches!(
                             edge.body.kind(),
-                            EdgeKind::Exposes | EdgeKind::Contains | EdgeKind::Lower
+                            EdgeKind::Exposes
+                                | EdgeKind::Contains
+                                | EdgeKind::Lower
                         )
                     })
                     .find_map(|edge| view.machine_of(&edge.from))
@@ -193,17 +202,20 @@ impl Graph {
             return;
         }
         let mut aliases: Vec<(String, Vec<String>)> = Vec::new();
-        self.vertices.retain_mut(|vertex| match resolved.get(&vertex.id) {
-            Some(machine) => {
-                let mut moved = core::mem::take(&mut vertex.aliases);
-                moved.push(core::mem::take(&mut vertex.id));
-                aliases.push((machine.clone(), moved));
-                false
-            }
-            None => true,
-        });
+        self.vertices
+            .retain_mut(|vertex| match resolved.get(&vertex.id) {
+                Some(machine) => {
+                    let mut moved = core::mem::take(&mut vertex.aliases);
+                    moved.push(core::mem::take(&mut vertex.id));
+                    aliases.push((machine.clone(), moved));
+                    false
+                }
+                None => true,
+            });
         for (machine, moved) in aliases {
-            if let Some(known) = self.vertices.iter_mut().find(|vertex| vertex.id == machine) {
+            if let Some(known) =
+                self.vertices.iter_mut().find(|vertex| vertex.id == machine)
+            {
                 for alias in moved {
                     if alias != known.id && !known.aliases.contains(&alias) {
                         known.aliases.push(alias);
@@ -288,12 +300,16 @@ impl Graph {
             ..Summary::default()
         };
         for vertex in &self.vertices {
-            *summary.vertex_kinds.entry(kind_name(&vertex.kind())).or_default() +=
-                1;
+            *summary
+                .vertex_kinds
+                .entry(kind_name(&vertex.kind()))
+                .or_default() += 1;
         }
         for edge in &self.edges {
-            *summary.edge_kinds.entry(kind_name(&edge.body.kind())).or_default() +=
-                1;
+            *summary
+                .edge_kinds
+                .entry(kind_name(&edge.body.kind()))
+                .or_default() += 1;
         }
         summary
     }
@@ -304,8 +320,9 @@ impl Graph {
         for vertex in &mut self.vertices {
             match &mut vertex.body {
                 Body::PciFunction(function) => {
-                    if let Some(class) =
-                        classes.iter().find(|class| class.matches(&function.pci))
+                    if let Some(class) = classes
+                        .iter()
+                        .find(|class| class.matches(&function.pci))
                     {
                         function.accelerator = Some(class.name.clone());
                     }
@@ -328,12 +345,19 @@ impl Graph {
     /// crosses a switch from the port that learned one end to another port
     /// (`cross`).
     pub fn confirm_routes(&mut self) {
-        let mut adjacent: BTreeMap<&str, Vec<(&str, EdgeKind)>> = BTreeMap::new();
+        let mut adjacent: BTreeMap<&str, Vec<(&str, EdgeKind)>> =
+            BTreeMap::new();
         for edge in &self.edges {
             let kind = edge.body.kind();
             if edge.line.is_solid() && kind.carries() {
-                adjacent.entry(&edge.from).or_default().push((&edge.to, kind));
-                adjacent.entry(&edge.to).or_default().push((&edge.from, kind));
+                adjacent
+                    .entry(&edge.from)
+                    .or_default()
+                    .push((&edge.to, kind));
+                adjacent
+                    .entry(&edge.to)
+                    .or_default()
+                    .push((&edge.from, kind));
             }
         }
         let joined = |from: &str, to: &str| {
@@ -342,7 +366,9 @@ impl Graph {
             let mut frontier = alloc::vec![start];
             while let Some((at, learned_in, forbidden)) = frontier.pop() {
                 for &(next, kind) in adjacent.get(at).into_iter().flatten() {
-                    let Some((learned, forbid)) = cross(learned_in, forbidden, next, kind) else {
+                    let Some((learned, forbid)) =
+                        cross(learned_in, forbidden, next, kind)
+                    else {
                         continue;
                     };
                     if next == to {
@@ -491,7 +517,9 @@ impl<'g> View<'g> {
                 edge.body.kind(),
                 EdgeKind::Contains | EdgeKind::PciLink | EdgeKind::Member
             );
-            let Some(&from) = index.get(edge.from.as_str()) else { continue };
+            let Some(&from) = index.get(edge.from.as_str()) else {
+                continue;
+            };
             if !tree || !index.contains_key(edge.to.as_str()) {
                 continue;
             }
@@ -537,7 +565,9 @@ impl<'g> View<'g> {
     /// The tree edge above a vertex.
     #[inline]
     pub fn parent_edge(&self, id: &str) -> Option<&'g Edge> {
-        self.parent.get(id).map(|&position| &self.graph.edges[position])
+        self.parent
+            .get(id)
+            .map(|&position| &self.graph.edges[position])
     }
 
     #[inline]
@@ -551,12 +581,18 @@ impl<'g> View<'g> {
     }
 
     /// Positions of the edges leaving a vertex.
-    pub fn outgoing_positions(&self, id: &str) -> impl Iterator<Item = usize> + '_ {
+    pub fn outgoing_positions(
+        &self,
+        id: &str,
+    ) -> impl Iterator<Item = usize> + '_ {
         self.outgoing.get(id).into_iter().flatten().copied()
     }
 
     /// Positions of the edges reaching a vertex.
-    pub fn incoming_positions(&self, id: &str) -> impl Iterator<Item = usize> + '_ {
+    pub fn incoming_positions(
+        &self,
+        id: &str,
+    ) -> impl Iterator<Item = usize> + '_ {
         self.incoming.get(id).into_iter().flatten().copied()
     }
 
@@ -740,7 +776,8 @@ impl<'g> View<'g> {
                 }
                 Body::KubeDevice(device) => {
                     class.matches_kube(device)
-                        || device.accelerator.as_deref() == Some(class.name.as_str())
+                        || device.accelerator.as_deref()
+                            == Some(class.name.as_str())
                 }
                 _ => false,
             })

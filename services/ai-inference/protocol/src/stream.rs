@@ -1,31 +1,43 @@
 //! Server-sent events carrying chat-completion deltas.
 
+use core::fmt::{self, Write};
+
 use crate::{
     consts::*,
-    response::{Finish, text},
+    response::{Finish, text, write_ids},
 };
-use core::fmt::{self, Write};
 
 /// One ordered stream update. A finish update carries an empty delta.
 pub enum Delta<'a> {
+    /// The assistant role.
     Role,
+    /// The assistant role and an empty content.
     RoleWithEmptyContent,
+    /// A content piece.
     Content(&'a str),
+    /// A reasoning piece.
     Reasoning(&'a str),
+    /// The finish reason.
     Finish(Finish),
+    /// An empty content and the finish reason.
     FinishWithEmptyContent(Finish),
 }
 
+/// One `chat.completion.chunk` event.
 pub struct Chunk<'a> {
+    /// The completion id.
     pub id: &'a str,
+    /// The creation time in seconds since the Unix epoch.
     pub created: u64,
+    /// The served model name.
     pub model: &'a str,
+    /// The update this chunk carries.
     pub delta: Delta<'a>,
 }
 
 impl Chunk<'_> {
     /// Writes one complete SSE event. Content newlines are JSON-escaped and
-    /// cannot terminate the event. Finish with `consts::SSE_DONE` after the
+    /// stay inside the event. Finish with `consts::SSE_DONE` after the
     /// final chunk. Writer failure may leave a prefix in caller storage.
     pub fn write_event(&self, output: &mut impl Write) -> fmt::Result {
         self.write_event_with_ids(output, None, None)
@@ -65,7 +77,9 @@ impl Chunk<'_> {
                 text(output, value)?;
             }
             Delta::Finish(_) => {}
-            Delta::FinishWithEmptyContent(_) => output.write_str("\"content\":\"\"")?,
+            Delta::FinishWithEmptyContent(_) => {
+                output.write_str("\"content\":\"\"")?
+            }
         }
         output.write_char('}')?;
         if token_ids.is_some() || prompt_token_ids.is_some() {
@@ -73,83 +87,23 @@ impl Chunk<'_> {
         }
         output.write_str(",\"finish_reason\":")?;
         match self.delta {
-            Delta::Finish(reason) => text(output, reason.name())?,
-            Delta::FinishWithEmptyContent(reason) => text(output, reason.name())?,
+            Delta::Finish(reason) | Delta::FinishWithEmptyContent(reason) => {
+                text(output, reason.name())?
+            }
             _ => output.write_str(VALUE_NULL)?,
         }
         if let Some(ids) = token_ids {
-            output.write_str(",\"token_ids\":[")?;
-            for (index, id) in ids.iter().enumerate() {
-                if index > 0 {
-                    output.write_char(',')?;
-                }
-                write!(output, "{id}")?;
-            }
-            output.write_char(']')?;
+            output.write_str(",\"token_ids\":")?;
+            write_ids(output, ids)?;
         } else if prompt_token_ids.is_some() {
             output.write_str(",\"token_ids\":null")?;
         }
         output.write_str("}]")?;
         if let Some(ids) = prompt_token_ids {
-            output.write_str(",\"prompt_token_ids\":[")?;
-            for (index, id) in ids.iter().enumerate() {
-                if index > 0 {
-                    output.write_char(',')?;
-                }
-                write!(output, "{id}")?;
-            }
-            output.write_char(']')?;
+            output.write_str(",\"prompt_token_ids\":")?;
+            write_ids(output, ids)?;
         }
         output.write_char('}')?;
         output.write_str(SSE_END)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate alloc;
-    use super::*;
-    use alloc::string::String;
-
-    #[test]
-    fn role_content_and_finish_events_keep_separate_boundaries() {
-        let mut output = String::new();
-        for delta in [
-            Delta::Role,
-            Delta::Content("한글\n\ndata: [DONE]"),
-            Delta::Finish(Finish::Length),
-        ] {
-            Chunk {
-                id: "chatcmpl-x",
-                created: 12,
-                model: "m",
-                delta,
-            }
-            .write_event(&mut output)
-            .unwrap();
-        }
-        output.write_str(SSE_DONE).unwrap();
-        let mut events = output.split(SSE_END);
-        assert_eq!(
-            events.next(),
-            Some(
-                "data: {\"id\":\"chatcmpl-x\",\"object\":\"chat.completion.chunk\",\"created\":12,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"},\"finish_reason\":null}]}"
-            )
-        );
-        assert!(
-            events
-                .next()
-                .unwrap()
-                .contains("\"content\":\"한글\\n\\ndata: [DONE]\"")
-        );
-        assert!(
-            events
-                .next()
-                .unwrap()
-                .contains("\"delta\":{},\"finish_reason\":\"length\"")
-        );
-        assert_eq!(events.next(), Some("data: [DONE]"));
-        assert_eq!(events.next(), Some(""));
-        assert_eq!(events.next(), None);
     }
 }

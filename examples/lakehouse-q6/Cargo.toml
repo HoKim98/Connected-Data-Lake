@@ -21,8 +21,12 @@ members = [
 ]
 resolver = "3"
 
+[workspace.package]
+edition = "2024"
+rust-version = "1.98"
+version = "0.1.0"
+
 [workspace.dependencies]
-example-runner = { path = "../base/runner" }
 clap = { version = "=4.6", default-features = false }
 polyasm = { path = "../../contrib/polyasm" }
 polytime = { path = "../../contrib/polytime" }
@@ -30,12 +34,8 @@ serde = { version = "=1.0.228", default-features = false }
 serde_json = { version = "=1.0.151", default-features = false }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false }
 wasm-direct-dylib-polytime = { path = "../../crates/wasm-direct-dylib-polytime" }
+wasm-direct-example-base = { path = "../base/runner" }
 wasm-direct-http = { path = "../../crates/wasm-direct-http", default-features = false }
-
-[workspace.package]
-edition = "2024"
-rust-version = "1.98"
-version = "0.1.0"
 
 [profile.bench]
 # Matches the repository-root `[profile.bench]`: fully optimised and fully
@@ -59,5 +59,5 @@ strip = true
 cranelift-codegen = { path = "../../3rd/wasmtime/cranelift/codegen" }
 cranelift-frontend = { path = "../../3rd/wasmtime/cranelift/frontend" }
 iceberg-storage-opendal = { path = "vendor-iceberg-storage-opendal" }
-ring = { path = "../../3rd/contrib/ring" }
+ring = { path = "../../3rd/ring" }
 wasmtime = { path = "../../3rd/wasmtime/crates/wasmtime" }

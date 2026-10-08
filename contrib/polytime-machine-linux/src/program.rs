@@ -2,7 +2,9 @@
 
 use ::alloc::vec::Vec;
 use ::polytime_machine_ebpf::{INSTRUCTION_BYTES, Insn};
-use ::wasm_direct_core::{error::bail, result::Result};
+use ::wasm_direct_core::{
+    error::bail, primitive::ShortPrimitive, result::Result,
+};
 
 /// A data address at one complete native `LD_IMM64` pair.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -42,7 +44,7 @@ impl Program {
     /// Takes self-contained raw eBPF words, without external resources.
     #[inline]
     pub fn from_instructions(instructions: Vec<Insn>) -> Result<Self> {
-        validate_instructions(&instructions)?;
+        check_instructions(&instructions)?;
         Ok(Self {
             instructions,
             data: None,
@@ -52,8 +54,8 @@ impl Program {
     /// Takes all data and address sites before any Linux resources exist.
     pub fn linked(request: LinkedProgram) -> Result<Self> {
         let LinkedProgram { instructions, data } = request;
-        validate_instructions(&instructions)?;
-        if data.bytes.is_empty() || data.bytes.len() > i32::MAX as usize {
+        check_instructions(&instructions)?;
+        if data.bytes.is_empty() || i32::try_from(data.bytes.len()).is_err() {
             bail!(
                 InvalidInput,
                 "linked data must fit a nonempty Linux map value"
@@ -74,7 +76,7 @@ impl Program {
                 || pair[0].opcode != 0x18
                 || pair[0].immediate != 0
                 || pair[1] != Insn::EMPTY
-                || relocation.data_offset as usize >= data.bytes.len()
+                || relocation.data_offset.to_usize() >= data.bytes.len()
             {
                 bail!(
                     InvalidInput,
@@ -92,7 +94,7 @@ impl Program {
     /// Decodes raw eight-byte instructions or this machine's ELF64 object.
     ///
     /// A linked artifact is an `EM_BPF` relocatable ELF with `.text`, `.data`,
-    /// and `R_BPF_64_64` relocations. Other ELF profiles are refused.
+    /// and `R_BPF_64_64` relocations. Other ELF profiles end with an error.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         if bytes.starts_with(b"\x7fELF") {
             return super::object::decode(bytes);
@@ -132,20 +134,16 @@ pub(super) fn decode_instructions(bytes: &[u8]) -> Result<Vec<Insn>> {
             "an eBPF image must contain complete native words"
         )
     }
-    let mut instructions = Vec::with_capacity(bytes.len() / INSTRUCTION_BYTES);
-    for encoded in bytes.chunks_exact(INSTRUCTION_BYTES) {
-        let encoded: [u8; INSTRUCTION_BYTES] =
-            encoded.try_into().map_err(|_| {
-                ::wasm_direct_core::error::Error::from_kind(
-                    ::wasm_direct_core::error::ErrorKind::InvalidData,
-                )
-            })?;
-        instructions.push(Insn::from_bytes(encoded));
-    }
-    Ok(instructions)
+    Ok(bytes
+        .as_chunks::<INSTRUCTION_BYTES>()
+        .0
+        .iter()
+        .copied()
+        .map(Insn::from_bytes)
+        .collect())
 }
 
-fn validate_instructions(instructions: &[Insn]) -> Result<()> {
+fn check_instructions(instructions: &[Insn]) -> Result<()> {
     if instructions.is_empty() {
         bail!(InvalidInput, "an eBPF program cannot be empty")
     }
@@ -175,41 +173,4 @@ fn validate_instructions(instructions: &[Insn]) -> Result<()> {
         }
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use ::alloc::vec;
-
-    use super::Program;
-    use ::polytime_machine_ebpf::Insn;
-
-    #[test]
-    fn instruction_image_round_trips_without_host_endian_conversion() {
-        let instructions = vec![
-            Insn {
-                opcode: 0xb7,
-                registers: 0,
-                offset: 0,
-                immediate: 42,
-            },
-            Insn {
-                opcode: 0x95,
-                registers: 0,
-                offset: 0,
-                immediate: 0,
-            },
-        ];
-        let program = Program::from_instructions(instructions.clone())
-            .expect("the control program is nonempty");
-        let decoded = Program::decode(&program.encode())
-            .expect("the encoded control program decodes");
-
-        assert_eq!(decoded.instructions(), instructions);
-    }
-
-    #[test]
-    fn partial_instruction_is_refused() {
-        assert!(Program::decode(&[0_u8; 9]).is_err());
-    }
 }

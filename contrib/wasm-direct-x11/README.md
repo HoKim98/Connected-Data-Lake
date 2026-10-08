@@ -11,12 +11,12 @@ on the X server, draws frames into it, and reads the keyboard and the pointer.
 
 ## Modules
 
-| Module    | Role                                                                                                                                                                                                                              |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `display` | `Display::discover`: the display name and the Xauthority path the guest hands in (`-display` / `-xauth` style values), host resolution (dotted quad, `localhost`, `/etc/hosts`), MIT-MAGIC-COOKIE-1 choice, `read_all`                           |
-| `wire`    | Connection setup (byte order `'l'`, protocol 11.0), request encoding, a receive buffer that splits the stream into replies, errors and events, resource id allocation                                                            |
-| `session` | `WindowSpec`, `Session` (window, frames, input events, close), `Event`, `Stats`                                                                                                                                                   |
-| `keysym`  | X11 keysym constants (`keysymdef.h` values) and the server keymap (keycode to keysym)                                                                                                                                             |
+| Module    | Role                                                                                                                                                                                                                   |
+| --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `display` | `Display::discover`: the display name and the Xauthority path the guest hands in (`-display` / `-xauth` style values), host resolution (dotted quad, `localhost`, `/etc/hosts`), MIT-MAGIC-COOKIE-1 choice, `read_all` |
+| `wire`    | Connection setup (byte order `'l'`, protocol 11.0), request encoding, a receive buffer that splits the stream into replies, errors and events, resource id allocation                                                  |
+| `session` | `WindowSpec`, `Session` (window, frames, input events, close), `Event`, `Stats`                                                                                                                                        |
+| `keysym`  | X11 keysym constants (`keysymdef.h` values) and the server keymap (keycode to keysym)                                                                                                                                  |
 
 ## Usage
 
@@ -59,37 +59,37 @@ async fn run(display: Option<&str>, xauth: Option<&str>) -> Result<()> {
 }
 ```
 
-| Item                                                     | Description                                                                                                                                  |
-| -------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Display::discover(display, xauth) -> Result<Option<Display>>` | The display name, its TCP address (`6000 + N`), the Xauthority path and the cookie. Answers `Ok(None)` when `display` is empty |
-| `Display::describe()`                                    | One console line: `DISPLAY :N -> 127.0.0.1:600N, MIT-MAGIC-COOKIE-1 (16 bytes) from PATH`                                                    |
-| `WindowSpec`                                             | `title` (`WM_NAME`, `_NET_WM_NAME`), `instance` and `class` (`WM_CLASS`), `width` and `height` (frame size and minimum window size), `aspect`, `scale`, `relative_pointer` |
-| `Session::open(&Display, &WindowSpec) -> Result<Session>` | Connect, authorize, create the window, register `WM_DELETE_WINDOW`, map the window                                                          |
-| `present_indexed(pixels, palette, width, height)`        | An 8-bit palette index frame. The palette holds 4 bytes (R, G, B, spare) or 3 bytes (R, G, B) per entry                                      |
-| `present_rgba(pixels, width, height)`                    | An RGBA frame of 4 bytes per pixel; the alpha byte stays unread                                                                               |
-| `step() -> Result<Vec<Event>>`                           | Sends the queued requests and one sync request, reads the replies, and answers the events in arrival order                                   |
-| `take_notes()`                                           | Setup summary lines (server, visual, RENDER, window, keymap) and X11 error packet lines                                                      |
-| `stats()`, `close() -> Stats`                            | Frames presented, uploads, rows sent, bytes sent and received, key events, X11 errors                                                        |
-| `read_all(path)`                                         | A whole-file read over the fs host calls with an explicit close                                                                              |
+| Item                                                           | Description                                                                                                                                                                |
+| -------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Display::discover(display, xauth) -> Result<Option<Display>>` | The display name, its TCP address (`6000 + N`), the Xauthority path and the cookie. Answers `Ok(None)` when `display` is empty                                             |
+| `Display::describe()`                                          | One console line: `DISPLAY :N -> 127.0.0.1:600N, MIT-MAGIC-COOKIE-1 (16 bytes) from PATH`                                                                                  |
+| `WindowSpec`                                                   | `title` (`WM_NAME`, `_NET_WM_NAME`), `instance` and `class` (`WM_CLASS`), `width` and `height` (frame size and minimum window size), `aspect`, `scale`, `relative_pointer` |
+| `Session::open(&Display, &WindowSpec) -> Result<Session>`      | Connect, authorize, create the window, register `WM_DELETE_WINDOW`, map the window                                                                                         |
+| `present_indexed(pixels, palette, width, height)`              | An 8-bit palette index frame. The palette holds 4 bytes (R, G, B, spare) or 3 bytes (R, G, B) per entry                                                                    |
+| `present_rgba(pixels, width, height)`                          | An RGBA frame of 4 bytes per pixel; the alpha byte stays unread                                                                                                            |
+| `step() -> Result<Vec<Event>>`                                 | Sends the queued requests and one sync request, reads the replies, and answers the events in arrival order                                                                 |
+| `take_notes()`                                                 | Setup summary lines (server, visual, RENDER, window, keymap) and X11 error packet lines                                                                                    |
+| `stats()`, `close() -> Stats`                                  | Frames presented, uploads, rows sent, bytes sent and received, key events, X11 errors                                                                                      |
+| `read_all(path)`                                               | A whole-file read over the fs host calls with an explicit close                                                                                                            |
 
 ## Errors
 
 Every fallible call answers `wasm_direct_core::result::Result`, and every
-refusal is a `wasm_direct_core::error::Error` built with `error!` / `bail!`.
-The value keeps the `ErrorKind`, and the words of the refusal go to the log
+failure is a `wasm_direct_core::error::Error` built with `error!` / `bail!`.
+The value keeps the `ErrorKind`, and the words of the failure go to the log
 of `wasm-direct-core`: `tracing` when that feature is on, `stderr` on a `std`
 build.
 
-| Kind                | Refusal                                                                                                        |
-| ------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `InvalidInput`      | A `DISPLAY` outside `HOST:N` / `:N`, a screen number past the server's screens, a short frame, an X11 error reply |
-| `NotFound`          | A display host outside loopback, dotted quads and `/etc/hosts`                                                  |
-| `ConnectionRefused` | A failed connect (with the `ssh -Y -C` and `-listen tcp` hint), and every setup refusal of `Session::open` (with the `Display::describe` line) |
-| `PermissionDenied`  | `Conn::setup` on a server that asks for further authentication                                                 |
-| `ConnectionAborted` | The X server closed the connection                                                                             |
-| `UnexpectedEof`     | A short X11 packet                                                                                             |
-| `WriteZero`         | A send that delivered part of the output buffer                                                               |
-| `Unsupported`       | A server whose visuals and pixmap formats lie outside TrueColor at 16, 24 or 32 bits                            |
+| Kind                | Failure                                                                                                                                        |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| `InvalidInput`      | A `DISPLAY` outside `HOST:N` / `:N`, a screen number past the server's screens, a short frame, an X11 error reply                              |
+| `NotFound`          | A display host outside loopback, dotted quads and `/etc/hosts`                                                                                 |
+| `ConnectionRefused` | A failed connect (with the `ssh -Y -C` and `-listen tcp` hint), and every setup failure of `Session::open` (with the `Display::describe` line) |
+| `PermissionDenied`  | `Conn::setup` on a server that asks for further authentication                                                                                 |
+| `ConnectionAborted` | The X server closed the connection                                                                                                             |
+| `UnexpectedEof`     | A short X11 packet                                                                                                                             |
+| `WriteZero`         | A send that delivered part of the output buffer                                                                                                |
+| `Unsupported`       | A server whose visuals and pixmap formats lie outside TrueColor at 16, 24 or 32 bits                                                           |
 
 ## Frame transport
 
@@ -120,7 +120,7 @@ build.
   `Event::Key` carries the plain level in `keysym` and the Shift level in
   `shifted`. Every keyboard layout and keycode set (evdev, xfree86, XQuartz,
   VcXsrv) arrives as keysyms.
-- The session turns on XKB detectable autorepeat. On a server that refuses
+- The session turns on XKB detectable autorepeat. On a server that declines
   it, the session drops release/press pairs with equal timestamps. Repeated
   presses of a held key stay inside the session, and a release carries the
   keysyms of its press.
@@ -189,14 +189,9 @@ Allocation comes from the `alloc` feature of `wasm-direct-core`, which owns
 the global allocator. The crate asks `wasm-direct-core` for `alloc`,
 `builtins-fs` and `builtins-socket`, and every build of it, guest or host,
 stays `no_std` and takes `panic_impl` and the allocator from
-`wasm-direct-core`. Two entries hand both to a linked `std`, each through the
-`foreign-lang-items` contract of `wasm-direct-core`:
-
-- `[dev-dependencies] wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }`
-  serves the host lib harness (`--all-targets`). Resolver 3
-  keeps it inside dev builds.
-- The opt-in feature `std = ["wasm-direct-core/std"]` serves a consumer that
-  links `std` as a library.
+`wasm-direct-core`. The opt-in feature `std = ["wasm-direct-core/std"]` hands
+both to a consumer that links `std` as a library, through the
+`foreign-lang-items` feature of `wasm-direct-core`.
 
 ## Build
 

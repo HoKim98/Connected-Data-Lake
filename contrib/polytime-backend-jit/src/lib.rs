@@ -19,10 +19,12 @@
 //! this backend relies on are the same decisions every other backend gets.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
-//! Anything said is said through `tracing`, behind the `tracing` and
-//! `tracing-debug` features. Nothing here prints.
+//! Anything said is said through `::wasm_direct_core::tracing`. Nothing here
+//! prints.
 
+#![feature(macro_attr)]
 #![no_std]
+#![recursion_limit = "512"]
 
 extern crate alloc;
 #[cfg(feature = "clap")]
@@ -42,7 +44,10 @@ use core::marker::PhantomData;
 
 pub use self::analysis::Metrics;
 use self::analysis::{Bodies, shape, shape_ir};
-use ::polyasm_format::{ir::{Program, Site}, operands::OpCode};
+use ::polyasm_format::{
+    ir::{Program, Site},
+    operands::OpCode,
+};
 pub use ::polytime_core::{
     Result,
     backend::{
@@ -51,7 +56,7 @@ pub use ::polytime_core::{
     capability::Capabilities,
     machine::{Emitter, Machine, Machines},
     placement::{Asked, Demands, Placed, Placement},
-    plugin::{Guard, Refusal, Refused},
+    plugin::{Guard, Stop, Stopped},
 };
 use ::wasm_direct_core::{
     error::bail,
@@ -169,12 +174,12 @@ impl<M, L> JitBackend<M, L> {
                 continue;
             }
             if !plugin.admits_record(body.record) {
-                plugin.refuse(Refused {
+                plugin.stopped(Stopped {
                     site: ::polytime_core::portable::site::Site {
                         function: body.record,
                         pc: 0,
                     },
-                    refusal: Refusal::Record,
+                    stop: Stop::Record,
                 })?;
                 continue;
             }
@@ -346,12 +351,11 @@ impl<M, L> Reacher for JitBackend<M, L> {
     /// The count is what the walk does, not a description of it: this runs
     /// the same walk against [`Counting`], which writes nothing down and adds
     /// one. A caller sizing a machine that has no heap may assert on it.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "jit_extent",
-        level = tracing::Level::INFO,
-        skip(self, extending),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
         G: Guard + ?Sized,
@@ -383,12 +387,11 @@ impl<M, L> Reacher for JitBackend<M, L> {
 
     /// Makes whatever `reach` names runnable, and answers how many records
     /// are opened.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "jit_reach",
-        level = tracing::Level::INFO,
-        skip(self, directing),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     fn reach<G, D>(&self, directing: Directing<'_, [u8], G, D>) -> Result<usize>
     where
         G: Guard + ?Sized,
@@ -408,8 +411,7 @@ impl<M, L> Reacher for JitBackend<M, L> {
             plugin,
             machine,
         })?;
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
+        ::wasm_direct_core::tracing::debug!(
             records = metrics.records,
             opened,
             "reached what is entered",
@@ -440,12 +442,11 @@ where
     /// is directed, a call becomes one thing where the callee is on this
     /// machine and another where it is not, and the first record directed may
     /// call the last.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "jit_compile",
-        level = tracing::Level::INFO,
-        skip(self, compiling),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     fn compile(
         &self,
         compiling: Compiling<'_, P, Self>,
@@ -505,12 +506,11 @@ where
     /// `.rs -> JIT` and `.poly -> JIT` one path: a Rust frontend answers an
     /// [`Program`] and never encodes anything, a PolyASM frontend answers one
     /// that still has its bytes, and this walk cannot tell them apart.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "jit_reach_ir",
-        level = tracing::Level::INFO,
-        skip(self, directing),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     #[inline]
     fn reach_ir<G, D>(&self, directing: Directing<'_, P, G, D>) -> Result<usize>
     where
@@ -576,7 +576,7 @@ where
 ///
 /// The guard is read for [`Guard::proven`] alone. Nothing here asks it to
 /// admit a record or a step, because nothing here lowers one: this settles a
-/// placement, and what a guard refuses at a site is asked where the site is
+/// placement, and what a guard stops at a site is asked where the site is
 /// walked.
 ///
 /// # Why this is a walk and not a loop over ordinals
@@ -635,10 +635,7 @@ where
         queue.push((entry, home));
     }
     let mut at = 0_usize;
-    loop {
-        let Some((record, from)) = queue.get(at).copied() else {
-            break;
-        };
+    while let Some((record, from)) = queue.get(at).copied() {
         at = at.saturating_add(1);
         let ordinal = record.to_usize();
         let (Some(seen), Some(cell)) =
@@ -786,4 +783,3 @@ where
         requested: program.attributes(record),
     })
 }
-

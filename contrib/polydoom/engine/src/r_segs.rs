@@ -1,11 +1,11 @@
 use crate::game_state::GameState;
 use crate::i_system::error;
 use crate::index::ToIndex;
-use crate::m_fixed::fixed_mul;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACBITS;
+use crate::m_fixed::Fixed;
 use crate::m_fixed::INT_MAX;
 use crate::m_fixed::INT_MIN;
+use crate::m_fixed::fixed_mul;
 use crate::p_mobj::LineFlags;
 use crate::p_setup::SectorId;
 use crate::r_data::get_column;
@@ -13,22 +13,26 @@ use crate::r_defs::ClipArray;
 use crate::r_defs::DrawSeg;
 use crate::r_defs::VisPlane;
 use crate::r_draw::advance_source;
-use crate::r_main::point_to_dist;
-use crate::r_main::scale_from_global_angle;
-use crate::r_main::LightRow48;
 use crate::r_main::LIGHTLEVELS;
 use crate::r_main::LIGHTSCALESHIFT;
 use crate::r_main::LIGHTSEGSHIFT;
+use crate::r_main::LightRow48;
 use crate::r_main::MAXLIGHTSCALE;
+use crate::r_main::point_to_dist;
+use crate::r_main::scale_from_global_angle;
 use crate::r_plane::check_plane;
 use crate::r_things::draw_masked_column;
 
+pub use crate::consts::r_segs::{
+    HEIGHTBITS, HEIGHTUNIT, MAXDRAWSEGS, SHRT_MAX, SIL_BOTH, SIL_BOTTOM,
+    SIL_TOP,
+};
+use crate::tables::ANG90;
+use crate::tables::ANG180;
+use crate::tables::Angle;
+use crate::tables::FINETANGENT_LEN;
 use crate::tables::fine_sine;
 use crate::tables::fine_tangent;
-use crate::tables::Angle;
-use crate::tables::ANG180;
-use crate::tables::ANG90;
-use crate::tables::FINETANGENT_LEN;
 use core::ops::{Add, AddAssign, Neg, Sub};
 
 pub struct RSegsState {
@@ -68,7 +72,8 @@ pub struct RSegsState {
 }
 
 impl RSegsState {
-    /// The column table of the masked texture being drawn (set by `store_wall_range`).
+    /// The column table of the masked texture being drawn (set by
+    /// `store_wall_range`).
     pub fn maskedtexturecol(&self) -> ClipArray {
         self.maskedtexturecol
             .expect("no masked texture column table")
@@ -114,14 +119,8 @@ impl Default for RSegsState {
         }
     }
 }
-
-pub const SHRT_MAX: i32 = __SHRT_MAX__;
-pub const SIL_BOTTOM: i32 = 1;
-pub const SIL_TOP: i32 = 2;
-pub const SIL_BOTH: i32 = 3;
-pub const MAXDRAWSEGS: usize = 256;
-/// The light table of the current seg: its front sector's light level, a step darker for a
-/// horizontal wall and lighter for a vertical one.
+/// The light table of the current seg: its front sector's light level, a step
+/// darker for a horizontal wall and lighter for a vertical one.
 fn wall_lights(state: &GameState) -> LightRow48 {
     let mut lightnum: i32 = (i32::from(
         state
@@ -142,9 +141,9 @@ fn wall_lights(state: &GameState) -> LightRow48 {
     LightRow48::Normal(lightnum.clamp(0, LIGHTLEVELS - 1).idx())
 }
 
-/// `dc_texturemid` for the masked middle texture `texnum` of the current two-sided seg: the
-/// bottom of the texture at the higher floor, or its top at the lower ceiling, relative to the eye
-/// and shifted by the side's row offset.
+/// `dc_texturemid` for the masked middle texture `texnum` of the current
+/// two-sided seg: the bottom of the texture at the higher floor, or its top at
+/// the lower ceiling, relative to the eye and shifted by the side's row offset.
 fn masked_texturemid(state: &GameState, texnum: i32) -> Fixed {
     let p_setup = &state.world.p_setup;
     let seg = p_setup.seg(state.render.r_bsp.curline);
@@ -155,7 +154,8 @@ fn masked_texturemid(state: &GameState, texnum: i32) -> Fixed {
         .flags
         .contains(LineFlags::DONTPEGBOTTOM)
     {
-        front.floorheight.max(back.floorheight) + state.render.r_data.textureheight[texnum.idx()]
+        front.floorheight.max(back.floorheight)
+            + state.render.r_data.textureheight[texnum.idx()]
             - state.render.r_main.viewz
     } else {
         front.ceilingheight.min(back.ceilingheight) - state.render.r_main.viewz
@@ -163,15 +163,21 @@ fn masked_texturemid(state: &GameState, texnum: i32) -> Fixed {
     texturemid + p_setup.side(seg.sidedef).rowoffset
 }
 
-/// Draws the masked texture column `dc_x` of a drawseg, if it has not been drawn yet.
-fn render_masked_seg_column(state: &mut GameState, maskedtexturecol: ClipArray, texnum: i32) {
+/// Draws the masked texture column `dc_x` of a drawseg, if it has not been
+/// drawn yet.
+fn render_masked_seg_column(
+    state: &mut GameState,
+    maskedtexturecol: ClipArray,
+    texnum: i32,
+) {
     let dc_x = state.render.r_draw.dc_x as isize;
     let column = i32::from(maskedtexturecol.get(state, dc_x));
     if column == SHRT_MAX {
         return;
     }
     if state.render.r_main.fixedcolormap.is_none() {
-        let mut index: u32 = (state.render.r_things.spryscale >> LIGHTSCALESHIFT)
+        let mut index: u32 = (state.render.r_things.spryscale
+            >> LIGHTSCALESHIFT)
             .to_bits()
             .cast_unsigned();
         if index >= MAXLIGHTSCALE as u32 {
@@ -190,8 +196,9 @@ fn render_masked_seg_column(state: &mut GameState, maskedtexturecol: ClipArray, 
             state.render.r_things.spryscale,
         );
     state.render.r_draw.dc_iscale = Fixed(
-        (0xffffffff_u32.wrapping_div(state.render.r_things.spryscale.to_bits().cast_unsigned()))
-            as i32,
+        (0xffffffff_u32.wrapping_div(
+            state.render.r_things.spryscale.to_bits().cast_unsigned(),
+        )) as i32,
     );
     let col = advance_source(
         get_column(
@@ -207,7 +214,12 @@ fn render_masked_seg_column(state: &mut GameState, maskedtexturecol: ClipArray, 
     maskedtexturecol.set(state, dc_x, SHRT_MAX as i16);
 }
 
-pub fn render_masked_seg_range(state: &mut GameState, ds: &DrawSeg, x1: i32, x2: i32) {
+pub fn render_masked_seg_range(
+    state: &mut GameState,
+    ds: &DrawSeg,
+    x1: i32,
+    x2: i32,
+) {
     state.render.r_bsp.curline = ds.curline;
     let seg = state.world.p_setup.seg(state.render.r_bsp.curline);
     state.render.r_bsp.frontsector = seg.frontsector;
@@ -217,7 +229,8 @@ pub fn render_masked_seg_range(state: &mut GameState, ds: &DrawSeg, x1: i32, x2:
     state.render.r_segs.walllights = wall_lights(state);
     state.render.r_segs.maskedtexturecol = ds.maskedtexturecol;
     state.render.r_segs.rw_scalestep = ds.scalestep;
-    state.render.r_things.spryscale = ds.scale1 + (x1 - ds.x1) * state.render.r_segs.rw_scalestep;
+    state.render.r_things.spryscale =
+        ds.scale1 + (x1 - ds.x1) * state.render.r_segs.rw_scalestep;
     state.render.r_things.mfloorclip = ds.sprbottomclip;
     state.render.r_things.mceilingclip = ds.sprtopclip;
     state.render.r_draw.dc_texturemid = masked_texturemid(state, texnum);
@@ -232,14 +245,13 @@ pub fn render_masked_seg_range(state: &mut GameState, ds: &DrawSeg, x1: i32, x2:
         state.render.r_draw.dc_x += 1;
     }
 }
-pub const HEIGHTBITS: u32 = 12;
-pub const HEIGHTUNIT: i32 = 1 << HEIGHTBITS;
 
-/// A screen row with 12 fractional bits (20.12), the format `R_RenderSegLoop` steps walls in
-/// (`topfrac`, `pixhigh`, ...). It is a different scale from [`Fixed`] (16 fractional bits), so
-/// it is its own type: a height converts in with [`HeightFrac::from_height`] and a row comes out
+/// A screen row with 12 fractional bits (20.12), the format `R_RenderSegLoop`
+/// steps walls in (`topfrac`, `pixhigh`, ...). It is a different scale from
+/// [`Fixed`] (16 fractional bits), so it is its own type: a height converts in
+/// with [`HeightFrac::from_height`] and a row comes out
 /// with [`HeightFrac::floor`] or [`HeightFrac::ceil`].
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, Default, Eq, Ord, PartialEq, PartialOrd)]
 pub struct HeightFrac(i32);
 
 impl HeightFrac {
@@ -250,7 +262,8 @@ impl HeightFrac {
         Self(height.to_bits() >> (FRACBITS - HEIGHTBITS))
     }
 
-    /// This height projected at a 16.16 `scale`: the result keeps the 12 fractional bits.
+    /// This height projected at a 16.16 `scale`: the result keeps the 12
+    /// fractional bits.
     pub fn scaled(self, scale: Fixed) -> Self {
         Self(fixed_mul(Fixed(self.0), scale).to_bits())
     }
@@ -268,6 +281,7 @@ impl HeightFrac {
 
 impl Add for HeightFrac {
     type Output = Self;
+
     fn add(self, rhs: Self) -> Self {
         Self(self.0 + rhs.0)
     }
@@ -281,6 +295,7 @@ impl AddAssign for HeightFrac {
 
 impl Sub for HeightFrac {
     type Output = Self;
+
     fn sub(self, rhs: Self) -> Self {
         Self(self.0 - rhs.0)
     }
@@ -288,12 +303,13 @@ impl Sub for HeightFrac {
 
 impl Neg for HeightFrac {
     type Output = Self;
+
     fn neg(self) -> Self {
         Self(-self.0)
     }
 }
-/// Draws the wall column `dc_yl..=dc_yh` of `texture` at `texturecolumn` with the current column
-/// function.
+/// Draws the wall column `dc_yl..=dc_yh` of `texture` at `texturecolumn` with
+/// the current column function.
 fn draw_wall_column(
     state: &mut GameState,
     yl: i32,
@@ -315,7 +331,8 @@ fn draw_wall_column(
     state.render.r_main.colfunc.draw(state);
 }
 
-/// Records rows `top..=bottom` of column `x` as belonging to a visplane (when there are any).
+/// Records rows `top..=bottom` of column `x` as belonging to a visplane (when
+/// there are any).
 fn mark_visplane_column(plane: &mut VisPlane, x: i32, top: i32, bottom: i32) {
     if top <= bottom {
         plane.set_top(x, top.cast_unsigned() as u8);
@@ -323,8 +340,8 @@ fn mark_visplane_column(plane: &mut VisPlane, x: i32, top: i32, bottom: i32) {
     }
 }
 
-/// The texture column at `rw_x`, and the light and scale the column function will draw it with.
-/// Zero for a wall without textures.
+/// The texture column at `rw_x`, and the light and scale the column function
+/// will draw it with. Zero for a wall without textures.
 fn wall_texture_column(state: &mut GameState) -> Fixed {
     if !state.render.r_segs.segtextured {
         return Fixed::ZERO;
@@ -352,15 +369,20 @@ fn wall_texture_column(state: &mut GameState) -> Fixed {
     );
     state.render.r_draw.dc_x = state.render.r_segs.rw_x;
     state.render.r_draw.dc_iscale = Fixed(
-        (0xffffffff_u32.wrapping_div(state.render.r_segs.rw_scale.to_bits().cast_unsigned()))
-            as i32,
+        (0xffffffff_u32.wrapping_div(
+            state.render.r_segs.rw_scale.to_bits().cast_unsigned(),
+        )) as i32,
     );
     column
 }
 
-/// The upper texture of a two-sided wall in column `rw_x`, from row `yl` down, and the ceiling
-/// clip that follows from it.
-fn draw_upper_wall_column(state: &mut GameState, yl: i32, texturecolumn: Fixed) {
+/// The upper texture of a two-sided wall in column `rw_x`, from row `yl` down,
+/// and the ceiling clip that follows from it.
+fn draw_upper_wall_column(
+    state: &mut GameState,
+    yl: i32,
+    texturecolumn: Fixed,
+) {
     let x = state.render.r_segs.rw_x.idx();
     if state.render.r_segs.toptexture != 0 {
         let mut mid = state.render.r_segs.pixhigh.floor();
@@ -386,9 +408,13 @@ fn draw_upper_wall_column(state: &mut GameState, yl: i32, texturecolumn: Fixed) 
     }
 }
 
-/// The lower texture of a two-sided wall in column `rw_x`, down to row `yh`, and the floor clip
-/// that follows from it.
-fn draw_lower_wall_column(state: &mut GameState, yh: i32, texturecolumn: Fixed) {
+/// The lower texture of a two-sided wall in column `rw_x`, down to row `yh`,
+/// and the floor clip that follows from it.
+fn draw_lower_wall_column(
+    state: &mut GameState,
+    yh: i32,
+    texturecolumn: Fixed,
+) {
     let x = state.render.r_segs.rw_x.idx();
     if state.render.r_segs.bottomtexture != 0 {
         let mut mid = state.render.r_segs.pixlow.ceil();
@@ -419,7 +445,8 @@ pub fn render_seg_loop(state: &mut GameState) {
         let x = state.render.r_segs.rw_x;
         let ceilingclip = i32::from(state.render.r_plane.ceilingclip[x.idx()]);
         let floorclip = i32::from(state.render.r_plane.floorclip[x.idx()]);
-        // The rows of the wall that are visible: below the ceiling clip, above the floor clip.
+        // The rows of the wall that are visible: below the ceiling clip, above
+        // the floor clip.
         let yl = state.render.r_segs.topfrac.ceil().max(ceilingclip + 1);
         let yh = state.render.r_segs.bottomfrac.floor().min(floorclip - 1);
         if state.render.r_segs.markceiling {
@@ -450,14 +477,19 @@ pub fn render_seg_loop(state: &mut GameState) {
                 state.render.r_segs.midtexture,
                 texturecolumn,
             );
-            state.render.r_plane.ceilingclip[x.idx()] = state.render.r_draw.viewheight as i16;
+            state.render.r_plane.ceilingclip[x.idx()] =
+                state.render.r_draw.viewheight as i16;
             state.render.r_plane.floorclip[x.idx()] = -1_i16;
         } else {
             draw_upper_wall_column(state, yl, texturecolumn);
             draw_lower_wall_column(state, yh, texturecolumn);
             if state.render.r_segs.maskedtexture {
                 let maskedtexturecol = state.render.r_segs.maskedtexturecol();
-                maskedtexturecol.set(state, x as isize, texturecolumn.to_bits() as i16);
+                maskedtexturecol.set(
+                    state,
+                    x as isize,
+                    texturecolumn.to_bits() as i16,
+                );
             }
         }
         state.render.r_segs.rw_scale += state.render.r_segs.rw_scalestep;
@@ -486,11 +518,14 @@ pub fn store_wall_range(state: &mut GameState, start: i32, stop: i32) {
     state.render.r_bsp.ds_p += 1;
 }
 
-/// The drawseg's extent and scale, from the seg's angle to the viewer. Returns the distance to
-/// the seg's first vertex, which the texture offset needs later.
+/// The drawseg's extent and scale, from the seg's angle to the viewer. Returns
+/// the distance to the seg's first vertex, which the texture offset needs
+/// later.
 fn set_up_wall_geometry(state: &mut GameState, start: i32, stop: i32) -> Fixed {
-    state.render.r_bsp.sidedef = state.world.p_setup.seg(state.render.r_bsp.curline).sidedef;
-    state.render.r_bsp.linedef = state.world.p_setup.seg(state.render.r_bsp.curline).linedef;
+    state.render.r_bsp.sidedef =
+        state.world.p_setup.seg(state.render.r_bsp.curline).sidedef;
+    state.render.r_bsp.linedef =
+        state.world.p_setup.seg(state.render.r_bsp.curline).linedef;
     state
         .world
         .p_setup
@@ -515,24 +550,35 @@ fn set_up_wall_geometry(state: &mut GameState, start: i32, stop: i32) -> Fixed {
     let sineval: Fixed = fine_sine(distangle.fine());
     state.render.r_segs.rw_distance = fixed_mul(hyp, sineval);
     state.render.r_segs.rw_x = start;
-    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].x1 = state.render.r_segs.rw_x;
+    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].x1 =
+        state.render.r_segs.rw_x;
     state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].x2 = stop;
-    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].curline = state.render.r_bsp.curline;
+    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].curline =
+        state.render.r_bsp.curline;
     state.render.r_segs.rw_stopx = stop + 1;
-    let angle1 = state.render.r_main.viewangle + state.render.r_main.xtoviewangle[start.idx()];
-    state.render.r_segs.rw_scale =
-        scale_from_global_angle(&state.render.r_main, &state.render.r_segs, angle1);
-    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].scale1 = state.render.r_segs.rw_scale;
+    let angle1 = state.render.r_main.viewangle
+        + state.render.r_main.xtoviewangle[start.idx()];
+    state.render.r_segs.rw_scale = scale_from_global_angle(
+        &state.render.r_main,
+        &state.render.r_segs,
+        angle1,
+    );
+    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].scale1 =
+        state.render.r_segs.rw_scale;
     if stop > start {
         state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].scale2 = {
-            let angle2 =
-                state.render.r_main.viewangle + state.render.r_main.xtoviewangle[stop.idx()];
-            scale_from_global_angle(&state.render.r_main, &state.render.r_segs, angle2)
+            let angle2 = state.render.r_main.viewangle
+                + state.render.r_main.xtoviewangle[stop.idx()];
+            scale_from_global_angle(
+                &state.render.r_main,
+                &state.render.r_segs,
+                angle2,
+            )
         };
-        state.render.r_segs.rw_scalestep = (state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p]
-            .scale2
-            - state.render.r_segs.rw_scale)
-            / (stop - start);
+        state.render.r_segs.rw_scalestep =
+            (state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].scale2
+                - state.render.r_segs.rw_scale)
+                / (stop - start);
         state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].scalestep =
             state.render.r_segs.rw_scalestep;
     } else {
@@ -557,20 +603,23 @@ fn set_up_wall_heights(state: &mut GameState) {
         .floorheight
         - state.render.r_main.viewz;
     state.render.r_segs.maskedtexture = false;
-    state.render.r_segs.bottomtexture = i32::from(state.render.r_segs.maskedtexture);
+    state.render.r_segs.bottomtexture =
+        i32::from(state.render.r_segs.maskedtexture);
     state.render.r_segs.toptexture = state.render.r_segs.bottomtexture;
     state.render.r_segs.midtexture = state.render.r_segs.toptexture;
-    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].maskedtexturecol = None;
+    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].maskedtexturecol =
+        None;
 }
 
 /// A one-sided seg: one middle texture, and everything behind it is hidden.
 fn set_up_solid_wall(state: &mut GameState) {
-    state.render.r_segs.midtexture = state.render.r_data.texturetranslation[state
-        .world
-        .p_setup
-        .side_mut(state.render.r_bsp.sidedef)
-        .midtexture
-        .idx()];
+    state.render.r_segs.midtexture = state.render.r_data.texturetranslation
+        [state
+            .world
+            .p_setup
+            .side_mut(state.render.r_bsp.sidedef)
+            .midtexture
+            .idx()];
     state.render.r_segs.markceiling = true;
     state.render.r_segs.markfloor = state.render.r_segs.markceiling;
     if state
@@ -605,18 +654,22 @@ fn set_up_solid_wall(state: &mut GameState) {
         Some(ClipArray::ScreenHeightArray);
     state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].sprbottomclip =
         Some(ClipArray::NegOneArray);
-    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].bsilheight = Fixed(INT_MAX);
-    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].tsilheight = Fixed(INT_MIN);
+    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].bsilheight =
+        Fixed(INT_MAX);
+    state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].tsilheight =
+        Fixed(INT_MIN);
 }
 
-/// A two-sided seg: what shows above and below the opening, and what hides sprites.
+/// A two-sided seg: what shows above and below the opening, and what hides
+/// sprites.
 fn set_up_two_sided_wall(state: &mut GameState, backsector: SectorId) {
     set_up_two_sided_silhouette(state, backsector);
     set_up_two_sided_planes(state, backsector);
     set_up_two_sided_textures(state, backsector);
 }
 
-/// Which sprites the seg hides (its silhouette) and where their clip rows come from.
+/// Which sprites the seg hides (its silhouette) and where their clip rows come
+/// from.
 fn set_up_two_sided_silhouette(state: &mut GameState, backsector: SectorId) {
     state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].sprbottomclip = None;
     state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].sprtopclip =
@@ -629,15 +682,20 @@ fn set_up_two_sided_silhouette(state: &mut GameState, backsector: SectorId) {
         .floorheight
         > state.world.p_setup.sector(backsector).floorheight
     {
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette = SIL_BOTTOM;
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette =
+            SIL_BOTTOM;
         state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].bsilheight = state
             .world
             .p_setup
             .sector(state.render.r_bsp.front())
             .floorheight;
-    } else if state.world.p_setup.sector(backsector).floorheight > state.render.r_main.viewz {
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette = SIL_BOTTOM;
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].bsilheight = Fixed(INT_MAX);
+    } else if state.world.p_setup.sector(backsector).floorheight
+        > state.render.r_main.viewz
+    {
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette =
+            SIL_BOTTOM;
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].bsilheight =
+            Fixed(INT_MAX);
     }
     if state
         .world
@@ -646,15 +704,20 @@ fn set_up_two_sided_silhouette(state: &mut GameState, backsector: SectorId) {
         .ceilingheight
         < state.world.p_setup.sector(backsector).ceilingheight
     {
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |= SIL_TOP;
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |=
+            SIL_TOP;
         state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].tsilheight = state
             .world
             .p_setup
             .sector(state.render.r_bsp.front())
             .ceilingheight;
-    } else if state.world.p_setup.sector(backsector).ceilingheight < state.render.r_main.viewz {
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |= SIL_TOP;
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].tsilheight = Fixed(INT_MIN);
+    } else if state.world.p_setup.sector(backsector).ceilingheight
+        < state.render.r_main.viewz
+    {
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |=
+            SIL_TOP;
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].tsilheight =
+            Fixed(INT_MIN);
     }
     if state.world.p_setup.sector(backsector).ceilingheight
         <= state
@@ -665,8 +728,10 @@ fn set_up_two_sided_silhouette(state: &mut GameState, backsector: SectorId) {
     {
         state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].sprbottomclip =
             Some(ClipArray::NegOneArray);
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].bsilheight = Fixed(INT_MAX);
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |= SIL_BOTTOM;
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].bsilheight =
+            Fixed(INT_MAX);
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |=
+            SIL_BOTTOM;
     }
     if state.world.p_setup.sector(backsector).floorheight
         >= state
@@ -677,17 +742,22 @@ fn set_up_two_sided_silhouette(state: &mut GameState, backsector: SectorId) {
     {
         state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].sprtopclip =
             Some(ClipArray::ScreenHeightArray);
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].tsilheight = Fixed(INT_MIN);
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |= SIL_TOP;
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].tsilheight =
+            Fixed(INT_MIN);
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |=
+            SIL_TOP;
     }
 }
 
-/// The heights of the opening, and whether the floor and ceiling planes need marking.
+/// The heights of the opening, and whether the floor and ceiling planes need
+/// marking.
 fn set_up_two_sided_planes(state: &mut GameState, backsector: SectorId) {
     state.render.r_segs.worldhigh =
-        state.world.p_setup.sector(backsector).ceilingheight - state.render.r_main.viewz;
+        state.world.p_setup.sector(backsector).ceilingheight
+            - state.render.r_main.viewz;
     state.render.r_segs.worldlow =
-        state.world.p_setup.sector(backsector).floorheight - state.render.r_main.viewz;
+        state.world.p_setup.sector(backsector).floorheight
+            - state.render.r_main.viewz;
     if i32::from(
         state
             .world
@@ -700,7 +770,8 @@ fn set_up_two_sided_planes(state: &mut GameState, backsector: SectorId) {
     {
         state.render.r_segs.worldtop = state.render.r_segs.worldhigh;
     }
-    state.render.r_segs.markfloor = state.render.r_segs.worldlow != state.render.r_segs.worldbottom
+    state.render.r_segs.markfloor = state.render.r_segs.worldlow
+        != state.render.r_segs.worldbottom
         || i32::from(state.world.p_setup.sector(backsector).floorpic)
             != i32::from(
                 state
@@ -717,7 +788,8 @@ fn set_up_two_sided_planes(state: &mut GameState, backsector: SectorId) {
                     .sector(state.render.r_bsp.front())
                     .lightlevel,
             );
-    state.render.r_segs.markceiling = state.render.r_segs.worldhigh != state.render.r_segs.worldtop
+    state.render.r_segs.markceiling = state.render.r_segs.worldhigh
+        != state.render.r_segs.worldtop
         || i32::from(state.world.p_setup.sector(backsector).ceilingpic)
             != i32::from(
                 state
@@ -755,12 +827,13 @@ fn set_up_two_sided_planes(state: &mut GameState, backsector: SectorId) {
 /// The upper, lower and masked middle textures of a two-sided seg.
 fn set_up_two_sided_textures(state: &mut GameState, backsector: SectorId) {
     if state.render.r_segs.worldhigh < state.render.r_segs.worldtop {
-        state.render.r_segs.toptexture = state.render.r_data.texturetranslation[state
-            .world
-            .p_setup
-            .side_mut(state.render.r_bsp.sidedef)
-            .toptexture
-            .idx()];
+        state.render.r_segs.toptexture = state.render.r_data.texturetranslation
+            [state
+                .world
+                .p_setup
+                .side_mut(state.render.r_bsp.sidedef)
+                .toptexture
+                .idx()];
         if state
             .world
             .p_setup
@@ -777,16 +850,18 @@ fn set_up_two_sided_textures(state: &mut GameState, backsector: SectorId) {
                     .side_mut(state.render.r_bsp.sidedef)
                     .toptexture
                     .idx()];
-            state.render.r_segs.rw_toptexturemid = vtop - state.render.r_main.viewz;
+            state.render.r_segs.rw_toptexturemid =
+                vtop - state.render.r_main.viewz;
         }
     }
     if state.render.r_segs.worldlow > state.render.r_segs.worldbottom {
-        state.render.r_segs.bottomtexture = state.render.r_data.texturetranslation[state
-            .world
-            .p_setup
-            .side_mut(state.render.r_bsp.sidedef)
-            .bottomtexture
-            .idx()];
+        state.render.r_segs.bottomtexture =
+            state.render.r_data.texturetranslation[state
+                .world
+                .p_setup
+                .side_mut(state.render.r_bsp.sidedef)
+                .bottomtexture
+                .idx()];
         if state
             .world
             .p_setup
@@ -794,9 +869,11 @@ fn set_up_two_sided_textures(state: &mut GameState, backsector: SectorId) {
             .flags
             .contains(LineFlags::DONTPEGBOTTOM)
         {
-            state.render.r_segs.rw_bottomtexturemid = state.render.r_segs.worldtop;
+            state.render.r_segs.rw_bottomtexturemid =
+                state.render.r_segs.worldtop;
         } else {
-            state.render.r_segs.rw_bottomtexturemid = state.render.r_segs.worldlow;
+            state.render.r_segs.rw_bottomtexturemid =
+                state.render.r_segs.worldlow;
         }
     }
     state.render.r_segs.rw_toptexturemid += state
@@ -818,7 +895,8 @@ fn set_up_two_sided_textures(state: &mut GameState, backsector: SectorId) {
     {
         state.render.r_segs.maskedtexture = true;
         state.render.r_segs.maskedtexturecol = Some(ClipArray::Openings(
-            state.render.r_plane.lastopening as isize - state.render.r_segs.rw_x as isize,
+            state.render.r_plane.lastopening as isize
+                - state.render.r_segs.rw_x as isize,
         ));
         state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].maskedtexturecol =
             state.render.r_segs.maskedtexturecol;
@@ -835,7 +913,8 @@ fn set_up_wall_texturing(state: &mut GameState, hyp: Fixed) {
         != 0
         || state.render.r_segs.maskedtexture;
     if state.render.r_segs.segtextured {
-        let mut offsetangle = state.render.r_segs.rw_normalangle - state.render.r_segs.rw_angle1;
+        let mut offsetangle =
+            state.render.r_segs.rw_normalangle - state.render.r_segs.rw_angle1;
         if offsetangle > ANG180 {
             offsetangle = -offsetangle;
         }
@@ -844,7 +923,9 @@ fn set_up_wall_texturing(state: &mut GameState, hyp: Fixed) {
         }
         let sineval = fine_sine(offsetangle.fine());
         state.render.r_segs.rw_offset = fixed_mul(hyp, sineval);
-        if (state.render.r_segs.rw_normalangle - state.render.r_segs.rw_angle1) < ANG180 {
+        if (state.render.r_segs.rw_normalangle - state.render.r_segs.rw_angle1)
+            < ANG180
+        {
             state.render.r_segs.rw_offset = -state.render.r_segs.rw_offset;
         }
         state.render.r_segs.rw_offset += state
@@ -853,16 +934,18 @@ fn set_up_wall_texturing(state: &mut GameState, hyp: Fixed) {
             .side_mut(state.render.r_bsp.sidedef)
             .textureoffset
             + state.world.p_setup.seg(state.render.r_bsp.curline).offset;
-        state.render.r_segs.rw_centerangle =
-            (ANG90 + state.render.r_main.viewangle) - state.render.r_segs.rw_normalangle;
+        state.render.r_segs.rw_centerangle = (ANG90
+            + state.render.r_main.viewangle)
+            - state.render.r_segs.rw_normalangle;
         if state.render.r_main.fixedcolormap.is_none() {
             state.render.r_segs.walllights = wall_lights(state);
         }
     }
 }
 
-/// Clears the plane marks that cannot show, steps the wall's top and bottom down the columns,
-/// and finds the visplanes the wall's floor and ceiling belong to.
+/// Clears the plane marks that cannot show, steps the wall's top and bottom
+/// down the columns, and finds the visplanes the wall's floor and ceiling
+/// belong to.
 fn mark_wall_planes(state: &mut GameState) {
     if state
         .world
@@ -938,10 +1021,12 @@ fn mark_wall_planes(state: &mut GameState) {
     }
 }
 
-/// Saves the ceiling and floor clip rows for the sprites drawn behind the seg, and completes the
-/// silhouette of a masked texture.
+/// Saves the ceiling and floor clip rows for the sprites drawn behind the seg,
+/// and completes the silhouette of a masked texture.
 fn save_sprite_clips(state: &mut GameState, start: i32) {
-    if (state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette & SIL_TOP != 0
+    if (state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette
+        & SIL_TOP
+        != 0
         || state.render.r_segs.maskedtexture)
         && state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p]
             .sprtopclip
@@ -950,13 +1035,20 @@ fn save_sprite_clips(state: &mut GameState, start: i32) {
         let count = (state.render.r_segs.rw_stopx - start).idx();
         let lastopening = state.render.r_plane.lastopening;
         state.render.r_plane.openings[lastopening..lastopening + count]
-            .copy_from_slice(&state.render.r_plane.ceilingclip[start.idx()..start.idx() + count]);
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].sprtopclip = Some(
-            ClipArray::Openings(state.render.r_plane.lastopening as isize - start as isize),
-        );
-        state.render.r_plane.lastopening += (state.render.r_segs.rw_stopx - start).idx();
+            .copy_from_slice(
+                &state.render.r_plane.ceilingclip
+                    [start.idx()..start.idx() + count],
+            );
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].sprtopclip =
+            Some(ClipArray::Openings(
+                state.render.r_plane.lastopening as isize - start as isize,
+            ));
+        state.render.r_plane.lastopening +=
+            (state.render.r_segs.rw_stopx - start).idx();
     }
-    if (state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette & SIL_BOTTOM != 0
+    if (state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette
+        & SIL_BOTTOM
+        != 0
         || state.render.r_segs.maskedtexture)
         && state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p]
             .sprbottomclip
@@ -965,23 +1057,35 @@ fn save_sprite_clips(state: &mut GameState, start: i32) {
         let count = (state.render.r_segs.rw_stopx - start).idx();
         let lastopening = state.render.r_plane.lastopening;
         state.render.r_plane.openings[lastopening..lastopening + count]
-            .copy_from_slice(&state.render.r_plane.floorclip[start.idx()..start.idx() + count]);
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].sprbottomclip = Some(
-            ClipArray::Openings(state.render.r_plane.lastopening as isize - start as isize),
-        );
-        state.render.r_plane.lastopening += (state.render.r_segs.rw_stopx - start).idx();
+            .copy_from_slice(
+                &state.render.r_plane.floorclip
+                    [start.idx()..start.idx() + count],
+            );
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].sprbottomclip =
+            Some(ClipArray::Openings(
+                state.render.r_plane.lastopening as isize - start as isize,
+            ));
+        state.render.r_plane.lastopening +=
+            (state.render.r_segs.rw_stopx - start).idx();
     }
     if state.render.r_segs.maskedtexture
-        && state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette & SIL_TOP == 0
+        && state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette
+            & SIL_TOP
+            == 0
     {
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |= SIL_TOP;
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].tsilheight = Fixed(INT_MIN);
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |=
+            SIL_TOP;
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].tsilheight =
+            Fixed(INT_MIN);
     }
     if state.render.r_segs.maskedtexture
-        && state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette & SIL_BOTTOM == 0
+        && state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette
+            & SIL_BOTTOM
+            == 0
     {
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |= SIL_BOTTOM;
-        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].bsilheight = Fixed(INT_MAX);
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].silhouette |=
+            SIL_BOTTOM;
+        state.render.r_bsp.drawsegs[state.render.r_bsp.ds_p].bsilheight =
+            Fixed(INT_MAX);
     }
 }
-pub const __SHRT_MAX__: i32 = 32767;

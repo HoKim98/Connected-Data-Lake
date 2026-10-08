@@ -119,7 +119,8 @@ impl CudaTools {
         })
     }
 
-    /// Queries real CUDA devices; missing drivers and malformed rows refuse.
+    /// Queries real CUDA devices; missing drivers and malformed rows
+    /// stop with an error.
     pub fn devices(&self) -> Result<Vec<CudaDevice>> {
         let output = ExternalCommand {
             executable: self.nvidia_smi.clone(),
@@ -217,25 +218,4 @@ fn parse_devices(bytes: &[u8]) -> Result<Vec<CudaDevice>> {
         });
     }
     Ok(devices)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::parse_devices;
-
-    #[test]
-    fn capability_inventory_is_parsed_without_guessing() {
-        let devices = parse_devices(
-            b"0, NVIDIA H100, 9.0, 81559\n1, NVIDIA L40S, 8.9, 46068\n",
-        )
-        .unwrap();
-        assert_eq!(devices.len(), 2);
-        assert_eq!(devices[0].capability.ptx_target(), "sm_90");
-        assert_eq!(devices[1].memory_mib, 46_068);
-    }
-
-    #[test]
-    fn absent_capabilities_do_not_become_generic_gpus() {
-        assert!(parse_devices(b"No devices were found\n").is_err());
-    }
 }

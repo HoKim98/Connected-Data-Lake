@@ -1,9 +1,9 @@
 [package]
-name = "placement-cost-parquet-guest"
-version.workspace = true
+name = "wasm-direct-example-placement-cost-parquet-guest"
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
+rust-version.workspace = true
+version.workspace = true
 
 [lints]
 workspace = true

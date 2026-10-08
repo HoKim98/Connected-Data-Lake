@@ -2,12 +2,13 @@
 //!
 //! Emitters stop at Verilog, PTX, AArch64 assembly, or P4.  This crate owns
 //! the next boundary: invoking a named tool without a shell, checking every
-//! child status, and proving that a claimed artifact was actually produced.
-//! Hardware launchers remain explicit, so the absence of a CUDA device,
-//! FPGA programmer, DPA runtime, or P4 switch can never become a successful
-//! software fallback.
+//! child status, and confirming that a claimed artifact exists on disk.
+//! Hardware launchers stay explicit, so a missing CUDA device, FPGA
+//! programmer, DPA runtime, or P4 switch ends as an error and every success
+//! comes from the hardware itself.
 
 #![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(feature = "std", feature(macro_attr))]
 
 extern crate alloc;
 

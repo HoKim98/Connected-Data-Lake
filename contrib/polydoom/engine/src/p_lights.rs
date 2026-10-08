@@ -1,3 +1,4 @@
+pub use crate::consts::p_lights::{GLOWSPEED, SLOWDARK, STROBEBRIGHT};
 use crate::game_state::GameState;
 use crate::game_state::World;
 use crate::index::ToIndex;
@@ -7,18 +8,18 @@ use crate::p_mobj::ThinkerFn;
 use crate::p_setup::LineId;
 use crate::p_setup::PSetupState;
 use crate::p_setup::SectorId;
+use crate::p_spec::Direction;
 use crate::p_spec::find_min_surrounding_light;
 use crate::p_spec::get_next_sector;
 use crate::p_spec::sectors_with_line_tag;
-use crate::p_spec::Direction;
-use crate::p_tick::add_thinker;
 use crate::p_tick::PTickState;
 use crate::p_tick::ThinkerKind;
 use crate::p_tick::ThinkerPayload;
+use crate::p_tick::add_thinker;
 use alloc::boxed::Box;
 use alloc::vec::Vec;
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct FireFlicker {
     pub thinker: Thinker,
     pub sector: SectorId,
@@ -39,7 +40,7 @@ impl Default for FireFlicker {
         }
     }
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct LightFlash {
     pub thinker: Thinker,
     pub sector: SectorId,
@@ -64,7 +65,7 @@ impl Default for LightFlash {
         }
     }
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Strobe {
     pub thinker: Thinker,
     pub sector: SectorId,
@@ -89,7 +90,7 @@ impl Default for Strobe {
         }
     }
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Glow {
     pub thinker: Thinker,
     pub sector: SectorId,
@@ -110,31 +111,28 @@ impl Default for Glow {
         }
     }
 }
-pub const GLOWSPEED: i32 = 8;
-pub const STROBEBRIGHT: i32 = 5;
-pub const SLOWDARK: i32 = 35;
 
 // Generation-checked handles into PLightsState's 4 independent arenas --
 // mirror DoorId. None of these 4 types are looked up via a handle or an
 // activeXXX-style array like Ceiling/Plat/VlDoor are -- only ever
 // referenced by the id handed back from spawn (resolved through
 // P_ThinkerRaw), exactly like the other converted kinds.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FireFlickerId {
     index: u32,
     generation: u32,
 }
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LightFlashId {
     index: u32,
     generation: u32,
 }
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StrobeId {
     index: u32,
     generation: u32,
 }
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct GlowId {
     index: u32,
     generation: u32,
@@ -178,59 +176,68 @@ pub struct PLightsState {
 
 impl PLightsState {
     pub fn spawn_fireflicker(&mut self, value: FireFlicker) -> FireFlickerId {
-        let (index, generation) = if let Some(index) = self.fireflicker_free_list.pop() {
-            let slot = &mut self.fireflickers[index as usize];
-            slot.generation = slot.generation.wrapping_add(1);
-            (index, slot.generation)
-        } else {
-            let index = self.fireflickers.len() as u32;
-            self.fireflickers.push(FireFlickerSlot {
-                generation: 0,
-                value: None,
-            });
-            (index, 0)
-        };
+        let (index, generation) =
+            if let Some(index) = self.fireflicker_free_list.pop() {
+                let slot = &mut self.fireflickers[index as usize];
+                slot.generation = slot.generation.wrapping_add(1);
+                (index, slot.generation)
+            } else {
+                let index = self.fireflickers.len() as u32;
+                self.fireflickers.push(FireFlickerSlot {
+                    generation: 0,
+                    value: None,
+                });
+                (index, 0)
+            };
         let id = FireFlickerId { index, generation };
         let boxed = Box::new(value);
         self.fireflickers[index as usize].value = Some(boxed);
         id
     }
 
-    pub fn get_fireflicker_ref(&self, id: FireFlickerId) -> Option<&FireFlicker> {
+    pub fn get_fireflicker_ref(
+        &self,
+        id: FireFlickerId,
+    ) -> Option<&FireFlicker> {
         self.fireflickers
             .get(id.index as usize)
             .filter(|slot| slot.generation == id.generation)
             .and_then(|slot| slot.value.as_deref())
     }
 
-    pub fn get_fireflicker_mut(&mut self, id: FireFlickerId) -> Option<&mut FireFlicker> {
+    pub fn get_fireflicker_mut(
+        &mut self,
+        id: FireFlickerId,
+    ) -> Option<&mut FireFlicker> {
         self.fireflickers
             .get_mut(id.index as usize)
             .filter(|slot| slot.generation == id.generation)
             .and_then(|slot| slot.value.as_deref_mut())
     }
+
     pub fn dealloc_fireflicker(&mut self, id: FireFlickerId) {
-        if let Some(slot) = self.fireflickers.get_mut(id.index as usize) {
-            if slot.generation == id.generation {
-                slot.value = None;
-                self.fireflicker_free_list.push(id.index);
-            }
+        if let Some(slot) = self.fireflickers.get_mut(id.index as usize)
+            && slot.generation == id.generation
+        {
+            slot.value = None;
+            self.fireflicker_free_list.push(id.index);
         }
     }
 
     pub fn spawn_lightflash(&mut self, value: LightFlash) -> LightFlashId {
-        let (index, generation) = if let Some(index) = self.lightflash_free_list.pop() {
-            let slot = &mut self.lightflashes[index as usize];
-            slot.generation = slot.generation.wrapping_add(1);
-            (index, slot.generation)
-        } else {
-            let index = self.lightflashes.len() as u32;
-            self.lightflashes.push(LightFlashSlot {
-                generation: 0,
-                value: None,
-            });
-            (index, 0)
-        };
+        let (index, generation) =
+            if let Some(index) = self.lightflash_free_list.pop() {
+                let slot = &mut self.lightflashes[index as usize];
+                slot.generation = slot.generation.wrapping_add(1);
+                (index, slot.generation)
+            } else {
+                let index = self.lightflashes.len() as u32;
+                self.lightflashes.push(LightFlashSlot {
+                    generation: 0,
+                    value: None,
+                });
+                (index, 0)
+            };
         let id = LightFlashId { index, generation };
         let boxed = Box::new(value);
         self.lightflashes[index as usize].value = Some(boxed);
@@ -244,34 +251,39 @@ impl PLightsState {
             .and_then(|slot| slot.value.as_deref())
     }
 
-    pub fn get_lightflash_mut(&mut self, id: LightFlashId) -> Option<&mut LightFlash> {
+    pub fn get_lightflash_mut(
+        &mut self,
+        id: LightFlashId,
+    ) -> Option<&mut LightFlash> {
         self.lightflashes
             .get_mut(id.index as usize)
             .filter(|slot| slot.generation == id.generation)
             .and_then(|slot| slot.value.as_deref_mut())
     }
+
     pub fn dealloc_lightflash(&mut self, id: LightFlashId) {
-        if let Some(slot) = self.lightflashes.get_mut(id.index as usize) {
-            if slot.generation == id.generation {
-                slot.value = None;
-                self.lightflash_free_list.push(id.index);
-            }
+        if let Some(slot) = self.lightflashes.get_mut(id.index as usize)
+            && slot.generation == id.generation
+        {
+            slot.value = None;
+            self.lightflash_free_list.push(id.index);
         }
     }
 
     pub fn spawn_strobe(&mut self, value: Strobe) -> StrobeId {
-        let (index, generation) = if let Some(index) = self.strobe_free_list.pop() {
-            let slot = &mut self.strobes[index as usize];
-            slot.generation = slot.generation.wrapping_add(1);
-            (index, slot.generation)
-        } else {
-            let index = self.strobes.len() as u32;
-            self.strobes.push(StrobeSlot {
-                generation: 0,
-                value: None,
-            });
-            (index, 0)
-        };
+        let (index, generation) =
+            if let Some(index) = self.strobe_free_list.pop() {
+                let slot = &mut self.strobes[index as usize];
+                slot.generation = slot.generation.wrapping_add(1);
+                (index, slot.generation)
+            } else {
+                let index = self.strobes.len() as u32;
+                self.strobes.push(StrobeSlot {
+                    generation: 0,
+                    value: None,
+                });
+                (index, 0)
+            };
         let id = StrobeId { index, generation };
         let boxed = Box::new(value);
         self.strobes[index as usize].value = Some(boxed);
@@ -291,17 +303,19 @@ impl PLightsState {
             .filter(|slot| slot.generation == id.generation)
             .and_then(|slot| slot.value.as_deref_mut())
     }
+
     pub fn dealloc_strobe(&mut self, id: StrobeId) {
-        if let Some(slot) = self.strobes.get_mut(id.index as usize) {
-            if slot.generation == id.generation {
-                slot.value = None;
-                self.strobe_free_list.push(id.index);
-            }
+        if let Some(slot) = self.strobes.get_mut(id.index as usize)
+            && slot.generation == id.generation
+        {
+            slot.value = None;
+            self.strobe_free_list.push(id.index);
         }
     }
 
     pub fn spawn_glow(&mut self, value: Glow) -> GlowId {
-        let (index, generation) = if let Some(index) = self.glow_free_list.pop() {
+        let (index, generation) = if let Some(index) = self.glow_free_list.pop()
+        {
             let slot = &mut self.glows[index as usize];
             slot.generation = slot.generation.wrapping_add(1);
             (index, slot.generation)
@@ -332,21 +346,21 @@ impl PLightsState {
             .filter(|slot| slot.generation == id.generation)
             .and_then(|slot| slot.value.as_deref_mut())
     }
+
     pub fn dealloc_glow(&mut self, id: GlowId) {
-        if let Some(slot) = self.glows.get_mut(id.index as usize) {
-            if slot.generation == id.generation {
-                slot.value = None;
-                self.glow_free_list.push(id.index);
-            }
+        if let Some(slot) = self.glows.get_mut(id.index as usize)
+            && slot.generation == id.generation
+        {
+            slot.value = None;
+            self.glow_free_list.push(id.index);
         }
     }
 }
 pub fn fire_flicker(state: &mut GameState, id: FireFlickerId) {
-    let flick = state
-        .world
-        .p_lights
-        .get_fireflicker_mut(id)
-        .expect("ThinkerFn::FireFlicker id must reference a live fireflicker");
+    let flick =
+        state.world.p_lights.get_fireflicker_mut(id).expect(
+            "ThinkerFn::FireFlicker id must reference a live fireflicker",
+        );
     flick.count -= 1;
     if flick.count != 0 {
         return;
@@ -372,7 +386,8 @@ pub fn spawn_fire_flicker(
     flick.thinker.function = ThinkerFn::FireFlicker(fire_flicker);
     flick.sector = sector;
     flick.maxlight = lightlevel;
-    flick.minlight = find_min_surrounding_light(p_setup, sector, lightlevel) + 16;
+    flick.minlight =
+        find_min_surrounding_light(p_setup, sector, lightlevel) + 16;
     flick.count = 4;
     let flick_arena_id = p_lights.spawn_fireflicker(flick);
     add_thinker(
@@ -382,11 +397,10 @@ pub fn spawn_fire_flicker(
     );
 }
 pub fn light_flash(state: &mut GameState, id: LightFlashId) {
-    let flash = state
-        .world
-        .p_lights
-        .get_lightflash_mut(id)
-        .expect("ThinkerFn::LightFlash id must reference a live lightflash");
+    let flash =
+        state.world.p_lights.get_lightflash_mut(id).expect(
+            "ThinkerFn::LightFlash id must reference a live lightflash",
+        );
     flash.count -= 1;
     if flash.count != 0 {
         return;
@@ -407,7 +421,8 @@ pub fn spawn_light_flash(world: &mut World, sector: SectorId) {
     flash.thinker.function = ThinkerFn::LightFlash(light_flash);
     flash.sector = sector;
     flash.maxlight = lightlevel;
-    flash.minlight = find_min_surrounding_light(&mut world.p_setup, sector, lightlevel);
+    flash.minlight =
+        find_min_surrounding_light(&mut world.p_setup, sector, lightlevel);
     flash.maxtime = 64;
     flash.mintime = 7;
     flash.count = (p_random(&mut world.m_random) & flash.maxtime) + 1;
@@ -437,7 +452,12 @@ pub fn strobe_flash(state: &mut GameState, id: StrobeId) {
         flash.count = flash.darktime;
     }
 }
-pub fn spawn_strobe_flash(world: &mut World, sector: SectorId, fast_or_slow: i32, in_sync: i32) {
+pub fn spawn_strobe_flash(
+    world: &mut World,
+    sector: SectorId,
+    fast_or_slow: i32,
+    in_sync: i32,
+) {
     let lightlevel = i32::from(world.p_setup.sector_mut(sector).lightlevel);
     let mut flash = Strobe {
         sector,
@@ -447,7 +467,8 @@ pub fn spawn_strobe_flash(world: &mut World, sector: SectorId, fast_or_slow: i32
     };
     flash.thinker.function = ThinkerFn::Strobe(strobe_flash);
     flash.maxlight = lightlevel;
-    flash.minlight = find_min_surrounding_light(&mut world.p_setup, sector, lightlevel);
+    flash.minlight =
+        find_min_surrounding_light(&mut world.p_setup, sector, lightlevel);
     if flash.minlight == flash.maxlight {
         flash.minlight = 0;
     }
@@ -502,8 +523,11 @@ pub fn light_turn_on(p_setup: &mut PSetupState, line: LineId, mut bright: i32) {
                 let linecount = p_setup.sector_mut(sector).linecount;
                 for j in 0..linecount.idx() {
                     let templine = p_setup.sector_mut(sector).lines[j];
-                    if let Some(temp) = get_next_sector(p_setup, templine, sector) {
-                        let light = i32::from(p_setup.sector_mut(temp).lightlevel);
+                    if let Some(temp) =
+                        get_next_sector(p_setup, templine, sector)
+                    {
+                        let light =
+                            i32::from(p_setup.sector_mut(temp).lightlevel);
                         if light > bright {
                             bright = light;
                         }

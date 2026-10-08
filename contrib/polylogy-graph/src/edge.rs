@@ -14,8 +14,18 @@ use crate::vertex::LinkState;
 /// polylogy infers or hears about through an API (a forwarding entry on an
 /// uplink or a shared port included). A source that leaves the line unset
 /// draws it dotted.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-#[derive(Serialize, Deserialize)]
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Deserialize,
+    Eq,
+    Ord,
+    PartialEq,
+    PartialOrd,
+    Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Line {
     Solid,
@@ -50,7 +60,7 @@ impl Line {
 }
 
 /// One directed relation.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Edge {
     pub from: String,
     pub to: String,
@@ -76,7 +86,12 @@ impl Edge {
 
     /// One relation with an explicit line.
     #[inline]
-    pub const fn with_line(from: String, to: String, line: Line, body: EdgeBody) -> Self {
+    pub const fn with_line(
+        from: String,
+        to: String,
+        line: Line,
+        body: EdgeBody,
+    ) -> Self {
         Self {
             from,
             to,
@@ -109,8 +124,9 @@ impl Edge {
 }
 
 /// The kind of an edge, its data left aside.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[derive(Serialize, Deserialize)]
+#[derive(
+    Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeKind {
     Contains,
@@ -177,13 +193,17 @@ impl EdgeKind {
     pub const fn symmetric(self) -> bool {
         matches!(
             self,
-            Self::NetLink | Self::Route | Self::Fabric | Self::NumaDistance | Self::Acs
+            Self::NetLink
+                | Self::Route
+                | Self::Fabric
+                | Self::NumaDistance
+                | Self::Acs
         )
     }
 }
 
 /// The data of an edge, tagged by its kind.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EdgeBody {
     /// `from` encloses `to`: machine → NUMA node → memory tier / root
@@ -286,9 +306,9 @@ impl EdgeBody {
     #[inline]
     pub const fn observed_line(&self) -> Line {
         match self {
-            Self::Member { .. } | Self::Route { .. } | Self::Endpoint { .. } => {
-                Line::Dotted
-            }
+            Self::Member { .. }
+            | Self::Route { .. }
+            | Self::Endpoint { .. } => Line::Dotted,
             _ => Line::Solid,
         }
     }

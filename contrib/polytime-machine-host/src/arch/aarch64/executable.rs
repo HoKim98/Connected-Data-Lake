@@ -10,7 +10,10 @@ use crate::{
 };
 use alloc::vec::Vec;
 use polytime_core::Result;
-use wasm_direct_core::error::{bail, error};
+use wasm_direct_core::{
+    error::{bail, error},
+    primitive::{SplitPrimitive, U64Primitive},
+};
 
 impl super::Machine<'_> {
     pub(crate) fn executable(plan: &Plan) -> Result<Vec<u8>> {
@@ -114,15 +117,16 @@ impl super::Machine<'_> {
             );
             let encoded = if original & 0x9f00_0000 == 0x9000_0000 {
                 let pages =
-                    ((index & !4095) as i64 - (patch & !4095) as i64) >> 12;
+                    ((index & !4095).to_i64() - (patch & !4095).to_i64()) >> 12;
                 if !(-(1_i64 << 20)..(1_i64 << 20)).contains(&pages) {
                     bail!(Unsupported, "CPU indirect index exceeds ADRP range")
                 }
                 (original & 0x9f00_001f)
-                    | (((pages as u32) & 3) << 29)
-                    | ((((pages as u32) >> 2) & 0x7ffff) << 5)
+                    | ((pages.cast_unsigned().low_half() & 3) << 29)
+                    | (((pages.cast_unsigned().low_half() >> 2) & 0x7ffff) << 5)
             } else {
-                (original & !(0xfff << 10)) | (((index as u32) & 0xfff) << 10)
+                (original & !(0xfff << 10))
+                    | ((index.to_u64().low_half() & 0xfff) << 10)
             };
             machine.assembler.into[patch..patch + 4]
                 .copy_from_slice(&encoded.to_le_bytes());
@@ -130,7 +134,7 @@ impl super::Machine<'_> {
         let mut addresses = Vec::new();
         for (record, offset) in &placements {
             let native =
-                crate::sys::linux::executable::TEXT_ADDRESS + *offset as u64;
+                crate::sys::linux::executable::TEXT_ADDRESS + offset.to_u64();
             let guest = plan
                 .function_entries
                 .iter()
@@ -223,7 +227,7 @@ impl super::Machine<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: Register::X0,
-            value: crate::sys::linux::executable::TRAPPED,
+            value: u64::from(crate::sys::linux::executable::TRAPPED),
         })?;
         self.assembler.resolve(Resolved {
             transfer: exit,
@@ -231,7 +235,7 @@ impl super::Machine<'_> {
         })?;
         self.assembler.immediate(Immediate {
             destination: Register::X8,
-            value: crate::sys::linux::executable::EXIT_AARCH64,
+            value: u64::from(crate::sys::linux::executable::EXIT_AARCH64),
         })?;
         self.assembler.word(0xd400_0001)
     }
@@ -240,7 +244,7 @@ impl super::Machine<'_> {
 impl super::Machine<'_> {
     fn resolve_function_address(&mut self, resolved: Resolved) -> Result<()> {
         let Resolved { transfer, landing } = resolved;
-        let delta = landing as i64 - transfer.patch as i64;
+        let delta = landing.to_i64() - transfer.patch.to_i64();
         if !(-(1_i64 << 20)..(1_i64 << 20)).contains(&delta) {
             bail!(Unsupported, "CPU function address exceeds ADR range")
         }
@@ -255,7 +259,7 @@ impl super::Machine<'_> {
                 )
             })?;
         let original = u32::from_le_bytes(bytes.try_into().unwrap());
-        let immediate = delta as u32;
+        let immediate = delta.cast_unsigned().low_half();
         let encoded = (original & 0x9f00_001f)
             | ((immediate & 3) << 29)
             | (((immediate >> 2) & 0x7ffff) << 5);

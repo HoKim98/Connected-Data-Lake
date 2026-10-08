@@ -1,18 +1,29 @@
 //! Streaming ERROR filter.
+
 use std::io::{Read, Write};
+
+use self::consts::MAX_LINE_BYTES;
+
+mod consts;
+
+/// Result of a filter step, failing with a message.
 type AppResult<T> = Result<T, String>;
-const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Keeps the bytes of a record until its line feed arrives.
 struct LineFilter {
+    /// Bytes of the record in progress.
     pending: Vec<u8>,
 }
 
 impl LineFilter {
+    /// Starts with no pending record.
     fn new() -> Self {
         Self {
             pending: Vec::new(),
         }
     }
 
+    /// Adds `bytes` and emits every completed record containing `ERROR`.
     fn push(
         &mut self,
         bytes: &[u8],
@@ -47,6 +58,8 @@ impl LineFilter {
         Ok(())
     }
 
+    /// Emits the last record when it lacks a line feed and contains
+    /// `ERROR`.
     fn finish(
         mut self,
         mut emit: impl FnMut(&[u8]) -> AppResult<()>,
@@ -60,6 +73,7 @@ impl LineFilter {
     }
 }
 
+/// Answers whether `haystack` contains `needle`.
 fn contains_literal(haystack: &[u8], needle: &[u8]) -> bool {
     if needle.is_empty() {
         return true;
@@ -69,6 +83,8 @@ fn contains_literal(haystack: &[u8], needle: &[u8]) -> bool {
         .any(|window| window == needle)
 }
 
+/// Copies every record of `input` containing `ERROR` to `output`, reading
+/// `chunk` bytes at a time, and answers the byte sum of the copied records.
 pub fn filter(
     mut input: impl Read,
     mut output: impl Write,
@@ -96,25 +112,4 @@ pub fn filter(
     filter.finish(&mut emit)?;
     output.flush().map_err(|e| e.to_string())?;
     Ok(checksum)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn every_chunk_matches_independent_record_oracle() {
-        let input=b"info\nERROR split\r\n\xffERROR binary\n\nerror lowercase\nERROR eof";
-        let expected: Vec<_> = input
-            .split_inclusive(|b| *b == b'\n')
-            .filter(|line| line.windows(5).any(|s| s == b"ERROR"))
-            .flatten()
-            .copied()
-            .collect();
-        for chunk in [1, 2, 3, 4, 5, 7, 64, 65536] {
-            let mut out = vec![];
-            let sum = filter(&input[..], &mut out, chunk).unwrap();
-            assert_eq!(out, expected);
-            assert_eq!(sum, expected.iter().map(|b| u64::from(*b)).sum());
-        }
-        assert!(filter(&b""[..], Vec::new(), 0).is_err());
-    }
 }

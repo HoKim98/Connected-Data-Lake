@@ -27,7 +27,7 @@ use ::std::{
     fmt::{Debug, Write as _},
     fs,
     io::Write as _,
-    path::PathBuf,
+    path::{Path, PathBuf},
     process::ExitCode,
 };
 
@@ -43,12 +43,12 @@ use ::polyasm_format::{
 use ::polytime_frontend_llvm::{
     LlvmFrontend, Result, options::LlvmFrontendOptions,
 };
-use ::tracing::{
+use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::tracing::{
     Event, Metadata, Subscriber,
     field::{Field, Visit},
     span::{Attributes, Id, Record},
 };
-use ::wasm_direct_core::error::bail;
 
 mod consts;
 
@@ -57,7 +57,7 @@ use crate::consts::ONLY_SPAN;
 /// Where what the lowering says goes.
 ///
 /// A compiler backend runs this as a program and reads its exit status, so a
-/// refusal that said nothing would be a refusal nobody could act on. `tracing`
+/// stop that said nothing would be a stop nobody could act on. `tracing`
 /// says nothing without a subscriber, so this is that subscriber: it writes
 /// each event to the error stream the backend inherits, which is
 /// where a person running `rustc` is looking.
@@ -121,7 +121,7 @@ struct Arguments {
     #[arg(long, short, value_name = "PATH")]
     output: PathBuf,
 
-    /// Suppresses successful progress reports while retaining refusals.
+    /// Suppresses successful progress reports while retaining stops.
     #[arg(long)]
     quiet: bool,
 
@@ -174,7 +174,7 @@ fn merged(context: &Context, modules: &[PathBuf]) -> Result<Vec<u8>> {
 fn parsed<'ctx>(
     context: &'ctx Context,
     bytes: &[u8],
-    path: &PathBuf,
+    path: &Path,
 ) -> Result<Module<'ctx>> {
     let buffer = MemoryBuffer::create_from_memory_range_copy(
         bytes,
@@ -192,17 +192,24 @@ fn parsed<'ctx>(
 fn own_width(
     context: &Context,
     bytes: &[u8],
-    path: &PathBuf,
+    path: &Path,
 ) -> Result<PointerWidth> {
     let module = parsed(context, bytes, path)?;
     let layout = module.get_data_layout();
     let Ok(text) = layout.as_str().to_str() else {
-        bail!(InvalidData, "{} spells its data layout outside UTF-8", path.display());
+        bail!(
+            InvalidData,
+            "{} spells its data layout outside UTF-8",
+            path.display()
+        );
     };
     match TargetData::create(text).get_pointer_byte_size(None) {
         4 => Ok(PointerWidth::Bits32),
         8 => Ok(PointerWidth::Bits64),
-        bytes => bail!(Unsupported, "a PolyASM address spans 4 or 8 bytes, and this layout names {bytes}"),
+        bytes => bail!(
+            Unsupported,
+            "a PolyASM address spans 4 or 8 bytes, and this layout names {bytes}"
+        ),
     }
 }
 
@@ -211,8 +218,15 @@ fn bundled(image: &[u8], width: PointerWidth, port: &str) -> Result<Vec<u8>> {
     let Some((bits, path)) = port.split_once('=') else {
         bail!(InvalidInput, "--port takes <bits>=<path>, and reads {port}");
     };
-    let Some(other) = bits.parse::<u8>().ok().and_then(|bits| PointerWidth::try_from(bits).ok()) else {
-        bail!(InvalidInput, "--port names the PolyASM widths 32 and 64, and reads {bits}");
+    let Some(other) = bits
+        .parse::<u8>()
+        .ok()
+        .and_then(|bits| PointerWidth::try_from(bits).ok())
+    else {
+        bail!(
+            InvalidInput,
+            "--port names the PolyASM widths 32 and 64, and reads {bits}"
+        );
     };
     let companion = match fs::read(path) {
         Err(error) => bail!(NotFound, "{path} does not read: {error}"),
@@ -220,9 +234,15 @@ fn bundled(image: &[u8], width: PointerWidth, port: &str) -> Result<Vec<u8>> {
     };
     match port::bundle(&[
         Port { width, image },
-        Port { width: other, image: &companion },
+        Port {
+            width: other,
+            image: &companion,
+        },
     ]) {
-        Err(error) => bail!(InvalidData, "the ports of {path} bundle with a refusal: {error}"),
+        Err(error) => bail!(
+            InvalidData,
+            "the ports of {path} bundle with a stop: {error}"
+        ),
         Ok(bundle) => Ok(bundle),
     }
 }
@@ -267,7 +287,7 @@ fn emit(arguments: &Arguments) -> Result<usize> {
 /// exists, and anything said about why is said through `tracing`.
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
-    if ::tracing::subscriber::set_global_default(Report {
+    if ::wasm_direct_core::tracing::subscriber::set_global_default(Report {
         quiet: arguments.quiet,
     })
     .is_err()
@@ -285,7 +305,7 @@ fn main() -> ExitCode {
                 );
                 let _flushed = stream.flush();
             } else {
-                ::tracing::error!(
+                ::wasm_direct_core::tracing::error!(
                     "{} is not emitted: {error}",
                     arguments.output.display()
                 );
@@ -293,7 +313,10 @@ fn main() -> ExitCode {
             ExitCode::FAILURE
         }
         Ok(bytes) => {
-            ::tracing::info!("{} is {bytes} bytes", arguments.output.display());
+            ::wasm_direct_core::tracing::info!(
+                "{} is {bytes} bytes",
+                arguments.output.display()
+            );
             ExitCode::SUCCESS
         }
     }

@@ -28,9 +28,6 @@ mod meter;
 
 use self::meter::Meter;
 
-/// The default https port.
-const PORT: u16 = 443;
-
 /// One https request.
 pub struct Request<'a> {
     /// The HTTP method.
@@ -53,6 +50,7 @@ pub struct Credentials<'a> {
     pub client_key_pem: &'a [u8],
 }
 
+use crate::consts::client::{HALT_SLICE, PLAIN_PORT, PORT};
 pub use wasm_direct_http::wire::HttpResponse as Response;
 
 /// Fills a buffer with exactly the requested number of bytes.
@@ -119,18 +117,21 @@ struct Race<'h, W: Future + Unpin> {
 impl<W: Future + Unpin> Future for Race<'_, W> {
     type Output = Raced<W::Output, W>;
 
-    fn poll(self: Pin<&mut Self>, context: &mut Context<'_>) -> Poll<Self::Output> {
+    fn poll(
+        self: Pin<&mut Self>,
+        context: &mut Context<'_>,
+    ) -> Poll<Self::Output> {
         let this = self.get_mut();
-        if let Some(work) = this.work.as_mut() {
-            if let Poll::Ready(value) = Pin::new(work).poll(context) {
-                this.work = None;
-                return Poll::Ready(Raced::Done(value));
-            }
+        if let Some(work) = this.work.as_mut()
+            && let Poll::Ready(value) = Pin::new(work).poll(context)
+        {
+            this.work = None;
+            return Poll::Ready(Raced::Done(value));
         }
-        if this.halt.as_mut().poll(context).is_ready() {
-            if let Some(work) = this.work.take() {
-                return Poll::Ready(Raced::Halted(work));
-            }
+        if this.halt.as_mut().poll(context).is_ready()
+            && let Some(work) = this.work.take()
+        {
+            return Poll::Ready(Raced::Halted(work));
         }
         Poll::Pending
     }
@@ -147,7 +148,12 @@ async fn settle<'a, T>(
     if halt.halted() {
         return None;
     }
-    match (Race { work: Some(work), halt: halt.halting() }).await {
+    match (Race {
+        work: Some(work),
+        halt: halt.halting(),
+    })
+    .await
+    {
         Raced::Done(value) => Some(value),
         Raced::Halted(work) => {
             core::mem::forget(work);
@@ -160,7 +166,11 @@ async fn settle<'a, T>(
 /// read first; an empty chunk marks a closed connection. Each receive owns a
 /// buffer of its own inside its future, so a receive the halt overtakes is
 /// forgotten with that buffer.
-async fn recv_some_halting(fd: RawFd, count: u64, halt: &dyn Halt) -> Result<Option<Vec<u8>>> {
+async fn recv_some_halting(
+    fd: RawFd,
+    count: u64,
+    halt: &dyn Halt,
+) -> Result<Option<Vec<u8>>> {
     let receive = Box::pin(async move {
         let mut chunk = Vec::new();
         let read = builtins::socket::recv(fd, &mut chunk, count, false).await;
@@ -196,7 +206,10 @@ pub async fn recv_exact_halting(
 /// Opens a TCP connection, or answers `Ok(None)` when `halt` comes first. A
 /// connect the halt overtakes is forgotten, and any descriptor it produces
 /// stays with the host.
-async fn connect_halting(address: SocketAddr, halt: &dyn Halt) -> Result<Option<OwnedFd>> {
+async fn connect_halting(
+    address: SocketAddr,
+    halt: &dyn Halt,
+) -> Result<Option<OwnedFd>> {
     let connect = Box::pin(builtins::socket::connect_tcp(address));
     match settle(connect, halt).await {
         Some(socket) => socket.map(Some),
@@ -232,24 +245,33 @@ fn split_url(url: &str) -> Result<(&str, u16, &str)> {
 }
 
 async fn post_handshake(
-    fd: RawFd, session: &mut Session, pending: &mut Vec<u8>, plaintext: &[u8],
+    fd: RawFd,
+    session: &mut Session,
+    pending: &mut Vec<u8>,
+    plaintext: &[u8],
 ) -> Result<()> {
     pending.extend_from_slice(plaintext);
     if session.server.is_tls12() {
         while pending.len() >= 4 {
             if pending[..4] != [0, 0, 0, 0] {
                 let _ = session.client.send(fd, record::ALERT, &[2, 10]).await;
-                bail!(InvalidData, "the TLS 1.2 peer sent an unexpected handshake message");
+                bail!(
+                    InvalidData,
+                    "the TLS 1.2 peer sent an unexpected handshake message"
+                );
             }
             pending.drain(..4);
             session.client.send(fd, record::ALERT, &[1, 100]).await?;
         }
         return Ok(());
     }
-    if let Some(requested)=handshake::take_key_update(pending)? {
+    if let Some(requested) = handshake::take_key_update(pending)? {
         session.server.update()?;
         if requested {
-            session.client.send(fd,record::HANDSHAKE,&[24,0,0,1,0]).await?;
+            session
+                .client
+                .send(fd, record::HANDSHAKE, &[24, 0, 0, 1, 0])
+                .await?;
             session.client.update()?;
         }
     }
@@ -267,8 +289,11 @@ async fn read_response(fd: RawFd, session: &mut Session) -> Result<Response> {
                 return decoder.finish(true);
             }
             Err(error) => {
-                if session.server.is_tls12() && *error.kind() == ErrorKind::PermissionDenied {
-                    let _ = session.client.send(fd, record::ALERT, &[2, 20]).await;
+                if session.server.is_tls12()
+                    && *error.kind() == ErrorKind::PermissionDenied
+                {
+                    let _ =
+                        session.client.send(fd, record::ALERT, &[2, 20]).await;
                 }
                 return Err(error);
             }
@@ -280,7 +305,7 @@ async fn read_response(fd: RawFd, session: &mut Session) -> Result<Response> {
                 }
             }
             record::HANDSHAKE => {
-                post_handshake(fd,session,&mut pending,&plaintext).await?;
+                post_handshake(fd, session, &mut pending, &plaintext).await?;
             }
             record::ALERT => return decoder.finish(true),
             _ => bail!(InvalidData, "the server sent an unusable record"),
@@ -314,7 +339,11 @@ impl Request<'_> {
 
     /// Runs this request as [`Request::halting`] does and stops reading
     /// once the decoded body passes `limit` bytes; see [`request_bounded`].
-    pub async fn bounded(self, halt: &impl Halt, limit: usize) -> Result<Option<(Response, bool)>> {
+    pub async fn bounded(
+        self,
+        halt: &impl Halt,
+        limit: usize,
+    ) -> Result<Option<(Response, bool)>> {
         request_bounded(self, halt, limit).await
     }
 }
@@ -392,32 +421,46 @@ async fn read_response_halting(
         if halt.halted() {
             return Ok(None);
         }
-        let (kind, plaintext) = match session.server.recv_halting(fd, halt).await {
-            Ok(Some(frame)) => frame,
-            Ok(None) => return Ok(None),
-            Err(error) if *error.kind() == ErrorKind::UnexpectedEof => {
-                return decoder.finish(true).map(|response| Some((response, false)));
-            }
-            Err(error) => {
-                if session.server.is_tls12() && *error.kind() == ErrorKind::PermissionDenied {
-                    let _ = session.client.send(fd, record::ALERT, &[2, 20]).await;
+        let (kind, plaintext) =
+            match session.server.recv_halting(fd, halt).await {
+                Ok(Some(frame)) => frame,
+                Ok(None) => return Ok(None),
+                Err(error) if *error.kind() == ErrorKind::UnexpectedEof => {
+                    return decoder
+                        .finish(true)
+                        .map(|response| Some((response, false)));
                 }
-                return Err(error);
-            }
-        };
+                Err(error) => {
+                    if session.server.is_tls12()
+                        && *error.kind() == ErrorKind::PermissionDenied
+                    {
+                        let _ = session
+                            .client
+                            .send(fd, record::ALERT, &[2, 20])
+                            .await;
+                    }
+                    return Err(error);
+                }
+            };
         match kind {
             record::APPLICATION => {
                 if meter.as_mut().is_some_and(|meter| meter.push(&plaintext)) {
                     return Ok(meter.map(|meter| (meter.response(), true)));
                 }
                 if decoder.push(&plaintext)? {
-                    return decoder.finish(false).map(|response| Some((response, false)));
+                    return decoder
+                        .finish(false)
+                        .map(|response| Some((response, false)));
                 }
             }
             record::HANDSHAKE => {
                 post_handshake(fd, session, &mut pending, &plaintext).await?;
             }
-            record::ALERT => return decoder.finish(true).map(|response| Some((response, false))),
+            record::ALERT => {
+                return decoder
+                    .finish(true)
+                    .map(|response| Some((response, false)));
+            }
             _ => bail!(InvalidData, "the server sent an unusable record"),
         }
     }
@@ -425,7 +468,11 @@ async fn read_response_halting(
 
 /// Decodes a plaintext HTTP answer, selecting each stalled receive against
 /// `halt`; with a `limit` the read ends once the decoded body passes it.
-async fn read_plain_halting(fd: RawFd, halt: &dyn Halt, limit: Option<usize>) -> Result<Bounded> {
+async fn read_plain_halting(
+    fd: RawFd,
+    halt: &dyn Halt,
+    limit: Option<usize>,
+) -> Result<Bounded> {
     let mut decoder = ResponseDecoder::new();
     let mut meter = limit.map(Meter::new);
     loop {
@@ -433,22 +480,20 @@ async fn read_plain_halting(fd: RawFd, halt: &dyn Halt, limit: Option<usize>) ->
             return Ok(None);
         };
         if chunk.is_empty() {
-            return decoder.finish(true).map(|response| Some((response, false)));
+            return decoder
+                .finish(true)
+                .map(|response| Some((response, false)));
         }
         if meter.as_mut().is_some_and(|meter| meter.push(&chunk)) {
             return Ok(meter.map(|meter| (meter.response(), true)));
         }
         if decoder.push(&chunk)? {
-            return decoder.finish(false).map(|response| Some((response, false)));
+            return decoder
+                .finish(false)
+                .map(|response| Some((response, false)));
         }
     }
 }
-
-/// Body bytes sent between two checks of the halt.
-const HALT_SLICE: usize = 1 << 20;
-
-/// The plaintext HTTP port.
-const PLAIN_PORT: u16 = 80;
 
 /// Splits an `https` or `http` target into its scheme (`true` for https),
 /// host, port and path.
@@ -491,11 +536,17 @@ async fn exchange_halting(
 ) -> Result<Bounded> {
     let (secure, host, port, path) = split_target(request.url)?;
     let authority = if port == if secure { PORT } else { PLAIN_PORT } {
-        format!("{host}")
+        String::from(host)
     } else {
         format!("{host}:{port}")
     };
-    let head = request_head(request.method, &authority, path, request.headers, request.body.len())?;
+    let head = request_head(
+        request.method,
+        &authority,
+        path,
+        request.headers,
+        request.body.len(),
+    )?;
     if halt.halted() {
         return Ok(None);
     }
@@ -510,7 +561,9 @@ async fn exchange_halting(
     if halt.halted() {
         return Ok(None);
     }
-    let Some(socket) = connect_halting(SocketAddr::from((address, port)), halt).await? else {
+    let Some(socket) =
+        connect_halting(SocketAddr::from((address, port)), halt).await?
+    else {
         return Ok(None);
     };
     let fd = socket.as_raw_fd();
@@ -525,7 +578,9 @@ async fn exchange_halting(
             }
             return read_plain_halting(fd, halt, limit).await;
         }
-        let Some(session) = settle(Box::pin(handshake::connect(fd, host, None)), halt).await else {
+        let Some(session) =
+            settle(Box::pin(handshake::connect(fd, host, None)), halt).await
+        else {
             return Ok(None);
         };
         let mut session = session?;
@@ -555,8 +610,13 @@ async fn exchange_halting(
 
 /// Runs one `https` (or plaintext `http`) request that ends early at a
 /// halt; see [`exchange_halting`].
-pub async fn request_halting(request: Request<'_>, halt: &dyn Halt) -> Result<Option<Response>> {
-    Ok(exchange_halting(request, halt, None).await?.map(|(response, _)| response))
+pub async fn request_halting(
+    request: Request<'_>,
+    halt: &dyn Halt,
+) -> Result<Option<Response>> {
+    Ok(exchange_halting(request, halt, None)
+        .await?
+        .map(|(response, _)| response))
 }
 
 /// Runs [`request_halting`] and stops reading once the decoded body passes
@@ -585,181 +645,227 @@ pub async fn request_with_credentials(
 
 /// Sends a masked client control frame through the open TLS stream.
 async fn websocket_control(
-    fd: RawFd, client: &mut Protection, opcode: u8, payload: &[u8],
+    fd: RawFd,
+    client: &mut Protection,
+    opcode: u8,
+    payload: &[u8],
 ) -> Result<()> {
-    let mut mask=[0u8;4];
+    let mut mask = [0u8; 4];
     builtins::clock::fill_random(&mut mask).await?;
-    let mut frame=Vec::with_capacity(payload.len()+6);
-    frame.push(0x80|opcode);
-    let length=u8::try_from(payload.len()).ok().filter(|length|*length<=125)
-        .ok_or_else(||error!(InvalidData,"WebSocket control payload exceeds 125 bytes"))?;
-    frame.push(0x80|length);
+    let mut frame = Vec::with_capacity(payload.len() + 6);
+    frame.push(0x80 | opcode);
+    let length = u8::try_from(payload.len())
+        .ok()
+        .filter(|length| *length <= 125)
+        .ok_or_else(|| {
+            error!(InvalidData, "WebSocket control payload exceeds 125 bytes")
+        })?;
+    frame.push(0x80 | length);
     frame.extend_from_slice(&mask);
-    frame.extend(payload.iter().enumerate().map(|(index,byte)|byte^mask[index%4]));
-    send_message(fd,client,&frame).await
+    frame.extend(
+        payload
+            .iter()
+            .enumerate()
+            .map(|(index, byte)| byte ^ mask[index % 4]),
+    );
+    send_message(fd, client, &frame).await
 }
 
 /// Reads a server WebSocket stream through the same authenticated TLS session.
 pub async fn websocket_with_credentials(
-    url: &str, headers: &[(&str, &str)], protocol: &str,
-    credentials: Credentials<'_>, max_bytes: usize,
+    url: &str,
+    headers: &[(&str, &str)],
+    protocol: &str,
+    credentials: Credentials<'_>,
+    max_bytes: usize,
 ) -> Result<Vec<Vec<u8>>> {
-    let (host,port,path)=split_url(url)?;
-    let address=dns::resolve(host).await?;
-    let socket=builtins::socket::connect_tcp(SocketAddr::from((address,port))).await?;
-    let fd=socket.as_raw_fd();
-    let result=async {
-        let mut session=handshake::connect(fd,host,Some(&credentials)).await?;
-        let mut nonce=[0u8;16];
+    let (host, port, path) = split_url(url)?;
+    let address = dns::resolve(host).await?;
+    let socket =
+        builtins::socket::connect_tcp(SocketAddr::from((address, port)))
+            .await?;
+    let fd = socket.as_raw_fd();
+    let result = async {
+        let mut session = handshake::connect(fd, host, Some(&credentials)).await?;
+        let mut nonce = [0u8; 16];
         builtins::clock::fill_random(&mut nonce).await?;
-        let key=STANDARD.encode(nonce);
-        let authority=if port==PORT {format!("{host}")} else {format!("{host}:{port}")};
-        let mut request=format!("GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Protocol: {protocol}\r\n");
-        for (name,value) in headers {
-            if name.bytes().any(|byte|byte==b'\r'||byte==b'\n')
-                || value.bytes().any(|byte|byte==b'\r'||byte==b'\n') {
-                bail!(InvalidInput,"WebSocket header contains a line break");
+        let key = STANDARD.encode(nonce);
+        let authority = if port == PORT {
+            String::from(host)
+        } else {
+            format!("{host}:{port}")
+        };
+        let mut request = format!(
+            "GET {path} HTTP/1.1\r\nHost: {authority}\r\nConnection: Upgrade\r\n\
+             Upgrade: websocket\r\nSec-WebSocket-Version: 13\r\n\
+             Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Protocol: {protocol}\r\n"
+        );
+        for (name, value) in headers {
+            if name.bytes().any(|byte| byte == b'\r' || byte == b'\n')
+                || value.bytes().any(|byte| byte == b'\r' || byte == b'\n')
+            {
+                bail!(InvalidInput, "WebSocket header contains a line break");
             }
-            request.push_str(name);request.push_str(": ");request.push_str(value);
+            request.push_str(name);
+            request.push_str(": ");
+            request.push_str(value);
             request.push_str("\r\n");
         }
         request.push_str("\r\n");
-        send_message(fd,&mut session.client,request.as_bytes()).await?;
-        let mut stream=Vec::new();
-        let mut pending=Vec::new();
-        let mut upgraded=false;
-        let mut frames=Vec::new();
-        let mut fragments:Option<(u8,Vec<u8>)>=None;
-        let mut total=0usize;
+        send_message(fd, &mut session.client, request.as_bytes()).await?;
+        let mut stream = Vec::new();
+        let mut pending = Vec::new();
+        let mut upgraded = false;
+        let mut frames = Vec::new();
+        let mut fragments: Option<(u8, Vec<u8>)> = None;
+        let mut total = 0usize;
         loop {
-            if !upgraded {
-                if let Some(end)=stream.windows(4).position(|part|part==b"\r\n\r\n") {
-                    let head=core::str::from_utf8(&stream[..end])
-                        .map_err(|_|ErrorKind::InvalidData)?;
-                    if !head.starts_with("HTTP/1.1 101 ")
-                        && !head.starts_with("HTTP/1.0 101 ") {
-                        bail!(ResourceBusy,"WebSocket upgrade status differs");
-                    }
-                    stream.drain(..end+4);
-                    upgraded=true;
+            if !upgraded && let Some(end) = stream.windows(4).position(|part| part == b"\r\n\r\n") {
+                let head = core::str::from_utf8(&stream[..end]).map_err(|_| ErrorKind::InvalidData)?;
+                if !head.starts_with("HTTP/1.1 101 ") && !head.starts_with("HTTP/1.0 101 ") {
+                    bail!(ResourceBusy, "WebSocket upgrade status differs");
                 }
+                stream.drain(..end + 4);
+                upgraded = true;
             }
             if upgraded {
                 loop {
-                    if stream.len()<2 {break;}
-                    let final_frame=stream[0]&128!=0;
-                    let opcode=stream[0]&15;
-                    if stream[0]&0x70!=0 || stream[1]&128!=0
-                        || !matches!(opcode,0|1|2|8|9|10) {
-                        bail!(InvalidData,"WebSocket server frame flags differ");
+                    if stream.len() < 2 {
+                        break;
                     }
-                    let control=opcode>=8;
-                    let mut length=usize::from(stream[1]&127);
-                    let mut offset=2usize;
-                    if length==126 {
-                        if stream.len()<4 {break;}
-                        length=usize::from(u16::from_be_bytes([stream[2],stream[3]]));
-                        if length<126 {bail!(InvalidData,"WebSocket frame length differs");}
-                        offset=4;
-                    } else if length==127 {
-                        if stream.len()<10 {break;}
-                        if stream[2]&128!=0 {
-                            bail!(InvalidData,"WebSocket frame length differs");
+                    let final_frame = stream[0] & 128 != 0;
+                    let opcode = stream[0] & 15;
+                    if stream[0] & 0x70 != 0 || stream[1] & 128 != 0 || !matches!(opcode, 0 | 1 | 2 | 8 | 9 | 10) {
+                        bail!(InvalidData, "WebSocket server frame flags differ");
+                    }
+                    let control = opcode >= 8;
+                    let mut length = usize::from(stream[1] & 127);
+                    let mut offset = 2usize;
+                    if length == 126 {
+                        if stream.len() < 4 {
+                            break;
                         }
-                        length=u64::from_be_bytes(stream[2..10].try_into()
-                            .map_err(|_|ErrorKind::InvalidData)?)
-                            .try_into().map_err(|_|ErrorKind::InvalidData)?;
-                        if length<65_536 {bail!(InvalidData,"WebSocket frame length differs");}
-                        offset=10;
+                        length = usize::from(u16::from_be_bytes([stream[2], stream[3]]));
+                        if length < 126 {
+                            bail!(InvalidData, "WebSocket frame length differs");
+                        }
+                        offset = 4;
+                    } else if length == 127 {
+                        if stream.len() < 10 {
+                            break;
+                        }
+                        if stream[2] & 128 != 0 {
+                            bail!(InvalidData, "WebSocket frame length differs");
+                        }
+                        length = u64::from_be_bytes(stream[2..10].try_into().map_err(|_| ErrorKind::InvalidData)?)
+                            .try_into()
+                            .map_err(|_| ErrorKind::InvalidData)?;
+                        if length < 65_536 {
+                            bail!(InvalidData, "WebSocket frame length differs");
+                        }
+                        offset = 10;
                     }
-                    if control && (!final_frame || length>125) {
-                        bail!(InvalidData,"WebSocket control frame differs");
+                    if control && (!final_frame || length > 125) {
+                        bail!(InvalidData, "WebSocket control frame differs");
                     }
-                    if !control && (length>max_bytes || total.saturating_add(length)>max_bytes) {
-                        bail!(ResourceBusy,"WebSocket output exceeds limit");
+                    if !control && (length > max_bytes || total.saturating_add(length) > max_bytes) {
+                        bail!(ResourceBusy, "WebSocket output exceeds limit");
                     }
-                    if stream.len()<offset.saturating_add(length) {break;}
-                    let payload=stream[offset..offset+length].to_vec();
-                    stream.drain(..offset+length);
+                    if stream.len() < offset.saturating_add(length) {
+                        break;
+                    }
+                    let payload = stream[offset..offset + length].to_vec();
+                    stream.drain(..offset + length);
                     match opcode {
-                        8=>{
-                            if length==1 {bail!(InvalidData,"WebSocket close payload differs");}
-                            if length>=2 {
-                                core::str::from_utf8(&payload[2..])
-                                    .map_err(|_|ErrorKind::InvalidData)?;
+                        8 => {
+                            if length == 1 {
+                                bail!(InvalidData, "WebSocket close payload differs");
                             }
-                            websocket_control(fd,&mut session.client,8,&payload).await?;
+                            if length >= 2 {
+                                core::str::from_utf8(&payload[2..]).map_err(|_| ErrorKind::InvalidData)?;
+                            }
+                            websocket_control(fd, &mut session.client, 8, &payload).await?;
                             if fragments.is_some() {
-                                bail!(UnexpectedEof,"WebSocket message ended within its fragments");
+                                bail!(UnexpectedEof, "WebSocket message ended within its fragments");
                             }
-                            if length>=2 {
-                                let code=u16::from_be_bytes([payload[0],payload[1]]);
-                                if code!=1000 && code!=1001 {
-                                    bail!(ConnectionAborted,"WebSocket close status {code}");
+                            if length >= 2 {
+                                let code = u16::from_be_bytes([payload[0], payload[1]]);
+                                if code != 1000 && code != 1001 {
+                                    bail!(ConnectionAborted, "WebSocket close status {code}");
                                 }
                             }
                             return Ok(frames);
-                        },
-                        9=>websocket_control(fd,&mut session.client,10,&payload).await?,
-                        10=>(),
-                        0=>{
-                            let (kind,message)=fragments.as_mut()
-                                .ok_or(ErrorKind::InvalidData)?;
+                        }
+                        9 => websocket_control(fd, &mut session.client, 10, &payload).await?,
+                        10 => (),
+                        0 => {
+                            let (kind, message) = fragments.as_mut().ok_or(ErrorKind::InvalidData)?;
                             message.extend_from_slice(&payload);
-                            total+=length;
+                            total += length;
                             if final_frame {
-                                if *kind==1 {core::str::from_utf8(message)
-                                    .map_err(|_|ErrorKind::InvalidData)?;}
-                                let (_,message)=fragments.take().ok_or(ErrorKind::InvalidData)?;
+                                if *kind == 1 {
+                                    core::str::from_utf8(message).map_err(|_| ErrorKind::InvalidData)?;
+                                }
+                                let (_, message) = fragments.take().ok_or(ErrorKind::InvalidData)?;
                                 frames.push(message);
                             }
-                        },
-                        _=>{
+                        }
+                        _ => {
                             if fragments.is_some() {
-                                bail!(InvalidData,"WebSocket message fragments overlap");
+                                bail!(InvalidData, "WebSocket message fragments overlap");
                             }
-                            total+=length;
+                            total += length;
                             if final_frame {
-                                if opcode==1 {core::str::from_utf8(&payload)
-                                    .map_err(|_|ErrorKind::InvalidData)?;}
+                                if opcode == 1 {
+                                    core::str::from_utf8(&payload).map_err(|_| ErrorKind::InvalidData)?;
+                                }
                                 frames.push(payload);
-                            } else {fragments=Some((opcode,payload));}
-                        },
+                            } else {
+                                fragments = Some((opcode, payload));
+                            }
+                        }
                     }
                 }
             }
-            if stream.len()>max_bytes.saturating_add(65_536) {
-                bail!(ResourceBusy,"WebSocket stream exceeds limit");
+            if stream.len() > max_bytes.saturating_add(65_536) {
+                bail!(ResourceBusy, "WebSocket stream exceeds limit");
             }
-            let (kind,plaintext)=match session.server.recv(fd).await {
-                Ok(frame)=>frame,
-                Err(error) if *error.kind()==ErrorKind::UnexpectedEof && upgraded
-                    && fragments.is_none() && stream.is_empty() =>
-                    return Ok(frames),
-                Err(error)=>{
-                    if session.server.is_tls12() && *error.kind()==ErrorKind::PermissionDenied {
-                        let _=session.client.send(fd,record::ALERT,&[2,20]).await;
+            let (kind, plaintext) = match session.server.recv(fd).await {
+                Ok(frame) => frame,
+                Err(error)
+                    if *error.kind() == ErrorKind::UnexpectedEof
+                        && upgraded
+                        && fragments.is_none()
+                        && stream.is_empty() =>
+                {
+                    return Ok(frames);
+                }
+                Err(error) => {
+                    if session.server.is_tls12() && *error.kind() == ErrorKind::PermissionDenied {
+                        let _ = session.client.send(fd, record::ALERT, &[2, 20]).await;
                     }
                     return Err(error);
-                },
+                }
             };
             match kind {
-                record::APPLICATION=>stream.extend_from_slice(&plaintext),
-                record::ALERT if upgraded=>{
+                record::APPLICATION => stream.extend_from_slice(&plaintext),
+                record::ALERT if upgraded => {
                     if fragments.is_some() || !stream.is_empty() {
-                        bail!(UnexpectedEof,"WebSocket stream ended within a message");
+                        bail!(UnexpectedEof, "WebSocket stream ended within a message");
                     }
                     return Ok(frames);
-                },
-                record::HANDSHAKE=>{
-                    post_handshake(fd,&mut session,&mut pending,&plaintext).await?;
-                },
-                _=>bail!(InvalidData,"WebSocket TLS record differs"),
+                }
+                record::HANDSHAKE => {
+                    post_handshake(fd, &mut session, &mut pending, &plaintext).await?;
+                }
+                _ => bail!(InvalidData, "WebSocket TLS record differs"),
             }
         }
-    }.await;
-    let closed=socket.close().await;
-    let frames=result?;closed?;
+    }
+    .await;
+    let closed = socket.close().await;
+    let frames = result?;
+    closed?;
     Ok(frames)
 }
 
@@ -789,7 +895,7 @@ async fn request_inner(
 ) -> Result<Response> {
     let (host, port, path) = split_url(request.url)?;
     let authority = if port == PORT {
-        format!("{host}")
+        String::from(host)
     } else {
         format!("{host}:{port}")
     };

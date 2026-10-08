@@ -1,31 +1,23 @@
 //! The symbols every host operation of an emitted guest is entered through.
 //!
-//! One per registered operation, and not one dispatcher for all of them. An
-//! emitted body enters the operation it names directly, so the number that
-//! used to say which operation was asked for is gone from the call site, from
-//! the register file and from this side of the boundary: which operation is
-//! served is decided when the body is written, and what is left here is
-//! serving it.
+//! One symbol per registered operation. An emitted body enters the operation
+//! it names directly, so the call site, the register file and this side of
+//! the boundary carry no operation number: which operation is served is
+//! decided when the body is written, and this module serves it.
 //!
-//! What that removes is a search per call. The one dispatcher had to narrow
-//! the ordinal to a byte, decode it into an identity, find the descriptor that
-//! identity names in the closed table and read the arity off it, all before
-//! the first argument could be read. Every one of those is answered at compile
-//! time now, and a number that names no operation cannot arrive at all: the
-//! object names one symbol per registered operation and the loader binds them,
-//! so a library that reached an unregistered one would not have linked.
+//! Each call skips a search. The ordinal, its identity, its descriptor and its
+//! arity are all answered at compile time, and the object names one symbol
+//! per registered operation for the loader to bind, so every call reaches a
+//! registered operation.
 //!
 //! Two arguments and no assembly. A body enters this with the guest register
 //! file in the first argument register and the base of guest linear memory in
 //! the second, which is exactly this host's C convention, so the operation is
 //! an ordinary function and the emitted call site an ordinary call.
 //!
-//! What is *not* here is a way to report a refusal to the guest. The emitted
-//! call site drops what this answers, so a call the host cannot serve leaves
-//! the guest's own answer register untouched and the guest reads whatever it
-//! last held. The status is answered anyway, in the register a body answers
-//! its own status in, so the day the machine learns to read it there is
-//! nothing to add on this side.
+//! A call the host cannot serve writes [`crate::consts::STOPPED_ANSWER`] into
+//! the guest's answer register, and the status goes to the register a body
+//! answers its own status in.
 
 use ::polyasm_format::syscall::{self, Id};
 use ::polytime_core::portable::{
@@ -36,7 +28,7 @@ use ::polytime_machine_host::{PortableGuestMemory, consts::HOST_CALL_WIDTH};
 use ::wasm_direct_core::primitive::Primitive;
 
 use crate::{
-    consts::{GUEST_RESULT, REFUSED_ANSWER},
+    consts::{GUEST_RESULT, STOPPED_ANSWER},
     core_host::CoreAbi,
     global::{guest_memory_bytes, machine_options},
 };
@@ -55,18 +47,18 @@ struct FixedGuestMemory {
 }
 
 impl FixedGuestMemory {
-    /// Answers the byte range one access names, or refuses it.
+    /// Answers the byte range one access names, or stops it.
     fn span(
         &self,
         address: u64,
         len: usize,
         site: Option<Site>,
     ) -> Result<(usize, usize)> {
-        let refused = || self::failure(ErrorKind::MemoryOutOfBounds, site);
-        let start = address.try_to_usize().ok_or_else(refused)?;
-        let end = start.checked_add(len).ok_or_else(refused)?;
+        let outside = || self::failure(ErrorKind::MemoryOutOfBounds, site);
+        let start = address.try_to_usize().ok_or_else(outside)?;
+        let end = start.checked_add(len).ok_or_else(outside)?;
         if end > self.len {
-            return Err(refused());
+            return Err(outside());
         }
         Ok((start, end))
     }
@@ -117,7 +109,7 @@ impl PortableGuestMemory for FixedGuestMemory {
     }
 }
 
-/// Reports one refusal at the place it happened.
+/// Reports one stop at the place it happened.
 #[inline]
 fn failure(kind: ErrorKind, site: Option<Site>) -> Error {
     Error::in_site(InSite { kind, site })
@@ -135,7 +127,7 @@ impl<const NAMED: u8> Operation<NAMED> {
     /// How many of the guest's argument registers this operation reads.
     ///
     /// Nothing where the number names no registered operation, which is what
-    /// refuses the call rather than reading an arity of zero for it.
+    /// stops the call rather than reading an arity of zero for it.
     const ARITY: Option<usize> = syscall::arity(NAMED);
     /// Which operation of the closed table this is.
     const ID: Option<Id> = Id::from_byte(NAMED);
@@ -156,9 +148,9 @@ impl<const NAMED: u8> Operation<NAMED> {
 /// so the file is at least as wide as the machine's register set and the
 /// memory covers the reservation this reads its length from.
 ///
-/// Every refusal writes the guest's answer slot before it answers the trapped
-/// status, for the reason the refusal body writes it: the emitted call site
-/// drops the status, so a refusal that wrote only that left the guest reading
+/// Every stop writes the guest's answer slot before it answers the trapped
+/// status, for the reason the stop body writes it: the emitted call site
+/// drops the status, so a stop that wrote only that left the guest reading
 /// whatever the call before it had left in its answer register. That is how
 /// `time::sleep-raw` — declared in the core inventory and missing from the
 /// link table — became a guest waiting forever on an eDMA identity it had
@@ -169,7 +161,7 @@ impl<const NAMED: u8> Operation<NAMED> {
 /// guest can be loaded into, and not here. What this crate can answer is the
 /// operation; what it cannot answer is whether the process it is linked into
 /// carries the runtime the operation reaches, and a library that exported the
-/// symbol anyway would refuse to link anywhere that runtime is absent.
+/// symbol anyway would stop to link anywhere that runtime is absent.
 pub unsafe fn host_call<const NAMED: u8>(
     file: *mut u64,
     memory: *mut u8,
@@ -200,35 +192,40 @@ pub unsafe fn host_call<const NAMED: u8>(
             crate::offload::observe_host_call(id, args);
             // Device bytes come back exactly where this operation reads or
             // writes guest memory.
-            #[cfg(feature = "std")]
-            let gated = crate::offload::gate_host_call(id, args, memory).map_err(|error| {
-                #[cfg(feature = "tracing")]
-                ::tracing::warn!("resident host call {id:?}: {error}");
-                #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
-                ::polytime_core::portable::error::Error::in_module(
-                    ::polytime_core::portable::error::ErrorKind::InvalidArgument)
-            });
-            #[cfg(not(feature = "std"))]
-            let gated = Ok(());
+            let gated = cfg_select! {
+                feature = "std" => {
+                    crate::offload::gate_host_call(id, args, memory).map_err(
+                        |error| {
+                            ::wasm_direct_core::tracing::warn!(
+                                "resident host call {id:?}: {error}"
+                            );
+                            Error::in_module(ErrorKind::InvalidArgument)
+                        },
+                    )
+                },
+                _ => {
+                    Ok(())
+                },
+            };
             gated.and_then(|()| {
                 // A read of a stored object completes here, its whole pages
                 // mapped from the object.
                 #[cfg(feature = "std")]
-                if let Some(answer) = crate::offload::origin::host_call(id, args, memory, bytes) {
+                if let Some(answer) =
+                    crate::offload::origin::host_call(id, args, memory, bytes)
+                {
                     return Ok(answer);
                 }
                 CoreAbi::call(&mut abi, id, args, &mut window, None)
             })
         }
-        None => Err(::polytime_core::portable::error::Error::in_module(
-            ::polytime_core::portable::error::ErrorKind::InvalidArgument,
-        )),
+        None => Err(Error::in_module(ErrorKind::InvalidArgument)),
     };
     let Some(slot) = file.get_mut(usize::from(GUEST_RESULT)) else {
         return u64::from(options.status_trapped);
     };
     let Ok(answer) = served else {
-        *slot = u64::from(REFUSED_ANSWER);
+        *slot = u64::from(STOPPED_ANSWER);
         return u64::from(options.status_trapped);
     };
     *slot = answer;

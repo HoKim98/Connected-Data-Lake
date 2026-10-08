@@ -1,11 +1,25 @@
 //! Freestanding AArch64 bodies with caller-owned registers and linear memory.
 
-use alloc::{collections::{BTreeMap, BTreeSet}, vec, vec::Vec};
-use polyasm_format::{ir::{Program as _, Site}, operands::OpCode};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    vec,
+    vec::Vec,
+};
+use polyasm_format::{
+    ir::{Program as _, Site},
+    operands::OpCode,
+};
 use polytime_backend_jit::analysis::Bodies;
-use polytime_core::{Result, portable::{container, link}};
+use polytime_core::{
+    Result,
+    portable::{container, link},
+};
 use wasm_direct_core::error::{bail, error};
 
+pub use crate::consts::raw::{
+    BULK_COPY_RECORD, OPERATOR_DECLINED, PAGE_LOG_BYTES,
+    PAGE_LOG_GRANULE_SHIFT, PAGE_LOG_REGISTER, PAGE_LOG_SCRATCH,
+};
 use crate::executable::{FunctionEntry, Plan};
 
 /// One relocatable image entered with X0 pointing at its PolyASM register
@@ -34,18 +48,8 @@ pub struct Aarch64Image {
     pub guest_frame_bytes: u64,
 }
 
-/// Register that holds the page-log base inside a body lowered with a page
-/// log ([`aarch64_entries`]). The body keeps it intact.
-pub const PAGE_LOG_REGISTER: u8 = 23;
-/// Register each page-log mark computes its granule index in.
-pub const PAGE_LOG_SCRATCH: u8 = 24;
-/// One page-log byte stands for `1 << PAGE_LOG_GRANULE_SHIFT` guest bytes.
-pub const PAGE_LOG_GRANULE_SHIFT: u8 = 16;
-/// Page-log bytes: one per granule of the 32-bit guest address space.
-pub const PAGE_LOG_BYTES: u64 = 1 << (32 - PAGE_LOG_GRANULE_SHIFT);
-
 /// Storage selected for a callable's PolyASM frame addresses.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Aarch64GuestStack {
     #[default]
     LinearMemory,
@@ -58,9 +62,6 @@ pub enum Aarch64GuestStack {
     /// text offset X2 holds.
     Incoming,
 }
-
-/// Record number that MemoryCopy calls name for the bulk-copy routine.
-pub const BULK_COPY_RECORD: u32 = u32::MAX;
 
 /// Target routine for MemoryCopy spans of at least `threshold` bytes.
 ///
@@ -99,10 +100,6 @@ pub struct Aarch64Kept<'a> {
     pub record: u32,
     pub branches: &'a [usize],
 }
-
-/// Status an operator routine answers for a row it leaves to the call the
-/// row carries ([`Aarch64Operator`]).
-pub const OPERATOR_DECLINED: u64 = 0x5a;
 
 /// A target routine that answers the rows of one operator kind in a
 /// freestanding image, chosen by the row's opcode.
@@ -189,7 +186,12 @@ impl Aarch64Image {
 /// Cross-compiles a callable PolyASM record and its transitive direct and
 /// address-taken callees. The output uses the existing native row emitters.
 pub fn aarch64(container_bytes: &[u8], entry: u32) -> Result<Aarch64Image> {
-    aarch64_with_replacements(container_bytes, entry, &[], Aarch64GuestStack::LinearMemory)
+    aarch64_with_replacements(
+        container_bytes,
+        entry,
+        &[],
+        Aarch64GuestStack::LinearMemory,
+    )
 }
 
 /// Substitutes target-selected callable bodies while resolving their incoming
@@ -210,8 +212,13 @@ pub fn aarch64_with_replacements(
     replacements: &[Aarch64Replacement<'_>],
     guest_stack: Aarch64GuestStack,
 ) -> Result<Aarch64Image> {
-    aarch64_with_services(container_bytes, entry, replacements, guest_stack,
-        Aarch64Services::default())
+    aarch64_with_services(
+        container_bytes,
+        entry,
+        replacements,
+        guest_stack,
+        Aarch64Services::default(),
+    )
 }
 
 /// [`aarch64_with_replacements`] with target routines for inline operations.
@@ -222,7 +229,14 @@ pub fn aarch64_with_services(
     guest_stack: Aarch64GuestStack,
     services: Aarch64Services<'_>,
 ) -> Result<Aarch64Image> {
-    lower(container_bytes, &[entry], replacements, guest_stack, services, false)
+    lower(
+        container_bytes,
+        &[entry],
+        replacements,
+        guest_stack,
+        services,
+        false,
+    )
 }
 
 /// Lowers several roots into one image over identity-mapped guest memory:
@@ -237,9 +251,17 @@ pub fn aarch64_entries(
     replacements: &[Aarch64Replacement<'_>],
     page_log: bool,
 ) -> Result<Aarch64Image> {
-    if roots.is_empty() { bail!(InvalidInput, "a device image enters at least one root") }
-    lower(container_bytes, roots, replacements, Aarch64GuestStack::Incoming,
-        Aarch64Services::default(), page_log)
+    if roots.is_empty() {
+        bail!(InvalidInput, "a device image enters at least one root")
+    }
+    lower(
+        container_bytes,
+        roots,
+        replacements,
+        Aarch64GuestStack::Incoming,
+        Aarch64Services::default(),
+        page_log,
+    )
 }
 
 fn lower(
@@ -251,47 +273,80 @@ fn lower(
     page_log: bool,
 ) -> Result<Aarch64Image> {
     let entry = entries[0];
-    let opened = container::decode(container_bytes)
-        .map_err(|failure| error!(InvalidData, "PolyASM container: {failure}"))?;
+    let opened = container::decode(container_bytes).map_err(|failure| {
+        error!(InvalidData, "PolyASM container: {failure}")
+    })?;
     let memory_bytes = opened.header.memory_bytes;
     let linked = link::link(link::Linkable {
         sections: &opened.sections,
         header: opened.header,
         heap_end: Some(memory_bytes),
-    }).map_err(|failure| error!(InvalidData, "PolyASM linking: {failure}"))?;
+    })
+    .map_err(|failure| error!(InvalidData, "PolyASM linking: {failure}"))?;
     let mut roots = entries.to_vec();
     loop {
         // The bodies link against the same heap boundary as `linked`, so the
         // rows name the addresses the data image places.
-        let mut bodies = Bodies::open_with_heap_end(container_bytes, Some(memory_bytes))?;
+        let mut bodies =
+            Bodies::open_with_heap_end(container_bytes, Some(memory_bytes))?;
         bodies.mark_landings();
-        let closure = closure(&bodies, &linked, &roots, replacements, services.kept)?;
-        let stack_bottom = memory_bytes.checked_next_multiple_of(16)
-            .ok_or_else(|| error!(OutOfMemory, "device memory alignment overflow"))?;
-        let stack_top = stack_bottom.checked_add(closure.stack_bytes)
+        let closure =
+            closure(&bodies, &linked, &roots, replacements, services.kept)?;
+        let stack_bottom =
+            memory_bytes.checked_next_multiple_of(16).ok_or_else(|| {
+                error!(OutOfMemory, "device memory alignment overflow")
+            })?;
+        let stack_top = stack_bottom
+            .checked_add(closure.stack_bytes)
             .and_then(|bytes| bytes.checked_next_multiple_of(16))
-            .ok_or_else(|| error!(OutOfMemory, "device guest stack address overflow"))?;
+            .ok_or_else(|| {
+                error!(OutOfMemory, "device guest stack address overflow")
+            })?;
         let plan = Plan {
-            bodies, records: closure.records, entry, data: linked.data.clone(),
+            bodies,
+            records: closure.records,
+            entry,
+            data: linked.data.clone(),
             data_placements: linked.data_placements.clone(),
-            function_entries: linked.functions.iter().map(|function| FunctionEntry {
-                record: function.record, address: function.start,
-            }).collect(),
-            memory_bytes, stack_bottom, stack_top, packet: None,
+            function_entries: linked
+                .functions
+                .iter()
+                .map(|function| FunctionEntry {
+                    record: function.record,
+                    address: function.start,
+                })
+                .collect(),
+            memory_bytes,
+            stack_bottom,
+            stack_top,
+            packet: None,
         };
         let caller_guest_stack = guest_stack == Aarch64GuestStack::Caller
-            && closure.wide_addresses && !closure.narrow_addresses;
-        let incoming = (guest_stack == Aarch64GuestStack::Incoming).then_some(entries);
-        match crate::arch::aarch64::Machine::raw_image(&plan, replacements, caller_guest_stack,
-            services, incoming, page_log)? {
+            && closure.wide_addresses
+            && !closure.narrow_addresses;
+        let incoming =
+            (guest_stack == Aarch64GuestStack::Incoming).then_some(entries);
+        match crate::arch::aarch64::Machine::raw_image(
+            &plan,
+            replacements,
+            caller_guest_stack,
+            services,
+            incoming,
+            page_log,
+        )? {
             Raw::Image(image) => return Ok(image),
             Raw::Entered(entered) => {
                 let before = roots.len();
                 for record in entered {
-                    if !roots.contains(&record) { roots.push(record); }
+                    if !roots.contains(&record) {
+                        roots.push(record);
+                    }
                 }
                 if roots.len() == before {
-                    bail!(InvalidData, "device lowering enters records its closure already holds")
+                    bail!(
+                        InvalidData,
+                        "device lowering enters records its closure already holds"
+                    )
                 }
             }
         }
@@ -331,7 +386,9 @@ fn closure(
     let mut records: Vec<u32> = Vec::new();
     let mut held = BTreeSet::new();
     for &root in roots {
-        if held.insert(root) { records.push(root); }
+        if held.insert(root) {
+            records.push(root);
+        }
     }
     let mut next = 0;
     let mut stack_bytes = 0_u64;
@@ -344,31 +401,51 @@ fn closure(
     loop {
         while let Some(&record) = records.get(next) {
             next += 1;
-            if replacements.iter().any(|replacement| replacement.record == record)
+            if replacements
+                .iter()
+                .any(|replacement| replacement.record == record)
                 && !kept.iter().any(|body| body.record == record)
             {
                 continue;
             }
-            let position = bodies.bodies().iter().position(|body| body.record == record)
-                .ok_or_else(|| error!(Unsupported, "device callable {record} requires a definition"))?;
-            let position = u32::try_from(position)
-                .map_err(|_| error!(OutOfMemory, "device body position overflow"))?;
+            let position = bodies
+                .bodies()
+                .iter()
+                .position(|body| body.record == record)
+                .ok_or_else(|| {
+                    error!(
+                        Unsupported,
+                        "device callable {record} requires a definition"
+                    )
+                })?;
+            let position = u32::try_from(position).map_err(|_| {
+                error!(OutOfMemory, "device body position overflow")
+            })?;
             let (own, callees) = frames.entry(record).or_default();
             for index in 0..bodies.length(position) {
-                let site = Site { record: position, index };
+                let site = Site {
+                    record: position,
+                    index,
+                };
                 let row = bodies.at(site);
-                if let Some(access) = row.and_then(|row| row.opcode().access()) {
+                if let Some(access) = row.and_then(|row| row.opcode().access())
+                {
                     wide_addresses |= access.address_bytes == 8;
                     narrow_addresses |= access.address_bytes == 4;
                 }
                 let callee = match row {
                     Some(OpCode::FunctionAddress(address)) => {
                         if address.target_offset != 0 {
-                            bail!(Unsupported, "device function address requires a callable entry")
+                            bail!(
+                                Unsupported,
+                                "device function address requires a callable entry"
+                            )
                         }
                         Some(address.target_index)
                     }
-                    Some(OpCode::Xpcadd(address)) => linked.functions.iter()
+                    Some(OpCode::Xpcadd(address)) => linked
+                        .functions
+                        .iter()
                         .find(|function| function.start == address.address)
                         .map(|function| function.record),
                     Some(OpCode::CallIndirect(_)) => {
@@ -378,18 +455,31 @@ fn closure(
                     _ => bodies.callee(site),
                 };
                 if let Some(callee) = callee {
-                    if held.insert(callee) { records.push(callee); }
-                    if !callees.contains(&callee) { callees.push(callee); }
+                    if held.insert(callee) {
+                        records.push(callee);
+                    }
+                    if !callees.contains(&callee) {
+                        callees.push(callee);
+                    }
                 }
                 let frame = match row {
-                    Some(OpCode::PushFrameSave(row)) => row.extent.map(|n| n.get()).unwrap_or(0),
+                    Some(OpCode::PushFrameSave(row)) => {
+                        row.extent.map(|n| n.get()).unwrap_or(0)
+                    }
                     Some(OpCode::StackAlloc32(row)) => row.word,
                     _ => 0,
                 };
-                stack_bytes = stack_bytes.checked_add(u64::from(frame))
-                    .ok_or_else(|| error!(OutOfMemory, "device guest stack extent overflow"))?;
-                *own = own.checked_add(u64::from(frame))
-                    .ok_or_else(|| error!(OutOfMemory, "device guest stack extent overflow"))?;
+                stack_bytes = stack_bytes
+                    .checked_add(u64::from(frame))
+                    .ok_or_else(|| {
+                        error!(
+                            OutOfMemory,
+                            "device guest stack extent overflow"
+                        )
+                    })?;
+                *own = own.checked_add(u64::from(frame)).ok_or_else(|| {
+                    error!(OutOfMemory, "device guest stack extent overflow")
+                })?;
             }
         }
         if !indirect {
@@ -401,21 +491,31 @@ fn closure(
         dynamic = true;
         let before = records.len();
         for record in address_taken(bodies, linked)? {
-            if held.insert(record) { records.push(record); }
+            if held.insert(record) {
+                records.push(record);
+            }
         }
         if records.len() == before {
             break;
         }
     }
-    if !dynamic {
-        if let Some(deepest) = deepest_chain(&frames, roots) { stack_bytes = deepest; }
+    if !dynamic && let Some(deepest) = deepest_chain(&frames, roots) {
+        stack_bytes = deepest;
     }
-    Ok(Closure { records, stack_bytes, wide_addresses, narrow_addresses })
+    Ok(Closure {
+        records,
+        stack_bytes,
+        wide_addresses,
+        narrow_addresses,
+    })
 }
 
 /// Largest sum of own frames along a chain of direct calls from any root,
 /// or `None` once a chain returns to a record it holds.
-fn deepest_chain(frames: &BTreeMap<u32, (u64, Vec<u32>)>, roots: &[u32]) -> Option<u64> {
+fn deepest_chain(
+    frames: &BTreeMap<u32, (u64, Vec<u32>)>,
+    roots: &[u32],
+) -> Option<u64> {
     // Each record's chain extent, filled in post order by an explicit walk.
     let mut extents = BTreeMap::<u32, u64>::new();
     let mut active = BTreeSet::new();
@@ -424,16 +524,27 @@ fn deepest_chain(frames: &BTreeMap<u32, (u64, Vec<u32>)>, roots: &[u32]) -> Opti
         let mut walk = vec![(root, 0_usize)];
         active.insert(root);
         while let Some(&mut (record, ref mut next)) = walk.last_mut() {
-            let callees = frames.get(&record).map_or(&[][..], |(_, callees)| callees.as_slice());
+            let callees = frames
+                .get(&record)
+                .map_or(&[][..], |(_, callees)| callees.as_slice());
             if let Some(&callee) = callees.get(*next) {
                 *next += 1;
-                if extents.contains_key(&callee) { continue; }
-                if !active.insert(callee) { return None; }
+                if extents.contains_key(&callee) {
+                    continue;
+                }
+                if !active.insert(callee) {
+                    return None;
+                }
                 walk.push((callee, 0));
                 continue;
             }
             let own = frames.get(&record).map_or(0, |(own, _)| *own);
-            let below = callees.iter().filter_map(|callee| extents.get(callee)).copied().max().unwrap_or(0);
+            let below = callees
+                .iter()
+                .filter_map(|callee| extents.get(callee))
+                .copied()
+                .max()
+                .unwrap_or(0);
             extents.insert(record, own.checked_add(below)?);
             active.remove(&record);
             walk.pop();
@@ -446,28 +557,47 @@ fn deepest_chain(frames: &BTreeMap<u32, (u64, Vec<u32>)>, roots: &[u32]) -> Opti
 /// Every defined record whose address the linked image takes: the function
 /// pointers static data holds and the targets of every `FunctionAddress` and
 /// `Xpcadd` row of every body.
-fn address_taken(bodies: &Bodies, linked: &link::LinkedImage) -> Result<Vec<u32>> {
-    let record_at = |start: u32| linked.functions.iter()
-        .find(|function| function.start == start)
-        .map(|function| function.record);
+fn address_taken(
+    bodies: &Bodies,
+    linked: &link::LinkedImage,
+) -> Result<Vec<u32>> {
+    let record_at = |start: u32| {
+        linked
+            .functions
+            .iter()
+            .find(|function| function.start == start)
+            .map(|function| function.record)
+    };
     let mut taken = BTreeSet::new();
     for &(_, start) in &linked.pointers {
-        if let Some(record) = record_at(start) { taken.insert(record); }
+        if let Some(record) = record_at(start) {
+            taken.insert(record);
+        }
     }
     for position in 0..bodies.records() {
         for index in 0..bodies.length(position) {
-            match bodies.at(Site { record: position, index }) {
-                Some(OpCode::FunctionAddress(address)) if address.target_offset == 0 => {
+            match bodies.at(Site {
+                record: position,
+                index,
+            }) {
+                Some(OpCode::FunctionAddress(address))
+                    if address.target_offset == 0 =>
+                {
                     taken.insert(address.target_index);
                 }
                 Some(OpCode::Xpcadd(address)) => {
-                    if let Some(record) = record_at(address.address) { taken.insert(record); }
+                    if let Some(record) = record_at(address.address) {
+                        taken.insert(record);
+                    }
                 }
                 _ => {}
             }
         }
     }
-    Ok(taken.into_iter()
-        .filter(|record| bodies.bodies().iter().any(|body| body.record == *record))
+    Ok(taken
+        .into_iter()
+        .filter(|record| {
+            bodies.bodies().iter().any(|body| body.record == *record)
+        })
         .collect())
 }

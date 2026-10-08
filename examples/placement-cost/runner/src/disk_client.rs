@@ -23,7 +23,7 @@ fn invalid(s: impl ToString) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidInput, s.to_string())
 }
 fn main() -> io::Result<()> {
-    let a: Vec<_> = example_runner::arguments().into_iter().collect();
+    let a: Vec<_> = wasm_direct_example_base::arguments().into_iter().collect();
     match a.get(1).map(String::as_str) {
         Some("bootstrap") if a.len() == 4 => {
             let root = Path::new(&a[3]);

@@ -5,7 +5,7 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
+include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
@@ -18,59 +18,19 @@ version = { workspace = true }
 workspace = true
 
 [features]
-clap = ["dep:clap", "wasm-direct-core/foreign-lang-items"]
 default = []
+clap = ["dep:clap", "wasm-direct-core/foreign-lang-items"]
 # `foreign-lang-items` hands `panic_impl` and the global allocator over to the
-# linked `std`. Without it `wasm-direct-core` defines `panic_impl` itself, and
-# every test and bench here links `std` through `criterion` and `futures`, so
-# the two definitions clash and no test target of this crate builds at all.
+# linked `std`, which owns both in a hosted build.
 std = [
     "polytime-core/std",
     "wasm-direct-core/foreign-lang-items",
     "wasm-direct-core/std",
 ]
-
-# Never on in a measured build. A subscriber that is linked is a subscriber
-# whose spans are entered, and the entering is what the measurement would be
-# reading. So the dependency is optional and every site behind
-# `cfg(feature = "tracing")`, which makes an ungated call a build error rather
-# than a cost that shows up as a slower number.
-#
-# The three crates below are named because a refusal is written where it is
-# made, not where it is returned. `Error::InvalidData` and every other kind
-# carry a category and nothing else; the words and the site come from
-# `#[track_caller]` at the constructor, and the constructor writes them
-# through `tracing` only when `wasm-direct-core/tracing` is on. Turning this
-# feature on without turning that one on left every `bail!` in this crate
-# saying its category and never its coordinate, so a guest that was refused
-# named no file and no line. `polytime-core` already carries its own feature
-# down the same way, and this makes the chain unbroken from here.
-tracing = [
-    "dep:tracing",
-    "polyasm-format/tracing",
-    "polytime-core/tracing",
-    "wasm-direct-core/tracing",
-]
+tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
 clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, optional = true, features = ["attributes"] }
 wasm-direct-core = { workspace = true }
-
-# The assertions in `tests/` are made against a real compiled guest, which is
-# tens of megabytes, and `wasm-direct-core` supplies the global allocator for
-# a guest that has no `std` to supply one. That allocator cannot serve an
-# image of that size, so without `std` every one of those tests refused with
-# `invalid data` and named no coordinate: the crate looked broken when only
-# its test targets' allocator was too small. Naming `std` here turns the real
-# allocator on for this crate's own test and bench targets alone, so a bare
-# `cargo test -p polytime-backend-jit` asserts what it says it asserts. A
-# build of this crate as somebody else's dependency does not read this
-# section and keeps the guest configuration it is written for.
-[dev-dependencies]
-wasm-direct-core = { workspace = true, features = [
-    "foreign-lang-items",
-    "std",
-] }

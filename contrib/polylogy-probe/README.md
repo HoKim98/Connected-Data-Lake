@@ -8,17 +8,17 @@ operations of `wasm-direct-core` (`fs`, `fs_stream`, `pipe`, `socket`,
 
 ## What it reads
 
-| Module | Source | Graph |
-|---|---|---|
-| `pci` | `/sys/devices/pci*` walked top-down with `listdir`; parent bridge from directory nesting, driver, vendor, device, subsystem and class codes from `uevent`, revision from configuration space, the attributes the function directory lists, IOMMU groups from `/sys/kernel/iommu_groups/*/devices` | `RootComplex`, `PciPort`, `PciFunction`, `IommuGroup`, `ClassDevice`; `Contains`, `PciLink`, `Exposes` |
-| `config` | the `config` attribute: standard list from 0x34, extended list from 0x100 (PCIe port type, MPS, MRRS, link, ACS, DPC, AER, DSN, SR-IOV, CXL DVSEC) | `PciInfo.capabilities` offsets, `PciPort.acs`, `PciInfo.link` |
-| `system` | `/etc/machine-id`, `/sys/devices/system/node`, `/sys/devices/virtual/memory_tiering`, `/sys/bus/cxl/devices`, DMI `product_uuid` | `Machine`, `Numa`, `Memory`; `NumaDistance` |
-| `net` | `/sys/class/net`, `/sys/class/infiniband`, `/proc/net/{route,arp,fib_trie}` | `NetInterface`, `IbPort`; `Lower`, `Exposes` |
-| `kernel` | `/proc/modules`, `/sys/module/*/{drivers,parameters}`, `/proc/locks`, `/proc/self/fdinfo`, `/proc/self/mountinfo`, `/dev/vfio/<group>` | `Module`; `Holds` |
-| `status` | the observation plus `<state>/classes/*.json` and `<state>/leases/*.json` | `Vertex.availability`, `PciFunction.{accelerator,pes,pes_busy}` |
-| `snmp` (feature) | SNMPv2c over the core UDP socket operations | `NetSwitch`, `SwitchPort`, `NetInterface`; `NetLink`, `Learned`, `Contains` |
-| `kube` | `kubectl --context <ctx> config view --minify`, `get --raw /version`, `get nodes -o json`, `get pods --all-namespaces` (jsonpath of node, phase and requests), `get resourceslices.resource.k8s.io -o json`, `get resourceclaims.resource.k8s.io --all-namespaces -o json`; `getent ahostsv4` for the API host | `Cluster`, `Machine` (origin `kubernetes`), `KubeDevice`; `Member`, `Contains` |
-| `route` | `ip -j route get`, `traceroute -n` (or `tracepath -n`), `ip -j neigh` and `/proc/net/arp` | `Router`, `Internet`, `NetInterface` (`if:mac:<mac>`); `Route`, `Endpoint`, `Exposes`, `Learned` |
+| Module           | Source                                                                                                                                                                                                                                                                                                         | Graph                                                                                                  |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `pci`            | `/sys/devices/pci*` walked top-down with `listdir`; parent bridge from directory nesting, driver, vendor, device, subsystem and class codes from `uevent`, revision from configuration space, the attributes the function directory lists, IOMMU groups from `/sys/kernel/iommu_groups/*/devices`              | `RootComplex`, `PciPort`, `PciFunction`, `IommuGroup`, `ClassDevice`; `Contains`, `PciLink`, `Exposes` |
+| `config`         | the `config` attribute: standard list from 0x34, extended list from 0x100 (PCIe port type, MPS, MRRS, link, ACS, DPC, AER, DSN, SR-IOV, CXL DVSEC)                                                                                                                                                             | `PciInfo.capabilities` offsets, `PciPort.acs`, `PciInfo.link`                                          |
+| `system`         | `/etc/machine-id`, `/sys/devices/system/node`, `/sys/devices/virtual/memory_tiering`, `/sys/bus/cxl/devices`, DMI `product_uuid`                                                                                                                                                                               | `Machine`, `Numa`, `Memory`; `NumaDistance`                                                            |
+| `net`            | `/sys/class/net`, `/sys/class/infiniband`, `/proc/net/{route,arp,fib_trie}`                                                                                                                                                                                                                                    | `NetInterface`, `IbPort`; `Lower`, `Exposes`                                                           |
+| `kernel`         | `/proc/modules`, `/sys/module/*/{drivers,parameters}`, `/proc/locks`, `/proc/self/fdinfo`, `/proc/self/mountinfo`, `/dev/vfio/<group>`                                                                                                                                                                         | `Module`; `Holds`                                                                                      |
+| `status`         | the observation plus `<state>/classes/*.json` and `<state>/leases/*.json`                                                                                                                                                                                                                                      | `Vertex.availability`, `PciFunction.{accelerator,pes,pes_busy}`                                        |
+| `snmp` (feature) | SNMPv2c over the core UDP socket operations                                                                                                                                                                                                                                                                    | `NetSwitch`, `SwitchPort`, `NetInterface`; `NetLink`, `Learned`, `Contains`                            |
+| `kube`           | `kubectl --context <ctx> config view --minify`, `get --raw /version`, `get nodes -o json`, `get pods --all-namespaces` (jsonpath of node, phase and requests), `get resourceslices.resource.k8s.io -o json`, `get resourceclaims.resource.k8s.io --all-namespaces -o json`; `getent ahostsv4` for the API host | `Cluster`, `Machine` (origin `kubernetes`), `KubeDevice`; `Member`, `Contains`                         |
+| `route`          | `ip -j route get`, `traceroute -n` (or `tracepath -n`), `ip -j neigh` and `/proc/net/arp`                                                                                                                                                                                                                      | `Router`, `Internet`, `NetInterface` (`if:mac:<mac>`); `Route`, `Endpoint`, `Exposes`, `Learned`       |
 
 Every file read is a `pread` loop whose offset follows the bytes read so far;
 each `pread` returns after its first transfer. A sysfs attribute or a regular
@@ -120,12 +120,12 @@ edges carrying traffic join both of its ends; every other hop stays dotted.
 
 The `works` feature exports, under namespace `polylogy-probe`:
 
-| Work | Answer on standard output |
-|---|---|
-| `discover` | the topology fragment of this machine (`Graph`), joined with the parts `discover` names; `{graph, report}` with `"report": true` |
-| `observe` | the raw observation the fragment comes from |
-| `status` | `{status, graph}` with availability per function |
-| `network` (with `snmp`) | `{crawl, graph}` from the SNMP crawl |
+| Work                    | Answer on standard output                                                                                                        |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `discover`              | the topology fragment of this machine (`Graph`), joined with the parts `discover` names; `{graph, report}` with `"report": true` |
+| `observe`               | the raw observation the fragment comes from                                                                                      |
+| `status`                | `{status, graph}` with availability per function                                                                                 |
+| `network` (with `snmp`) | `{crawl, graph}` from the SNMP crawl                                                                                             |
 
 Each work reads one optional JSON request from standard input:
 `{"state": "/run/polylogy", "classes": [AcceleratorClass], "open_probe": true,

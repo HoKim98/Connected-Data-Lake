@@ -52,18 +52,17 @@
 //! Nothing outside [`options`] touches it.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
-//! Anything said is said through `tracing`, behind the `tracing` and
-//! `tracing-debug` features. Nothing here prints.
+//! Every span goes through [`::wasm_direct_core::tracing`], which the
+//! `tracing` feature switches on.
 
-#![feature(const_convert)]
 #![feature(const_trait_impl)]
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate alloc;
 extern crate std;
 
 pub mod consts;
-pub mod global;
 
 pub mod body;
 pub mod emit;

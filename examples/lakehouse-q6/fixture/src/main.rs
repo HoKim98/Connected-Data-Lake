@@ -13,7 +13,7 @@ fn decimal(values: Vec<i128>) -> Decimal128Array {
 }
 
 fn main() {
-    let path = example_runner::arguments().into_iter()
+    let path = wasm_direct_example_base::arguments().into_iter()
         .nth(1)
         .expect("usage: lakehouse-q6-fixture PATH");
     let schema = Arc::new(Schema::new(vec![

@@ -215,7 +215,7 @@ struct CanonicalScalar {
     scale: i8,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct RangeEntry {
     ordinal: u64,
     file: String,
@@ -2869,11 +2869,11 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
             "oracle identity, execution controls, or storage mapping is invalid"
         );
     }
-    let client_node = example_runner::setting("NODE_NAME")
+    let client_node = wasm_direct_example_base::setting("NODE_NAME")
         .context("NODE_NAME is required in oracle mode")?;
-    let client_pod_name = example_runner::setting("HOSTNAME")
+    let client_pod_name = wasm_direct_example_base::setting("HOSTNAME")
         .context("HOSTNAME is required in oracle mode")?;
-    let client_pod_uid = example_runner::setting("POD_UID")
+    let client_pod_uid = wasm_direct_example_base::setting("POD_UID")
         .context("POD_UID is required in oracle mode")?;
     if client_node.trim().is_empty()
         || client_pod_name.trim().is_empty()
@@ -3064,7 +3064,7 @@ async fn execute(args: Args) -> Result<Record> {
     };
     let counter_ifindex = read_ifindex(&args.interface)?;
     let phase =
-        example_runner::setting("LAKEHOUSE_PHASE").context("LAKEHOUSE_PHASE is unset")?;
+        wasm_direct_example_base::setting("LAKEHOUSE_PHASE").context("LAKEHOUSE_PHASE is unset")?;
     if !matches!(phase.as_str(), "warmup" | "timed") {
         bail!("LAKEHOUSE_PHASE must be warmup or timed");
     }

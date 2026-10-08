@@ -24,15 +24,15 @@ use super::{
     client::{Options, Session, Stats},
     mib::{self, Agent},
 };
-use crate::net::{self, Network};
-
-const SYS_OBJECT_ID: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 2, 0];
-const SYS_NAME: &[u32] = &[1, 3, 6, 1, 2, 1, 1, 5, 0];
-const LLDP_LOC_CHASSIS_ID: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 3, 2, 0];
-const BRIDGE_ADDRESS: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 1, 1, 0];
+use crate::{
+    consts::snmp::crawl::{
+        BRIDGE_ADDRESS, LLDP_LOC_CHASSIS_ID, SYS_NAME, SYS_OBJECT_ID,
+    },
+    net::{self, Network},
+};
 
 /// One IPv4 prefix in CIDR text.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Scope {
     pub network: Ipv4Addr,
     pub prefix: u8,
@@ -54,7 +54,7 @@ impl Scope {
 }
 
 /// What the crawl reads from the polylogy configuration's `snmp` object.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default)]
 pub struct Config {
     /// Addresses the first frontier starts from.
@@ -93,14 +93,14 @@ impl Default for Config {
 }
 
 /// One address that answered nothing under any community.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Silent {
     pub address: Ipv4Addr,
     pub reason: String,
 }
 
 /// Everything one crawl finds.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Crawl {
     pub scopes: Vec<Scope>,
     pub agents: Vec<Agent>,
@@ -147,7 +147,10 @@ struct Contact {
 }
 
 /// Tries every community on one address with the identity GET.
-async fn contact(config: &Config, address: Ipv4Addr) -> core::result::Result<Contact, (Silent, Stats)> {
+async fn contact(
+    config: &Config,
+    address: Ipv4Addr,
+) -> core::result::Result<Contact, (Silent, Stats)> {
     let agent = SocketAddr::V4(SocketAddrV4::new(address, config.port));
     let identity = [
         Oid::of(SYS_OBJECT_ID),
@@ -158,13 +161,14 @@ async fn contact(config: &Config, address: Ipv4Addr) -> core::result::Result<Con
     let mut stats = Stats::default();
     let mut reason = String::from("no community configured");
     for community in &config.communities {
-        let mut session = match Session::open(agent, community, config.probe.clone()).await {
-            Ok(session) => session,
-            Err(error) => {
-                reason = format!("socket: {error}");
-                continue;
-            }
-        };
+        let mut session =
+            match Session::open(agent, community, config.probe.clone()).await {
+                Ok(session) => session,
+                Err(error) => {
+                    reason = format!("socket: {error}");
+                    continue;
+                }
+            };
         let answer = session.get(&identity).await;
         add(&mut stats, &session.stats);
         let _ = session.close().await;
@@ -205,7 +209,11 @@ fn add(total: &mut Stats, part: &Stats) {
 
 /// The prefixes the crawl stays in.
 pub fn scopes(config: &Config, local: &Network) -> Vec<Scope> {
-    let mut out: Vec<Scope> = config.scopes.iter().filter_map(|it| Scope::parse(it)).collect();
+    let mut out: Vec<Scope> = config
+        .scopes
+        .iter()
+        .filter_map(|it| Scope::parse(it))
+        .collect();
     if out.is_empty() {
         for interface in &local.interfaces {
             for (address, prefix) in &interface.ipv4 {
@@ -229,7 +237,8 @@ pub async fn crawl(config: &Config, local: &Network) -> Crawl {
         !address.is_unspecified()
             && !address.is_broadcast()
             && !address.is_multicast()
-            && (address.is_loopback() || scopes.iter().any(|scope| scope.contains(*address)))
+            && (address.is_loopback()
+                || scopes.iter().any(|scope| scope.contains(*address)))
     };
     let mut frontier: Vec<Ipv4Addr> = Vec::new();
     let push = |frontier: &mut Vec<Ipv4Addr>, address: Ipv4Addr| {
@@ -265,11 +274,17 @@ pub async fn crawl(config: &Config, local: &Network) -> Crawl {
         crawl.rounds += 1;
         let round: Vec<Ipv4Addr> = frontier
             .drain(..)
-            .filter(|address| (config.seeds.contains(address) || in_scope(address)) && visited.insert(*address))
+            .filter(|address| {
+                (config.seeds.contains(address) || in_scope(address))
+                    && visited.insert(*address)
+            })
             .collect();
         let mut contacts = Vec::new();
         for chunk in round.chunks(width) {
-            for answer in join_all(chunk.iter().map(|address| contact(config, *address))).await {
+            for answer in
+                join_all(chunk.iter().map(|address| contact(config, *address)))
+                    .await
+            {
                 match answer {
                     Ok(found) => {
                         add(&mut crawl.stats, &found.stats);
@@ -293,7 +308,9 @@ pub async fn crawl(config: &Config, local: &Network) -> Crawl {
             }
         }
         for chunk in fresh.chunks(width) {
-            for (walked, stats) in join_all(chunk.iter().map(|found| walk(config, found))).await {
+            for (walked, stats) in
+                join_all(chunk.iter().map(|found| walk(config, found))).await
+            {
                 add(&mut crawl.stats, &stats);
                 let Ok(agent) = walked else { continue };
                 for address in agent.reachable() {

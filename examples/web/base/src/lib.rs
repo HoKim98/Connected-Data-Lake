@@ -1,19 +1,29 @@
 //! Bounded HTTP and WebSocket transport for the Rust web example runners.
-use base64::{Engine, engine::general_purpose::STANDARD};
-pub use serde_json as json;
-use sha1::{Digest, Sha1};
+
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
     net::TcpStream,
     time::Duration,
 };
+
+use base64::{Engine, engine::general_purpose::STANDARD};
+pub use serde_json as json;
+use sha1::{Digest, Sha1};
+
+pub mod demo;
+
+/// Builds an `InvalidData` error carrying `message`.
 pub fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
 }
+
+/// Answers the lowercase hexadecimal SHA-256 of `bytes`.
 pub fn digest(bytes: &[u8]) -> String {
     format!("{:x}", sha2::Sha256::digest(bytes))
 }
+
+/// Reads one HTTP header block, up to 8 KiB, through its blank line.
 pub fn header(stream: &mut TcpStream) -> io::Result<String> {
     stream.set_read_timeout(Some(Duration::from_secs(30)))?;
     stream.set_write_timeout(Some(Duration::from_secs(30)))?;
@@ -28,12 +38,19 @@ pub fn header(stream: &mut TcpStream) -> io::Result<String> {
     }
     String::from_utf8(bytes).map_err(|_| invalid("non-UTF8 HTTP header"))
 }
+
+/// One HTTP request line and its header fields.
 pub struct Request {
+    /// Request method.
     pub method: String,
+    /// Request target.
     pub route: String,
+    /// Header fields keyed by their lowercase names.
     pub fields: BTreeMap<String, String>,
 }
+
 impl Request {
+    /// Reads one request header from `stream`.
     pub fn read(stream: &mut TcpStream) -> io::Result<Self> {
         let text = header(stream)?;
         let mut lines = text.split("\r\n");
@@ -64,6 +81,8 @@ impl Request {
         })
     }
 
+    /// Answers whether the request names this server as its host and
+    /// origin.
     pub fn local(&self, stream: &TcpStream) -> bool {
         let host = stream
             .local_addr()
@@ -76,6 +95,8 @@ impl Request {
                 .is_none_or(|o| o == &format!("http://{host}"))
     }
 
+    /// Answers the WebSocket upgrade of this request, with `protocol` as
+    /// its subprotocol.
     pub fn upgrade(
         &self,
         stream: &mut TcpStream,
@@ -113,6 +134,9 @@ impl Request {
         stream.write_all(b"\r\n")
     }
 }
+
+/// Writes one complete HTTP response of `status` and `kind` carrying
+/// `data`.
 pub fn respond(
     stream: &mut TcpStream,
     status: u16,
@@ -126,6 +150,9 @@ pub fn respond(
     )?;
     stream.write_all(data)
 }
+
+/// Serves the static asset the request names from `root` when `names`
+/// lists it, and answers whether it did.
 pub fn asset(
     stream: &mut TcpStream,
     request: &Request,
@@ -151,6 +178,8 @@ pub fn asset(
     respond(stream, 200, kind, &data)?;
     Ok(true)
 }
+
+/// Writes one WebSocket frame of opcode `op`, masked on request.
 pub fn send(
     stream: &mut TcpStream,
     op: u8,
@@ -184,6 +213,9 @@ pub fn send(
         stream.write_all(bytes)
     }
 }
+
+/// Reads one WebSocket message of at most `maximum` bytes, answering pings
+/// on the way, and answers its opcode and payload.
 pub fn receive(
     stream: &mut TcpStream,
     masked: bool,
@@ -250,10 +282,15 @@ pub fn receive(
         }
     }
 }
+
+/// A WebSocket client connection.
 pub struct Client {
     stream: TcpStream,
 }
+
 impl Client {
+    /// Connects to `address`, upgrading `route` with `protocol` as its
+    /// subprotocol.
     pub fn connect(
         address: &str,
         route: &str,
@@ -288,11 +325,14 @@ impl Client {
                 fields.get("sec-websocket-protocol") != Some(&p)
             })
         {
-            return Err(invalid("WebSocket handshake refused"));
+            return Err(invalid(
+                "WebSocket handshake ended without acceptance",
+            ));
         }
         Ok(Self { stream })
     }
 
+    /// Sends one binary message and answers the binary reply.
     pub fn exchange(&mut self, bytes: &[u8]) -> io::Result<Vec<u8>> {
         send(&mut self.stream, 2, bytes, true)?;
         let (op, data) = receive(&mut self.stream, false, 1048608)?;
@@ -302,10 +342,9 @@ impl Client {
         Ok(data)
     }
 }
+
 impl Drop for Client {
     fn drop(&mut self) {
         let _ = send(&mut self.stream, 8, &1000u16.to_be_bytes(), true);
     }
 }
-
-pub mod demo;

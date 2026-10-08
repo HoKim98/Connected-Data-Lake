@@ -1,10 +1,11 @@
+use crate::consts::i_sound::CHUNK_FRAMES;
 use crate::game_state::GameState;
 use crate::genmidi::GenMidi;
 use crate::i_video::IVideoState;
 use crate::index::ToIndex;
+use crate::m_config::MConfigState;
 use crate::m_config::bind_variable_int;
 use crate::m_config::bind_variable_string;
-use crate::m_config::MConfigState;
 use crate::opl_music::MusicPlayer;
 use crate::options::Options;
 use crate::platform::{DoomPlatform, MusicCommand};
@@ -12,11 +13,11 @@ use crate::sfx_mixer::Mixer;
 use crate::sfx_mixer::Sample;
 use crate::sounds::SfxId;
 use crate::sounds::SoundsState;
+use crate::w_wad::LumpNum;
+use crate::w_wad::WWadState;
 use crate::w_wad::check_num_for_name;
 use crate::w_wad::lump_bytes;
 use crate::w_wad::lump_length;
-use crate::w_wad::LumpNum;
-use crate::w_wad::WWadState;
 use alloc::format;
 use alloc::string::String;
 /// Values of the `snd_musicdevice` / `snd_sfxdevice` config variables. Only
@@ -25,7 +26,7 @@ use alloc::string::String;
     dead_code,
     reason = "the variants carry every `snd_musicdevice` / `snd_sfxdevice` config value"
 )]
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum SndDevice {
     SnddeviceNone,
     Pcspeaker,
@@ -49,7 +50,8 @@ pub struct ISoundState {
     use_sfx_prefix: bool,
     /// `Some` once the audio device is open and the WAD has a `GENMIDI` lump.
     music: Option<MusicPlayer>,
-    /// The platform plays the music (`DoomPlatform::music_open`); `music` stays `None`.
+    /// The platform plays the music (`DoomPlatform::music_open`); `music`
+    /// stays `None`.
     platform_music: bool,
     pub snd_musicdevice: i32,
     pub snd_sfxdevice: i32,
@@ -112,7 +114,8 @@ pub fn shutdown_sound(state: &mut ISoundState) {
     state.mixer = None;
     state.music = None;
 }
-/// Sends `command` to the platform if it plays the music, else to the engine's own player.
+/// Sends `command` to the platform if it plays the music, else to the engine's
+/// own player.
 fn music_command(
     state: &mut ISoundState,
     platform: &mut dyn DoomPlatform,
@@ -137,7 +140,11 @@ fn music_command(
 }
 /// Name of the lump holding `sfx`'s samples: Doom prefixes its lumps with
 /// `ds`, and a linked sfx shares the lump of the sfx it links to.
-fn sfx_lump_name(sounds: &SoundsState, sfx: SfxId, use_sfx_prefix: bool) -> String {
+fn sfx_lump_name(
+    sounds: &SoundsState,
+    sfx: SfxId,
+    use_sfx_prefix: bool,
+) -> String {
     let info = &sounds.s_sfx[sfx.0 as usize];
     let name = match info.link {
         Some(link) => sounds.s_sfx[link.0 as usize].name.as_str(),
@@ -162,7 +169,6 @@ pub fn get_sfx_lump_num(
 }
 /// Renders as much audio as the platform currently wants and hands it over.
 pub fn update_sound(state: &mut ISoundState, platform: &mut dyn DoomPlatform) {
-    const CHUNK_FRAMES: usize = 512;
     if let Some(mixer) = state.mixer.as_mut() {
         let mut wanted = platform.audio_frames_wanted();
         while wanted > 0 {
@@ -175,7 +181,8 @@ pub fn update_sound(state: &mut ISoundState, platform: &mut dyn DoomPlatform) {
             }
             let mut chunk = [0i16; CHUNK_FRAMES * 2];
             for (out, sum) in chunk.iter_mut().zip(acc.iter()) {
-                *out = (*sum).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+                *out = (*sum).clamp(i32::from(i16::MIN), i32::from(i16::MAX))
+                    as i16;
             }
             platform.audio_write(&chunk[..frames * 2]);
             wanted -= frames;
@@ -186,7 +193,12 @@ fn check_volume_separation(vol: &mut i32, sep: &mut i32) {
     *sep = (*sep).clamp(0, 254);
     *vol = (*vol).clamp(0, 127);
 }
-pub fn update_sound_params(state: &mut ISoundState, channel: i32, mut vol: i32, mut sep: i32) {
+pub fn update_sound_params(
+    state: &mut ISoundState,
+    channel: i32,
+    mut vol: i32,
+    mut sep: i32,
+) {
     if let Some(mixer) = state.mixer.as_mut() {
         check_volume_separation(&mut vol, &mut sep);
         mixer.set_params(channel, vol, sep);
@@ -222,11 +234,7 @@ pub fn i_start_sound(
         .mixer
         .as_mut()
         .is_some_and(|mixer| mixer.start(channel, sample, vol, sep));
-    if started {
-        channel
-    } else {
-        -1
-    }
+    if started { channel } else { -1 }
 }
 pub fn i_stop_sound(state: &mut ISoundState, channel: i32) {
     if let Some(mixer) = state.mixer.as_mut() {
@@ -242,13 +250,15 @@ pub fn sound_is_playing(state: &ISoundState, channel: i32) -> bool {
 /// Starts the music synthesizer, if there is an audio device and the WAD has
 /// the `GENMIDI` instrument lump (`-nomusic` leaves it off).
 pub fn init_music(state: &mut GameState) {
-    let Some(rate) = state.audio.i_sound.mixer.as_ref().map(Mixer::sample_rate) else {
+    let Some(rate) = state.audio.i_sound.mixer.as_ref().map(Mixer::sample_rate)
+    else {
         return;
     };
     if state.game.options.nomusic {
         return;
     }
-    let Some(lumpnum) = check_num_for_name(&state.assets.w_wad, "GENMIDI") else {
+    let Some(lumpnum) = check_num_for_name(&state.assets.w_wad, "GENMIDI")
+    else {
         return;
     };
     let lump_len = lump_length(&state.assets.w_wad, lumpnum).idx();
@@ -259,7 +269,11 @@ pub fn init_music(state: &mut GameState) {
         state.audio.i_sound.music = Some(MusicPlayer::new(bank, rate));
     }
 }
-pub fn i_set_music_volume(state: &mut ISoundState, platform: &mut dyn DoomPlatform, volume: i32) {
+pub fn i_set_music_volume(
+    state: &mut ISoundState,
+    platform: &mut dyn DoomPlatform,
+    volume: i32,
+) {
     music_command(state, platform, MusicCommand::Volume(volume));
 }
 pub fn pause_song(state: &mut ISoundState, platform: &mut dyn DoomPlatform) {
@@ -277,8 +291,8 @@ pub fn register_song(
     usize::from(music_command(state, platform, MusicCommand::Register(data)))
 }
 pub fn un_register_song(state: &mut ISoundState, _handle: usize) {
-    // A platform's player is told to stop by `stop_song` and drops the song when the next one is
-    // registered.
+    // A platform's player is told to stop by `stop_song` and drops the song
+    // when the next one is registered.
     if let Some(music) = state.music.as_mut() {
         music.unregister();
     }
@@ -301,10 +315,18 @@ pub fn bind_sound_variables(m_config: &mut MConfigState) {
     bind_variable_int(m_config, "snd_sfxdevice", |s| {
         &mut s.audio.i_sound.snd_sfxdevice
     });
-    bind_variable_int(m_config, "snd_sbport", |s| &mut s.audio.i_sound.snd_sbport);
-    bind_variable_int(m_config, "snd_sbirq", |s| &mut s.audio.i_sound.snd_sbirq);
-    bind_variable_int(m_config, "snd_sbdma", |s| &mut s.audio.i_sound.snd_sbdma);
-    bind_variable_int(m_config, "snd_mport", |s| &mut s.audio.i_sound.snd_mport);
+    bind_variable_int(m_config, "snd_sbport", |s| {
+        &mut s.audio.i_sound.snd_sbport
+    });
+    bind_variable_int(m_config, "snd_sbirq", |s| {
+        &mut s.audio.i_sound.snd_sbirq
+    });
+    bind_variable_int(m_config, "snd_sbdma", |s| {
+        &mut s.audio.i_sound.snd_sbdma
+    });
+    bind_variable_int(m_config, "snd_mport", |s| {
+        &mut s.audio.i_sound.snd_mport
+    });
     bind_variable_int(m_config, "snd_maxslicetime_ms", |s| {
         &mut s.audio.i_sound.snd_maxslicetime_ms
     });

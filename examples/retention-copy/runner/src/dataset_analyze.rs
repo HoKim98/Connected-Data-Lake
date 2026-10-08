@@ -25,7 +25,7 @@ struct Summary {
     rows: usize,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a = example_runner::arguments();
+    let a = wasm_direct_example_base::arguments();
     if a.len() != 3 {
         return Err(
             "usage: retention-dataset-analyze MEASUREMENTS SQL_ORACLES".into(),

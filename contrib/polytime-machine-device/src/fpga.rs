@@ -200,7 +200,8 @@ impl VerilogTools {
         .run(Tool::Verilator, ExpectedExit::Success)
     }
 
-    /// Produces an exact-family Yosys netlist, refusing unsupported families.
+    /// Produces an exact-family Yosys netlist, stopping at unsupported
+    /// families.
     pub fn synthesize_yosys(
         &self,
         request: YosysSynthesis<'_>,

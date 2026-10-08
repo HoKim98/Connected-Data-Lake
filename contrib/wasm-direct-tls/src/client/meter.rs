@@ -12,11 +12,7 @@ use alloc::{
 };
 
 use super::Response;
-
-/// Longest head the meter keeps while it waits for the blank line.
-const HEAD_MAX: usize = 64 << 10;
-/// Longest chunk size line the meter keeps.
-const LINE_MAX: usize = 4096;
+use crate::consts::client::meter::{HEAD_MAX, LINE_MAX};
 
 /// How the body after the head is delimited.
 #[derive(Clone, Copy)]
@@ -56,7 +52,8 @@ pub(super) struct Meter {
     unusable: bool,
 }
 
-/// Parses a final or interim head; `None` for bytes the decoder refuses.
+/// Parses a final or interim head; `None` for bytes outside the decoder's
+/// grammar.
 fn parse(bytes: &[u8]) -> Option<Head> {
     let text = String::from_utf8_lossy(bytes);
     let mut lines = text.split("\r\n");
@@ -80,8 +77,16 @@ fn parse(bytes: &[u8]) -> Option<Head> {
         }
         headers.push((name, value));
     }
-    let framing = if chunked && status != 204 && status != 304 { Framing::Chunked } else { Framing::Raw };
-    Some(Head { status, headers, framing })
+    let framing = if chunked && status != 204 && status != 304 {
+        Framing::Chunked
+    } else {
+        Framing::Raw
+    };
+    Some(Head {
+        status,
+        headers,
+        framing,
+    })
 }
 
 impl Meter {
@@ -106,7 +111,11 @@ impl Meter {
         }
         self.pending.extend_from_slice(bytes);
         loop {
-            let Some(end) = self.pending.windows(4).position(|window| window == b"\r\n\r\n") else {
+            let Some(end) = self
+                .pending
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+            else {
                 if self.pending.len() > HEAD_MAX {
                     self.unusable = true;
                     self.pending = Vec::new();
@@ -130,7 +139,9 @@ impl Meter {
     }
 
     fn count(&mut self, bytes: &[u8]) -> bool {
-        let Some(head) = self.head.as_ref() else { return false };
+        let Some(head) = self.head.as_ref() else {
+            return false;
+        };
         match head.framing {
             Framing::Raw => self.body = self.body.saturating_add(bytes.len()),
             Framing::Chunked => self.chunks(bytes),
@@ -142,7 +153,9 @@ impl Meter {
         while !bytes.is_empty() {
             let next = match &mut self.chunk {
                 Chunk::Size(line) => {
-                    let Some(index) = bytes.iter().position(|byte| *byte == b'\n') else {
+                    let Some(index) =
+                        bytes.iter().position(|byte| *byte == b'\n')
+                    else {
                         if line.len() < LINE_MAX {
                             line.extend_from_slice(bytes);
                         }
@@ -162,12 +175,20 @@ impl Meter {
                     let taken = (*size).min(bytes.len());
                     self.body = self.body.saturating_add(taken);
                     bytes = &bytes[taken..];
-                    if taken == *size { Chunk::End(2) } else { Chunk::Data(*size - taken) }
+                    if taken == *size {
+                        Chunk::End(2)
+                    } else {
+                        Chunk::Data(*size - taken)
+                    }
                 }
                 Chunk::End(left) => {
                     let taken = (*left).min(bytes.len());
                     bytes = &bytes[taken..];
-                    if taken == *left { Chunk::Size(Vec::new()) } else { Chunk::End(*left - taken) }
+                    if taken == *left {
+                        Chunk::Size(Vec::new())
+                    } else {
+                        Chunk::End(*left - taken)
+                    }
                 }
                 Chunk::Done => return,
             };
@@ -179,8 +200,16 @@ impl Meter {
     /// request whose body passes the limit.
     pub(super) fn response(self) -> Response {
         match self.head {
-            Some(head) => Response { status: head.status, headers: head.headers, body: Vec::new() },
-            None => Response { status: 0, headers: Vec::new(), body: Vec::new() },
+            Some(head) => Response {
+                status: head.status,
+                headers: head.headers,
+                body: Vec::new(),
+            },
+            None => Response {
+                status: 0,
+                headers: Vec::new(),
+                body: Vec::new(),
+            },
         }
     }
 }

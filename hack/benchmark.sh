@@ -3,7 +3,7 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -e -o pipefail
 
 ###########################################################
@@ -13,12 +13,8 @@ set -e -o pipefail
 BENCHMARK_ETH="$(ip route show | grep -P '^default ' | head -n1 | awk '{print $5}')"
 BENCHMARK_IP="$(ip addr show dev "${BENCHMARK_ETH}" | grep -Po '^ +inet \K([0-9]{1,3}\.){3}[0-9]{1,3}')"
 BENCHMARK_PORT="9000"
-INFLUXDB3_PORT="8181"
 SLEEP_OVERHEAD="30"
 SLEEP_SEC="3"
-
-# Build artifacts
-# just 'build-benchmark-artifacts-s3-services'
 
 ###########################################################
 #   Cleanup                                               #
@@ -145,7 +141,7 @@ function stop_object_store() {
     # Unmount
     killall fuse-overlayfs 2>/dev/null || true
 
-    # Stop remainings
+    # Stop the remaining processes
     reset_object_store
 }
 
@@ -154,7 +150,7 @@ function reset_object_store() {
     killall 'minio' 2>/dev/null || true
     killall 'wasm-direct' 2>/dev/null || true
     rm -rf ./data/objects
-    
+
     # Wait
     sleep "${SLEEP_SEC}"
 }
@@ -185,9 +181,6 @@ function benchmark() {
     fi
     local filename_bench="${filename_bench}.json"
 
-    # Parse InfluxDB URL
-    # influxdb="http://${INFLUXDB3_AUTH_TOKEN}@${BENCHMARK_IP}:${INFLUXDB3_PORT}/${INFLUXDB3_BUCKET}/benchmark?storage=${storage}"
-
     # Parse arguments
     declare -g args_bench=(
         "${kind}"
@@ -202,8 +195,6 @@ function benchmark() {
         '--duration' "${duration}s"
         '--obj.generator' "$(echo "${doc}" | jq -r '.obj.generator')"
         '--disable-multipart'
-        # '--disable-sha256-payload'
-        # '--influxdb' "${influxdb}"
         '--full'
         '--json'
     )
@@ -253,9 +244,6 @@ baseline="$(
         jq '.obj.generator = "random"'
 )"
 
-# concurrent="$(seq 1 32)"
-# size='4096 8192 16384 32768 65536 131072 262144 524288 1048576 2097152 4194304 8388608 16777216'
-
 concurrent='20'
 duration='60'
 epochs='100'
@@ -263,15 +251,6 @@ size='4096 16384 65536 262144 1048576 4194304 16777216'
 store='"minio" "cdl"'
 
 declare -g documents=()
-# documents+=($(
-#     echo $baseline |
-#     pipe '.kind' '"stat"' |
-#     pipe '.concurrent' "${concurrent}" |
-#     pipe '.duration' "${duration}" |
-#     pipe '.obj.count' "10000" |
-#     pipe '.storage' "${store}" |
-#     jq -c
-# ))
 documents+=($(
     echo $baseline |
     pipe '.kind' '"get" "put"' |

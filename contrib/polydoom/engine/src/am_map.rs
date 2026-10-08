@@ -19,23 +19,32 @@ use crate::doomdef::MAXPLAYERS;
 use crate::doomdef::SCREENHEIGHT;
 use crate::doomdef::SCREENWIDTH;
 use crate::game_state::GameState;
-use crate::m_cheat::cht_check_cheat;
 use crate::m_cheat::CheatSeq;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::m_fixed::Fixed;
+use crate::m_cheat::cht_check_cheat;
 use crate::m_fixed::FRACBITS;
 use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
 use crate::m_fixed::INT_MAX;
+use crate::m_fixed::fixed_div;
+use crate::m_fixed::fixed_mul;
 use crate::p_maputl::MAPBLOCKUNITS;
-use crate::v_video::cache_loaded_patch;
 use crate::v_video::Screen;
+use crate::v_video::cache_loaded_patch;
 
 use crate::st_stuff::st_responder;
 
+pub use crate::consts::am_map::{
+    AM_MSGENTERED, AM_MSGEXITED, AM_MSGHEADER, AM_NUMMARKPOINTS, BACKGROUND,
+    CDWALLCOLORS, FDWALLCOLORS, GRAYS, GRIDCOLORS, INITSCALEMTOF, M_ZOOMIN,
+    M_ZOOMOUT, R, R_0, R_1, SECRETWALLCOLORS, THINGCOLORS, TSWALLCOLORS,
+    WALLCOLORS, WALLRANGE, WHITE, XHAIRCOLORS,
+};
+use crate::consts::am_map::{
+    ST_NOTIFY_ENTERED, ST_NOTIFY_EXITED, THEIR_COLORS,
+};
+use crate::tables::Angle;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
-use crate::tables::Angle;
 use crate::v_video::draw_patch;
 use crate::v_video::mark_rect;
 use crate::w_wad::{get_num_for_name, lump_bytes, release_lump_num};
@@ -156,22 +165,22 @@ impl Default for AmMapState {
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct MPoint {
     pub x: Fixed,
     pub y: Fixed,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct MLine {
     pub a: MPoint,
     pub b: MPoint,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct FLine {
     pub a: FPoint,
     pub b: FPoint,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct FPoint {
     pub x: i32,
     pub y: i32,
@@ -179,7 +188,7 @@ pub struct FPoint {
 bitflags::bitflags! {
     /// The sides of a rectangle a point lies outside of (a Cohen-Sutherland
     /// "outcode"); [`clip_mline`] uses it to clip automap lines to the screen.
-    #[derive(Copy, Clone, PartialEq, Eq, Debug)]
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
     struct Outcode: u8 {
         const LEFT = 1;
         const RIGHT = 2;
@@ -206,33 +215,6 @@ impl Outcode {
         code
     }
 }
-pub const AM_MSGHEADER: i32 = (('a' as i32) << 24) + (('m' as i32) << 16);
-pub const AM_MSGENTERED: i32 = AM_MSGHEADER | ('e' as i32) << 8;
-pub const AM_MSGEXITED: i32 = AM_MSGHEADER | ('x' as i32) << 8;
-pub const REDS: i32 = 256 - 5 * 16;
-pub const REDRANGE: i32 = 16;
-pub const GREENS: i32 = 7 * 16;
-pub const GRAYS: i32 = 6 * 16;
-pub const GRAYSRANGE: i32 = 16;
-pub const BROWNS: i32 = 4 * 16;
-pub const YELLOWS: i32 = 256 - 32 + 7;
-pub const BLACK: i32 = 0;
-pub const WHITE: i32 = 256 - 47;
-pub const BACKGROUND: i32 = BLACK;
-pub const WALLCOLORS: i32 = REDS;
-pub const WALLRANGE: i32 = REDRANGE;
-pub const TSWALLCOLORS: i32 = GRAYS;
-pub const FDWALLCOLORS: i32 = BROWNS;
-pub const CDWALLCOLORS: i32 = YELLOWS;
-pub const THINGCOLORS: i32 = GREENS;
-pub const SECRETWALLCOLORS: i32 = WALLCOLORS;
-pub const GRIDCOLORS: i32 = GRAYS + GRAYSRANGE / 2;
-pub const XHAIRCOLORS: i32 = GRAYS;
-pub const AM_NUMMARKPOINTS: usize = 10;
-pub const INITSCALEMTOF: f64 = 0.2f64 * (FRACUNIT).to_bits() as f64;
-pub const M_ZOOMIN: i32 = (1.02f64 * (FRACUNIT).to_bits() as f64) as i32;
-pub const M_ZOOMOUT: i32 = ((FRACUNIT).to_bits() as f64 / 1.02f64) as i32;
-pub const R_0: i32 = 8 * 16 * FRACUNIT.to_bits() / 7;
 pub static PLAYER_ARROW: [MLine; 7] = [
     MLine {
         a: MPoint {
@@ -305,7 +287,6 @@ pub static PLAYER_ARROW: [MLine; 7] = [
         },
     },
 ];
-pub const R_1: i32 = 8 * 16 * FRACUNIT.to_bits() / 7;
 pub static CHEAT_PLAYER_ARROW: [MLine; 16] = [
     MLine {
         a: MPoint {
@@ -468,7 +449,6 @@ pub static CHEAT_PLAYER_ARROW: [MLine; 16] = [
         },
     },
 ];
-pub const R: i32 = 1 << FRACBITS;
 pub static THINTRIANGLE_GUY: [MLine; 3] = [
     MLine {
         a: MPoint {
@@ -570,7 +550,8 @@ pub fn find_min_max_boundaries(am_map: &mut AmMapState, p_setup: &PSetupState) {
     let a: Fixed = fixed_div(Fixed::from_int(am_map.f_w), am_map.max_w);
     let b: Fixed = fixed_div(Fixed::from_int(am_map.f_h), am_map.max_h);
     am_map.min_scale_mtof = if a < b { a } else { b };
-    am_map.max_scale_mtof = fixed_div(Fixed::from_int(am_map.f_h), 2 * 16 * FRACUNIT);
+    am_map.max_scale_mtof =
+        fixed_div(Fixed::from_int(am_map.f_h), 2 * 16 * FRACUNIT);
 }
 pub fn change_window_loc(am_map: &mut AmMapState) {
     if am_map.m_paninc.x != Fixed::ZERO || am_map.m_paninc.y != Fixed::ZERO {
@@ -593,13 +574,6 @@ pub fn change_window_loc(am_map: &mut AmMapState) {
     am_map.m_y2 = am_map.m_y + am_map.m_h;
 }
 pub fn am_init_variables(state: &mut GameState) {
-    const ST_NOTIFY: Event = Event {
-        kind: EvType::Keyup,
-        data1: AM_MSGENTERED,
-        data2: 0,
-        data3: 0,
-        data4: 0,
-    };
     state.ui.am_map.automapactive = true;
     state.ui.am_map.f_oldloc.x = Fixed(INT_MAX);
     state.ui.am_map.amclock = 0;
@@ -636,9 +610,13 @@ pub fn am_init_variables(state: &mut GameState) {
     state.ui.am_map.old_m_y = state.ui.am_map.m_y;
     state.ui.am_map.old_m_w = state.ui.am_map.m_w;
     state.ui.am_map.old_m_h = state.ui.am_map.m_h;
-    st_responder(state, &ST_NOTIFY);
+    st_responder(state, &ST_NOTIFY_ENTERED);
 }
-pub fn load_pics(am_map: &mut AmMapState, fs: &dyn DoomFileSystem, w_wad: &mut WWadState) {
+pub fn load_pics(
+    am_map: &mut AmMapState,
+    fs: &dyn DoomFileSystem,
+    w_wad: &mut WWadState,
+) {
     for i in 0..10 {
         let namebuf = format!("AMMNUM{i}");
         let lumpnum = get_num_for_name(w_wad, &namebuf);
@@ -677,16 +655,9 @@ pub fn level_init(am_map: &mut AmMapState, p_setup: &PSetupState) {
     am_map.scale_ftom = fixed_div(FRACUNIT, am_map.scale_mtof);
 }
 pub fn am_stop(state: &mut GameState) {
-    const ST_NOTIFY: Event = Event {
-        kind: EvType::Keydown,
-        data1: EvType::Keyup as i32,
-        data2: AM_MSGEXITED,
-        data3: 0,
-        data4: 0,
-    };
     unload_pics(&state.ui.am_map, &state.assets.w_wad);
     state.ui.am_map.automapactive = false;
-    st_responder(state, &ST_NOTIFY);
+    st_responder(state, &ST_NOTIFY_EXITED);
     state.ui.am_map.stopped = true;
 }
 pub fn am_start(state: &mut GameState) {
@@ -694,7 +665,8 @@ pub fn am_start(state: &mut GameState) {
         am_stop(state);
     }
     state.ui.am_map.stopped = false;
-    let this_level = Some((state.game.g_game.gamemap, state.game.g_game.gameepisode));
+    let this_level =
+        Some((state.game.g_game.gamemap, state.game.g_game.gameepisode));
     if state.ui.am_map.am_start_last != this_level {
         level_init(&mut state.ui.am_map, &state.world.p_setup);
         state.ui.am_map.am_start_last = this_level;
@@ -716,8 +688,8 @@ pub fn max_out_window_scale(am_map: &mut AmMapState) {
     am_map.scale_ftom = fixed_div(FRACUNIT, am_map.scale_mtof);
     activate_new_scale(am_map);
 }
-/// An automap key: pan, zoom, follow, grid, marks, big view, or close the map. Returns whether the
-/// event was used.
+/// An automap key: pan, zoom, follow, grid, marks, big view, or close the map.
+/// Returns whether the event was used.
 fn automap_key_down(state: &mut GameState, ev: &Event) -> bool {
     let mut rc = true;
     let key: i32 = ev.data1;
@@ -725,25 +697,29 @@ fn automap_key_down(state: &mut GameState, ev: &Event) -> bool {
         if state.ui.am_map.followplayer {
             rc = false;
         } else {
-            state.ui.am_map.m_paninc.x = fixed_mul(Fixed::from_int(4), state.ui.am_map.scale_ftom);
+            state.ui.am_map.m_paninc.x =
+                fixed_mul(Fixed::from_int(4), state.ui.am_map.scale_ftom);
         }
     } else if key == state.game.m_controls.key_map_west {
         if state.ui.am_map.followplayer {
             rc = false;
         } else {
-            state.ui.am_map.m_paninc.x = -fixed_mul(Fixed::from_int(4), state.ui.am_map.scale_ftom);
+            state.ui.am_map.m_paninc.x =
+                -fixed_mul(Fixed::from_int(4), state.ui.am_map.scale_ftom);
         }
     } else if key == state.game.m_controls.key_map_north {
         if state.ui.am_map.followplayer {
             rc = false;
         } else {
-            state.ui.am_map.m_paninc.y = fixed_mul(Fixed::from_int(4), state.ui.am_map.scale_ftom);
+            state.ui.am_map.m_paninc.y =
+                fixed_mul(Fixed::from_int(4), state.ui.am_map.scale_ftom);
         }
     } else if key == state.game.m_controls.key_map_south {
         if state.ui.am_map.followplayer {
             rc = false;
         } else {
-            state.ui.am_map.m_paninc.y = -fixed_mul(Fixed::from_int(4), state.ui.am_map.scale_ftom);
+            state.ui.am_map.m_paninc.y =
+                -fixed_mul(Fixed::from_int(4), state.ui.am_map.scale_ftom);
         }
     } else if key == state.game.m_controls.key_map_zoomout {
         state.ui.am_map.mtof_zoommul = Fixed(M_ZOOMOUT);
@@ -756,7 +732,8 @@ fn automap_key_down(state: &mut GameState, ev: &Event) -> bool {
         state.game.g_game.viewactive = true;
         am_stop(state);
     } else if key == state.game.m_controls.key_map_maxzoom {
-        state.ui.am_map.am_responder_bigstate = !state.ui.am_map.am_responder_bigstate;
+        state.ui.am_map.am_responder_bigstate =
+            !state.ui.am_map.am_responder_bigstate;
         if state.ui.am_map.am_responder_bigstate {
             save_scale_and_loc(&mut state.ui.am_map);
             min_out_window_scale(&mut state.ui.am_map);
@@ -780,7 +757,8 @@ fn automap_key_down(state: &mut GameState, ev: &Event) -> bool {
     } else if key == state.game.m_controls.key_map_grid {
         state.ui.am_map.grid = !state.ui.am_map.grid;
         if state.ui.am_map.grid {
-            state.game.g_game.player_mut(state.ui.am_map.plr).message = Some("Grid ON".to_string());
+            state.game.g_game.player_mut(state.ui.am_map.plr).message =
+                Some("Grid ON".to_string());
         } else {
             state.game.g_game.player_mut(state.ui.am_map.plr).message =
                 Some("Grid OFF".to_string());
@@ -802,7 +780,9 @@ fn automap_key_down(state: &mut GameState, ev: &Event) -> bool {
 /// Releasing a pan or zoom key stops the pan or zoom.
 fn automap_key_up(state: &mut GameState, ev: &Event) {
     let key: i32 = ev.data1;
-    if key == state.game.m_controls.key_map_east || key == state.game.m_controls.key_map_west {
+    if key == state.game.m_controls.key_map_east
+        || key == state.game.m_controls.key_map_west
+    {
         if !state.ui.am_map.followplayer {
             state.ui.am_map.m_paninc.x = Fixed::ZERO;
         }
@@ -823,7 +803,9 @@ fn automap_key_up(state: &mut GameState, ev: &Event) {
 pub fn am_responder(state: &mut GameState, ev: &Event) -> bool {
     let mut rc: bool = false;
     if !state.ui.am_map.automapactive {
-        if ev.kind == EvType::Keydown && ev.data1 == state.game.m_controls.key_map_toggle {
+        if ev.kind == EvType::Keydown
+            && ev.data1 == state.game.m_controls.key_map_toggle
+        {
             am_start(state);
             state.game.g_game.viewactive = false;
             rc = true;
@@ -856,7 +838,11 @@ pub fn change_window_scale(am_map: &mut AmMapState) {
         activate_new_scale(am_map);
     }
 }
-pub fn do_follow_player(am_map: &mut AmMapState, g_game: &mut GGameState, p_mobj: &PMobjState) {
+pub fn do_follow_player(
+    am_map: &mut AmMapState,
+    g_game: &mut GGameState,
+    p_mobj: &PMobjState,
+) {
     let plr_mo_id = g_game.player_mut(am_map.plr).mobj();
     let plr_mo = p_mobj.mo(plr_mo_id);
     let (plr_x, plr_y) = (plr_mo.x, plr_mo.y);
@@ -875,7 +861,11 @@ pub fn do_follow_player(am_map: &mut AmMapState, g_game: &mut GGameState, p_mobj
         am_map.f_oldloc.y = plr_y;
     }
 }
-pub fn am_ticker(am_map: &mut AmMapState, g_game: &mut GGameState, p_mobj: &PMobjState) {
+pub fn am_ticker(
+    am_map: &mut AmMapState,
+    g_game: &mut GGameState,
+    p_mobj: &PMobjState,
+) {
     if !am_map.automapactive {
         return;
     }
@@ -924,10 +914,16 @@ pub fn clip_mline(am_map: &AmMapState, ml: &MLine, fl: &mut FLine) -> bool {
     if outcode1.intersects(outcode2) {
         return false;
     }
-    fl.a.x = am_map.f_x + fixed_mul(ml.a.x - am_map.m_x, am_map.scale_mtof).to_int();
-    fl.a.y = am_map.f_y + (am_map.f_h - fixed_mul(ml.a.y - am_map.m_y, am_map.scale_mtof).to_int());
-    fl.b.x = am_map.f_x + fixed_mul(ml.b.x - am_map.m_x, am_map.scale_mtof).to_int();
-    fl.b.y = am_map.f_y + (am_map.f_h - fixed_mul(ml.b.y - am_map.m_y, am_map.scale_mtof).to_int());
+    fl.a.x =
+        am_map.f_x + fixed_mul(ml.a.x - am_map.m_x, am_map.scale_mtof).to_int();
+    fl.a.y = am_map.f_y
+        + (am_map.f_h
+            - fixed_mul(ml.a.y - am_map.m_y, am_map.scale_mtof).to_int());
+    fl.b.x =
+        am_map.f_x + fixed_mul(ml.b.x - am_map.m_x, am_map.scale_mtof).to_int();
+    fl.b.y = am_map.f_y
+        + (am_map.f_h
+            - fixed_mul(ml.b.y - am_map.m_y, am_map.scale_mtof).to_int());
     outcode1 = Outcode::of_screen_point(fl.a, am_map.f_w, am_map.f_h);
     outcode2 = Outcode::of_screen_point(fl.b, am_map.f_w, am_map.f_h);
     if outcode1.intersects(outcode2) {
@@ -1007,7 +1003,8 @@ pub fn draw_fline(
     if ax > ay {
         let mut d: i32 = ay - ax / 2;
         loop {
-            i_video.i_video_buffer[(y * am_map.f_w + x).idx()] = color.cast_unsigned() as u8;
+            i_video.i_video_buffer[(y * am_map.f_w + x).idx()] =
+                color.cast_unsigned() as u8;
             if x == fl.b.x {
                 return;
             }
@@ -1021,7 +1018,8 @@ pub fn draw_fline(
     } else {
         let mut d: i32 = ax - ay / 2;
         loop {
-            i_video.i_video_buffer[(y * am_map.f_w + x).idx()] = color.cast_unsigned() as u8;
+            i_video.i_video_buffer[(y * am_map.f_w + x).idx()] =
+                color.cast_unsigned() as u8;
             if y == fl.b.y {
                 return;
             }
@@ -1061,16 +1059,20 @@ pub fn draw_grid(state: &mut GameState, color: i32) {
         },
     };
     let mut start: Fixed = state.ui.am_map.m_x;
-    if (start - state.world.p_setup.bmaporgx) % (MAPBLOCKUNITS << FRACBITS) != 0 {
+    if (start - state.world.p_setup.bmaporgx) % (MAPBLOCKUNITS << FRACBITS) != 0
+    {
         start += Fixed(
             (MAPBLOCKUNITS << FRACBITS)
-                - (start - state.world.p_setup.bmaporgx) % (MAPBLOCKUNITS << FRACBITS),
+                - (start - state.world.p_setup.bmaporgx)
+                    % (MAPBLOCKUNITS << FRACBITS),
         );
     }
     let mut end: Fixed = state.ui.am_map.m_x + state.ui.am_map.m_w;
     ml.a.y = state.ui.am_map.m_y;
     ml.b.y = state.ui.am_map.m_y + state.ui.am_map.m_h;
-    for x in (start.to_bits()..end.to_bits()).step_by((MAPBLOCKUNITS << FRACBITS) as usize) {
+    for x in (start.to_bits()..end.to_bits())
+        .step_by((MAPBLOCKUNITS << FRACBITS) as usize)
+    {
         let x = Fixed(x);
         ml.a.x = x;
         ml.b.x = x;
@@ -1083,16 +1085,20 @@ pub fn draw_grid(state: &mut GameState, color: i32) {
         );
     }
     start = state.ui.am_map.m_y;
-    if (start - state.world.p_setup.bmaporgy) % (MAPBLOCKUNITS << FRACBITS) != 0 {
+    if (start - state.world.p_setup.bmaporgy) % (MAPBLOCKUNITS << FRACBITS) != 0
+    {
         start += Fixed(
             (MAPBLOCKUNITS << FRACBITS)
-                - (start - state.world.p_setup.bmaporgy) % (MAPBLOCKUNITS << FRACBITS),
+                - (start - state.world.p_setup.bmaporgy)
+                    % (MAPBLOCKUNITS << FRACBITS),
         );
     }
     end = state.ui.am_map.m_y + state.ui.am_map.m_h;
     ml.a.x = state.ui.am_map.m_x;
     ml.b.x = state.ui.am_map.m_x + state.ui.am_map.m_w;
-    for y in (start.to_bits()..end.to_bits()).step_by((MAPBLOCKUNITS << FRACBITS) as usize) {
+    for y in (start.to_bits()..end.to_bits())
+        .step_by((MAPBLOCKUNITS << FRACBITS) as usize)
+    {
         let y = Fixed(y);
         ml.a.y = y;
         ml.b.y = y;
@@ -1105,16 +1111,17 @@ pub fn draw_grid(state: &mut GameState, color: i32) {
         );
     }
 }
-/// The automap colour of the map line `line`, or `None` when it is not drawn: a wall, a secret
-/// door (shown as a wall until cheating), a floor or ceiling step, or a line the map shows only
-/// with the computer map power-up.
+/// The automap colour of the map line `line`, or `None` when it is not drawn: a
+/// wall, a secret door (shown as a wall until cheating), a floor or ceiling
+/// step, or a line the map shows only with the computer map power-up.
 fn wall_color(state: &mut GameState, line: Line) -> Option<i32> {
     let cheating = state.ui.am_map.cheating != 0;
     let lightlev = state.ui.am_map.lightlev;
     if !cheating && !line.flags.contains(LineFlags::MAPPED) {
-        let has_computer_map = state.game.g_game.player_mut(state.ui.am_map.plr).powers
-            [PowerType::Allmap as usize]
-            != 0;
+        let has_computer_map =
+            state.game.g_game.player_mut(state.ui.am_map.plr).powers
+                [PowerType::Allmap as usize]
+                != 0;
         return (has_computer_map && !line.flags.contains(LineFlags::DONTDRAW))
             .then_some(GRAYS + 3);
     }
@@ -1176,8 +1183,10 @@ pub fn draw_walls(state: &mut GameState) {
     }
 }
 pub fn am_rotate(x: &mut Fixed, y: &mut Fixed, a: Angle) {
-    let tmpx: Fixed = fixed_mul(*x, fine_cosine(a.fine())) - fixed_mul(*y, fine_sine(a.fine()));
-    *y = fixed_mul(*x, fine_sine(a.fine())) + fixed_mul(*y, fine_cosine(a.fine()));
+    let tmpx: Fixed = fixed_mul(*x, fine_cosine(a.fine()))
+        - fixed_mul(*y, fine_sine(a.fine()));
+    *y = fixed_mul(*x, fine_sine(a.fine()))
+        + fixed_mul(*y, fine_cosine(a.fine()));
     *x = tmpx;
 }
 pub fn draw_line_character(
@@ -1232,9 +1241,9 @@ pub fn draw_line_character(
     }
 }
 pub fn draw_players(state: &mut GameState) {
-    const THEIR_COLORS: [i32; 4] = [GREENS, GRAYS, BROWNS, REDS];
     if !state.game.g_game.netgame {
-        let plr_mo_id = state.game.g_game.player_mut(state.ui.am_map.plr).mobj();
+        let plr_mo_id =
+            state.game.g_game.player_mut(state.ui.am_map.plr).mobj();
         let plr_mo = state.world.p_mobj.mo(plr_mo_id);
         let (plr_angle, plr_x, plr_y) = (plr_mo.angle, plr_mo.x, plr_mo.y);
         if state.ui.am_map.cheating != 0 {
@@ -1262,7 +1271,8 @@ pub fn draw_players(state: &mut GameState) {
     }
     for (i, &their_color) in THEIR_COLORS.iter().enumerate() {
         let p = &state.game.g_game.players[i];
-        let (p_invisibility, p_mo_id) = (p.powers[PowerType::Invisibility], p.mo);
+        let (p_invisibility, p_mo_id) =
+            (p.powers[PowerType::Invisibility], p.mo);
         if !(state.game.g_game.deathmatch != 0
             && !state.game.g_game.singledemo
             && PlayerId(i as u8) != state.ui.am_map.plr)
@@ -1278,7 +1288,15 @@ pub fn draw_players(state: &mut GameState) {
                 .p_mobj
                 .mo(p_mo_id.expect("a player in the game has a body"));
             let (p_angle, p_x, p_y) = (p_mo.angle, p_mo.x, p_mo.y);
-            draw_line_character(state, &PLAYER_ARROW, Fixed::ZERO, p_angle, color, p_x, p_y);
+            draw_line_character(
+                state,
+                &PLAYER_ARROW,
+                Fixed::ZERO,
+                p_angle,
+                color,
+                p_x,
+                p_y,
+            );
         }
     }
 }
@@ -1326,14 +1344,22 @@ pub fn draw_marks(state: &mut GameState) {
                 && fy <= state.ui.am_map.f_h - h
             {
                 let lumpnum = state.ui.am_map.marknums[i];
-                let patch = cache_loaded_patch(&*state.assets.fs, &mut state.assets.w_wad, lumpnum);
+                let patch = cache_loaded_patch(
+                    &*state.assets.fs,
+                    &mut state.assets.w_wad,
+                    lumpnum,
+                );
                 let dest_screen = Screen::Video;
                 draw_patch(state, dest_screen, fx, fy, &patch);
             }
         }
     }
 }
-pub fn draw_crosshair(am_map: &AmMapState, i_video: &mut IVideoState, color: i32) {
+pub fn draw_crosshair(
+    am_map: &AmMapState,
+    i_video: &mut IVideoState,
+    color: i32,
+) {
     let idx = (am_map.f_w * (am_map.f_h + 1) / 2).idx();
     i_video.i_video_buffer[idx] = color.cast_unsigned() as u8;
 }

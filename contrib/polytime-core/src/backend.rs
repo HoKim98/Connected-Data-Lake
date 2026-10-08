@@ -41,6 +41,7 @@ use crate::{
 };
 use ::alloc::boxed::Box;
 use ::polyasm_format::ir::Program;
+use ::wasm_direct_core::error::error;
 
 /// The moment a backend is asked to make a body runnable.
 ///
@@ -216,7 +217,7 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
     /// The record is the unit of placement, not the program: `placement` is
     /// asked once per record, and the record is directed into whichever machine
     /// came back. A record the placement leaves to the interpreter is directed
-    /// into no machine at all. That is not a refusal, it is where a body goes
+    /// into no machine at all. That is not a stop, it is where a body goes
     /// when nothing present can spell it, and it is what makes a placement
     /// total.
     fn compile(
@@ -242,7 +243,7 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
             capabilities,
         } = extending;
         let encoded = program.encoded().ok_or_else(|| {
-            refused!(
+            error!(
                 Unsupported,
                 "this backend reads encoded PolyASM, and is handed an IR \
                  that has no bytes"
@@ -266,7 +267,7 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
     /// [`Program::encoded`] exists: a program that still is bytes is handed
     /// to [`Self::reach`] unchanged, so a backend that has not been rewritten
     /// against the trait still serves every IR that came from a file. One
-    /// that is built from an AST and never encoded is refused here rather
+    /// that is built from an AST and never encoded is stopped here rather
     /// than being silently miswalked.
     #[inline]
     fn reach_ir<G, M>(&self, directing: Directing<'_, P, G, M>) -> Result<usize>
@@ -281,7 +282,7 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
             machine,
         } = directing;
         let encoded = program.encoded().ok_or_else(|| {
-            refused!(
+            error!(
                 Unsupported,
                 "this backend reads encoded PolyASM, and is handed an IR \
                  that has no bytes"
@@ -300,7 +301,7 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
 ///
 /// Three borrows standing side by side, of which the machines and the policy
 /// are both read off [`Backend`]'s own associated types, so a call that handed
-/// them the other way round was refused only because those two types happen
+/// them the other way round was stopped only because those two types happen
 /// today to differ. Named, the order is the type's.
 pub struct Compiling<'a, P: Program + ?Sized, B: Backend<P> + ?Sized> {
     /// The program being compiled, whole.
@@ -369,9 +370,9 @@ impl<P: Program + ?Sized> Backend<P> for () {
 
     /// Compiles nothing and answers nothing.
     ///
-    /// Succeeding rather than refusing keeps the absence of a backend out of
+    /// Succeeding rather than stopping keeps the absence of a backend out of
     /// the error paths: a runtime assembled without one still type-checks and
-    /// still walks its program, and the refusal lands where the guest is
+    /// still walks its program, and the stop lands where the guest is
     /// actually entered.
     #[inline]
     fn compile(

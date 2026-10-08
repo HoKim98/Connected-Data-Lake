@@ -4,11 +4,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 pub fn client_node() -> &'static str {
-    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| example_runner::setting("Q6_CLIENT_NODE").expect("configure Q6_CLIENT_NODE in .env"));
+    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| wasm_direct_example_base::setting("Q6_CLIENT_NODE").expect("configure Q6_CLIENT_NODE in .env"));
     VALUE.as_str()
 }
 pub fn storage_node() -> &'static str {
-    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| example_runner::setting("Q6_STORAGE_NODE").expect("configure Q6_STORAGE_NODE in .env"));
+    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| wasm_direct_example_base::setting("Q6_STORAGE_NODE").expect("configure Q6_STORAGE_NODE in .env"));
     VALUE.as_str()
 }
 pub const BIN_NS: u64 = 100_000_000;
@@ -17,7 +17,7 @@ pub const T_975_DF5: f64 = 2.570_581_835_636_314;
 pub const GIB: f64 = 1_073_741_824.0;
 pub const NSEC_PER_SEC: f64 = 1_000_000_000.0;
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RunRow {
     pub global_order: u32,
     pub record_id: String,
@@ -42,7 +42,7 @@ where
     }
 }
 
-#[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Sample {
     pub sequence: u64,
     pub monotonic_ns: u64,

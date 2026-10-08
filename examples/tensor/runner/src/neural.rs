@@ -107,7 +107,7 @@ pub async fn run(
     })
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Benchmark {
     pub elapsed_nanoseconds: i128,
     pub logits: [f32; NN_CLASSES],

@@ -12,18 +12,6 @@
 - 이웃 접근이 난 page는 그 work의 hot page다. 그 work의 D2H 제출마다 hot page 위 기록 조각이 함께 실려 그 page를 연다. work 응답이 목록을 비운다([GATEWAY_PAGE_SHARING.md](GATEWAY_PAGE_SHARING.md)).
 - runtime(`Busy`) 안의 fault는 page를 열고 `settle`·`reclose`가 닫는다. driver DMA 범위는 runtime이 먼저 연다.
 
-## LLVM AOT 게이트 (`lower.rs::observe_guest_range`)
-
-| 단계 | 표지 | 동작 |
-|---|---|---|
-| 2048 B 이상 복사 원본 | bit 60 | 교집합 D2H, 범위 열기 |
-| 2048 B 이상 쓰기 대상 | bit 63·60 | 덮인 기록 삭제, 걸친 기록 D2H, 범위 열기 |
-| 복사·채우기 직후 | bit 61 | `settle` |
-| heap 해제 호출 | bit 62 | 시작 page 카운터가 양수이면 그 tensor 기록 삭제 |
-| ePipe host 실행 | 전체 | 모든 기록 D2H |
-
-해제 호출은 `heap_dealloc` 레코드와 `__rust_dealloc`이다(frontend `keep_heap_release`).
-
 ## 입력 감시
 
 상수 입력 page는 첫 호출 끝에 `PROT_READ`가 된다. 쓰기는 fault 한 번으로 page를 열고 seal epoch를 올린다. 입력을 읽은 지점에 모든 page가 닫힌 host 입력은 감시 대상이다. 그 지점보다 큰 guest 노출 순번이 0개면 다음 호출이 `InputPort::unwritten`으로 write watch와 host 비교를 건너뛴다(`resident.rs::input_current`). runtime의 D2H·copy-back은 덮은 바이트의 감시를 지운다(`forget`).

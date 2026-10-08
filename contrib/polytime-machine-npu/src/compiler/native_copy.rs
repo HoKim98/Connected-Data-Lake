@@ -13,29 +13,27 @@
 //! [`ALIAS_START`]) take the same line maintenance at the alias, and the DMA
 //! moves the HBM bytes the alias maps.
 
-use crate::compiler::isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width};
-
-/// Copies from this many bytes enter the routine.
-pub const THRESHOLD: u64 = 256;
-const SAVED: u32 = 29 * 8;
-const FRAME: u32 = 1024;
-/// Native stack the routine claims below its caller's SP.
-pub const STACK_BYTES: usize = FRAME as usize;
-const DESCRIPTOR_AREA: u16 = 256;
-const WIDE_ROWS: u64 = 256;
-const LOCAL_WINDOW: u64 = 0x1000_0000;
-/// HBM as the PE maps it (`crate::runtime::driver::HBM_BASE`).
-const HBM_BASE: u64 = 0xc0_0000_0000;
-/// First VA of the write-back alias of HBM.
-pub const ALIAS_START: u64 = HBM_BASE + crate::compiler::lower::rngd::rows::HBM_WRITE_BACK_ALIAS;
+use crate::compiler::isa::{
+    Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
+};
+pub use crate::consts::compiler::native_copy::{
+    ALIAS_START, STACK_BYTES, THRESHOLD,
+};
+use crate::consts::compiler::native_copy::{
+    DESCRIPTOR_AREA, FRAME, HBM_BASE, LOCAL_WINDOW, SAVED, WIDE_ROWS,
+};
 
 /// Saved general registers: X0..X8 and X12..X30 at 8-byte slots.
 fn saved_registers() -> impl Iterator<Item = u8> {
     (0..=8_u8).chain(12..=30_u8)
 }
 
-#[derive(Clone, Copy)]
-enum Maintenance { Clean, CleanInvalidate, Invalidate }
+#[derive(Copy, Clone)]
+enum Maintenance {
+    Clean,
+    CleanInvalidate,
+    Invalidate,
+}
 
 /// The routine's text for `polytime_machine_host::raw::Aarch64BulkCopy`.
 /// Entry: X9 destination, X10 source, X11 byte count. Exit: the three
@@ -88,7 +86,8 @@ pub fn emit() -> Result<Vec<u8>, String> {
 fn span(a: &mut RngdAssembler, shift: u8, done: Label) -> Result<(), String> {
     let fragment = 1_u64 << shift;
     let skipped = a.label();
-    // X21: bytes the DMA moves; X22: destination start for the final invalidate.
+    // X21: bytes the DMA moves; X22: destination start for the final
+    // invalidate.
     a.lsr_imm64(21, 25, shift)?;
     a.lsl_imm64(21, 21, shift)?;
     a.cmp_imm64(21, 0)?;
@@ -127,9 +126,11 @@ fn span(a: &mut RngdAssembler, shift: u8, done: Label) -> Result<(), String> {
 
 /// Apply `maintenance` to the cache lines of [X{base}, X{base}+X21) when the
 /// span lies in the PE-local window or on the write-back alias. Uses X3..X6.
-fn local_lines(a: &mut RngdAssembler, base: u8, maintenance: Maintenance)
-    -> Result<(), String>
-{
+fn local_lines(
+    a: &mut RngdAssembler,
+    base: u8,
+    maintenance: Maintenance,
+) -> Result<(), String> {
     let (skip, cached) = (a.label(), a.label());
     a.mov_imm64(3, ALIAS_START)?;
     a.cmp_reg64(base, 3)?;
@@ -177,9 +178,14 @@ fn advance(a: &mut RngdAssembler) -> Result<(), String> {
 /// `[fragment, fragment, stride2]` on both endpoints, publish it and run
 /// one DMA on the lead PE. A device wait that expires leaves the span to the
 /// inline loop.
-fn transfer(a: &mut RngdAssembler, fragment: u64, axis1: u8, axis2: u8, stride2: u8,
-    timed_out: Label) -> Result<(), String>
-{
+fn transfer(
+    a: &mut RngdAssembler,
+    fragment: u64,
+    axis1: u8,
+    axis2: u8,
+    stride2: u8,
+    timed_out: Label,
+) -> Result<(), String> {
     // Alias endpoints move the HBM bytes they map.
     for (register, offset) in [(24_u8, 16_u32), (23, 24)] {
         let direct = a.label();
@@ -187,7 +193,10 @@ fn transfer(a: &mut RngdAssembler, fragment: u64, axis1: u8, axis2: u8, stride2:
         a.mov_imm64(7, ALIAS_START)?;
         a.cmp_reg64(6, 7)?;
         a.b_cond(Condition::Cc, direct)?;
-        a.mov_imm64(7, crate::compiler::lower::rngd::rows::HBM_WRITE_BACK_ALIAS)?;
+        a.mov_imm64(
+            7,
+            crate::compiler::lower::rngd::rows::HBM_WRITE_BACK_ALIAS,
+        )?;
         a.sub_reg64(6, 6, 7)?;
         a.bind(direct)?;
         a.store(Width::Dword, 6, 26, offset)?;
@@ -213,13 +222,20 @@ fn transfer(a: &mut RngdAssembler, fragment: u64, axis1: u8, axis2: u8, stride2:
     a.dsb_sy();
     let empty = TucOperand::Immediate(0xffff_ffff);
     let commands = [
-        (TucCommand::dma_w([0, 1, 2, 3])?, [TucOperand::Register(26), empty, empty, empty]),
+        (
+            TucCommand::dma_w([0, 1, 2, 3])?,
+            [TucOperand::Register(26), empty, empty, empty],
+        ),
         (TucCommand::wait(false, 1, 0), [TucOperand::Immediate(0); 4]),
     ];
     a.begin_tuc_queue_with_timeout(12, 13, 14, 16, Some(timed_out))?;
-    a.submit_tuc_batch_with_completion(&commands, 12, [13, 14, 15, 16], Some(timed_out))
+    a.submit_tuc_batch_with_completion(
+        &commands,
+        12,
+        [13, 14, 15, 16],
+        Some(timed_out),
+    )
 }
-
 
 /// Rows of a slot list in one source-indirect transfer: destination row k
 /// takes table row `slots[k]`. Entry: X9 destination rows, X10 table, X11
@@ -234,7 +250,8 @@ fn transfer(a: &mut RngdAssembler, fragment: u64, axis1: u8, axis2: u8, stride2:
 /// cache maintenance of [`emit`].
 pub fn emit_indexed_rows() -> Result<Vec<u8>, String> {
     let mut a = RngdAssembler::new();
-    let (failed, restore, deltas, written) = (a.label(), a.label(), a.label(), a.label());
+    let (failed, restore, deltas, written) =
+        (a.label(), a.label(), a.label(), a.label());
     a.reserve_stack(FRAME)?;
     for (slot, register) in saved_registers().enumerate() {
         a.store(Width::Dword, register, 31, slot as u32 * 8)?;
@@ -332,11 +349,19 @@ pub fn emit_indexed_rows() -> Result<Vec<u8>, String> {
     a.dsb_sy();
     let empty = TucOperand::Immediate(0xffff_ffff);
     let commands = [
-        (TucCommand::dma_w([0, 1, 2, 3])?, [TucOperand::Register(26), empty, empty, empty]),
+        (
+            TucCommand::dma_w([0, 1, 2, 3])?,
+            [TucOperand::Register(26), empty, empty, empty],
+        ),
         (TucCommand::wait(false, 1, 0), [TucOperand::Immediate(0); 4]),
     ];
     a.begin_tuc_queue_with_timeout(12, 13, 14, 16, Some(failed))?;
-    a.submit_tuc_batch_with_completion(&commands, 12, [13, 14, 15, 16], Some(failed))?;
+    a.submit_tuc_batch_with_completion(
+        &commands,
+        12,
+        [13, 14, 15, 16],
+        Some(failed),
+    )?;
     local_lines(&mut a, 22, Maintenance::Invalidate)?;
     a.mov_imm64(11, 0)?;
     a.b(restore)?;

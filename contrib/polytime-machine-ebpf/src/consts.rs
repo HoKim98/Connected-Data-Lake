@@ -86,7 +86,10 @@ pub const CALL_PSEUDO: u8 = 0x01;
 /// words a caller emits are handed to the `bpf()` call of the machine they
 /// were emitted on, so the target's own byte order is the loading kernel's,
 /// and it is the one thing that decides which of `be` and `le` reverses.
-pub const LITTLE_ENDIAN_TARGET: bool = cfg!(target_endian = "little");
+pub const LITTLE_ENDIAN_TARGET: bool = cfg_select! {
+    target_endian = "little" => true,
+    _ => false,
+};
 
 /// The first eBPF register a called body leaves as it found it.
 ///
@@ -106,7 +109,7 @@ pub const FIRST_PRESERVED: u8 = 6;
 
 /// The eBPF register that holds the frame pointer.
 ///
-/// Ten, and it is read-only: the verifier refuses any instruction that writes
+/// Ten, and it is read-only: the verifier fails any instruction that writes
 /// it. That is why a guest register may never be mapped onto it, and why this
 /// machine holds ten rather than eleven guest registers.
 pub const FRAME_POINTER: u8 = 10;
@@ -299,7 +302,8 @@ pub const OP_XOR: u8 = 0xa0;
 ///
 /// Eleven, `r0` through `r10`, of which [`FRAME_POINTER`] is not writable. It
 /// is stated because every guest register has to land on one of the ten that
-/// are, and a directive naming a wider file is refused rather than truncated.
+/// are, and a directive naming a wider file ends with an error rather than
+/// truncated.
 pub const REGISTERS: u8 = 11;
 
 /// The offset an arithmetic step carries where it is the signed one.
@@ -473,15 +477,15 @@ pub const WORD_BITS: i32 = 64;
 /// instruction is written at all.
 pub const UNRESOLVED_TRANSFER: i16 = 0;
 
-/// The status a refused program answers before it leaves.
+/// The status a program answers when it stops with an error.
 ///
 /// One, because eBPF has no trap instruction: a program that must not continue
 /// answers and exits, and zero is what a program that ran to the end and chose
 /// to answer nothing answers. PolyASM's `Trap` carries no operand (its schema
 /// names none), so the status is this machine's to state, and stating it here
-/// is what keeps a refusal distinguishable from a completion at whatever loaded
+/// is what keeps an error distinguishable from a completion at whatever loaded
 /// the program.
-pub const REFUSED_STATUS: u32 = 1;
+pub const ERROR_STATUS: u32 = 1;
 
 /// How many bytes wide the address an eBPF access forms is.
 ///
@@ -499,7 +503,56 @@ pub const ADDRESS_BYTES: u8 = 8;
 /// The kernel verifier takes a body only where every loop is shown to end, and
 /// the reasoning that shows it belongs to the plugin whose whole subject that
 /// is. Naming it here keeps a second copy of that reasoning out of this crate:
-/// a chain assembled without it is refused once, by name, rather than once per
-/// record with nothing said about which proof is missing.
+/// a chain assembled without it ends with an error once, by name, rather than
+/// once per record with nothing said about which proof is missing.
 pub const REQUIRES: &[::polyasm_format::plugin::Role] =
     &[::polyasm_format::plugin::Role::Loops];
+
+/// An instruction slot a packet emitter writes before it knows the
+/// instruction that lands there.
+///
+/// `ja +0`, an unconditional jump to the next instruction, so a slot that
+/// keeps this spelling runs as nothing.
+pub(crate) const EMPTY_SLOT: crate::Insn = crate::Insn {
+    opcode: 0x05,
+    registers: 0,
+    offset: 0,
+    immediate: 0,
+};
+
+/// The PolyASM integer file placed in Linux's argument register file.
+///
+/// X0 through X8 occupy native R1 through R9. Native R0 is reserved for
+/// instruction temporaries and the kernel return ABI. A local call copies
+/// its native R0 result back into X0; a return copies X0 into native R0.
+/// Thus the kernel context and a Rust function's first argument both arrive
+/// in X0. X5 through X8 occupy the four native callee-saved registers.
+pub(crate) const GUEST_REGISTERS: [::polyasm_format::register::Register; 10] = [
+    ::polyasm_format::register::Register::R1,
+    ::polyasm_format::register::Register::R2,
+    ::polyasm_format::register::Register::R3,
+    ::polyasm_format::register::Register::R4,
+    ::polyasm_format::register::Register::R5,
+    ::polyasm_format::register::Register::R6,
+    ::polyasm_format::register::Register::R7,
+    ::polyasm_format::register::Register::R8,
+    ::polyasm_format::register::Register::R9,
+    ::polyasm_format::register::Register::R0,
+];
+
+/// How many invocation-private stack slots one record holds.
+///
+/// Fifty-six eight-byte slots, placed above the guest's complete stack
+/// extent.
+pub(crate) const PRIVATE_SLOTS: usize = 56;
+
+/// How many instructions a `PacketDataRange` check takes.
+///
+/// Eight: the comparison of the original full-width boundaries and the
+/// checked unsigned prefix, written as one fixed run.
+pub(crate) const RANGE_SLOTS: usize = 8;
+
+/// How many eight-byte words the BPF frame holds.
+///
+/// Sixty-four, which is [`MAX_STACK_BYTES`] over eight.
+pub(crate) const STACK_WORDS: usize = 64;

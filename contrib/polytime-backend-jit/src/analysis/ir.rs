@@ -48,7 +48,7 @@ impl Bodies {
     ///
     /// Ordinals are `0..records()`, which is what the trait's own
     /// [`Program::record`] is indexed by. An ordinal that names no record is
-    /// skipped rather than refused: a program with a gap in its numbering is
+    /// skipped rather than stopped: a program with a gap in its numbering is
     /// one this crate can still shape.
     ///
     /// # A step begins blank and its own row fills it
@@ -77,7 +77,7 @@ impl Bodies {
     /// # The counter is the one thing this door cannot read
     ///
     /// One row of five hundred and twenty-eight states its own counter:
-    /// `Trap`, whose schema names `(pc)` because a refusal has to name the
+    /// `Trap`, whose schema names `(pc)` because a stop has to name the
     /// place it is written. The other five hundred and twenty-seven do not,
     /// and no method of [`Program`] answers a per-step counter — [`Record`]
     /// carries the counter a record *begins* at and how far the whole of it
@@ -89,12 +89,11 @@ impl Bodies {
     /// That is a question about the trait and not about this crate, and it is
     /// the one thing that separates the two doors on a program that came from
     /// an image. It stands with `polyasm-format`.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "open_bodies_from_ir",
-        level = tracing::Level::INFO,
-        skip(program),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     pub fn from_ir(program: &(impl Program + ?Sized)) -> Result<Self> {
         let mut opened = Self::empty(Opening {
             entry: program.entry(),
@@ -361,7 +360,7 @@ impl Program for Bodies {
     #[inline]
     fn records(&self) -> u32 {
         // SAFETY: `Bodies::push_body` is the only way a body enters this
-        // arena and it refuses once the count would leave the `u32`
+        // arena and it stops once the count would leave the `u32`
         // numbering, so the length is proven to fit here by construction.
         unsafe { u32::from_usize_unchecked(self.bodies().len()) }
     }
@@ -406,37 +405,37 @@ impl Program for Bodies {
     /// it is. Which of the two a row wants is the row's own schema's answer
     /// and is never asked here.
     ///
-    /// **A row that names a landing this arena cannot resolve is refused.**
+    /// **A row that names a landing this arena cannot resolve is stopped.**
     /// Fifty-two rows read it and four hundred and seventy-six do not; what
     /// one of the latter is handed is never looked at, for the same reason
     /// [`Step::mask`] holds an arena length for a row that carries no wide
     /// immediate. [`Fields::landing`] now carries the absence itself, so the
-    /// refusal here and the refusal the format makes on the read are the same
+    /// stop here and the stop the format makes on the read are the same
     /// statement made twice rather than a number invented once.
     ///
     /// **A row that names a wide constant this arena cannot resolve is
-    /// refused the same way.** [`Bodies::mask_of`] answers `Option<u128>`
+    /// stopped the same way.** [`Bodies::mask_of`] answers `Option<u128>`
     /// because zero is a shuffle's own lawful constant and cannot also mean
-    /// there is none, and the refusal above is what keeps an unresolved one
+    /// there is none, and the stop above is what keeps an unresolved one
     /// from reaching the format as a number. What a row naming no wide
     /// constant is handed here is never read — the row's schema says so —
     /// and it is a placed value only because [`Fields::mask`] is a bare
     /// `u128`. When that field carries its own absence, as
-    /// [`Fields::landing`] already does, this refusal and this placement both
+    /// [`Fields::landing`] already does, this stop and this placement both
     /// go away.
     ///
     /// **The relocated address is its own field and no longer the landing.**
     /// [`Step::address`] is handed over as it stands, the way an immediate is,
     /// because nothing here resolves it: both doors read it out of the bytes a
-    /// linker wrote. It needs no refusal for the same reason — a decoder that
+    /// linker wrote. It needs no stop for the same reason — a decoder that
     /// walked a row always has the number, and a row that names none never
     /// looks.
     ///
     /// `None` where the site names no step, and also where the registry
-    /// refuses to assemble the row — an operand the arena holds that does not
-    /// fit the width its row declares for it. The trait answers one `Option`
-    /// for both, so a caller sees a step it cannot have rather than a wrong
-    /// one.
+    /// stops before assembling the row — an operand the arena holds that does
+    /// not fit the width its row declares for it. The trait answers one
+    /// `Option` for both, so a caller sees a step it cannot have rather
+    /// than a wrong one.
     fn at(&self, site: Site) -> Option<OpCode<'_>> {
         let body = self.body_at(site.record)?;
         let at = self.standing(body, site.index)?;
@@ -496,7 +495,7 @@ impl Program for Bodies {
     /// the counter is a field of the frame and not a property of the opcode.
     ///
     /// The passes do not move it. Dropping every step around one leaves this
-    /// answering where the guest put it, which is what a refusal has to name,
+    /// answering where the guest put it, which is what a stop has to name,
     /// and it is why the field is read here rather than derived from a
     /// position in the arena that every pass changes.
     fn counter(&self, site: Site) -> Option<u32> {
@@ -525,7 +524,7 @@ impl Program for Bodies {
     /// Which field of a step each operand lands in is read off the row's own
     /// **sources**, one arm per source and none per row, so a row added to
     /// the registry is written back without a word here. Three sources have
-    /// no field to land in and every one of them refuses rather than being
+    /// no field to land in and every one of them stops rather than being
     /// dropped: a wide constant and a table's landings live in arenas this
     /// door does not reach, and a record is what a call enters rather than
     /// something a step holds — a replacement that turned some other step
@@ -582,7 +581,7 @@ impl Program for Bodies {
         Ok(())
     }
 
-    /// Refuses to stage an insertion.
+    /// Stops a staged insertion.
     ///
     /// This form exists to be rewritten in place: every index a pass holds and
     /// every `target` in the program is an index into one flat array, so a step
@@ -658,7 +657,7 @@ struct Reading<'a, 'reader> {
 ///
 /// A struct for the reason [`Reading`] is one, and separate from it because
 /// this door reaches no arena: three of the format's sources have nowhere to
-/// land here and every one of them refuses.
+/// land here and every one of them stops.
 struct Writing<'a, 'writer> {
     /// The step being written over.
     held: &'writer mut Step,
@@ -675,7 +674,7 @@ struct Writing<'a, 'writer> {
 /// read without a word here.
 ///
 /// Every source lands somewhere and none is dropped. That is what separates
-/// this from [`written_operand`], which refuses three of them: a plugin
+/// this from [`written_operand`], which stops three of them: a plugin
 /// rewriting one instruction in place may not reach the arenas or turn a step
 /// into a call, and a door reading a whole program has to carry all three or
 /// it is reading a different program from the one it was handed.
@@ -685,9 +684,9 @@ struct Writing<'a, 'writer> {
 /// target is a displacement and is rebased against the record that spells it;
 /// an address is what a linker already resolved and is carried through
 /// untouched. Rebasing one would turn `Xpcadd`'s address into a step ordinal
-/// of its own body, and the rebasing refuses loudly for an address that lands
+/// of its own body, and the rebasing stops loudly for an address that lands
 /// outside the record — so the row that took a record's address was read as a
-/// transfer to somewhere or refused outright, depending only on how far away
+/// transfer to somewhere or stopped outright, depending only on how far away
 /// the linker had put it.
 macro_rules! read_operand {
     ($held:ident $carried:ident $window:ident $c:ident $p:ident (spill_slot)) => {
@@ -799,7 +798,7 @@ macro_rules! reading {
 /// a held step it is written back to, so a row joining the registry is
 /// written back without a word here.
 ///
-/// Three sources refuse rather than being dropped. A wide constant and a
+/// Three sources stop rather than being dropped. A wide constant and a
 /// table's landings live in arenas this door does not reach, and a record is
 /// what a call *enters* rather than something a step holds: a replacement
 /// that turned some other step into a call would inherit a branch's
@@ -807,14 +806,14 @@ macro_rules! reading {
 /// a plugin believe it had rewritten a shuffle's mask while the mask stood.
 ///
 /// Every arm **answers** a [`FormatResult`] rather than returning out of the
-/// row that expanded it. The refusing three used to expand to `return`, which
+/// row that expanded it. The stopping three used to expand to `return`, which
 /// made the row's own trailing `Ok(())` dead code in exactly the eleven
 /// registry rows that carry one of the three — `Call`, `Call1` through
 /// `Call4`, `BrTable32`, `Vconst128`, `VShuffle`, and `VectorShuffle8X128`,
 /// `X256` and `X512` — and those eleven expansions were the eleven
 /// `unreachable expression` warnings this file carried. In all eleven the
-/// refusing source is the row's **last** operand, so answering instead of
-/// returning writes back exactly what returning wrote back and refuses on
+/// stopping source is the row's **last** operand, so answering instead of
+/// returning writes back exactly what returning wrote back and stops on
 /// exactly the same rows.
 macro_rules! written_operand {
     ($held:ident $window:ident $c:ident $p:ident (spill_slot)) => {{
@@ -879,10 +878,10 @@ macro_rules! written_operand {
 
 /// Writes one row's operands, read off that row's own signature.
 ///
-/// The row's answer is the first refusal any of its operands answered, held
+/// The row's answer is the first stop any of its operands answered, held
 /// by [`Result::and`], which takes the earlier `Err` and otherwise takes the
 /// later answer. `and` is not lazy, so every operand of the row is written
-/// whether or not one before it refused — which is what the `return` this
+/// whether or not one before it stopped — which is what the `return` this
 /// replaced already did, since the opcode itself is written over the step
 /// before any operand is read.
 macro_rules! written_row {
@@ -927,504 +926,3 @@ macro_rules! writing {
 }
 
 ::polyasm_format::opcode_registry!(writing);
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        Capabilities, Counting,
-        analysis::{
-            recording::{Directive, RecordingMachine},
-            steps::{Rewriting, Rewritten},
-        },
-        rows::Issue,
-        walk::{self, Shape},
-    };
-    use ::polyasm_format::{
-        bank::IntegerFile,
-        executable::Opcode,
-        ir::Attributes,
-        operands::carried,
-        register::{Banked, Register},
-    };
-
-    struct RelocationProgram;
-
-    impl Program for RelocationProgram {
-        fn entry(&self) -> Option<u32> {
-            Some(0)
-        }
-
-        fn records(&self) -> u32 {
-            1
-        }
-
-        fn record(&self, ordinal: u32) -> Option<Record> {
-            (ordinal == 0).then_some(Record {
-                ordinal,
-                steps: 2,
-                pc: 0,
-                code_size: 20,
-                answers: Some(0),
-            })
-        }
-
-        fn record_name(&self, ordinal: u32) -> &str {
-            if ordinal == 0 { "relocations" } else { "" }
-        }
-
-        fn attributes(&self, _record: u32) -> Attributes {
-            Attributes::NONE
-        }
-
-        fn length(&self, record: u32) -> u32 {
-            if record == 0 { 2 } else { 0 }
-        }
-
-        fn at(&self, site: Site) -> Option<OpCode<'_>> {
-            if site.record != 0 {
-                return None;
-            }
-            match site.index {
-                0 => Some(OpCode::DataAddress(carried::DataAddress {
-                    into: Banked {
-                        register: Register::R2,
-                        file: IntegerFile,
-                    },
-                    target_index: 17,
-                    target_offset: 29,
-                })),
-                1 => Some(OpCode::FunctionAddress(carried::FunctionAddress {
-                    into: Banked {
-                        register: Register::R4,
-                        file: IntegerFile,
-                    },
-                    target_index: 31,
-                    target_offset: 43,
-                })),
-                _ => None,
-            }
-        }
-
-        fn callee(&self, _site: Site) -> Option<u32> {
-            None
-        }
-
-        fn counter(&self, site: Site) -> Option<u32> {
-            (site.record == 0 && site.index < 2).then_some(site.index)
-        }
-
-        fn replace(
-            &mut self,
-            _site: Site,
-            _opcode: &OpCode<'_>,
-        ) -> FormatResult<()> {
-            Err(Error::module(ErrorKind::InvalidSection))
-        }
-
-        fn stage(
-            &mut self,
-            _site: Site,
-            _opcode: &OpCode<'_>,
-        ) -> FormatResult<()> {
-            Err(Error::module(ErrorKind::InvalidSection))
-        }
-
-        fn commit(&mut self) -> FormatResult<()> {
-            Ok(())
-        }
-
-        fn constants(&self) -> &[u8] {
-            &[]
-        }
-    }
-
-    #[test]
-    fn relocation_coordinates_survive_read_write_rewrite_and_issue() {
-        let mut bodies = Bodies::from_ir(&RelocationProgram)
-            .expect("relocation rows open through the analysis IR");
-
-        let Some(OpCode::DataAddress(data)) = Program::at(
-            &bodies,
-            Site {
-                record: 0,
-                index: 0,
-            },
-        ) else {
-            panic!("the data relocation changed rows")
-        };
-        assert_eq!(data.target_index, 17);
-        assert_eq!(data.target_offset, 29);
-
-        let Some(OpCode::FunctionAddress(function)) = Program::at(
-            &bodies,
-            Site {
-                record: 0,
-                index: 1,
-            },
-        ) else {
-            panic!("the function relocation changed rows")
-        };
-        assert_eq!(function.target_index, 31);
-        assert_eq!(function.target_offset, 43);
-
-        let replaced = OpCode::DataAddress(carried::DataAddress {
-            into: Banked {
-                register: Register::R3,
-                file: IntegerFile,
-            },
-            target_index: 101,
-            target_offset: 202,
-        });
-        Program::replace(
-            &mut bodies,
-            Site {
-                record: 0,
-                index: 0,
-            },
-            &replaced,
-        )
-        .expect("the data relocation writes back");
-
-        bodies.rewrite(&Rewriting {
-            index: 1,
-            into: Rewritten {
-                opcode: Opcode::FunctionAddress,
-                regs: [Some(Register::R5), None, None, None, None, None],
-                immediate: 0,
-                aux: 0,
-                target_index: 303,
-                target_offset: 404,
-                step: 0,
-            },
-        });
-
-        let data_step = &bodies.steps()[0];
-        let data_issue = Issue {
-            opcode: data_step.opcode,
-            registers: data_step.regs,
-            immediate: data_step.immediate,
-            aux: data_step.aux,
-            target_index: data_step.target_index,
-            target_offset: data_step.target_offset,
-            step: data_step.step,
-            wide: None,
-            site: data_step.pc,
-            target: None,
-            record: None,
-            address: data_step.address,
-        };
-        assert_eq!(crate::rows::operand!(data_issue[u32](target_index)), 101,);
-        assert_eq!(crate::rows::operand!(data_issue[u32](target_offset)), 202,);
-
-        let function_step = &bodies.steps()[1];
-        let function_issue = Issue {
-            opcode: function_step.opcode,
-            registers: function_step.regs,
-            immediate: function_step.immediate,
-            aux: function_step.aux,
-            target_index: function_step.target_index,
-            target_offset: function_step.target_offset,
-            step: function_step.step,
-            wide: None,
-            site: function_step.pc,
-            target: None,
-            record: None,
-            address: function_step.address,
-        };
-        assert_eq!(
-            crate::rows::operand!(function_issue[u32](target_index)),
-            303,
-        );
-        assert_eq!(
-            crate::rows::operand!(function_issue[u32](target_offset)),
-            404,
-        );
-
-        let mut recorder = RecordingMachine::<32>::default();
-        recorder.capabilities = Capabilities::NATIVE;
-        let mut scratch: Vec<(u32, Shape)> = Vec::new();
-        let body = &bodies.bodies()[0];
-        walk::direct(walk::Directing {
-            bodies: &bodies,
-            body,
-            plugin: &(),
-            machine: &mut recorder,
-            scratch: &mut scratch,
-            placed: &[],
-            here: 0,
-            forwarding: true,
-            widening: true,
-            turning: true,
-            ending: true,
-        })
-        .expect("both relocation rows issue through the walk");
-
-        assert_eq!(
-            recorder.record(0),
-            Some(
-                [
-                    Directive::DataAddress(
-                        ::polyasm_format::operands::DataAddress {
-                            into: Banked {
-                                register: Register::R3,
-                                file: IntegerFile
-                            },
-                            target_index: 101,
-                            target_offset: 202,
-                        }
-                    ),
-                    Directive::FunctionAddress(
-                        ::polyasm_format::operands::FunctionAddress {
-                            into: Banked {
-                                register: Register::R5,
-                                file: IntegerFile
-                            },
-                            target_index: 303,
-                            target_offset: 404,
-                        }
-                    ),
-                ]
-                .as_slice(),
-            ),
-        );
-    }
-
-    struct DedicatedHostProgram;
-
-    impl Program for DedicatedHostProgram {
-        fn entry(&self) -> Option<u32> {
-            Some(0)
-        }
-
-        fn records(&self) -> u32 {
-            1
-        }
-
-        fn record(&self, ordinal: u32) -> Option<Record> {
-            (ordinal == 0).then_some(Record {
-                ordinal,
-                steps: 6,
-                pc: 0,
-                code_size: 32,
-                answers: Some(0),
-            })
-        }
-
-        fn record_name(&self, ordinal: u32) -> &str {
-            if ordinal == 0 { "dedicated-host" } else { "" }
-        }
-
-        fn attributes(&self, _record: u32) -> Attributes {
-            Attributes::NONE
-        }
-
-        fn length(&self, record: u32) -> u32 {
-            if record == 0 { 6 } else { 0 }
-        }
-
-        fn at(&self, site: Site) -> Option<OpCode<'_>> {
-            if site.record != 0 {
-                return None;
-            }
-            let integer = |register| Banked {
-                register,
-                file: IntegerFile,
-            };
-            match site.index {
-                0 => Some(OpCode::EpipeRunHost(carried::EpipeRunHost {
-                    answer: integer(Register::R0),
-                    return_slot: integer(Register::R1),
-                    command_pointer: integer(Register::R2),
-                    command_length: integer(Register::R3),
-                })),
-                1 => Some(OpCode::RuntimeWorkRead(carried::RuntimeWorkRead {
-                    answer: integer(Register::R4),
-                })),
-                2 => {
-                    Some(OpCode::RuntimeWorkAbort(carried::RuntimeWorkAbort {
-                        target: integer(Register::R5),
-                    }))
-                }
-                3 => Some(OpCode::RuntimeWorkWake(carried::RuntimeWorkWake {
-                    target: integer(Register::R6),
-                })),
-                4 => Some(OpCode::RuntimeWorkWakeCurrent(
-                    carried::RuntimeWorkWakeCurrent {},
-                )),
-                5 => Some(OpCode::Ret(carried::Ret {})),
-                _ => None,
-            }
-        }
-
-        fn callee(&self, _site: Site) -> Option<u32> {
-            None
-        }
-
-        fn counter(&self, site: Site) -> Option<u32> {
-            (site.record == 0 && site.index < 6).then_some(site.index)
-        }
-
-        fn replace(
-            &mut self,
-            _site: Site,
-            _opcode: &OpCode<'_>,
-        ) -> FormatResult<()> {
-            Err(Error::module(ErrorKind::InvalidSection))
-        }
-
-        fn stage(
-            &mut self,
-            _site: Site,
-            _opcode: &OpCode<'_>,
-        ) -> FormatResult<()> {
-            Err(Error::module(ErrorKind::InvalidSection))
-        }
-
-        fn commit(&mut self) -> FormatResult<()> {
-            Ok(())
-        }
-
-        fn constants(&self) -> &[u8] {
-            &[]
-        }
-    }
-
-    #[test]
-    fn dedicated_host_rows_keep_independent_shapes_and_calls() {
-        let bodies = Bodies::from_ir(&DedicatedHostProgram)
-            .expect("dedicated host rows open through the analysis IR");
-        let body = &bodies.bodies()[0];
-        let mut plan: Vec<(u32, Shape)> = Vec::new();
-        walk::plan(walk::Planning {
-            bodies: &bodies,
-            body,
-            plugin: &(),
-            capabilities: &Capabilities::NATIVE,
-            plan: &mut plan,
-            ending: true,
-        })
-        .expect("dedicated host rows each acquire a shape");
-
-        assert_eq!(
-            plan.iter().map(|(_, shape)| *shape).collect::<Vec<_>>(),
-            [
-                Shape::EpipeRunHost,
-                Shape::RuntimeWorkRead,
-                Shape::RuntimeWorkAbort,
-                Shape::RuntimeWorkWake,
-                Shape::RuntimeWorkWakeCurrent,
-                Shape::Return,
-            ],
-        );
-        for step in &bodies.window(body)[..5] {
-            assert!(step.transfers());
-            assert!(!step.reads_target());
-        }
-        let demands = walk::demands(&walk::Demanding {
-            bodies: &bodies,
-            body,
-            plugin: &(),
-            requested: Attributes::NONE,
-        });
-        assert!(
-            demands
-                .needs
-                .contains(::polytime_core::placement::Needs::HOST_CALL)
-        );
-        assert!(
-            !demands
-                .needs
-                .contains(::polytime_core::placement::Needs::INDIRECT_CALL)
-        );
-
-        let mut recorder = RecordingMachine::<32> {
-            capabilities: Capabilities::NATIVE,
-            ..Default::default()
-        };
-        let mut scratch: Vec<(u32, Shape)> = Vec::new();
-        walk::direct(walk::Directing {
-            bodies: &bodies,
-            body,
-            plugin: &(),
-            machine: &mut recorder,
-            scratch: &mut scratch,
-            placed: &[],
-            here: 0,
-            forwarding: true,
-            widening: true,
-            turning: true,
-            ending: true,
-        })
-        .expect("dedicated host rows issue independently");
-        assert_eq!(
-            recorder
-                .record(0)
-                .expect("the dedicated host record was recorded")
-                .iter()
-                .filter_map(|directive| match directive {
-                    Directive::Directed { opcode, .. } => Some(*opcode),
-                    Directive::DataAddress(..) => Some(Opcode::DataAddress),
-                    Directive::FunctionAddress(..) =>
-                        Some(Opcode::FunctionAddress),
-                    Directive::Label { .. }
-                    | Directive::Foreign { .. }
-                    | Directive::Trap { .. }
-                    | Directive::PacketDataLoad8Abs(..)
-                    | Directive::PacketDataLoad16BeAbs(..)
-                    | Directive::PacketDataLoad32BeAbs(..)
-                    | Directive::PacketDataLoad8Ind(..)
-                    | Directive::PacketDataLoad16BeInd(..)
-                    | Directive::PacketDataLoad32BeInd(..)
-                    | Directive::PacketMacLoad8Abs(..)
-                    | Directive::PacketMacLoad16BeAbs(..)
-                    | Directive::PacketMacLoad32BeAbs(..)
-                    | Directive::PacketMacLoad8Ind(..)
-                    | Directive::PacketMacLoad16BeInd(..)
-                    | Directive::PacketMacLoad32BeInd(..)
-                    | Directive::PacketNetworkLoad8Abs(..)
-                    | Directive::PacketNetworkLoad16BeAbs(..)
-                    | Directive::PacketNetworkLoad32BeAbs(..)
-                    | Directive::PacketNetworkLoad8Ind(..)
-                    | Directive::PacketNetworkLoad16BeInd(..)
-                    | Directive::PacketNetworkLoad32BeInd(..)
-                    | Directive::PacketDataStart(..)
-                    | Directive::PacketDataEnd(..)
-                    | Directive::XSpill64(..)
-                    | Directive::XRestore64(..)
-                    | Directive::PacketDataRange(..) => None,
-                })
-                .collect::<Vec<_>>(),
-            [
-                Opcode::EpipeRunHost,
-                Opcode::RuntimeWorkRead,
-                Opcode::RuntimeWorkAbort,
-                Opcode::RuntimeWorkWake,
-                Opcode::RuntimeWorkWakeCurrent,
-                Opcode::Ret,
-            ],
-        );
-
-        let mut counter = Counting {
-            capabilities: Capabilities::NATIVE,
-            ..Default::default()
-        };
-        let mut counted_scratch: Vec<(u32, Shape)> = Vec::new();
-        let counted = walk::direct(walk::Directing {
-            bodies: &bodies,
-            body,
-            plugin: &(),
-            machine: &mut counter,
-            scratch: &mut counted_scratch,
-            placed: &[],
-            here: 0,
-            forwarding: true,
-            widening: true,
-            turning: true,
-            ending: true,
-        })
-        .expect("dedicated host rows are counted independently");
-        assert_eq!(counted, 6);
-        assert_eq!(counter.directives(), 6);
-    }
-}

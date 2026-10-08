@@ -2,13 +2,13 @@
 
 ```sh
 just example polyverse-palette
+# 소프트웨어 GPU로 3프레임만 표시:
+just example polyverse-palette --software --frames 3
 ```
 
-이 명령은 guest를 빌드하고 GUI 창을 엽니다. `--software --frames 3`으로 소프트웨어 GPU에서 3프레임을 표시한 뒤 종료할 수 있습니다.
+이 명령은 guest를 PolyASM으로 빌드하고 Polyverse GUI 창을 엽니다.
 
-
-[lib.rs](guest/src/lib.rs)는 가로 위치로 RGBA 색을 계산합니다. 위치가 오른쪽으로
-움직일수록 빨강과 파랑이 커지고 초록은 작아집니다.
+[lib.rs](guest/src/lib.rs)는 가로 위치로 RGBA 색을 계산합니다. 위치가 오른쪽으로 움직일수록 빨강과 파랑이 커지고 초록은 작아집니다.
 
 ## 1. 색을 구조체로 표현하기
 
@@ -23,8 +23,7 @@ pub struct Color {
 }
 ```
 
-채널마다 이름을 붙여 생성 시 값의 의미를 읽을 수 있습니다. 모든 필드는
-`f32`이며 구조체는 `Copy`입니다.
+채널마다 이름을 붙여 생성 시 값의 의미를 드러냅니다. 모든 필드는 `f32`이며 구조체는 `Copy`입니다.
 
 ## 2. 위치를 색으로 바꾸기
 
@@ -45,28 +44,14 @@ Color {
 require_always::<Accelerator, arch::Gpu, _>(polyasm_entry);
 ```
 
-색을 반환하는 함수 자체를 검사합니다. LLVM과 Cranelift 모두 이 증명을
-통과하며, 생성한 PolyASM은 네이티브 wgpu와 브라우저 WebGPU에서 같은 RGBA
-픽셀을 만듭니다.
+색을 반환하는 함수 자체를 컴파일러가 판정합니다. LLVM과 Cranelift 모두 이 조건을 통과하며, 생성한 PolyASM은 네이티브 wgpu와 브라우저 WebGPU에서 같은 RGBA 픽셀을 만듭니다.
 
 ## 4. 화면에 표시하기
 
-```sh
-just example polyverse-palette
-# 소프트웨어 GPU로 3프레임만 표시:
-just example polyverse-palette --software --frames 3
-```
-
-`--gui`는 기본 GUI 엔진인 Polyverse 창을 엽니다. `--gui-engine polyverse`로도
-선택할 수 있습니다. 먼저 WGSL 파일을 만들려면 위 명령의 `run`을 `build`로
-바꾸면 됩니다. LLVM 산출물은 `--gui-horizontal-register r1
---gui-vertical-register r2`도 지정합니다.
-
-[브라우저 검증 문서](../../examples/polyasm-examples/runner/README.md#브라우저-webgpu)에서
-같은 함수를 WebGPU로 실행하고 실제 픽셀을 비교하는 방법을 따라 할 수 있습니다.
+runner는 `wasm-direct run --gui --gui-color rgba`로 Polyverse 창을 엽니다. `run`을 `build`로 바꾸면 WGSL 파일을 만듭니다. LLVM 산출물은 `--gui-horizontal-register r1 --gui-vertical-register r2`도 지정합니다.
 
 ## Rust runner
 
 ```sh
-cargo run -p polyverse-palette-runner -- 0.5
+cargo run -p wasm-direct-example-polyverse-palette
 ```

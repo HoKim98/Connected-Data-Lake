@@ -1,12 +1,7 @@
 //! Revisioned JSON records: one file per record at
 //! `collections/<collection>/<id>`.
 
-use alloc::{
-    format,
-    string::String,
-    sync::Arc,
-    vec::Vec,
-};
+use alloc::{format, string::String, sync::Arc, vec::Vec};
 
 use serde_json::{Value, json};
 use wasm_direct_core::{
@@ -17,13 +12,8 @@ use wasm_direct_core::{
 };
 use wasm_direct_fs::Filesystem;
 
+use crate::consts::store::{ATTEMPTS, HEAD, PAGE, PARALLEL, WHOLE};
 use crate::{Volume, check_key};
-
-const PAGE: usize = 100;
-const PARALLEL: usize = 64;
-const ATTEMPTS: usize = 16;
-const HEAD: u64 = 1024;
-const WHOLE: u64 = 262_144;
 
 fn missing(error: &Error) -> bool {
     *error.kind() == ErrorKind::NotFound
@@ -34,7 +24,11 @@ fn busy(error: &Error) -> bool {
 }
 
 fn join(prefix: &str, rest: &str) -> String {
-    if prefix.is_empty() { rest.into() } else { format!("{prefix}/{rest}") }
+    if prefix.is_empty() {
+        rest.into()
+    } else {
+        format!("{prefix}/{rest}")
+    }
 }
 
 /// Reads the digits after the envelope's `key`: the first occurrence in an
@@ -47,8 +41,14 @@ fn number_after(bytes: &[u8], key: &str) -> Option<(usize, u64)> {
         windows.rposition(|window| window == key.as_bytes())
     };
     let start = found? + key.len();
-    let digits = bytes[start..].iter().take_while(|byte| byte.is_ascii_digit()).count();
-    let value = str::from_utf8(&bytes[start..start + digits]).ok()?.parse().ok()?;
+    let digits = bytes[start..]
+        .iter()
+        .take_while(|byte| byte.is_ascii_digit())
+        .count();
+    let value = str::from_utf8(&bytes[start..start + digits])
+        .ok()?
+        .parse()
+        .ok()?;
     Some((start, value))
 }
 
@@ -75,14 +75,19 @@ impl<'a> Store<'a> {
     fn record(&self, collection: &str, id: &str) -> Result<String> {
         check_key(collection)?;
         check_key(id)?;
-        Ok(join(&self.prefix(), &format!("collections/{collection}/{id}")))
+        Ok(join(
+            &self.prefix(),
+            &format!("collections/{collection}/{id}"),
+        ))
     }
 
     /// Returns the object key the row names and the parsed record, or
     /// `(None, null)` for an absent row.
     async fn stored(&self, name: &str) -> Result<(Option<String>, Value)> {
         match self.fs().read_keyed(name).await {
-            Ok((bytes, object)) => Ok((Some(object), serde_json::from_slice(&bytes)?)),
+            Ok((bytes, object)) => {
+                Ok((Some(object), serde_json::from_slice(&bytes)?))
+            }
             Err(error) if missing(&error) => Ok((None, Value::Null)),
             Err(error) => Err(error),
         }
@@ -117,12 +122,19 @@ impl<'a> Store<'a> {
             let window = if head.starts_with(b"{\"id\":") {
                 head
             } else {
-                let mut tail = self.fs().read_range(&name, size.saturating_sub(HEAD), HEAD).await?;
+                let mut tail = self
+                    .fs()
+                    .read_range(&name, size.saturating_sub(HEAD), HEAD)
+                    .await?;
                 tail.insert(0, b' ');
                 tail
             };
-            let revision = number_after(&window, "\"revision\":").ok_or(ErrorKind::InvalidData)?.1;
-            let updated = number_after(&window, "\"updatedAt\":").ok_or(ErrorKind::InvalidData)?.1;
+            let revision = number_after(&window, "\"revision\":")
+                .ok_or(ErrorKind::InvalidData)?
+                .1;
+            let updated = number_after(&window, "\"updatedAt\":")
+                .ok_or(ErrorKind::InvalidData)?
+                .1;
             (json!(revision), json!(updated))
         };
         Ok(json!({
@@ -150,7 +162,8 @@ impl<'a> Store<'a> {
             if revision != expected_revision {
                 bail!(ResourceBusy, "revision conflict: current {revision}");
             }
-            let revision = revision.checked_add(1).ok_or(ErrorKind::InvalidData)?;
+            let revision =
+                revision.checked_add(1).ok_or(ErrorKind::InvalidData)?;
             let now = builtins::clock::wall_clock_now().await?;
             let record = json!({
                 "id": id,
@@ -159,7 +172,15 @@ impl<'a> Store<'a> {
                 "updatedAt": now.as_millisecond(),
                 "data": data.clone(),
             });
-            match self.fs().write_if(&name, &serde_json::to_vec(&record)?, object.as_deref()).await {
+            match self
+                .fs()
+                .write_if(
+                    &name,
+                    &serde_json::to_vec(&record)?,
+                    object.as_deref(),
+                )
+                .await
+            {
                 Ok(_) => return Ok(record),
                 Err(error) if busy(&error) => {}
                 Err(error) => return Err(error),
@@ -198,7 +219,8 @@ impl<'a> Store<'a> {
     /// Lists every record id of a collection in byte order.
     pub async fn ids(&self, collection: &str) -> Result<Vec<String>> {
         check_key(collection)?;
-        let directory = join(&self.prefix(), &format!("collections/{collection}"));
+        let directory =
+            join(&self.prefix(), &format!("collections/{collection}"));
         match self.fs().names(&directory).await {
             Ok(names) => Ok(names),
             Err(error) if missing(&error) => Ok(Vec::new()),
@@ -206,7 +228,12 @@ impl<'a> Store<'a> {
         }
     }
 
-    async fn load(&self, collection: &str, ids: &[String], data: bool) -> Result<Vec<Value>> {
+    async fn load(
+        &self,
+        collection: &str,
+        ids: &[String],
+        data: bool,
+    ) -> Result<Vec<Value>> {
         let records: Vec<Value> = Filesystem::side_by_side(
             ids.iter().map(|id| async move {
                 if data {
@@ -219,10 +246,19 @@ impl<'a> Store<'a> {
         )
         .try_collect()
         .await?;
-        Ok(records.into_iter().filter(|record| !record.is_null()).collect())
+        Ok(records
+            .into_iter()
+            .filter(|record| !record.is_null())
+            .collect())
     }
 
-    async fn page(&self, collection: &str, offset: usize, limit: usize, data: bool) -> Result<Value> {
+    async fn page(
+        &self,
+        collection: &str,
+        offset: usize,
+        limit: usize,
+        data: bool,
+    ) -> Result<Value> {
         let ids = self.ids(collection).await?;
         let total = ids.len();
         let start = offset.min(total);
@@ -236,7 +272,12 @@ impl<'a> Store<'a> {
     }
 
     /// Returns up to 100 records from `offset`: `{items, total, offset}`.
-    pub async fn records(&self, collection: &str, offset: usize, limit: usize) -> Result<Value> {
+    pub async fn records(
+        &self,
+        collection: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Value> {
         self.page(collection, offset, limit, true).await
     }
 

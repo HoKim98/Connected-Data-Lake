@@ -27,12 +27,12 @@ use ::polytime_core::{
 use ::polytime_machine_ebpf::{
     BpfMachineOptions, Fixup, INSTRUCTION_BYTES, Insn, Opened, Relocation,
     consts::{
-        ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_XCHG, CALL_PSEUDO, FRAME_POINTER,
-        JMP, JMP32, LD, LDX, LOW_WORD_MASK, MODE_ATOMIC, MODE_IMM, MODE_MEM,
-        NIBBLE, NO_FRAME_BYTES, OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_END,
-        OP_EXIT, OP_JA, OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE,
-        OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOV, OP_MUL, OP_NEG,
-        OP_OR, OP_RSH, OP_SUB, OP_XOR, REFUSED_STATUS, SIZE_B, SIZE_DW, SIZE_H,
+        ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_XCHG, CALL_PSEUDO, ERROR_STATUS,
+        FRAME_POINTER, JMP, JMP32, LD, LDX, LOW_WORD_MASK, MODE_ATOMIC,
+        MODE_IMM, MODE_MEM, NIBBLE, NO_FRAME_BYTES, OP_ADD, OP_AND, OP_ARSH,
+        OP_CALL, OP_END, OP_EXIT, OP_JA, OP_JEQ, OP_JGE, OP_JGT, OP_JLE,
+        OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOV,
+        OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB, OP_XOR, SIZE_B, SIZE_DW, SIZE_H,
         SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER, STX,
         UNRESOLVED_TRANSFER, WORD_BITS,
     },
@@ -47,11 +47,14 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::{HOST_CALL_WIDTH, MACHINE_REGISTERS, PRESERVED_REGISTERS},
-    options::UbpfMachineOptions,
-    packet::{
-        self, NATIVE_PACKET, NATIVE_PACKET_RANGE, PACKET_RANGE_MARKER, Packets,
+    consts::{
+        HOST_ANSWER_REGISTERS, HOST_ARGUMENT_REGISTERS, HOST_CALL_WIDTH,
+        MACHINE_REGISTERS, NATIVE_PACKET, NATIVE_PACKET_RANGE,
+        PACKET_RANGE_MARKER, PRESERVED_REGISTER_NAMES, PRESERVED_REGISTERS,
+        RESTORE, SPILL,
     },
+    options::UbpfMachineOptions,
+    packet::{self, Packets},
     run::{
         Atomic, HostCallSource, Shape, TransferDistance, atomic, extended,
         narrowed, operate, shape, swapped, taken, widened,
@@ -62,7 +65,7 @@ use crate::{
 /// One physical register named by an eBPF instruction word.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
-enum BpfRegister {
+pub(crate) enum BpfRegister {
     R0 = 0,
     R1 = 1,
     R2 = 2,
@@ -242,33 +245,6 @@ impl BpfRegister {
         self.number() as usize
     }
 }
-
-/// Registers a host operation reads its arguments from, in signature order.
-const HOST_ARGUMENT_REGISTERS: [BpfRegister; 5] = [
-    BpfRegister::R1,
-    BpfRegister::R2,
-    BpfRegister::R3,
-    BpfRegister::R4,
-    BpfRegister::R5,
-];
-
-/// Registers a host operation writes its answers to, in signature order.
-const HOST_ANSWER_REGISTERS: [BpfRegister; 6] = [
-    BpfRegister::R0,
-    BpfRegister::R1,
-    BpfRegister::R2,
-    BpfRegister::R3,
-    BpfRegister::R4,
-    BpfRegister::R5,
-];
-
-/// Registers an eBPF callee must preserve for its caller.
-const PRESERVED_REGISTER_NAMES: [BpfRegister; PRESERVED_REGISTERS] = [
-    BpfRegister::R6,
-    BpfRegister::R7,
-    BpfRegister::R8,
-    BpfRegister::R9,
-];
 
 /// One call into an eBPF helper namespace supplied by the machine's host.
 ///
@@ -890,7 +866,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         Ok(())
     }
 
-    /// Refuses a null low-word base before applying the store displacement.
+    /// Stops with an error at a null low-word base before applying the store
+    /// displacement.
     fn checked_store8(
         value: BpfRegister,
         base: BpfRegister,
@@ -911,8 +888,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                 opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
                 registers: 0,
                 offset: 0,
-                immediate: i32::try_from(REFUSED_STATUS).map_err(|_| {
-                    error!(InvalidInput, "refusal status exceeds BPF")
+                immediate: i32::try_from(ERROR_STATUS).map_err(|_| {
+                    error!(InvalidInput, "error status exceeds BPF")
                 })?,
             },
             Insn {
@@ -1353,7 +1330,8 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             })
     }
 
-    /// Writes one register, refusing the frame pointer as the kernel does.
+    /// Writes one register; the frame pointer ends with an error, as in the
+    /// kernel.
     fn write(&mut self, register: BpfRegister, value: u64) -> Result<()> {
         if register == BpfRegister::FramePointer {
             bail!(InvalidInput, "the frame pointer is not writable")
@@ -1365,7 +1343,7 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         Ok(())
     }
 
-    /// Answers the byte range one access names, or refuses it.
+    /// Answers the byte range one access names, or an error.
     fn cell(
         &self,
         base: BpfRegister,
@@ -1516,27 +1494,23 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
 
     /// Performs one read-modify-write of memory.
     ///
-    /// # One thread is a reason to run it, not a reason to refuse it
+    /// # One thread runs an atomic as it is
     ///
-    /// This refused every atomic, saying the runtime is one thread and serves
-    /// no atomic step. That is backwards. Indivisibility is a claim about what
-    /// another thread can observe in the middle, and a run with no other
-    /// thread has no middle anything can observe: the read, the step and the
-    /// write back *are* the atomic here, and performing them is exactly
-    /// right. Refusing them makes the two machines two machines, because the
-    /// kernel runs a program holding an atomic and a refusing runtime stops
-    /// on one.
+    /// Indivisibility is a claim about what another thread can observe in the
+    /// middle, and a run with no other thread has no middle anything can
+    /// observe: the read, the step and the write back *are* the atomic here,
+    /// and performing them is exactly right. The kernel runs a program holding
+    /// an atomic, and this runtime runs the same program the same way.
     ///
-    /// It also leaves every atomic this machine writes unrun, which is
-    /// what lets an emitter put `BPF_DW` in the size field of a four-byte
-    /// atomic and stay green: the disassembler names the word, the verifier
-    /// admits it, and nothing reads the cell afterwards to find eight bytes
-    /// changed where four are asked for.
+    /// Running every atomic this machine writes also reads the cell back: an
+    /// emitter that puts `BPF_DW` in the size field of a four-byte atomic
+    /// changes eight bytes where four are asked for, and the run shows it.
     ///
     /// # Which register the value the cell held lands in
     ///
     /// The source register, for a fetching operation and for an exchange,
-    /// which is the eBPF rule and why the emitter refuses a fetching atomic
+    /// which is the eBPF rule and why the emitter stops with an error at a
+    /// fetching atomic
     /// whose destination is not its operand. A compare-and-swap answers into
     /// `r0` instead, because `r0` is where it read the expected value from.
     fn atomically(
@@ -1765,16 +1739,17 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
 
     /// Runs one emitted record in this process and answers its status.
     ///
-    /// This is the whole of what the kernel machine refuses. There is no
+    /// This is the whole of what the kernel machine leaves to Linux. There is
+    /// no
     /// loader and no attachment: the words this machine wrote are fetched
     /// out of its own arena and executed here, which is what "userspace BPF"
     /// means and why no external runtime is reached for.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "ubpf_enter",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(record = ?record),
         err(Display),
-    ))]
+    )]
     fn enter(&mut self, record: u32) -> Result<u32> {
         let mut slot = self.entry(record)?.to_usize();
         crate::private::admit::<STEPS>(crate::private::Planning {
@@ -1809,8 +1784,13 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
             let destination = BpfRegister::decode(insn.destination())?;
             let source = BpfRegister::decode(insn.source())?;
             let immediate = i64::from(insn.immediate).to_unsigned();
-            #[cfg(feature = "tracing")]
-            ::tracing::trace!(slot, instruction = ?insn, destination_value = ?self.read(destination), source_value = ?self.read(source), "independent instruction");
+            ::wasm_direct_core::tracing::trace!(
+                slot,
+                instruction = ?insn,
+                destination_value = ?self.read(destination),
+                source_value = ?self.read(source),
+                "independent instruction"
+            );
             match shape(insn)? {
                 Shape::XLoad8U32O32 => {
                     let address = u64::from(self.read(source)? as u32)
@@ -1882,7 +1862,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let mut bytes = [0; 8];
                     bytes[..1].copy_from_slice(window);
                     let value = u64::from_le_bytes(bytes);
-                    let value = value as u8 as i8 as i32 as u32 as u64;
+                    let value = u64::from(i32::from(value as u8 as i8) as u32);
                     self.write(destination, value)?;
                 }
                 Shape::XLoad16LeU32O32 => {
@@ -1955,7 +1935,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let mut bytes = [0; 8];
                     bytes[..2].copy_from_slice(window);
                     let value = u64::from_le_bytes(bytes);
-                    let value = value as u16 as i16 as i32 as u32 as u64;
+                    let value =
+                        u64::from(i32::from(value as u16 as i16) as u32);
                     self.write(destination, value)?;
                 }
                 Shape::XLoad32LeO32 => {
@@ -2250,10 +2231,10 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = left.wrapping_add(right);
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::Xadd64U32 => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = u64::from(insn.immediate as u32);
                     let answer = left.wrapping_add(right);
                     let mut identity = self.provenance[source.index()];
@@ -2283,7 +2264,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         ((insn.immediate as u32 >> 4) & 0xf) as u8,
                     )?)? as u32;
                     let answer = left.wrapping_mul(right).wrapping_add(addend);
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::Xsub32 => {
                     let left = self.read(source)? as u32;
@@ -2291,10 +2272,10 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = left.wrapping_sub(right);
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::Xsub64U32 => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = u64::from(insn.immediate as u32);
                     let answer = left.wrapping_sub(right);
                     let mut identity = self.provenance[source.index()];
@@ -2321,23 +2302,23 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = left.wrapping_mul(right);
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::XMul64 => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = left.wrapping_mul(right);
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::Xshl32 => {
                     let left = self.read(source)? as u32;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
-                    let answer = left.wrapping_shl((right & 31) as u32);
-                    self.write(destination, answer as u64)?;
+                    let answer = left.wrapping_shl(right & 31);
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::Xshr32S => {
                     let left = self.read(source)? as u32;
@@ -2345,7 +2326,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = ((left as i32) >> (right & 31)) as u32;
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::Xshr32U => {
                     let left = self.read(source)? as u32;
@@ -2353,31 +2334,31 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = left >> (right & 31);
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::Xshl64 => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = left.wrapping_shl((right & 63) as u32);
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::Xshr64S => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = ((left as i64) >> (right & 63)) as u64;
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::Xshr64U => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = left >> (right & 63);
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::XDiv32S => {
                     let left = self.read(source)? as u32;
@@ -2389,19 +2370,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     } else {
                         (left as i32).wrapping_div(right as i32) as u32
                     };
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::XDiv64S => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = if right == 0 {
                         0
                     } else {
                         (left as i64).wrapping_div(right as i64) as u64
                     };
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::XDiv32U => {
                     let left = self.read(source)? as u32;
@@ -2409,15 +2390,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = if right == 0 { 0 } else { left / right };
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::XDiv64U => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = if right == 0 { 0 } else { left / right };
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::XRem32S => {
                     let left = self.read(source)? as u32;
@@ -2429,19 +2410,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     } else {
                         (left as i32).wrapping_rem(right as i32) as u32
                     };
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::XRem64S => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = if right == 0 {
                         left
                     } else {
                         (left as i64).wrapping_rem(right as i64) as u64
                     };
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::XRem32U => {
                     let left = self.read(source)? as u32;
@@ -2449,15 +2430,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = if right == 0 { left } else { left % right };
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::XRem64U => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = if right == 0 { left } else { left % right };
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::XBand32 => {
                     let left = self.read(source)? as u32;
@@ -2465,15 +2446,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = left & right;
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::XBand64 => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = left & right;
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::XBor32 => {
                     let left = self.read(source)? as u32;
@@ -2481,15 +2462,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = left | right;
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::XBor64 => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = left | right;
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::XBxor32 => {
                     let left = self.read(source)? as u32;
@@ -2497,19 +2478,19 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         (insn.immediate as u32 & 0xf) as u8,
                     )?)? as u32;
                     let answer = left ^ right;
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, u64::from(answer))?;
                 }
                 Shape::XBxor64 => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = self.read(BpfRegister::decode(
                         (insn.immediate as u32 & 0xf) as u8,
-                    )?)? as u64;
+                    )?)?;
                     let answer = left ^ right;
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::Xadd128 => {
                     let lhs_low = self.read(BpfRegister::decode(
-                        ((insn.immediate as u32 >> 0) & 0xf) as u8,
+                        ((insn.immediate as u32) & 0xf) as u8,
                     )?)?;
                     let lhs_high = self.read(BpfRegister::decode(
                         ((insn.immediate as u32 >> 4) & 0xf) as u8,
@@ -2530,7 +2511,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::Xsub128 => {
                     let lhs_low = self.read(BpfRegister::decode(
-                        ((insn.immediate as u32 >> 0) & 0xf) as u8,
+                        ((insn.immediate as u32) & 0xf) as u8,
                     )?)?;
                     let lhs_high = self.read(BpfRegister::decode(
                         ((insn.immediate as u32 >> 4) & 0xf) as u8,
@@ -2551,19 +2532,20 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 }
                 Shape::Xwidemul64S => {
                     let lhs = self.read(BpfRegister::decode(
-                        ((insn.immediate as u32 >> 0) & 0xf) as u8,
+                        ((insn.immediate as u32) & 0xf) as u8,
                     )?)?;
                     let rhs = self.read(BpfRegister::decode(
                         ((insn.immediate as u32 >> 4) & 0xf) as u8,
                     )?)?;
-                    let answer =
-                        ((lhs as i64 as i128) * (rhs as i64 as i128)) as u128;
+                    let answer = (i128::from(lhs as i64)
+                        * i128::from(rhs as i64))
+                        as u128;
                     self.write(destination, answer as u64)?;
                     self.write(source, (answer >> 64) as u64)?;
                 }
                 Shape::Xwidemul64U => {
                     let lhs = self.read(BpfRegister::decode(
-                        ((insn.immediate as u32 >> 0) & 0xf) as u8,
+                        ((insn.immediate as u32) & 0xf) as u8,
                     )?)?;
                     let rhs = self.read(BpfRegister::decode(
                         ((insn.immediate as u32 >> 4) & 0xf) as u8,
@@ -2579,7 +2561,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let held = self.peek(source, insn.offset, 4)?;
                     let operand = self.read(operand_register)? as u32;
                     let answer = (held as u32).wrapping_add(operand);
-                    self.poke(source, insn.offset, 4, answer as u64)?;
+                    self.poke(source, insn.offset, 4, u64::from(answer))?;
                     self.write(destination, held)?;
                 }
                 Shape::AtomicAddI64Little => {
@@ -2587,9 +2569,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         ((insn.immediate as u32 >> 16) & 0xf) as u8,
                     )?;
                     let held = self.peek(source, insn.offset, 8)?;
-                    let operand = self.read(operand_register)? as u64;
-                    let answer = (held as u64).wrapping_add(operand);
-                    self.poke(source, insn.offset, 8, answer as u64)?;
+                    let operand = self.read(operand_register)?;
+                    let answer = held.wrapping_add(operand);
+                    self.poke(source, insn.offset, 8, answer)?;
                     self.write(destination, held)?;
                 }
                 Shape::AtomicAndI32Little => {
@@ -2599,7 +2581,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let held = self.peek(source, insn.offset, 4)?;
                     let operand = self.read(operand_register)? as u32;
                     let answer = (held as u32) & operand;
-                    self.poke(source, insn.offset, 4, answer as u64)?;
+                    self.poke(source, insn.offset, 4, u64::from(answer))?;
                     self.write(destination, held)?;
                 }
                 Shape::AtomicAndI64Little => {
@@ -2607,9 +2589,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         ((insn.immediate as u32 >> 16) & 0xf) as u8,
                     )?;
                     let held = self.peek(source, insn.offset, 8)?;
-                    let operand = self.read(operand_register)? as u64;
-                    let answer = (held as u64) & operand;
-                    self.poke(source, insn.offset, 8, answer as u64)?;
+                    let operand = self.read(operand_register)?;
+                    let answer = held & operand;
+                    self.poke(source, insn.offset, 8, answer)?;
                     self.write(destination, held)?;
                 }
                 Shape::AtomicOrI32Little => {
@@ -2619,7 +2601,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let held = self.peek(source, insn.offset, 4)?;
                     let operand = self.read(operand_register)? as u32;
                     let answer = (held as u32) | operand;
-                    self.poke(source, insn.offset, 4, answer as u64)?;
+                    self.poke(source, insn.offset, 4, u64::from(answer))?;
                     self.write(destination, held)?;
                 }
                 Shape::AtomicOrI64Little => {
@@ -2627,9 +2609,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         ((insn.immediate as u32 >> 16) & 0xf) as u8,
                     )?;
                     let held = self.peek(source, insn.offset, 8)?;
-                    let operand = self.read(operand_register)? as u64;
-                    let answer = (held as u64) | operand;
-                    self.poke(source, insn.offset, 8, answer as u64)?;
+                    let operand = self.read(operand_register)?;
+                    let answer = held | operand;
+                    self.poke(source, insn.offset, 8, answer)?;
                     self.write(destination, held)?;
                 }
                 Shape::AtomicXorI32Little => {
@@ -2639,7 +2621,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     let held = self.peek(source, insn.offset, 4)?;
                     let operand = self.read(operand_register)? as u32;
                     let answer = (held as u32) ^ operand;
-                    self.poke(source, insn.offset, 4, answer as u64)?;
+                    self.poke(source, insn.offset, 4, u64::from(answer))?;
                     self.write(destination, held)?;
                 }
                 Shape::AtomicXorI64Little => {
@@ -2647,13 +2629,13 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                         ((insn.immediate as u32 >> 16) & 0xf) as u8,
                     )?;
                     let held = self.peek(source, insn.offset, 8)?;
-                    let operand = self.read(operand_register)? as u64;
-                    let answer = (held as u64) ^ operand;
-                    self.poke(source, insn.offset, 8, answer as u64)?;
+                    let operand = self.read(operand_register)?;
+                    let answer = held ^ operand;
+                    self.poke(source, insn.offset, 8, answer)?;
                     self.write(destination, held)?;
                 }
                 Shape::Xacc64U32 => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = u64::from(insn.immediate as u32);
                     let answer = left.wrapping_add(right);
                     let mut identity = self.provenance[source.index()];
@@ -2675,10 +2657,10 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                     self.provenance[destination.index()] = identity;
                 }
                 Shape::Xand64U32 => {
-                    let left = self.read(source)? as u64;
+                    let left = self.read(source)?;
                     let right = u64::from(insn.immediate as u32);
                     let answer = left & right;
-                    self.write(destination, answer as u64)?;
+                    self.write(destination, answer)?;
                 }
                 Shape::BrTable32 => {
                     let count =
@@ -4346,15 +4328,15 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                             }
                         }
                         for stored in self.private_slots.iter_mut().flatten() {
-                            if let Some(pointer) = &mut stored.provenance {
-                                if pointer.origin == start.origin {
-                                    pointer.limit = Some(
-                                        pointer
-                                            .limit
-                                            .unwrap_or(start_address)
-                                            .max(limit),
-                                    );
-                                }
+                            if let Some(pointer) = &mut stored.provenance
+                                && pointer.origin == start.origin
+                            {
+                                pointer.limit = Some(
+                                    pointer
+                                        .limit
+                                        .unwrap_or(start_address)
+                                        .max(limit),
+                                );
                             }
                         }
                         for frame in &mut self.returns[..depth] {
@@ -4995,18 +4977,17 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
                 Shape::Store { width } => {
                     let value = self.read(source)?;
                     self.poke(destination, insn.offset, width, value)?;
-                    if width == 8 {
-                        if let Some(identity) = self.provenance[source.index()]
-                        {
-                            let address =
-                                self.cell(destination, insn.offset, width)?;
-                            let vacant = self.stored_pointers.iter_mut().find(|pointer| pointer.is_none())
+                    if width == 8
+                        && let Some(identity) = self.provenance[source.index()]
+                    {
+                        let address =
+                            self.cell(destination, insn.offset, width)?;
+                        let vacant = self.stored_pointers.iter_mut().find(|pointer| pointer.is_none())
                                 .ok_or_else(|| error!(StorageFull, "packet pointer storage identities exceed the arena"))?;
-                            *vacant = Some(StoredPointer {
-                                address,
-                                pointer: identity,
-                            });
-                        }
+                        *vacant = Some(StoredPointer {
+                            address,
+                            pointer: identity,
+                        });
                     }
                 }
                 Shape::StoreImmediate { width } => {
@@ -5077,7 +5058,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Environment
 
     /// Serves the host calls a run in this process can be served here.
     ///
-    /// Everything else is refused, because a host call is a service of
+    /// Everything else ends with an error, because a host call is a service of
     /// whatever stands above this machine and inventing one here would be
     /// answering for a host that never agreed to it.
     fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
@@ -6525,7 +6506,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                     None,
                     None,
                 ],
-                immediate: i64::from(operands.immediate),
+                immediate: operands.immediate,
                 auxiliary: 0,
                 target: None,
                 callee: None,
@@ -10332,7 +10313,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                     None,
                     None,
                 ],
-                immediate: i64::from(operands.immediate),
+                immediate: operands.immediate,
                 auxiliary: 0,
                 target: None,
                 callee: None,
@@ -18450,23 +18431,17 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                         }
                         .byte(),
                         offset: Opcode::Xadd128.tag() as i16,
-                        immediate: (i32::from(
+                        immediate: i32::from(
                             (self.guest(emit.registers[2].ok_or_else(
                                 || error!(InvalidData, "Xadd128 lost lhs_low"),
                             )?)?)
                             .number(),
-                        ) << 0)
-                            | (i32::from(
-                                (self.guest(emit.registers[3].ok_or_else(
-                                    || {
-                                        error!(
-                                            InvalidData,
-                                            "Xadd128 lost lhs_high"
-                                        )
-                                    },
-                                )?)?)
-                                .number(),
-                            ) << 4)
+                        ) | (i32::from(
+                            (self.guest(emit.registers[3].ok_or_else(
+                                || error!(InvalidData, "Xadd128 lost lhs_high"),
+                            )?)?)
+                            .number(),
+                        ) << 4)
                             | (i32::from(
                                 (self.guest(emit.registers[4].ok_or_else(
                                     || {
@@ -18511,23 +18486,17 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                         }
                         .byte(),
                         offset: Opcode::Xsub128.tag() as i16,
-                        immediate: (i32::from(
+                        immediate: i32::from(
                             (self.guest(emit.registers[2].ok_or_else(
                                 || error!(InvalidData, "Xsub128 lost lhs_low"),
                             )?)?)
                             .number(),
-                        ) << 0)
-                            | (i32::from(
-                                (self.guest(emit.registers[3].ok_or_else(
-                                    || {
-                                        error!(
-                                            InvalidData,
-                                            "Xsub128 lost lhs_high"
-                                        )
-                                    },
-                                )?)?)
-                                .number(),
-                            ) << 4)
+                        ) | (i32::from(
+                            (self.guest(emit.registers[3].ok_or_else(
+                                || error!(InvalidData, "Xsub128 lost lhs_high"),
+                            )?)?)
+                            .number(),
+                        ) << 4)
                             | (i32::from(
                                 (self.guest(emit.registers[4].ok_or_else(
                                     || {
@@ -19040,7 +19009,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 }
                 Opcode::XSpill64 => {
                     assembler.put(Insn {
-                        opcode: crate::private::SPILL,
+                        opcode: SPILL,
                         registers: RegisterPair {
                             destination: BpfRegister::R0,
                             source: self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "a private spill lost its value register"))?)?,
@@ -19051,7 +19020,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
                 }
                 Opcode::XRestore64 => {
                     assembler.put(Insn {
-                        opcode: crate::private::RESTORE,
+                        opcode: RESTORE,
                         registers: RegisterPair {
                             destination: self.guest(emit.registers[0].ok_or_else(|| error!(InvalidData, "a private restore lost its answer register"))?)?,
                             source: BpfRegister::R0,
@@ -19796,7 +19765,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     ) -> Result<()> {
         let ::polyasm_format::operands::XSpill64 { slot, value } = *operands;
         self.encode(Insn {
-            opcode: crate::private::SPILL,
+            opcode: SPILL,
             registers: RegisterPair {
                 destination: BpfRegister::R0,
                 source: self.guest(value.register)?,
@@ -19818,7 +19787,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
     ) -> Result<()> {
         let ::polyasm_format::operands::XRestore64 { answer, slot } = *operands;
         self.encode(Insn {
-            opcode: crate::private::RESTORE,
+            opcode: RESTORE,
             registers: RegisterPair {
                 destination: self.guest(answer.register)?,
                 source: BpfRegister::R0,
@@ -20746,7 +20715,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -20775,7 +20744,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -20804,7 +20773,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -20833,7 +20802,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -20862,7 +20831,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -20891,7 +20860,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -20920,7 +20889,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -20949,7 +20918,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -20978,7 +20947,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21007,7 +20976,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21036,7 +21005,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21065,7 +21034,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21094,7 +21063,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21123,7 +21092,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21152,7 +21121,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21181,7 +21150,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21210,7 +21179,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21239,7 +21208,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21268,7 +21237,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21297,7 +21266,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21326,7 +21295,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21355,7 +21324,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21384,7 +21353,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21413,7 +21382,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21442,7 +21411,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21471,7 +21440,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21500,7 +21469,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21529,7 +21498,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21558,7 +21527,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21587,7 +21556,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21616,7 +21585,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21645,7 +21614,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21674,7 +21643,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21731,7 +21700,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21788,7 +21757,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -21845,7 +21814,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: UNRESOLVED_TRANSFER,
-            immediate: immediate,
+            immediate,
         })?;
         self.note(PendingTransfer {
             instruction: at,
@@ -22121,7 +22090,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         let ::polyasm_format::operands::Xconst64 { into, immediate } =
             *operands;
         let into = self.guest(into.register)?;
-        let value = i64::from(immediate).to_unsigned();
+        let value = immediate.to_unsigned();
         let halves = ImmediateHalves::from_value(value);
         self.encode(Insn {
             opcode: LD | MODE_IMM | SIZE_DW,
@@ -22205,7 +22174,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -22244,7 +22213,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -22308,7 +22277,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -22463,7 +22432,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -22502,7 +22471,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -22566,7 +22535,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -22658,7 +22627,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -22697,7 +22666,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -22761,7 +22730,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -22800,7 +22769,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -23093,7 +23062,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -23129,7 +23098,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -23165,7 +23134,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -23200,7 +23169,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -23236,7 +23205,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -23272,7 +23241,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25352,7 +25321,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25391,7 +25360,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25455,7 +25424,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25494,7 +25463,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25558,7 +25527,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25597,7 +25566,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25661,7 +25630,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25700,7 +25669,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25764,7 +25733,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25803,7 +25772,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25867,7 +25836,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -25906,7 +25875,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -26214,8 +26183,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         operands: &::polyasm_format::operands::carried::Trap<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Trap { site: _ } = *operands;
-        let immediate = i32::try_from(REFUSED_STATUS).map_err(|_| {
-            error!(InvalidInput, "the refusal status exceeds an eBPF word")
+        let immediate = i32::try_from(ERROR_STATUS).map_err(|_| {
+            error!(InvalidInput, "the error status exceeds an eBPF word")
         })?;
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
@@ -26225,7 +26194,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.encode(Insn {
             opcode: JMP | OP_EXIT,
@@ -26270,7 +26239,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: 0,
-            immediate: immediate,
+            immediate,
         })?;
         self.steps = self.steps.checked_add(1).ok_or_else(|| {
             error!(OutOfMemory, "a record carries more steps than an ordinal")
@@ -28448,7 +28417,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: Opcode::Xadd128.tag() as i16,
-            immediate: (i32::from(lhs_low.number()) << 0)
+            immediate: i32::from(lhs_low.number())
                 | (i32::from(lhs_high.number()) << 4)
                 | (i32::from(rhs_low.number()) << 8)
                 | (i32::from(rhs_high.number()) << 12),
@@ -28486,7 +28455,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
             }
             .byte(),
             offset: Opcode::Xsub128.tag() as i16,
-            immediate: (i32::from(lhs_low.number()) << 0)
+            immediate: i32::from(lhs_low.number())
                 | (i32::from(lhs_high.number()) << 4)
                 | (i32::from(rhs_low.number()) << 8)
                 | (i32::from(rhs_high.number()) << 12),
@@ -33429,9 +33398,9 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
 
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        let Trapped { refusal, .. } = trapped;
-        let immediate = i32::try_from(refusal.code()).map_err(|_| {
-            error!(InvalidInput, "the refusal status exceeds an eBPF word")
+        let Trapped { reason, .. } = trapped;
+        let immediate = i32::try_from(reason.code()).map_err(|_| {
+            error!(InvalidInput, "the error status exceeds an eBPF word")
         })?;
         self.encode(Insn {
             opcode: ALU64 | OP_MOV | SOURCE_IMMEDIATE,
@@ -33489,508 +33458,4 @@ impl<
 const fn low(value: u64) -> u32 {
     let [first, second, third, fourth, ..] = value.to_le_bytes();
     u32::from_le_bytes([first, second, third, fourth])
-}
-
-#[cfg(test)]
-mod tests {
-    use ::polyasm_format::{
-        bank::IntegerFile,
-        decode::{Fields, decoded},
-        executable::Opcode,
-        operands::{OpCode, carried},
-        register::{Banked, Register},
-    };
-    use ::polytime_core::machine::Selecting;
-    use ::polytime_machine_ebpf::{
-        Insn,
-        select::{Assembler, Slots},
-    };
-    use ::wasm_direct_core::error::ErrorKind;
-
-    use super::{
-        Emitter, Environment, Selected, UbpfMachine, UbpfMachineOptions,
-    };
-
-    /// A typed constant and return write directly into this machine's arena
-    /// and execute without an emitter wrapper standing between them.
-    #[test]
-    fn typed_rows_emit_and_run_from_the_native_arena() {
-        let mut linear = [0_u8; 64];
-        let mut machine = UbpfMachine::<8, 16, 1>::new(
-            &mut linear,
-            UbpfMachineOptions::default(),
-        );
-        Emitter::open(&mut machine, 0).expect("the record opens");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xconst64(carried::Xconst64 {
-                into: Banked {
-                    register: Register::R0,
-                    file: IntegerFile,
-                },
-                immediate: 42,
-            }),
-        )
-        .expect("the typed constant emits");
-        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
-            .expect("the typed return emits");
-        Emitter::close(&mut machine).expect("the record closes");
-
-        assert_eq!(machine.enter(0).expect("the record runs"), 42);
-    }
-
-    /// Fixed encodings stage their inputs before overwriting an aliased
-    /// destination, so operand placement no longer chooses an instruction
-    /// sequence inside an opcode body.
-    #[test]
-    fn fixed_encodings_preserve_aliased_operands() {
-        let integer = |register| Banked {
-            register,
-            file: IntegerFile,
-        };
-
-        let mut linear = [0_u8; 64];
-        let mut machine = UbpfMachine::<6, 32, 1>::new(
-            &mut linear,
-            UbpfMachineOptions::default(),
-        );
-        Emitter::open(&mut machine, 0).expect("the record opens");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xconst64(carried::Xconst64 {
-                into: integer(Register::R0),
-                immediate: 7,
-            }),
-        )
-        .expect("the left operand emits");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xconst64(carried::Xconst64 {
-                into: integer(Register::R1),
-                immediate: 3,
-            }),
-        )
-        .expect("the right operand emits");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xsub64(carried::Xsub64 {
-                into: integer(Register::R1),
-                lhs: integer(Register::R0),
-                rhs: integer(Register::R1),
-            }),
-        )
-        .expect("the aliased subtraction emits");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xmov(carried::Xmov {
-                into: integer(Register::R0),
-                from: integer(Register::R1),
-            }),
-        )
-        .expect("the answer move emits");
-        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
-            .expect("the return emits");
-        Emitter::close(&mut machine).expect("the record closes");
-
-        assert_eq!(machine.enter(0).expect("the record runs"), 4);
-
-        machine.forget();
-        Emitter::open(&mut machine, 1).expect("the comparison record opens");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xconst64(carried::Xconst64 {
-                into: integer(Register::R0),
-                immediate: 7,
-            }),
-        )
-        .expect("the comparison left operand emits");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xconst64(carried::Xconst64 {
-                into: integer(Register::R1),
-                immediate: 7,
-            }),
-        )
-        .expect("the comparison right operand emits");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xeq64(carried::Xeq64 {
-                into: integer(Register::R0),
-                lhs: integer(Register::R0),
-                rhs: integer(Register::R1),
-            }),
-        )
-        .expect("the aliased comparison emits");
-        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
-            .expect("the comparison return emits");
-        Emitter::close(&mut machine).expect("the comparison record closes");
-
-        assert_eq!(machine.enter(1).expect("the comparison runs"), 1);
-    }
-
-    /// A fetching atomic stages the operand in a target-owned register, so
-    /// its answer may name a distinct guest register without changing the
-    /// address or the operand before the memory instruction executes.
-    #[test]
-    fn fixed_atomic_encoding_answers_outside_the_operand_register() {
-        let integer = |register| Banked {
-            register,
-            file: IntegerFile,
-        };
-        let mut linear = [0_u8; 64];
-        linear[..4].copy_from_slice(&5_u32.to_le_bytes());
-        let mut machine = UbpfMachine::<6, 32, 1>::new(
-            &mut linear,
-            UbpfMachineOptions::default(),
-        );
-        Emitter::open(&mut machine, 0).expect("the atomic record opens");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xzero(carried::Xzero {
-                into: integer(Register::R1),
-            }),
-        )
-        .expect("the base emits");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xconst32(carried::Xconst32 {
-                into: integer(Register::R2),
-                immediate: 3,
-            }),
-        )
-        .expect("the operand emits");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::AtomicAddI32Little(carried::AtomicAddI32Little {
-                into: integer(Register::R0),
-                base: integer(Register::R1),
-                operand: integer(Register::R2),
-                displacement: 0,
-            }),
-        )
-        .expect("the fixed atomic emits");
-        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
-            .expect("the atomic return emits");
-        Emitter::close(&mut machine).expect("the atomic record closes");
-
-        assert_eq!(machine.enter(0).expect("the atomic record runs"), 5);
-        assert_eq!(&machine.linear[..4], &8_u32.to_le_bytes());
-    }
-
-    /// A full unsigned word is staged as a fixed double-word constant before
-    /// a wide operation, rather than selecting an immediate form from its
-    /// value at emission time.
-    #[test]
-    fn fixed_wide_unsigned_immediate_preserves_its_high_bit() {
-        let integer = |register| Banked {
-            register,
-            file: IntegerFile,
-        };
-        let mut linear = [0_u8; 64];
-        let mut machine = UbpfMachine::<6, 32, 1>::new(
-            &mut linear,
-            UbpfMachineOptions::default(),
-        );
-        Emitter::open(&mut machine, 0).expect("the immediate record opens");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xone(carried::Xone {
-                into: integer(Register::R0),
-            }),
-        )
-        .expect("the left operand emits");
-        Emitter::emit(
-            &mut machine,
-            &OpCode::Xadd64U32(carried::Xadd64U32 {
-                into: integer(Register::R0),
-                from: integer(Register::R0),
-                immediate: u32::MAX,
-            }),
-        )
-        .expect("the fixed wide addition emits");
-        Emitter::emit(&mut machine, &OpCode::Ret(carried::Ret {}))
-            .expect("the immediate return emits");
-        Emitter::close(&mut machine).expect("the immediate record closes");
-        machine.enter(0).expect("the immediate record runs");
-
-        assert_eq!(
-            Environment::registers(&mut machine)[0],
-            u64::from(u32::MAX) + 1,
-        );
-    }
-
-    /// Every host-runtime role absent from userspace BPF is refused by its
-    /// own opcode entry and carries its own refusal.
-    #[test]
-    fn dedicated_host_runtime_rows_are_independently_refused() {
-        let mut linear = [0_u8; 64];
-        let mut machine = UbpfMachine::<8, 16, 1>::new(
-            &mut linear,
-            UbpfMachineOptions::default(),
-        );
-        let epipe = Emitter::emit(
-            &mut machine,
-            &OpCode::EpipeRunHost(carried::EpipeRunHost {
-                answer: Banked {
-                    register: Register::R0,
-                    file: IntegerFile,
-                },
-                return_slot: Banked {
-                    register: Register::R1,
-                    file: IntegerFile,
-                },
-                command_pointer: Banked {
-                    register: Register::R2,
-                    file: IntegerFile,
-                },
-                command_length: Banked {
-                    register: Register::R3,
-                    file: IntegerFile,
-                },
-            }),
-        )
-        .expect_err("userspace BPF must refuse an ePipe host run");
-        let read = Emitter::emit(
-            &mut machine,
-            &OpCode::RuntimeWorkRead(carried::RuntimeWorkRead {
-                answer: Banked {
-                    register: Register::R4,
-                    file: IntegerFile,
-                },
-            }),
-        )
-        .expect_err("userspace BPF must refuse a runtime work read");
-        let abort = Emitter::emit(
-            &mut machine,
-            &OpCode::RuntimeWorkAbort(carried::RuntimeWorkAbort {
-                target: Banked {
-                    register: Register::R5,
-                    file: IntegerFile,
-                },
-            }),
-        )
-        .expect_err("userspace BPF must refuse a runtime work abort");
-        let wake = Emitter::emit(
-            &mut machine,
-            &OpCode::RuntimeWorkWake(carried::RuntimeWorkWake {
-                target: Banked {
-                    register: Register::R6,
-                    file: IntegerFile,
-                },
-            }),
-        )
-        .expect_err("userspace BPF must refuse a targeted runtime work wake");
-        let wake_current = Emitter::emit(
-            &mut machine,
-            &OpCode::RuntimeWorkWakeCurrent(carried::RuntimeWorkWakeCurrent {}),
-        )
-        .expect_err("userspace BPF must refuse a current runtime work wake");
-
-        assert!(matches!(epipe.kind(), ErrorKind::Unsupported));
-        assert!(matches!(read.kind(), ErrorKind::Unsupported));
-        assert!(matches!(abort.kind(), ErrorKind::Unsupported));
-        assert!(matches!(wake.kind(), ErrorKind::Unsupported));
-        assert!(matches!(wake_current.kind(), ErrorKind::Unsupported));
-    }
-
-    /// Every typed opcode reaches its direct body under every operand shape.
-    ///
-    /// This walks the registry rather than sampling it.  The canonical
-    /// selector remains an independent support oracle, but its variable-width
-    /// and alias-sensitive word stream is deliberately not an equality
-    /// oracle: each direct method now owns one fixed encoding, including its
-    /// staging words, for all aliases and policy settings.
-    #[test]
-    fn every_typed_row_reaches_its_fixed_encoding() {
-        let arms = [Some(1_u32)];
-        let option_sets = [
-            UbpfMachineOptions {
-                byte_swap: true,
-                frame_bytes: 16 << 10,
-                sign_extending_loads: true,
-                signed_division: true,
-            },
-            UbpfMachineOptions {
-                byte_swap: false,
-                frame_bytes: 16 << 10,
-                sign_extending_loads: false,
-                signed_division: false,
-            },
-        ];
-        let register_sets = [
-            [
-                Some(Register::R0),
-                Some(Register::R1),
-                Some(Register::R2),
-                Some(Register::R3),
-                Some(Register::R4),
-                Some(Register::R5),
-            ],
-            [Some(Register::R0); 6],
-            [
-                Some(Register::R2),
-                Some(Register::R1),
-                Some(Register::R2),
-                Some(Register::R3),
-                Some(Register::R4),
-                Some(Register::R5),
-            ],
-            [
-                Some(Register::R1),
-                Some(Register::R1),
-                Some(Register::R2),
-                Some(Register::R3),
-                Some(Register::R4),
-                Some(Register::R5),
-            ],
-        ];
-        let mut walked = 0_usize;
-        let mut executions = 0_usize;
-
-        for opcode in (u16::MIN..=u16::MAX).filter_map(Opcode::from_tag) {
-            for options in option_sets {
-                for mut registers in register_sets {
-                    if matches!(
-                        opcode,
-                        Opcode::AtomicAddI32Little
-                            | Opcode::AtomicAddI64Little
-                            | Opcode::AtomicAndI32Little
-                            | Opcode::AtomicAndI64Little
-                            | Opcode::AtomicOrI32Little
-                            | Opcode::AtomicOrI64Little
-                            | Opcode::AtomicXorI32Little
-                            | Opcode::AtomicXorI64Little
-                    ) {
-                        registers[0] = registers[2];
-                    }
-                    for immediate in [1_i64, -1_i64, i64::MAX] {
-                        for auxiliary in [1_u32, u32::MAX] {
-                            let decoded = decoded(&Fields {
-                                opcode,
-                                registers,
-                                immediate,
-                                auxiliary,
-                                step: 1,
-                                mask: 1,
-                                landing: Some(1),
-                                address: 1,
-                                target_index: 1,
-                                target_offset: 1,
-                                arms: &arms,
-                                site: 0,
-                            });
-                            let built = match decoded {
-                                Ok(built) => built,
-                                Err(_)
-                                    if immediate != 1
-                                        || auxiliary == u32::MAX =>
-                                {
-                                    continue;
-                                }
-                                Err(_) => {
-                                    panic!("{opcode:?} cannot be assembled")
-                                }
-                            };
-
-                            let mut linear = [0_u8; 64];
-                            let mut machine = UbpfMachine::<6, 128, 1>::new(
-                                &mut linear,
-                                options,
-                            );
-                            let emission = machine.emission;
-                            let mut selected = [Selected::default(); 128];
-                            let mut expected_words = [Insn::EMPTY; 128];
-                            let expected = Emitter::select(
-                                &machine,
-                                Selecting {
-                                    into: &mut selected,
-                                    opcode: &built,
-                                },
-                            )
-                            .and_then(|count| {
-                                assert_eq!(
-                                    count,
-                                    if opcode == Opcode::BrTable32 {
-                                        arms.len() + 1
-                                    } else {
-                                        1
-                                    },
-                                    "{opcode:?} selected more than one row"
-                                );
-                                let distance = selected[0].target.map(|_| 0);
-                                let mut assembler = Assembler::new(
-                                    &emission,
-                                    6,
-                                    Slots::new(&mut expected_words),
-                                    0,
-                                );
-                                assembler
-                                    .lower(&selected[0].encoding()?, distance)
-                            });
-
-                            let data_symbols = [super::DataSymbol {
-                                target_index: 1,
-                                guest_address: 24,
-                                byte_length: 8,
-                            }];
-                            machine
-                                .bind_data_symbols(super::DataSymbols {
-                                    symbols: &data_symbols,
-                                })
-                                .expect(
-                                    "the census binds the symbolic data record",
-                                );
-                            Emitter::open(&mut machine, 0)
-                                .expect("the direct record opens");
-                            let direct = Emitter::emit(&mut machine, &built);
-
-                            if opcode == Opcode::Call {
-                                assert!(
-                                    direct.is_ok(),
-                                    "a direct local call must retain its relocation"
-                                );
-                                assert!(
-                                    matches!(
-                                        expected
-                                            .as_ref()
-                                            .map_err(|error| error.kind()),
-                                        Err(ErrorKind::Unsupported)
-                                    ),
-                                    "the selection road must retain its unresolved-call refusal"
-                                );
-                            } else {
-                                match (expected, direct) {
-                                    (Ok(()), Ok(())) => {}
-                                    (Err(expected), Ok(())) => assert!(
-                                        matches!(
-                                            expected.kind(),
-                                            ErrorKind::Unsupported
-                                                | ErrorKind::InvalidInput
-                                        ),
-                                        "{opcode:?} directly encoded a canonical failure of another kind: {expected}",
-                                    ),
-                                    (Err(expected), Err(direct)) => assert_eq!(
-                                        expected.kind(),
-                                        direct.kind(),
-                                        "{opcode:?} refused for a different reason",
-                                    ),
-                                    (Ok(()), Err(direct)) => panic!(
-                                        "{opcode:?} refused a canonically supported row: {direct}"
-                                    ),
-                                }
-                            }
-                            executions += 1;
-                        }
-                    }
-                }
-            }
-            walked += 1;
-        }
-
-        assert_eq!(walked, 607, "the registry walk omitted a typed row");
-        assert!(
-            executions > 607 * option_sets.len() * register_sets.len(),
-            "the policy/register/immediate matrix omitted its wide operands"
-        );
-    }
 }

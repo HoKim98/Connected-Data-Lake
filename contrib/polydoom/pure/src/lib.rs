@@ -1,24 +1,30 @@
 //! The host-free layer of polydoom: the mailbox every backend shares with the
 //! guest, the run directory file protocol, the engine seams (arguments,
-//! in-memory file system, platform), the bodies of the four entries and the
-//! PNG encoder of the shot writers.
+//! in-memory file system, platform), the bodies of the four entries, the DOOM
+//! key codes every input source maps onto and the PNG encoder of the shot
+//! writers.
 //!
 //! Everything here touches memory alone. The polyasm32 guest
 //! (`polydoom-guest`) wraps [`boot`], [`tic`], [`render`] and [`frame`] in its
 //! `extern "C"` entries, which carry the game state and the argument and IWAD
 //! bytes through the mailbox's 32-bit guest pointers. The native tools
-//! (`polydoom-bench`, `polydoom-rngd`, `polydoom-rngd-device`,
-//! `polydoom-viewer`) import the same modules and call the same bodies with
-//! native pointers.
+//! (`polydoom-bench`, `polydoom-viewer`) import the same modules, and the
+//! bench calls the same bodies with native pointers.
 
 #![feature(const_trait_impl)]
 #![no_std]
 
 extern crate alloc;
 
+// Constants
+mod consts;
+
 // Shared layouts
 pub mod mailbox;
 pub mod protocol;
+
+// Input
+pub mod keys;
 
 // Engine seams
 pub mod args;
@@ -36,6 +42,7 @@ use polydoom_engine::{
 };
 use wasm_direct_core::primitive::{SignedPrimitive, UnsignedPrimitive};
 
+pub use self::consts::W1_TICS;
 use self::{
     args::{DEFAULT_ARGS, DEFAULT_IWAD, Launch},
     mailbox::{
@@ -58,6 +65,11 @@ use self::{
 /// `mailbox` points to a live, 64-byte aligned mailbox that outlives the
 /// game state, and the platform writes it while DOOM runs.
 #[inline]
+#[expect(
+    clippy::mut_from_ref,
+    reason = "the game state comes from the leak in `init_game_state`, apart \
+from the IWAD bytes, and lives for the whole run"
+)]
 pub unsafe fn boot(
     mailbox: *mut Mailbox,
     args: &[u8],

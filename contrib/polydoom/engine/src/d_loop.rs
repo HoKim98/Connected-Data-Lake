@@ -1,19 +1,21 @@
+pub use crate::consts::d_loop::{BACKUPTICS, NET_MAXPLAYERS};
 use crate::d_ticcmd::BT_SPECIAL;
+pub use crate::d_ticcmd::TicCmd;
 use crate::doomdef::TICRATE;
 use crate::dummy::DRONE;
 use crate::dummy::NET_CLIENT_CONNECTED;
 use crate::game_state::GameState;
+use crate::i_system::ISystemState;
 use crate::i_system::at_exit;
 use crate::i_system::error;
-use crate::i_system::ISystemState;
+use crate::i_timer::ITimerState;
 use crate::i_timer::get_time;
 use crate::i_timer::get_time_ms;
 use crate::i_timer::sleep;
-use crate::i_timer::ITimerState;
 use crate::i_video::start_tic;
 use crate::index::ToIndex;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
 use crate::platform::DoomPlatform;
 
 pub struct DLoopState {
@@ -77,8 +79,7 @@ impl Default for DLoopState {
     }
 }
 
-pub use crate::d_ticcmd::TicCmd;
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct NetConnectData {
     pub gamemode: i32,
     pub gamemission: i32,
@@ -88,7 +89,7 @@ pub struct NetConnectData {
     pub is_freedoom: bool,
     pub player_class: i32,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct NetGameSettings {
     pub ticdup: i32,
     pub extratics: i32,
@@ -109,20 +110,18 @@ pub struct NetGameSettings {
     pub player_classes: [i32; 8],
 }
 type RunTicFn = fn(&mut GameState, &[TicCmd], &[bool]);
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct LoopInterface {
     pub process_events: Option<fn(&mut GameState)>,
     pub build_ticcmd: Option<fn(&mut GameState, &mut TicCmd, i32)>,
     pub run_tic: Option<RunTicFn>,
     pub run_menu: Option<fn(&mut GameState)>,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct TicCmdSet {
     pub cmds: [TicCmd; 8],
     pub ingame: [bool; 8],
 }
-pub const NET_MAXPLAYERS: u32 = 8;
-pub const BACKUPTICS: i32 = 128;
 static LOCALPLAYER: i32 = 0;
 pub static OFFSETMS: Fixed = Fixed::ZERO;
 fn get_adjusted_time(
@@ -190,10 +189,10 @@ fn build_new_tic(state: &mut GameState) -> bool {
         .expect("non-null function pointer");
     let maketic = state.game.d_loop.maketic;
     build_ticcmd(state, &mut cmd, maketic);
-    state.game.d_loop.ticdata[(state.game.d_loop.maketic % BACKUPTICS).idx()].cmds
-        [LOCALPLAYER.idx()] = cmd;
-    state.game.d_loop.ticdata[(state.game.d_loop.maketic % BACKUPTICS).idx()].ingame
-        [LOCALPLAYER.idx()] = true;
+    state.game.d_loop.ticdata[(state.game.d_loop.maketic % BACKUPTICS).idx()]
+        .cmds[LOCALPLAYER.idx()] = cmd;
+    state.game.d_loop.ticdata[(state.game.d_loop.maketic % BACKUPTICS).idx()]
+        .ingame[LOCALPLAYER.idx()] = true;
     state.game.d_loop.maketic += 1;
     true
 }
@@ -226,7 +225,8 @@ pub fn start_game_loop(
     i_timer: &mut ITimerState,
     platform: &mut dyn DoomPlatform,
 ) {
-    d_loop.lasttime = get_adjusted_time(d_loop, i_timer, &mut *platform) / d_loop.ticdup;
+    d_loop.lasttime =
+        get_adjusted_time(d_loop, i_timer, &mut *platform) / d_loop.ticdup;
 }
 pub fn start_net_game(d_loop: &mut DLoopState, settings: &mut NetGameSettings) {
     settings.consoleplayer = 0;
@@ -315,7 +315,8 @@ fn single_player_clear(set: &mut TicCmdSet) {
 }
 pub fn try_run_tics(state: &mut GameState) {
     let entertic: i32 =
-        get_time(&mut state.io.i_timer, &mut *state.io.platform) / state.game.d_loop.ticdup;
+        get_time(&mut state.io.i_timer, &mut *state.io.platform)
+            / state.game.d_loop.ticdup;
     let realtics: i32 = entertic - state.game.d_loop.try_run_tics_oldentertics;
     state.game.d_loop.try_run_tics_oldentertics = entertic;
     if state.game.d_loop.singletics {
@@ -324,7 +325,8 @@ pub fn try_run_tics(state: &mut GameState) {
         net_update(state);
     }
     let mut lowtic: i32 = get_low_tic(&state.game.d_loop);
-    let availabletics: i32 = lowtic - state.game.d_loop.gametic / state.game.d_loop.ticdup;
+    let availabletics: i32 =
+        lowtic - state.game.d_loop.gametic / state.game.d_loop.ticdup;
     let wanted: i32 = if state.game.d_loop.new_sync {
         availabletics
     } else {
@@ -341,14 +343,16 @@ pub fn try_run_tics(state: &mut GameState) {
     };
     let counts: i32 = wanted.max(1);
     while !players_in_game(&state.game.d_loop)
-        || lowtic < state.game.d_loop.gametic / state.game.d_loop.ticdup + counts
+        || lowtic
+            < state.game.d_loop.gametic / state.game.d_loop.ticdup + counts
     {
         net_update(state);
         lowtic = get_low_tic(&state.game.d_loop);
         if lowtic < state.game.d_loop.gametic / state.game.d_loop.ticdup {
             error("TryRunTics: lowtic < gametic");
         }
-        if get_time(&mut state.io.i_timer, &mut *state.io.platform) / state.game.d_loop.ticdup
+        if get_time(&mut state.io.i_timer, &mut *state.io.platform)
+            / state.game.d_loop.ticdup
             - entertic
             > 0
         {
@@ -360,7 +364,9 @@ pub fn try_run_tics(state: &mut GameState) {
         if !players_in_game(&state.game.d_loop) {
             return;
         }
-        let set_index = (state.game.d_loop.gametic / state.game.d_loop.ticdup % BACKUPTICS).idx();
+        let set_index = (state.game.d_loop.gametic / state.game.d_loop.ticdup
+            % BACKUPTICS)
+            .idx();
         let mut set = state.game.d_loop.ticdata[set_index];
         if !NET_CLIENT_CONNECTED {
             single_player_clear(&mut set);

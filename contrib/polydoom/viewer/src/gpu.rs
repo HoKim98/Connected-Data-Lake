@@ -3,36 +3,13 @@
 
 use std::sync::mpsc;
 
-use crate::frame::{self, Frame};
+use wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 
-pub const SHADER: &str = r#"
-@group(0) @binding(0) var screen: texture_2d<u32>;
-@group(0) @binding(1) var palette: texture_2d<f32>;
-
-struct Varying {
-    @builtin(position) position: vec4<f32>,
-    @location(0) uv: vec2<f32>,
+pub(crate) use crate::consts::gpu::OFFSCREEN_FORMAT;
+use crate::{
+    consts::gpu::SHADER,
+    frame::{self, Frame},
 };
-
-@vertex
-fn vertex_main(@builtin(vertex_index) index: u32) -> Varying {
-    let x = f32((index << 1u) & 2u);
-    let y = f32(index & 2u);
-    var out: Varying;
-    out.position = vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
-    out.uv = vec2<f32>(x, y);
-    return out;
-}
-
-@fragment
-fn fragment_main(fragment: Varying) -> @location(0) vec4<f32> {
-    let size = vec2<f32>(textureDimensions(screen));
-    let texel = vec2<u32>(clamp(fragment.uv * size, vec2<f32>(0.0), size - vec2<f32>(1.0)));
-    let index = textureLoad(screen, texel, 0).r;
-    let color = textureLoad(palette, vec2<u32>(index, 0u), 0);
-    return vec4<f32>(color.rgb, 1.0);
-}
-"#;
 
 /// Opens an adapter and device. `surface` selects a presentation-compatible
 /// adapter; `fallback` selects the CPU adapter (lavapipe).
@@ -59,6 +36,7 @@ pub async fn open(
     Ok((adapter, device, queue))
 }
 
+/// The adapter's name, type, backend and driver.
 pub fn describe(adapter: &wgpu::Adapter) -> String {
     let info = adapter.get_info();
     format!(
@@ -67,6 +45,7 @@ pub fn describe(adapter: &wgpu::Adapter) -> String {
     )
 }
 
+/// A one-layer extent.
 fn extent(width: u32, height: u32) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width,
@@ -88,8 +67,10 @@ impl Viewport {
     /// The largest centered rectangle of `aspect` (width / height) inside the
     /// target.
     pub fn fit(target_width: u32, target_height: u32, aspect: f32) -> Self {
-        let (tw, th) =
-            (target_width.max(1) as f32, target_height.max(1) as f32);
+        let (tw, th) = (
+            target_width.max(1).to_f32_rounded(),
+            target_height.max(1).to_f32_rounded(),
+        );
         let (width, height) = if tw / th > aspect {
             (th * aspect, th)
         } else {
@@ -104,6 +85,7 @@ impl Viewport {
     }
 }
 
+/// The device, its queue, and the palette pipeline with its two textures.
 pub struct Gpu {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -114,6 +96,7 @@ pub struct Gpu {
 }
 
 impl Gpu {
+    /// Builds the palette pipeline for targets of `format`.
     pub fn new(
         device: wgpu::Device,
         queue: wgpu::Queue,
@@ -139,7 +122,7 @@ impl Gpu {
         };
         let palette = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("polydoom palette"),
-            size: extent(256, 1),
+            size: extent(frame::PALETTE_ENTRIES, 1),
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -233,13 +216,14 @@ impl Gpu {
             frame.palette(),
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(frame::PALETTE_BYTES as u32),
+                bytes_per_row: Some(frame::PALETTE_ROW_BYTES),
                 rows_per_image: Some(1),
             },
-            extent(256, 1),
+            extent(frame::PALETTE_ENTRIES, 1),
         );
     }
 
+    /// Records the palette pass into `target` within `viewport`.
     pub fn draw(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -282,6 +266,7 @@ pub struct Readback {
 }
 
 impl Readback {
+    /// A readback buffer for a `width` x `height` target.
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
         let align = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
         let padded_row = (width * 4).div_ceil(align) * align;
@@ -299,10 +284,12 @@ impl Readback {
         }
     }
 
+    /// The target size the buffer covers.
     pub fn size(&self) -> (u32, u32) {
         (self.width, self.height)
     }
 
+    /// Records the copy of `texture` into the buffer.
     pub fn copy(
         &self,
         encoder: &mut wgpu::CommandEncoder,
@@ -347,14 +334,16 @@ impl Readback {
             .map_err(|error| format!("map: {error}"))?
             .map_err(|error| format!("map: {error}"))?;
         let mut rgb =
-            Vec::with_capacity((self.width * self.height * 3) as usize);
+            Vec::with_capacity((self.width * self.height * 3).to_usize());
         {
             let view = slice.get_mapped_range();
             for row in view
-                .chunks_exact(self.padded_row as usize)
-                .take(self.height as usize)
+                .chunks_exact(self.padded_row.to_usize())
+                .take(self.height.to_usize())
             {
-                for texel in row[..(self.width * 4) as usize].chunks_exact(4) {
+                let texels =
+                    row[..(self.width * 4).to_usize()].as_chunks::<4>().0;
+                for texel in texels {
                     if bgra {
                         rgb.extend_from_slice(&[texel[2], texel[1], texel[0]]);
                     } else {
@@ -375,10 +364,8 @@ pub struct Offscreen {
     pub readback: Readback,
 }
 
-pub const OFFSCREEN_FORMAT: wgpu::TextureFormat =
-    wgpu::TextureFormat::Rgba8Unorm;
-
 impl Offscreen {
+    /// A `width` x `height` target with its readback buffer.
     pub fn new(device: &wgpu::Device, width: u32, height: u32) -> Self {
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("polydoom offscreen"),
@@ -401,6 +388,7 @@ impl Offscreen {
     }
 }
 
+/// Answers whether `format` stores blue first.
 pub fn is_bgra(format: wgpu::TextureFormat) -> bool {
     matches!(
         format,

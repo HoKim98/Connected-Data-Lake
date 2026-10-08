@@ -50,16 +50,16 @@ mod payload_tests {
                 .duration_since(std::time::UNIX_EPOCH)
                 .unwrap()
                 .as_nanos();
-            let path = example_runner::temporary_root().join(format!(
-                "polyasm-payload-{}-{unique}",
-                std::process::id()
-            ));
+            let path = wasm_direct_example_base::temporary_root().join(
+                format!("polyasm-payload-{}-{unique}", std::process::id()),
+            );
             fs::create_dir_all(&path).unwrap();
             Self(path)
         }
 
         fn args(&self) -> Args {
-            let mut args = Args::parse_from(["polyasm-bench-runner"]);
+            let mut args =
+                Args::parse_from(["wasm-direct-example-polyasm-bench"]);
             args.build_root = self.0.clone();
             args.data_size = 1;
             args
@@ -243,13 +243,12 @@ struct Args {
         long,
         value_name = "FEATURE",
         default_value = "bench,dylib-polytime,dylib-wasm-wasmtime,\
-                         runtime-interpreter,runtime-jit,\
-                         wasm-direct-dylib-polytime/llvm"
+                         runtime-interpreter,runtime-jit"
     )]
     features: String,
 
     /// Which engines this run measures: native `.so`, Wasmtime `.wasm` and
-    /// the PolyASM `.poly` emitted to a native image by LLVM
+    /// the PolyASM `.poly` emitted to a native image by the host machine
     #[arg(long, value_enum, value_delimiter = ',', default_values_t = [
         Lane::Native,
         Lane::Wasmtime,
@@ -258,7 +257,7 @@ struct Args {
     lane: Vec<Lane>,
 
     /// Which lowering emits the PolyASM image the AOT lane enters
-    #[arg(long, value_name = "EMITTER", default_value = "llvm")]
+    #[arg(long, value_name = "EMITTER", default_value = "machine-host")]
     polytime_emitter: String,
 
     /// The guest package whose artifacts are measured
@@ -266,12 +265,16 @@ struct Args {
         short = 'p',
         long,
         value_name = "PACKAGE",
-        default_value = "polyasm-bench-guest"
+        default_value = "wasm-direct-example-polyasm-bench-guest"
     )]
     package: String,
 
     /// The file stem every artifact of the guest carries
-    #[arg(long, value_name = "STEM", default_value = "polyasm_bench_guest")]
+    #[arg(
+        long,
+        value_name = "STEM",
+        default_value = "wasm_direct_example_polyasm_bench_guest"
+    )]
     stem: String,
 
     /// Build the guest on every named engine before measuring it
@@ -287,11 +290,7 @@ struct Args {
     polyasm_target: String,
 
     /// The toolchain that carries the PolyASM target
-    #[arg(
-        long,
-        value_name = "TOOLCHAIN",
-        default_value = "polyasm-gui"
-    )]
+    #[arg(long, value_name = "TOOLCHAIN", default_value = "polyasm-gui")]
     polyasm_toolchain: String,
 
     /// Which codegen backend lowers the PolyASM guest
@@ -585,7 +584,8 @@ fn build_host(args: &Args, layout: &Layout) -> io::Result<i32> {
         .arg(&args.features)
         .env("CARGO_TARGET_DIR", &layout.build);
     environment(&mut command, layout);
-    let built = wait_for(command, Duration::from_secs(args.host_build_timeout))?;
+    let built =
+        wait_for(command, Duration::from_secs(args.host_build_timeout))?;
     if built != 0 || args.emitter.is_some() {
         return Ok(built);
     }
@@ -663,7 +663,9 @@ fn bench(args: &Args, layout: &Layout, lane: Lane) -> io::Result<i32> {
         command.arg("--polytime-mode").arg(mode);
     }
     if lane == Lane::PolytimeAot {
-        command.arg("--polytime-emitter").arg(&args.polytime_emitter);
+        command
+            .arg("--polytime-emitter")
+            .arg(&args.polytime_emitter);
     }
     if let Some(namespace) = args.namespace.as_deref().filter(|_| !args.all) {
         command.arg("--namespace").arg(namespace);
@@ -698,10 +700,12 @@ fn backend(command: &mut Command, target: &str, named: &str) {
         "CARGO_TARGET_{}_RUSTFLAGS",
         target.replace('-', "_").to_uppercase(),
     );
-    let carried = example_runner::setting(&key).unwrap_or_default();
+    let carried = wasm_direct_example_base::setting(&key).unwrap_or_default();
     command.env(&key, format!("{carried} {flag}"));
 
-    if let Ok(encoded) = example_runner::setting("CARGO_ENCODED_RUSTFLAGS") {
+    if let Ok(encoded) =
+        wasm_direct_example_base::setting("CARGO_ENCODED_RUSTFLAGS")
+    {
         let joined = match encoded.is_empty() {
             true => flag,
             false => format!("{encoded}\u{1f}{flag}"),
@@ -715,7 +719,7 @@ fn backend(command: &mut Command, target: &str, named: &str) {
 /// The one cargo already running where there is one, so a measurement driven
 /// by `cargo run` builds with the same toolchain that built this.
 fn cargo() -> PathBuf {
-    example_runner::setting_os("CARGO")
+    wasm_direct_example_base::setting_os("CARGO")
         .map_or_else(|| PathBuf::from("cargo"), PathBuf::from)
 }
 

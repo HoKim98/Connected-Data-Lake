@@ -67,11 +67,11 @@ and custom buffers use stride-based indexing. The specialization is private.
 Run commands from the repository root:
 
 ```sh
-cargo test -p tensor-runner --no-default-features --offline
-cargo build -p tensor-runner --bin tensor-runner --profile nostd \
+cargo test -p wasm-direct-example-tensor --no-default-features --offline
+cargo build -p wasm-direct-example-tensor --bin wasm-direct-example-tensor --profile nostd \
   --features example-runtime --target x86_64-unknown-linux-gnu \
   -Zbuild-std=core,alloc --offline
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor
 ```
 
 The benchmark covers fused arithmetic, dot product, tiled matrix
@@ -91,11 +91,11 @@ Set `POLYASM_TOOLCHAIN` to a Rust toolchain with the PolyASM target and
 Cranelift backend, and `GUEST_DIR` to a Cargo output directory.
 
 ```sh
-rustup run "$POLYASM_TOOLCHAIN" cargo rustc -p tensor-guest --lib \
+rustup run "$POLYASM_TOOLCHAIN" cargo rustc -p wasm-direct-example-tensor-guest --lib \
   --crate-type cdylib --profile nostd --target polyasm64-unknown-unknown \
   --config 'build.rustflags=["-Zcodegen-backend=cranelift"]' \
   --target-dir "$GUEST_DIR" --offline
-cargo build -p tensor-runner --bin tensor-runner --profile nostd \
+cargo build -p wasm-direct-example-tensor --bin wasm-direct-example-tensor --profile nostd \
   --features example-polytime --target x86_64-unknown-linux-gnu \
   -Zbuild-std=core,alloc --offline
 ```
@@ -107,14 +107,14 @@ runs the combined kernel check.
 
 Use `polyasm32-unknown-unknown` when the backend requires 32-bit addresses.
 Set `GUEST` to the emitted image
-(`$GUEST_DIR/polyasm64-unknown-unknown/nostd/tensor_guest.poly`), `MEMORY`
+(`$GUEST_DIR/polyasm64-unknown-unknown/nostd/wasm_direct_example_tensor_guest.poly`), `MEMORY`
 to the desired initial-memory output, and `INSPECT` to the desired
 inspection output:
 
 ```sh
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner \
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor \
   polytime "$GUEST" 10 "$MEMORY"
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner \
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor \
   polytime-inspect "$GUEST" "$INSPECT"
 ```
 
@@ -145,7 +145,7 @@ paths, and use a 32-bit guest with its matching `MEMORY` and `RECORD`.
 target/debug/wasm-direct build --machine verilog \
   --machine-memory "$MEMORY" --machine-record "$RECORD" \
   --machine-output "$CIRCUIT" "$GUEST"
-target/x86_64-unknown-linux-gnu/nostd/tensor-runner rtl-prepare \
+target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor rtl-prepare \
   "$MEMORY" "$TESTBENCH" "$MEMORY_HEX" "$RECORD" 0 42
 iverilog -g2012 -s bench -o "$SIMULATION" "$CIRCUIT" "$TESTBENCH"
 vvp "$SIMULATION"

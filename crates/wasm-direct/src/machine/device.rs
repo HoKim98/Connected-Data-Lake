@@ -25,7 +25,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum Place {
     #[default]
     VirtualMachine,
@@ -42,7 +42,7 @@ impl From<Place> for ExecutionPlace {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum P4Target {
     #[default]
     Bmv2V1Model,
@@ -202,7 +202,9 @@ impl Options {
             {
                 bail!(
                     InvalidInput,
-                    "DPU CPU execution uses --machine-executor, --machine-arg and --machine-expect-exit; device options require an explicit runner"
+                    "DPU CPU execution uses --machine-executor, --machine-arg \
+                     and --machine-expect-exit; device options require an \
+                     explicit runner"
                 )
             }
         }
@@ -645,8 +647,9 @@ fn assembler_path(path: &Path) -> Result<String> {
 }
 
 fn device_error(error: DeviceError) -> Error {
-    #[cfg(feature = "tracing")]
-    tracing::warn!(%error, "device boundary refused the request");
+    ::wasm_direct_core::tracing::warn!(
+        %error, "device boundary stopped the request"
+    );
     let kind = match error {
         DeviceError::InvalidRequest { .. } => ErrorKind::InvalidInput,
         DeviceError::InputUnavailable { .. }

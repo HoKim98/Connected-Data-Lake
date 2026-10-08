@@ -1,25 +1,46 @@
+//! Failures of PolyASM module decoding, encoding and structural checks.
+
 use core::fmt;
 
 /// A PolyASM validation or decoding failure category.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
+    /// Two functions share one name.
     DuplicateFunction,
+    /// A branch lands outside its function.
     InvalidBranch,
+    /// A call names a function the module leaves undefined.
     InvalidCall,
+    /// Debug metadata names a scope, range or place the function leaves
+    /// undefined.
     InvalidDebugInfo,
+    /// The entry names a function the module leaves undefined.
     InvalidEntry,
+    /// A hint names an instruction range the function leaves undefined.
     InvalidHint,
+    /// An instruction spells its operands in a non-canonical form.
     InvalidInstruction,
+    /// The magic bytes name another format.
     InvalidMagic,
+    /// The module declares an empty linear memory.
     InvalidMemory,
+    /// A compiler property stays unsettled for the code it names.
     InvalidProof,
+    /// An operand names a register the function leaves undeclared.
     InvalidRegister,
+    /// A section holds bytes its kind leaves undefined.
     InvalidSection,
+    /// A source record names a language or a span the format leaves undefined.
     InvalidSource,
+    /// An operand carries a type the instruction leaves undefined.
     InvalidType,
+    /// A count or a length exceeds the field that carries it.
     LimitExceeded,
+    /// Bytes follow the last structure the module declares.
     TrailingData,
+    /// The module ends inside a structure it declares.
     UnexpectedEnd,
+    /// An instruction names an opcode this build leaves undefined.
     UnsupportedInstruction,
 }
 

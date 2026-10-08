@@ -1,3 +1,4 @@
+pub use crate::consts::d_iwad::{DIR_SEPARATOR, DIR_SEPARATOR_S, FILES_DIR};
 use crate::d_mode::GameMission;
 use crate::d_mode::GameMode;
 use crate::filesystem::DoomFileSystem;
@@ -7,16 +8,13 @@ use crate::platform::DoomPlatform;
 use alloc::string::String;
 use alloc::string::ToString;
 use alloc::vec::Vec;
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Iwad {
     pub name: &'static str,
     pub mission: GameMission,
     pub mode: GameMode,
     pub description: &'static str,
 }
-pub const FILES_DIR: &str = ".";
-pub const DIR_SEPARATOR: char = '/';
-pub const DIR_SEPARATOR_S: &str = "/";
 static IWADS: [Iwad; 14] = [
     Iwad {
         name: "doom2.wad",
@@ -115,7 +113,8 @@ fn add_iwad_dir(state: &mut DIwadState, dir: &str) {
 }
 fn dir_is_file(path: &str, filename: &str) -> bool {
     path.len() > filename.len()
-        && path.as_bytes()[path.len() - filename.len() - 1] == DIR_SEPARATOR as u8
+        && path.as_bytes()[path.len() - filename.len() - 1]
+            == DIR_SEPARATOR as u8
         && path[path.len() - filename.len()..].eq_ignore_ascii_case(filename)
 }
 fn check_directory_has_iwad(
@@ -150,7 +149,9 @@ fn search_directory_for_iwad(
         if 1 << iwad.mission as i32 & mask == 0 {
             continue;
         }
-        if let Some(filename) = check_directory_has_iwad(fs, platform, dir, iwad.name) {
+        if let Some(filename) =
+            check_directory_has_iwad(fs, platform, dir, iwad.name)
+        {
             *mission = iwad.mission;
             return Some(filename);
         }
@@ -203,9 +204,17 @@ pub fn try_find_wadby_name(
 ) -> String {
     find_wadby_name(state, fs, filename).unwrap_or_else(|| filename.to_string())
 }
-pub fn find_iwad(state: &mut GameState, mask: i32, mission: &mut GameMission) -> String {
+pub fn find_iwad(
+    state: &mut GameState,
+    mask: i32,
+    mission: &mut GameMission,
+) -> String {
     if let Some(iwadfile) = state.game.options.iwad.clone() {
-        let result = find_wadby_name(&mut state.game.d_iwad, &*state.assets.fs, &iwadfile);
+        let result = find_wadby_name(
+            &mut state.game.d_iwad,
+            &*state.assets.fs,
+            &iwadfile,
+        );
         let Some(result) = result else {
             error(&format!("IWAD file '{iwadfile}' not found!"));
         };
@@ -241,7 +250,9 @@ pub fn save_game_iwadname(gamemission: GameMission) -> &'static str {
 }
 pub fn suggest_game_name(mission: GameMission, mode: GameMode) -> &'static str {
     for iwad in &IWADS {
-        if iwad.mission == mission && (mode == GameMode::Indetermined || iwad.mode == mode) {
+        if iwad.mission == mission
+            && (mode == GameMode::Indetermined || iwad.mode == mode)
+        {
             return iwad.description;
         }
     }

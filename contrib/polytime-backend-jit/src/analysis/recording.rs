@@ -150,13 +150,13 @@ pub enum Directive {
         /// Where the placement put it.
         machine: Placed,
     },
-    /// A refusal one guard decided on.
+    /// A stop one guard decided on.
     ///
-    /// Apart from the `Trap` row's own directive, because a guard's refusal is
+    /// Apart from the `Trap` row's own directive, because a guard's stop is
     /// a site the backend decided to close and never an instruction the
     /// program spelled.
     Trap {
-        /// Which refusal, and the counter the closed site sits at.
+        /// Which stop, and the counter the closed site sits at.
         ///
         /// The pair the trait carries, kept as the pair. It stood here as a
         /// `u32` beside a `u32`: the reason arrived as a number an option
@@ -488,7 +488,7 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
     /// Nothing, because this machine has not been given a selection yet.
     ///
     /// The unit type is the truthful answer while [`Emitter::select`] and
-    /// [`Emitter::finish`] refuse: naming a real instruction here would say
+    /// [`Emitter::finish`] stop: naming a real instruction here would say
     /// bytes come out of that pair, and none do. It becomes this target's own
     /// instruction when the lowering below moves into a selection.
     type Emit = ();
@@ -12889,7 +12889,7 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         Ok(())
     }
 
-    /// Refuses, because this machine selects no instruction.
+    /// Stops, because this machine selects no instruction.
     ///
     /// It writes down what it is directed and nothing else, so a body that
     /// answered a count would say instructions come out of a machine that
@@ -12902,7 +12902,7 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         bail!(Unsupported, "a recorder selects no instruction")
     }
 
-    /// Refuses, for the reason [`Emitter::select`] does here.
+    /// Stops, for the reason [`Emitter::select`] does here.
     #[inline]
     fn finish(
         &self,
@@ -12952,12 +12952,12 @@ impl<const REGISTERS: usize> Emitter for RecordingMachine<REGISTERS> {
         self.forwarded.push(forwarding);
     }
 
-    /// Writes down a landing, and refuses one that names the wrong step.
+    /// Writes down a landing, and stops one that names the wrong step.
     ///
     /// A label names the ordinal of the step it stands before, and a transfer
     /// carries the same ordinals. A backend whose labels have drifted from
     /// its targets emits a body that lands in the wrong place, and it is
-    /// cheaper to refuse it here than to find it in the code a machine wrote.
+    /// cheaper to stop it here than to find it in the code a machine wrote.
     #[inline]
     fn emit_label(&mut self, labeled: Labeled) -> Result<()> {
         let Labeled { step } = labeled;
@@ -13010,7 +13010,7 @@ impl<P: Program + ?Sized, const REGISTERS: usize> Machine<P>
     ///
     /// A caller sizing a buffer from this lends nothing, which is exactly
     /// right until [`Emitter::select`] answers instructions rather than
-    /// refusing.
+    /// stopping.
     #[inline]
     fn upper_bound(
         &self,

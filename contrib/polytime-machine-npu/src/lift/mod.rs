@@ -14,7 +14,7 @@
 
 pub mod access;
 pub mod calls;
-pub mod canon;
+pub(crate) mod canon;
 pub mod elemental;
 pub mod eval;
 pub mod format;

@@ -5,33 +5,25 @@
 //! `-polydoom-fps` cap), runs one sync round trip of the session, and turns
 //! its events into DOOM key words ([`crate::keys`]) and mouse words: buttons
 //! 1/3/2 as bits 0/1/2, horizontal motion times [`MOUSE_GAIN`] in 10-bit
-//! signed steps. It also prints the session lines and a statistics line
+//! signed steps. It also records the session notes and a statistics event
 //! every [`REPORT_MS`].
 
 use alloc::{string::String, vec::Vec};
 
 use wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive, SignedPrimitive, SplitPrimitive},
-    print,
     result::Result,
+    tracing::{enabled, info},
 };
 use wasm_direct_x11::{Display, Event, Session, WindowSpec, read_all};
 
+pub use crate::consts::screen::{MOUSE_GAIN, REPORT_MS, TITLE};
 use crate::{
+    consts::screen::{HEIGHT, WIDTH},
     keys,
     mailbox::{INPUT_MOUSE, INPUT_SLOTS, Mailbox},
+    protocol::INPUT_RELEASE,
 };
-
-const WIDTH: u16 = 320;
-const HEIGHT: u16 = 200;
-
-/// Pointer pixels to DOOM mouse units.
-pub const MOUSE_GAIN: i32 = 4;
-
-/// Milliseconds between statistics lines.
-pub const REPORT_MS: i64 = 5000;
-
-pub const TITLE: &str = "polydoom (wasm-direct run)";
 
 /// The guest options of the X11 mode, read from `RUN/polydoom.args`.
 pub struct Options {
@@ -54,9 +46,9 @@ pub struct Options {
     /// (the pointer returns to the window centre); otherwise motion turns
     /// the player while a mouse button is held.
     pub mouse: bool,
-    /// `-polydoom-watch DIR`: present the frames another backend writes to
-    /// `DIR/frame` (polydoom-rngd on a real or emulated RNGD PE) and send
-    /// this window's keys and mouse to `DIR/input`.
+    /// `-polydoom-watch DIR`: present the frames another run of the guest
+    /// writes to `DIR/frame` and send this window's keys and mouse to
+    /// `DIR/input`.
     pub watch: Option<String>,
 }
 
@@ -125,6 +117,13 @@ fn push_mouse(mailbox: &mut Mailbox, buttons: u8, mut dx: i32) {
     }
 }
 
+/// Answers whether a subscriber records the statistics events, which alone
+/// read the process CPU time.
+#[inline]
+fn recording() -> bool {
+    enabled!(::wasm_direct_core::tracing::Level::INFO)
+}
+
 /// User plus system CPU time of this process in clock ticks (1/100 s).
 async fn cpu_ticks() -> Option<u64> {
     let data = read_all("/proc/self/stat").await?;
@@ -180,7 +179,7 @@ impl Screen {
             started_cpu: 0,
             mark: (0, 0, 0, 0, 0),
         };
-        screen.print_notes().await;
+        screen.record_notes();
         Ok(Some(screen))
     }
 
@@ -194,7 +193,11 @@ impl Screen {
         now_ms: i64,
     ) -> Result<bool> {
         if self.started_ms.is_none() {
-            let cpu = cpu_ticks().await.unwrap_or(0);
+            let cpu = if recording() {
+                cpu_ticks().await.unwrap_or(0)
+            } else {
+                0
+            };
             self.started_ms = Some(now_ms);
             self.started_cpu = cpu;
             self.mark = (now_ms, cpu, 0, 0, 0);
@@ -215,7 +218,7 @@ impl Screen {
         }
         let events = self.session.step().await?;
         self.feed(mailbox, events);
-        self.print_notes().await;
+        self.record_notes();
         self.report(now_ms).await;
         Ok(!self.session.is_closed())
     }
@@ -235,7 +238,7 @@ impl Screen {
                         let word = if pressed {
                             u16::from(key)
                         } else {
-                            0x8000 | u16::from(key)
+                            INPUT_RELEASE | u16::from(key)
                         };
                         push(mailbox, word);
                     }
@@ -272,19 +275,21 @@ impl Screen {
         }
     }
 
-    /// Prints the closing statistics and closes the connection (the server
+    /// Records the closing statistics and closes the connection (the server
     /// then destroys the window).
     pub async fn close(mut self, now_ms: i64) {
-        self.print_notes().await;
+        self.record_notes();
         let name = String::from(self.session.display_name());
         let stats = self.session.close().await;
         let started = self.started_ms.unwrap_or(now_ms);
         let seconds = (now_ms - started).max(1).to_f64_rounded() / 1000.0;
         let cpu = match self.started_ms {
-            Some(_) => cpu_ticks().await.unwrap_or(self.started_cpu),
-            None => self.started_cpu,
+            Some(_) if recording() => {
+                cpu_ticks().await.unwrap_or(self.started_cpu)
+            }
+            _ => self.started_cpu,
         };
-        print::println!(
+        info!(
             "polydoom-x11: summary {} frames presented in {:.1} s ({:.2} \
              frames/s), {} uploads, {} rows, {} bytes to the X server ({:.0} \
              bytes/s), {} bytes back, {} key events, cpu {:.0}%, display {}",
@@ -302,15 +307,18 @@ impl Screen {
         );
     }
 
-    async fn print_notes(&mut self) {
+    /// Records the notes the session gathered.
+    fn record_notes(&mut self) {
         for note in self.session.take_notes() {
-            print::println!("polydoom-x11: {note}");
+            info!("polydoom-x11: {note}");
         }
     }
 
+    /// Records a statistics event once [`REPORT_MS`] passed since the last
+    /// one.
     async fn report(&mut self, now_ms: i64) {
         let (mark_ms, mark_cpu, mark_frames, mark_bytes, mark_rows) = self.mark;
-        if now_ms - mark_ms < REPORT_MS {
+        if now_ms - mark_ms < REPORT_MS || !recording() {
             return;
         }
         let cpu = cpu_ticks().await.unwrap_or(mark_cpu);
@@ -318,7 +326,7 @@ impl Screen {
         let seconds = (now_ms - mark_ms).to_f64_rounded() / 1000.0;
         let frames = stats.presented - mark_frames;
         let bytes = stats.bytes_sent - mark_bytes;
-        print::println!(
+        info!(
             "polydoom-x11: {:.1} frames/s presented, {:.0} KB/s to the X \
              server, {:.0} rows/frame, cpu {:.0}%, {} key events",
             frames.to_f64_rounded() / seconds,

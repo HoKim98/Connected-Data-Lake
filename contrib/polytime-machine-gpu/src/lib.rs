@@ -29,8 +29,8 @@
 //! finalization. The kernel traps on ordinals outside its emitted record table.
 //!
 //! Crossing back out is not possible while the kernel runs, which is why
-//! [`Emitter::emit_EpipeRunHost`] and each runtime-work row are refused here.
-//! A record that must reach the host is a work's `poll`
+//! [`Emitter::emit_EpipeRunHost`] and each runtime-work row end with an error
+//! here. A record that must reach the host is a work's `poll`
 //! ([`::polyasm_format::work::Role::Poll`]): it returns, and a launch enters
 //! it again. Nothing in this crate invents a second way for a record to end
 //! and resume, because the format already has one.
@@ -43,10 +43,11 @@
 //! feature; default emission uses only `core`, `alloc` and core builtins.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
-//! Anything said is said through `tracing`, behind the `tracing` and
-//! `tracing-debug` features. Nothing here prints.
+//! Every span goes through [`::wasm_direct_core::tracing`], which the
+//! `tracing` feature switches on.
 
 #![feature(const_trait_impl)]
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate alloc;
@@ -54,9 +55,10 @@ extern crate alloc;
 extern crate std;
 
 mod arch;
+mod consts;
 mod options;
 pub use arch::ptx::{NativeEmitter, NativeMachine};
-use arch::ptx::{consts, emit, float, machine, select, sink};
+use arch::ptx::{emit, float, machine, select, sink};
 
 pub use ::polytime_core::{
     Result,

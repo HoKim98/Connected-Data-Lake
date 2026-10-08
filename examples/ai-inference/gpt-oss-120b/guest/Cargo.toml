@@ -1,17 +1,17 @@
 [package]
-name = "gpt-oss-120b-guest"
+name = "wasm-direct-example-ai-inference-gpt-oss-120b-guest"
 description = "GPT-OSS PolyASM HTTP guest in the structure of its reference model"
 
 authors = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -36,7 +36,7 @@ tracing = [
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-regex = { version = "1.12.4", default-features = false, features = ["unicode"] }
+regex = { workspace = true, features = ["unicode"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }
 tracing = { workspace = true, optional = true }
@@ -50,4 +50,4 @@ wasm-direct-core = { workspace = true, features = [
     "macros",
 ] }
 wasm-direct-http = { workspace = true, features = ["macros"] }
-wasm-direct-service-ai-inference-protocol = { path = "../../../../services/ai-inference/protocol" }
+wasm-direct-service-ai-inference-protocol = { workspace = true }

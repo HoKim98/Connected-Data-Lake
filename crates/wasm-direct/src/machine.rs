@@ -12,8 +12,9 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::machine::{GPU_STACK_ALIGNMENT, OBJECT_BYTES, PERF_HEADER};
+
 mod bpf;
-mod consts;
 mod cpu;
 mod device;
 mod packet;
@@ -24,7 +25,8 @@ mod vm;
 
 use program::Program;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+/// The machine one artifact is emitted for and executed on.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ValueEnum)]
 enum Target {
     #[value(alias = "linux-ebpf")]
     Ebpf,
@@ -48,6 +50,7 @@ enum Target {
 }
 
 impl Target {
+    /// The file extension of this machine's artifact.
     fn extension(self) -> &'static str {
         match self {
             Self::Ebpf | Self::Xdp | Self::Ubpf => "bpf",
@@ -61,6 +64,7 @@ impl Target {
         }
     }
 
+    /// The name a report row carries for this machine.
     fn name(self) -> &'static str {
         match self {
             Self::Ebpf => "ebpf",
@@ -109,11 +113,72 @@ impl Target {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Answers the register `name` spells, in any letter case.
+fn register(name: &str) -> Result<Register> {
+    Register::EVERY
+        .into_iter()
+        .find(|register| format!("{register:?}").eq_ignore_ascii_case(name))
+        .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))
+}
+
+/// Answers whether `left` and `right` designate one file.
+///
+/// A missing path resolves through its parent: two new output names designate
+/// one file through a symlinked directory before either file exists.
+fn aliases(left: &Path, right: &Path) -> Result<bool> {
+    fn resolved(path: &Path) -> Result<PathBuf> {
+        match std::fs::canonicalize(path) {
+            Ok(path) => Ok(path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                if std::fs::symlink_metadata(path)
+                    .is_ok_and(|metadata| metadata.file_type().is_symlink())
+                {
+                    bail!(
+                        InvalidInput,
+                        "an output path names a dangling symlink: {}",
+                        path.display()
+                    )
+                }
+                let parent = path
+                    .parent()
+                    .filter(|parent| !parent.as_os_str().is_empty())
+                    .unwrap_or_else(|| Path::new("."));
+                let name = path
+                    .file_name()
+                    .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
+                Ok(std::fs::canonicalize(parent)?.join(name))
+            }
+            Err(error) => Err(error.into()),
+        }
+    }
+    if resolved(left)? == resolved(right)? {
+        return Ok(true);
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(left), Ok(right)) =
+            (std::fs::metadata(left), std::fs::metadata(right))
+        {
+            return Ok(left.dev() == right.dev() && left.ino() == right.ino());
+        }
+    }
+    Ok(false)
+}
+
+/// Nanoseconds since `started`, the unit every timing row carries.
+#[inline]
+fn elapsed_ns(started: std::time::Instant) -> f64 {
+    started.elapsed().as_secs_f64() * 1e9
+}
+
+/// One integer register and the value it holds.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct RegisterValue {
     register: Register,
     value: u64,
 }
+
 impl FromStr for RegisterValue {
     type Err = Error;
 
@@ -121,10 +186,7 @@ impl FromStr for RegisterValue {
         let Some((name, value)) = input.split_once('=') else {
             bail!(InvalidInput, "a register value is written r0=42")
         };
-        let register = Register::EVERY
-            .into_iter()
-            .find(|register| format!("{register:?}").eq_ignore_ascii_case(name))
-            .ok_or_else(|| Error::from_kind(ErrorKind::InvalidInput))?;
+        let register = self::register(name)?;
         let parsed = match value.strip_prefix("0x") {
             Some(hex) => u64::from_str_radix(hex, 16),
             None => value.parse(),
@@ -162,7 +224,7 @@ pub(super) struct Selection {
     /// Exact FPGA board target from the PolyASM board ABI.
     #[arg(long, requires = "machine")]
     machine_board: Option<String>,
-    /// Verify an integer register after execution, repeatable: r0=42.
+    /// Expected integer register after execution, repeatable: r0=42.
     #[arg(long, requires = "machine", value_name = "REGISTER=VALUE")]
     machine_expect: Vec<RegisterValue>,
     /// Overlay initial linear memory starting at byte zero.
@@ -182,12 +244,14 @@ pub(super) struct Selection {
     machine_register: Vec<RegisterValue>,
 }
 
+/// The inputs of one machine build.
 pub(super) struct Building<'a> {
     pub(super) files: &'a [PathBuf],
     pub(super) directory: Option<&'a Path>,
 }
 
 impl Selection {
+    /// Answers whether the request selects a machine.
     pub(super) fn selected(&self) -> bool {
         #[cfg(feature = "polyverse")]
         if self.gui.selected() {
@@ -196,13 +260,17 @@ impl Selection {
         self.machine.is_some()
     }
 
-    fn validate(&self, files: &[PathBuf]) -> Result<Target> {
-        #[cfg(feature = "polyverse")]
-        let selected = self
-            .machine
-            .or(self.gui.selected().then_some(Target::Shader));
-        #[cfg(not(feature = "polyverse"))]
-        let selected = self.machine;
+    /// Answers the selected machine once every option agrees with it.
+    fn target(&self, files: &[PathBuf]) -> Result<Target> {
+        let selected = cfg_select! {
+            feature = "polyverse" => {
+                self.machine
+                    .or(self.gui.selected().then_some(Target::Shader))
+            },
+            _ => {
+                self.machine
+            },
+        };
         let Some(target) = selected else {
             bail!(InvalidInput, "no machine was selected")
         };
@@ -230,7 +298,8 @@ impl Selection {
         {
             bail!(
                 InvalidInput,
-                "initial register values require ubpf, verilog, shader or an x86_64 packet invocation"
+                "initial register values require ubpf, verilog, shader or an \
+                 x86_64 packet invocation"
             )
         }
         if self.machine_memory.is_some()
@@ -257,18 +326,19 @@ impl Selection {
         {
             bail!(
                 InvalidInput,
-                "CPU executables return integer R0 through --machine-expect-exit"
+                "CPU executables return integer R0 through \
+                 --machine-expect-exit"
             )
         }
-        self.shader.validate(target)?;
-        self.device.validate(target)?;
-        self.vm.validate(vm::Validation {
+        self.shader.check(target)?;
+        self.device.check(target)?;
+        self.vm.check(vm::Checking {
             target,
             external_runner: self.device.runner_selected(),
         })?;
-        self.linux.validate(target)?;
-        self.packet.validate(target)?;
-        self.packet.validate_files(
+        self.linux.check(target)?;
+        self.packet.check(target)?;
+        self.packet.check_files(
             files,
             self.machine_memory.as_deref(),
             self.machine_memory_output.as_deref(),
@@ -300,12 +370,14 @@ impl Selection {
         {
             bail!(
                 InvalidInput,
-                "external devices receive inputs through their runner arguments and validate results through --machine-device-expect-exit"
+                "external devices receive inputs through their runner \
+                 arguments and report results through \
+                 --machine-device-expect-exit"
             )
         }
         #[cfg(feature = "polyverse")]
         {
-            self.gui.validate(target)?;
+            self.gui.check(target)?;
             if self.gui.selected()
                 && (!self.machine_register.is_empty()
                     || !self.machine_expect.is_empty()
@@ -313,13 +385,15 @@ impl Selection {
             {
                 bail!(
                     InvalidInput,
-                    "GUI fragments receive pixel coordinates; register inputs and expectations belong to compute execution"
+                    "GUI fragments receive pixel coordinates; register inputs \
+                     and expectations belong to compute execution"
                 )
             }
         }
         Ok(target)
     }
 
+    /// Opens one container for `target`.
     fn open(&self, source: &Path, target: Target) -> Result<Program> {
         Program::open(program::Opening {
             source,
@@ -329,6 +403,7 @@ impl Selection {
         })
     }
 
+    /// The Verilog machine options, with the selected board.
     fn verilog_options(
         &self,
     ) -> polytime_machine_verilog::VerilogMachineOptions {
@@ -340,16 +415,18 @@ impl Selection {
         options
     }
 
+    /// Emits one artifact per input.
     pub(super) fn build(&self, building: Building<'_>) -> Result<()> {
         let Building { files, directory } = building;
-        let target = self.validate(files)?;
+        let target = self.target(files)?;
         if !self.machine_expect.is_empty()
             || self.machine_memory_output.is_some()
             || self.packet.output_selected()
         {
             bail!(
                 InvalidInput,
-                "build does not execute register expectations or final memory output"
+                "register expectations and final memory output belong to run \
+                 and bench"
             )
         }
         if let Some(directory) = directory {
@@ -368,7 +445,7 @@ impl Selection {
                 (None, None) => named,
             };
             self.packet
-                .validate_artifact_output(packet::ArtifactOutput {
+                .check_artifact_output(packet::ArtifactOutput {
                     output: &output,
                     sources: files,
                     memory: self.machine_memory.as_deref(),
@@ -391,20 +468,24 @@ impl Selection {
                 continue;
             }
             let program = self.open(source, target)?;
-            #[cfg(feature = "polyverse")]
-            let artifact = if self.gui.selected() {
-                self.gui.artifact(&program)?
-            } else {
-                self.artifact(Artifact {
-                    program: &program,
-                    target,
-                })?
+            let artifact = cfg_select! {
+                feature = "polyverse" => {
+                    if self.gui.selected() {
+                        self.gui.artifact(&program)?
+                    } else {
+                        self.artifact(Artifact {
+                            program: &program,
+                            target,
+                        })?
+                    }
+                },
+                _ => {
+                    self.artifact(Artifact {
+                        program: &program,
+                        target,
+                    })?
+                },
             };
-            #[cfg(not(feature = "polyverse"))]
-            let artifact = self.artifact(Artifact {
-                program: &program,
-                target,
-            })?;
             if target == Target::Cuda {
                 self.device.build_cuda(&artifact, &output)?;
             } else if self.device.compiles(target) {
@@ -416,47 +497,63 @@ impl Selection {
             } else {
                 std::fs::write(&output, artifact)?;
             }
-            #[cfg(feature = "tracing")]
-            tracing::info!(machine = target.name(), output = %output.display(), "emitted machine artifact");
+            ::wasm_direct_core::tracing::info!(
+                machine = target.name(),
+                output = %output.display(),
+                "emitted machine artifact",
+            );
         }
         Ok(())
     }
 
+    /// Runs `body` on a Verilog machine over a copy of `program`'s memory.
+    fn verilog<T>(
+        &self,
+        program: &Program,
+        body: impl FnOnce(
+            &mut polytime_machine_verilog::VerilogMachine<'_, 32>,
+        ) -> Result<T>,
+    ) -> Result<T> {
+        let mut object = vec![0; OBJECT_BYTES];
+        let mut memory = program.memory.clone();
+        let mut machine = polytime_machine_verilog::VerilogMachine::<32>::new(
+            ::polytime_machine_verilog::machine::Creating {
+                code: &program.code,
+                bodies: &program.records,
+                linear: &mut memory,
+                object: &mut object,
+                options: self.verilog_options(),
+            },
+        )?;
+        body(&mut machine)
+    }
+
+    /// Emits the artifact `target` executes for one program.
     fn artifact(&self, artifact: Artifact<'_>) -> Result<Vec<u8>> {
         let Artifact { program, target } = artifact;
         match target {
             Target::Ebpf | Target::Xdp => bpf::artifact(program),
             Target::Ubpf => ubpf::artifact(program),
-            Target::Verilog => {
-                let mut object = vec![0; 16 * 1024 * 1024];
-                let mut memory = program.memory.clone();
-                let mut machine =
-                    polytime_machine_verilog::VerilogMachine::<32>::new(
-                        ::polytime_machine_verilog::machine::Creating {
-                            code: &program.code,
-                            bodies: &program.records,
-                            linear: &mut memory,
-                            object: &mut object,
-                            options: self.verilog_options(),
-                        },
-                    )?;
-                program.emit(&mut machine)?;
+            Target::Verilog => self.verilog(program, |machine| {
+                program.emit(machine)?;
                 machine.emit_top()?;
                 Ok(machine.emitted().to_vec())
-            }
+            }),
             Target::Ptx | Target::Cuda => {
-                let mut object = vec![0; 16 * 1024 * 1024];
+                let mut object = vec![0; OBJECT_BYTES];
                 let mut options =
                     polytime_machine_gpu::GpuMachineOptions::default();
                 let frame_bytes = program.frame_bytes()?;
-                let stack_top = (program.memory.len() as u64)
-                    & !(consts::GPU_STACK_ALIGNMENT - 1);
+                let stack_top =
+                    (program.memory.len() as u64) & !(GPU_STACK_ALIGNMENT - 1);
                 if stack_top.saturating_sub(program.linked_data_bytes as u64)
                     < u64::from(frame_bytes)
                 {
                     bail!(
                         InvalidInput,
-                        "PTX linear memory has insufficient stack space; supply --machine-memory with room for guest data and call frames"
+                        "PTX linear memory has insufficient stack space; \
+                         supply --machine-memory with room for guest data and \
+                         call frames"
                     )
                 }
                 options.frame_bytes = options.frame_bytes.max(frame_bytes);
@@ -483,7 +580,7 @@ impl Selection {
                         entry: program.entry,
                     },
                 )?;
-                let mut object = vec![0; 16 * 1024 * 1024];
+                let mut object = vec![0; OBJECT_BYTES];
                 let mut machine =
                     polytime_machine_dpu::DpuMachine::<19, 1024>::new(
                         &mut object,
@@ -499,7 +596,8 @@ impl Selection {
             Target::Shader => self.shader.artifact(program),
             Target::P4 => bail!(
                 Unsupported,
-                "P4 requires a switch-specific compiler and device runtime; no switch target is configured"
+                "P4 requires a switch-specific compiler and device runtime; no \
+                 switch target is configured"
             ),
             Target::X86_64 | Target::Aarch64 | Target::Rv64 => bail!(
                 Unsupported,
@@ -508,8 +606,9 @@ impl Selection {
         }
     }
 
+    /// Executes every input once.
     pub(super) fn run(&self, files: &[PathBuf]) -> Result<()> {
-        let target = self.validate(files)?;
+        let target = self.target(files)?;
         #[cfg(feature = "polyverse")]
         if self.gui.selected() && files.len() != 1 {
             bail!(InvalidInput, "one GUI session presents one shader input")
@@ -536,35 +635,15 @@ impl Selection {
                 self.device.execute_p4(source, 1)?;
                 continue;
             }
-            if target == Target::Ubpf
-                && source
-                    .extension()
-                    .is_some_and(|extension| extension == "bpf")
-            {
+            if target == Target::Ubpf && raw_bpf(source) {
                 self.execute_ubpf_artifact(ubpf::Execution {
                     source,
                     samples: 1,
                 })?;
                 continue;
             }
-            if matches!(target, Target::Ebpf | Target::Xdp)
-                && source
-                    .extension()
-                    .is_some_and(|extension| extension == "bpf")
-            {
-                if self.machine_record.is_some() {
-                    bail!(
-                        InvalidInput,
-                        "a raw BPF artifact starts at its first instruction and has no record table"
-                    )
-                }
-                self.linux.execute(bpf::Execution {
-                    packet: &self.packet,
-                    bytes: &std::fs::read(source)?,
-                    target,
-                    samples: 1,
-                    expected: &self.machine_expect,
-                })?;
+            if matches!(target, Target::Ebpf | Target::Xdp) && raw_bpf(source) {
+                self.execute_kernel_bpf(source, target, 1)?;
                 continue;
             }
             #[cfg(feature = "polyverse")]
@@ -605,13 +684,36 @@ impl Selection {
         Ok(())
     }
 
+    /// Runs one raw BPF artifact through the kernel `samples` times.
+    fn execute_kernel_bpf(
+        &self,
+        source: &Path,
+        target: Target,
+        samples: usize,
+    ) -> Result<Vec<f64>> {
+        if self.machine_record.is_some() {
+            bail!(
+                InvalidInput,
+                "a raw BPF artifact starts at its first instruction and has no \
+                 record table"
+            )
+        }
+        self.linux.execute(bpf::Execution {
+            packet: &self.packet,
+            bytes: &std::fs::read(source)?,
+            target,
+            samples,
+            expected: &self.machine_expect,
+        })
+    }
+
+    /// Executes one program `samples` times and answers each timing.
     fn execute(&self, execution: Execution<'_>) -> Result<Vec<f64>> {
         let Execution {
             program,
             target,
             samples,
         } = execution;
-        let mut memory = program.memory.clone();
         if self.device.external(target) {
             let artifact = self.artifact(Artifact { program, target })?;
             return self.device.execute(device::Execution {
@@ -628,35 +730,23 @@ impl Selection {
             Target::Ubpf => {
                 self.execute_ubpf(ubpf::ProgramExecution { program, samples })
             }
-            Target::Verilog => {
-                let mut object = vec![0; 16 * 1024 * 1024];
-                let mut machine =
-                    polytime_machine_verilog::VerilogMachine::<32>::new(
-                        ::polytime_machine_verilog::machine::Creating {
-                            code: &program.code,
-                            bodies: &program.records,
-                            linear: &mut memory,
-                            object: &mut object,
-                            options: self.verilog_options(),
-                        },
-                    )?;
+            Target::Verilog => self.verilog(program, |machine| {
                 let measured = self.measure(Measuring {
-                    machine: &mut machine,
+                    machine: &mut *machine,
                     entry: program.entry,
                     initial: None,
                     registers: &self.machine_register,
                     memory: &program.memory,
                     samples,
                 })?;
-                #[cfg(feature = "tracing")]
-                tracing::info!(
+                ::wasm_direct_core::tracing::info!(
                     cycles = machine.cycles(),
                     retired = machine.retired(),
                     board = machine.board().target(),
                     "Verilog record completed"
                 );
                 Ok(measured)
-            }
+            }),
             Target::Shader => self.shader.execute(shader::Execution {
                 program,
                 samples,
@@ -684,6 +774,8 @@ impl Selection {
         }
     }
 
+    /// Enters one record `samples` times from the same initial state and
+    /// answers each timing.
     fn measure(
         &self,
         measuring: Measuring<'_, impl Environment>,
@@ -715,7 +807,7 @@ impl Selection {
             }
             let started = std::time::Instant::now();
             std::hint::black_box(machine.enter(entry)?);
-            timings.push(started.elapsed().as_secs_f64() * 1_000_000_000.0);
+            timings.push(elapsed_ns(started));
             for &RegisterValue { register, value } in &self.machine_expect {
                 let Some(&actual) =
                     machine.registers().get(usize::from(register.number()))
@@ -728,7 +820,8 @@ impl Selection {
                 if actual != value {
                     bail!(
                         InvalidData,
-                        "machine returned {register:?}={actual}, expected {value}"
+                        "machine returned {register:?}={actual}, expected \
+                         {value}"
                     )
                 }
             }
@@ -736,8 +829,7 @@ impl Selection {
         if let Some(output) = &self.machine_memory_output {
             std::fs::write(output, machine.linear())?;
         }
-        #[cfg(feature = "tracing")]
-        tracing::info!(
+        ::wasm_direct_core::tracing::info!(
             record = entry,
             r0 = machine.registers()[0],
             samples,
@@ -747,15 +839,20 @@ impl Selection {
     }
 }
 
+/// One program and the machine its artifact is emitted for.
 struct Artifact<'a> {
     program: &'a Program,
     target: Target,
 }
+
+/// One program, its machine and the number of timed executions.
 struct Execution<'a> {
     program: &'a Program,
     target: Target,
     samples: usize,
 }
+
+/// One machine and the state every timed entry starts from.
 struct Measuring<'a, M> {
     machine: &'a mut M,
     entry: u32,
@@ -765,14 +862,18 @@ struct Measuring<'a, M> {
     samples: usize,
 }
 
+/// The inputs, the report file and the sample count of one machine
+/// benchmark.
 #[cfg(feature = "bench")]
 pub(super) struct Benchmarking<'a> {
     pub(super) files: &'a [PathBuf],
     pub(super) output: &'a Path,
     pub(super) samples: usize,
 }
+
 #[cfg(feature = "bench")]
 impl Selection {
+    /// Measures every input and appends one row per input to `PERF.csv`.
     pub(super) fn bench(&self, benchmarking: Benchmarking<'_>) -> Result<()> {
         use std::io::Write;
         let Benchmarking {
@@ -780,7 +881,7 @@ impl Selection {
             output,
             samples,
         } = benchmarking;
-        let target = self.validate(files)?;
+        let target = self.target(files)?;
         if samples == 0 {
             bail!(InvalidInput, "a machine benchmark needs samples")
         }
@@ -791,7 +892,8 @@ impl Selection {
         if self.gui.selected() {
             bail!(
                 InvalidInput,
-                "GUI presentation uses run --gui; benchmark compute with --machine shader"
+                "GUI presentation uses run --gui; benchmark compute with \
+                 --machine shader"
             )
         }
         if output.file_name().is_none_or(|name| name != "PERF.csv") {
@@ -800,7 +902,6 @@ impl Selection {
                 "machine benchmarks must be written to PERF.csv"
             )
         }
-        const HEADER: &str = "date,guest,lane,rustc,toolchain,case,lower_ns,estimate_ns,upper_ns,samples,measurement_s,poly_md5,so_md5,outcome\n";
         let existing = match std::fs::read_to_string(output) {
             Ok(existing) => existing,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
@@ -809,7 +910,7 @@ impl Selection {
             Err(error) => return Err(error.into()),
         };
         if !existing.is_empty()
-            && (!existing.starts_with(HEADER) || !existing.ends_with('\n'))
+            && (!existing.starts_with(PERF_HEADER) || !existing.ends_with('\n'))
         {
             bail!(
                 InvalidData,
@@ -849,11 +950,7 @@ impl Selection {
                     )?,
                     "wgsl-compute-dispatch-submit-wait".to_string(),
                 )
-            } else if target == Target::Ubpf
-                && source
-                    .extension()
-                    .is_some_and(|extension| extension == "bpf")
-            {
+            } else if target == Target::Ubpf && raw_bpf(source) {
                 (
                     self.execute_ubpf_artifact(ubpf::Execution {
                         source,
@@ -862,25 +959,11 @@ impl Selection {
                     String::from("bpf-independent-runtime"),
                 )
             } else if matches!(target, Target::Ebpf | Target::Xdp)
-                && source
-                    .extension()
-                    .is_some_and(|extension| extension == "bpf")
+                && raw_bpf(source)
             {
-                if self.machine_record.is_some() {
-                    bail!(
-                        InvalidInput,
-                        "a raw BPF artifact starts at its first instruction and has no record table"
-                    )
-                }
                 (
-                    self.linux.execute(bpf::Execution {
-                        packet: &self.packet,
-                        bytes: &std::fs::read(source)?,
-                        target,
-                        samples,
-                        expected: &self.machine_expect,
-                    })?,
-                    String::from("bpf-kernel-test-run"),
+                    self.execute_kernel_bpf(source, target, samples)?,
+                    String::from("bpf-kernel-prog-run"),
                 )
             } else if target == Target::P4 {
                 (
@@ -914,9 +997,11 @@ impl Selection {
             let date = jiff::Timestamp::now().strftime("%Y-%m-%d");
             writeln!(
                 &mut rows,
-                "{date},\"{guest}\",polytime-machine-{},not-applicable,machine-runtime,{case},{lower:.3},{mean:.3},{upper:.3},{samples},{:.9},,,measured-min-mean-max",
+                "{date},\"{guest}\",polytime-machine-{},not-applicable,\
+                 machine-runtime,{case},{lower:.3},{mean:.3},{upper:.3},\
+                 {samples},{:.9},,,measured-min-mean-max",
                 target.name(),
-                total / 1_000_000_000.0
+                total / 1e9
             )?;
         }
         let mut file = std::fs::OpenOptions::new()
@@ -924,29 +1009,16 @@ impl Selection {
             .append(true)
             .open(output)?;
         if existing.is_empty() {
-            file.write_all(HEADER.as_bytes())?;
+            file.write_all(PERF_HEADER.as_bytes())?;
         }
         file.write_all(&rows)?;
         Ok(())
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn register_values_use_declared_names_and_unsigned_words() {
-        assert_eq!(
-            "r1=0x40".parse::<RegisterValue>().unwrap(),
-            RegisterValue {
-                register: Register::R1,
-                value: 64
-            }
-        );
-        for invalid in
-            ["1=64", "r32=64", "r0=-1", "r0=18446744073709551616", "r0"]
-        {
-            assert!(invalid.parse::<RegisterValue>().is_err());
-        }
-    }
+/// Answers whether `source` is a raw BPF artifact.
+fn raw_bpf(source: &Path) -> bool {
+    source
+        .extension()
+        .is_some_and(|extension| extension == "bpf")
 }

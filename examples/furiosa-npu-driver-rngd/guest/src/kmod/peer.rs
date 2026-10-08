@@ -27,7 +27,7 @@ const ENODEV: i32 = -19;
 const EIO: i32 = -5;
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) struct PeerDesc {
     pub(crate) file_id: u32,
     pub(crate) npu_id: u32,
@@ -41,21 +41,21 @@ impl PeerDesc {
 
 const _: () = assert!(core::mem::size_of::<PeerDesc>() == 24);
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Mapping { address: u64, size: u64, mapped: bool }
 
 impl Mapping {
     const EMPTY: Self = Self { address: 0, size: 0, mapped: false };
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Member { chip: u32, vid: u32, file_id: u32, bar2: Mapping, bar4: Mapping }
 
 impl Member {
     const EMPTY: Self = Self { chip: u32::MAX, vid: 0, file_id: 0, bar2: Mapping::EMPTY, bar4: Mapping::EMPTY };
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Group {
     members: [Member; REMOTES],
     count: usize,

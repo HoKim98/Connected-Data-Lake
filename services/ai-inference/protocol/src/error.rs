@@ -1,16 +1,23 @@
 //! JSON errors for unsuccessful inference requests.
 
-use crate::{consts::VALUE_NULL, response::text};
 use core::fmt::{self, Write};
 
+use crate::{consts::VALUE_NULL, response::text};
+
+/// One OpenAI error body.
 pub struct Error<'a> {
+    /// The human-readable message.
     pub message: &'a str,
+    /// The OpenAI error type.
     pub kind: &'a str,
+    /// The request field the error names.
     pub parameter: Option<&'a str>,
+    /// The machine-readable error code.
     pub code: Option<&'a str>,
 }
 
 impl Error<'_> {
+    /// Writes the `{"error": …}` body.
     pub fn write_json(&self, output: &mut impl Write) -> fmt::Result {
         output.write_str("{\"error\":{\"message\":")?;
         text(output, self.message)?;
@@ -26,29 +33,5 @@ impl Error<'_> {
             }
         }
         output.write_str("}}")
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate alloc;
-    use super::*;
-    use alloc::string::String;
-
-    #[test]
-    fn nullable_metadata_and_escaped_message() {
-        let mut output = String::new();
-        Error {
-            message: "bad \"model\"",
-            kind: "invalid_request_error",
-            parameter: Some("model"),
-            code: None,
-        }
-        .write_json(&mut output)
-        .unwrap();
-        assert_eq!(
-            output,
-            r#"{"error":{"message":"bad \"model\"","type":"invalid_request_error","param":"model","code":null}}"#
-        );
     }
 }

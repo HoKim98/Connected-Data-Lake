@@ -6,9 +6,9 @@ mod gep32;
 mod indexed_displacement;
 mod intrinsic_rows;
 mod library_rows;
+mod odd_store;
 pub(crate) mod packet;
 mod reclaimed_seats;
-mod odd_store;
 mod small_memory_set;
 
 use std::collections::{HashMap, HashSet};
@@ -142,7 +142,7 @@ enum Ordering {
 /// register of some other width is asking for an opcode that does not exist,
 /// and a number would let it ask. The two hundred and fifty-six and five
 /// hundred and twelve bit swizzle and shuffle are outside what a width alone
-/// settles and are refused by name wherever they would be reached, because a
+/// settles and are stopped by name wherever they would be reached, because a
 /// lane order is a hundred and twenty-eight bits whatever the register is.
 enum Vector {
     X128,
@@ -391,7 +391,7 @@ struct Stepped {
 /// values read the same number of times have to be separated somehow and the
 /// only other thing to hand is the address LLVM happened to allocate them at.
 /// An address is a different number on every run, so ordering by one makes one
-/// run lower a body the run beside it refuses.
+/// run lower a body the run beside it stops.
 struct Candidate {
     /// Which of the three register files holds it.
     bank: Bank,
@@ -438,7 +438,7 @@ pub(crate) struct LoweringInput<'a, 'ctx> {
 /// Three readings that decide the same list and read nothing alike, so they
 /// are named rather than ordered: a window and a file width are both counts
 /// of registers, and handing one where the other was meant is a mistake no
-/// signature of three positions can refuse.
+/// signature of three positions can stop.
 struct Opening<'a> {
     /// Whether this body enters another, which is the only thing that makes
     /// the bank worth its cost.
@@ -577,7 +577,7 @@ impl Registers {
     /// withheld. Withholding them left one instruction's own working values
     /// competing for the same fifteen registers the plan had already seated,
     /// and a body that ran out of working registers is a body this selection
-    /// refuses outright. They are the right place for a value that is read
+    /// stops outright. They are the right place for a value that is read
     /// before the next call and never after it, which is most of them.
     ///
     /// A body that calls nothing is handed no bank register at all, and
@@ -602,7 +602,7 @@ impl Registers {
     /// smaller, two of the six names answered an illegal instruction, and
     /// `lli` disagreed with a different body on each run of one unchanged
     /// tree, because the second selection is not the first one repeated. A
-    /// leaf too crowded for the volatile registers is refused here and
+    /// leaf too crowded for the volatile registers is stopped here and
     /// answered by the narrowing ladder or, at the end of it, by a stub —
     /// which the census counts. That is the whole difference: this can cost
     /// a body, and it cannot cost a caller a seat.
@@ -617,7 +617,7 @@ impl Registers {
     /// A leaf handed only the volatile half runs out of the volatile half.
     /// `__divti3` and `__modti3` of `tests/fixtures/divide-pair.ll`, which fix
     /// a sign around the same long division the two unsigned records carry, are
-    /// refused with the whole bank standing idle — every exhaustion refusal in
+    /// stopped with the whole bank standing idle — every exhaustion stop in
     /// the whole judgement says `a bank of no call` — and the four entries that
     /// reach them answer forty arguments with a stub.
     ///
@@ -634,8 +634,8 @@ impl Registers {
     /// function's two arms made one — closes both groups together, and the
     /// second closes because a body that spends the bank first and gives it
     /// back never reaches the volatile half at all unless it is crowded.
-    /// `against_lli` went from 40 refused and 11 answered otherwise of 1791
-    /// arguments over 5 of 208 bodies to 1791 agreed with nothing refused, and
+    /// `against_lli` went from 40 stopped and 11 answered otherwise of 1791
+    /// arguments over 5 of 208 bodies to 1791 agreed with nothing stopped, and
     /// `tests/steps.rs` recorded nine of ten bodies spelled *shorter* for it,
     /// `right_low` at 48 steps where 54 stood, because fifteen more seats is
     /// fifteen fewer evictions.
@@ -650,32 +650,33 @@ impl Registers {
     ///
     /// # What the benchmark answered
     ///
-    /// It was taken, over `polyasm-bench-guest`, four arms with every gate
-    /// green: the same emitter run twice against the same emitter with this
-    /// function's two arms made one, both objects measured before and after,
-    /// ABBA, pinned to one pair and one memory node. **No name the two arms
-    /// share moves.** `noop` reads 19.259 and 19.268 against 19.351 and
-    /// 19.275, `copy-8` 20.186 and 20.102 against 20.103 and 20.087,
-    /// `regex-stage-1` 138.47 and 139.31 against 139.16 and 138.84,
-    /// `epipe-stage-1` 2.1642 and 2.1528 against 2.1576 and 2.1539. Five more
-    /// names split against their own repeats and the band throws them out —
-    /// `epipe-stage-2` read 6.6123 ms and 11.103 ms on one arm alone. So the
-    /// save and the restore cost nothing this guest can measure, and the four
-    /// statements in `tests/scenarios.rs` are rewritten to say what the frame
-    /// now holds rather than that it is empty.
+    /// It was taken, over `wasm-direct-example-polyasm-bench-guest`, four arms
+    /// with every gate green: the same emitter run twice against the same
+    /// emitter with this function's two arms made one, both objects
+    /// measured before and after, ABBA, pinned to one pair and one memory
+    /// node. **No name the two arms share moves.** `noop` reads 19.259 and
+    /// 19.268 against 19.351 and 19.275, `copy-8` 20.186 and 20.102 against
+    /// 20.103 and 20.087, `regex-stage-1` 138.47 and 139.31 against 139.16
+    /// and 138.84, `epipe-stage-1` 2.1642 and 2.1528 against 2.1576 and
+    /// 2.1539. Five more names split against their own repeats and the band
+    /// throws them out — `epipe-stage-2` read 6.6123 ms and 11.103 ms on
+    /// one arm alone. So the save and the restore cost nothing this guest
+    /// can measure, and the four statements in `tests/scenarios.rs` are
+    /// rewritten to say what the frame now holds rather than that it is
+    /// empty.
     ///
     /// One sentence narrows how far that reaches. The two arms emitted the
     /// same 7,190,372 bytes and their `.poly` differed by two bytes, so this
-    /// handle barely applies in `polyasm-bench-guest` at all. What the
-    /// measurement ruled out is the cost; what it could not rule out is the
-    /// cost in a guest with more leaves in it, and a guest whose bodies are
-    /// mostly leaves has yet to be put on the same four arms.
-    /// # Why the order below is not the withholding this closed
+    /// handle barely applies in `wasm-direct-example-polyasm-bench-guest` at
+    /// all. What the measurement ruled out is the cost; what it could not
+    /// rule out is the cost in a guest with more leaves in it, and a guest
+    /// whose bodies are mostly leaves has yet to be put on the same four
+    /// arms. # Why the order below is not the withholding this closed
     ///
     /// The two groups above are what withholding the bank from a leaf cost,
     /// and neither of them is what an order costs. Withholding took the bank
     /// out of a leaf's file: the leaf then ran out of the volatile half and
-    /// was refused, and where it did reach a bank register it wrote one it had
+    /// was stopped, and where it did reach a bank register it wrote one it had
     /// promised nothing about. The order below takes nothing out of anybody's
     /// file. Every body still holds every register, a crowded leaf still
     /// reaches the bank and `divide-pair.ll` still finds it, and every bank
@@ -803,10 +804,10 @@ impl Registers {
     /// Answers a free register none of `beside` names, or nothing when the
     /// file has none.
     ///
-    /// This asks rather than refuses. A caller that runs out here goes on to
-    /// evict something, so a refusal raised at this point would be a refusal
+    /// This asks rather than stops. A caller that runs out here goes on to
+    /// evict something, so a stop raised at this point would be a stop
     /// nobody acted on, and it would still be reported, which is what made
-    /// every later refusal in a crowded body read as an exhausted file.
+    /// every later stop in a crowded body read as an exhausted file.
     ///
     /// # Why a free register is not always one that may be handed out
     ///
@@ -818,7 +819,7 @@ impl Registers {
     /// hands one value's register to another value's working copy, and what
     /// the step then reads is what the working copy wrote.
     ///
-    /// That is not a refusal and not a fault the census can see. A GEP whose
+    /// That is not a stop and not a fault the census can see. A GEP whose
     /// base was retired this way had its base register handed straight back
     /// as the register the index is widened into: the widening destroyed the
     /// base, the address add read the widened index twice, and the address
@@ -990,7 +991,7 @@ impl Registers {
     /// only after something has been given back: a released register goes to
     /// the end of the list and is the next one taken, and a register released
     /// below the bank would otherwise be handed to a value that has to survive
-    /// the next call. It asks rather than refuses for the same reason
+    /// the next call. It asks rather than stops for the same reason
     /// [`Self::take`] does, and it passes over what is owed a reading for the
     /// reason [`Self::take`] gives.
     #[inline]
@@ -1064,7 +1065,7 @@ impl Registers {
 
     /// Whether the file has given one register away since it was last kept.
     ///
-    /// `true` is the refusal every caller of this acts on, and it is the
+    /// `true` is the stop every caller of this acts on, and it is the
     /// answer for a register that was handed out and given back: a register
     /// returned to the list is a register something wrote while it held it.
     ///
@@ -1109,7 +1110,7 @@ impl Registers {
 /// makes it the bitmask, and this is what the second half needs to know.
 ///
 /// A comparison nothing reads in either shape finds no register for itself
-/// and is refused where it is asked for, which is what keeps this from being
+/// and is stopped where it is asked for, which is what keeps this from being
 /// a lowering that quietly drops a comparison.
 #[derive(Copy, Clone, Debug)]
 struct Compared<'ctx> {
@@ -1417,9 +1418,16 @@ struct Resident {
     width: u32,
 }
 
-struct pendingpread {
+/// A value spread over more than one register whose frame slots wait for the
+/// next flush.
+struct PendingSpread {
+    /// The instruction the value belongs to.
     key: usize,
+
+    /// The registers the value stands in, one per field.
     registers: Vec<Register>,
+
+    /// The frame slot of each field: its offset, its width and its bank.
     fields: Vec<(u32, u32, Bank)>,
 }
 
@@ -1451,12 +1459,12 @@ pub(crate) struct Divided {
 
 /// What the plan's seating budget was spent on before a body was selected.
 ///
-/// The budget is one subtraction of four terms and the refusal that follows a
+/// The budget is one subtraction of four terms and the stop that follows a
 /// spent file used to carry only its answer, which named the arithmetic and
-/// none of its parts: a body refused at nought seats says the same thing
+/// none of its parts: a body stopped at nought seats says the same thing
 /// whether the file was narrow, the scratch wide, the parameters many or the
 /// narrowing at its last attempt, and those are four different bodies to
-/// answer. Each term is kept as it was read so the refusal names which one
+/// answer. Each term is kept as it was read so the stop names which one
 /// took the file, and none of them is recomputed anywhere.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 struct Priced {
@@ -1485,7 +1493,7 @@ struct Priced {
     ///
     /// A narrowed attempt gives up seats, and which seats it gives up is what
     /// separates a rung from the same rung again. Counting them here is what
-    /// lets a refusal say whether the attempt that wrote it had aimed the
+    /// lets a stop say whether the attempt that wrote it had aimed the
     /// narrowing at the values selection cannot evict or had merely held back
     /// six more registers from the same ranking.
     replayed: usize,
@@ -1583,7 +1591,7 @@ struct Turning {
 ///
 /// [`Lowering::unwritable`] answers one of these and nothing where the
 /// writing stands. They are five facts and not one, so the eviction that has
-/// to refuse a whole file can say which of the five every value it passed
+/// to stop a whole file can say which of the five every value it passed
 /// over left by.
 enum Unwritable {
     /// No block is bound yet, so there is no point for the writing to stand
@@ -1728,7 +1736,7 @@ pub struct Lowering<'a, 'ctx> {
 
     /// Values a turn of a loop carries through that no turn of it defines.
     ///
-    /// [`Lowering::unwritable`] refuses to write a value to the frame wherever
+    /// [`Lowering::unwritable`] stops a frame write of a value wherever
     /// the selection stands inside a turn the value's own definition is
     /// outside of, and it is right to: the store is reached again on the next
     /// turn, by which time the register it stores has been handed to
@@ -1853,7 +1861,7 @@ pub struct Lowering<'a, 'ctx> {
     /// [`Lowering::define_spread`] for one instruction answers the registers
     /// the first call took rather than taking a second set and leaking the
     /// first.
-    pending_spread: Option<pendingpread>,
+    pending_spread: Option<PendingSpread>,
     pinned: HashMap<usize, Register>,
 
     /// The frame slot the row last pushed left standing in a register.
@@ -1961,7 +1969,7 @@ pub struct Lowering<'a, 'ctx> {
     /// Values a later pass reads again in a block no survey names.
     ///
     /// What [`defers`] answers, gathered once so the eviction that has to
-    /// refuse such a value can ask about it without walking the body.
+    /// stop such a value can ask about it without walking the body.
     deferring: HashSet<usize>,
     /// Which blocks read each value, and at what position of the survey.
     ///
@@ -2102,12 +2110,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "llvm_lower_record",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     /// Selects the whole body and answers the instructions it becomes.
     ///
     /// The order is fixed: what a body needs is surveyed, the register file is
@@ -2135,7 +2142,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok((self.body, self.shape))
     }
 
-    /// Refuses a body with a frame reading no writing of that slot reaches.
+    /// Stops a body with a frame reading no writing of that slot reaches.
     ///
     /// Every frame slot this selection writes and reads is marked where it
     /// stands, and the marks are read back here as one question per slot: is
@@ -2157,7 +2164,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// writing inside one of those is counted as though the block always made
     /// it, so this can call a body green that a path through such an arm
     /// would still find unwritten. It can never call a body red that is not:
-    /// every reading it refuses has a path from the entry that reaches no
+    /// every reading it stops has a path from the entry that reaches no
     /// writing at the granularity of blocks, and a finer granularity only
     /// removes writings.
     fn dominated(&self) -> Result<()> {
@@ -2199,7 +2206,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Refuses one slot whose reading a writing does not reach.
+    /// Stops one slot whose reading a writing does not reach.
     fn reaching(
         &self,
         offset: u32,
@@ -2590,7 +2597,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Counted where they stand, those operands were retired by
     /// [`Lowering::expire`] at the `icmp`, their registers handed to whatever
     /// came next, and the branch then asked [`Lowering::value`] for a value no
-    /// map of this selection held any more — the refusal that stubbed
+    /// map of this selection held any more — the stop that stubbed
     /// `compiler_builtins`' `rem_pio2_large` and its specialization, and the
     /// last two stubs of the standing guest. `read_in` says exactly this:
     /// three readings recorded at 657, 658 and 661 of one block, the branch
@@ -3005,10 +3012,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             self.escaping.insert(key);
                         }
                         if opcode != InstructionOpcode::Phi {
-                            let held = self
-                                .read_in
-                                .entry(key)
-                                .or_insert_with(Vec::new);
+                            let held = self.read_in.entry(key).or_default();
                             held.push((index, order));
                         }
                         if defers(instruction, operand) {
@@ -3039,7 +3043,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     if outside {
                         self.escaping.insert(key);
                     }
-                    let held = self.read_in.entry(key).or_insert_with(Vec::new);
+                    let held = self.read_in.entry(key).or_default();
                     held.push((index, order));
                     if outside && turning.get(index).copied().unwrap_or(false) {
                         self.replayed.insert(key);
@@ -3075,7 +3079,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     };
                     let value = self.resolved(value);
                     let key = key_basic(value);
-                    let held = self.read_in.entry(key).or_insert_with(Vec::new);
+                    let held = self.read_in.entry(key).or_default();
                     held.push((index, reading));
                     let entry = self.last_use.entry(key).or_default();
                     *entry = (*entry).max(reading);
@@ -3103,10 +3107,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         continue;
                     };
                     self.escaping.insert(key_basic(value));
-                    let held = self
-                        .read_in
-                        .entry(key_basic(value))
-                        .or_insert_with(Vec::new);
+                    let held =
+                        self.read_in.entry(key_basic(value)).or_default();
                     held.push((index, edge));
                     let entry =
                         self.last_use.entry(key_basic(value)).or_default();
@@ -3160,8 +3162,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// and read in the other's successor is spanned across a turning block
     /// standing between them that no path reaches with the value live. What
     /// that costs is a frame slot for a value that did not need one, on a
-    /// narrowed attempt, in a body that has already been refused once. What
-    /// the other direction would cost is the refusal standing, so the reading
+    /// narrowed attempt, in a body that has already been stopped once. What
+    /// the other direction would cost is the stop standing, so the reading
     /// is the wide one.
     fn held_through(
         &mut self,
@@ -3240,7 +3242,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// readings at or after where the selection stands, and of those it is
     /// the plain dominance question over the blocks they stand in.
     ///
-    /// A value a turn of a loop reads again is refused whatever the dominance
+    /// A value a turn of a loop reads again is stopped whatever the dominance
     /// answers. Its earlier readings are register readings the turn performs
     /// a second time, and the register is what this eviction hands away.
     ///
@@ -3279,7 +3281,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// What the narrower reading cost was a whole class of body. One guest
     /// lowering stubbed twenty-five records, and every register-file
     /// exhaustion among them named this door and only this door: twenty-one
-    /// values held, nought refused for dominance, nought for a turn that
+    /// values held, nought stopped for dominance, nought for a turn that
     /// reads them again, nought for a comparison, nought framed, and a free
     /// list of nought. A loop body whose values are defined across its own
     /// blocks could evict nothing anywhere in itself, however much arena the
@@ -3290,13 +3292,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// # Why this answers a reason and not a bool
     ///
-    /// Five separate facts refuse here and a refusal that counted them as one
+    /// Five separate facts stop here and a stop that counted them as one
     /// number said "a reading a writing made here would not reach" of all
     /// five. A whole guest lowering was read that way: nineteen of its
-    /// twenty-five stubs were this refusal, every one of them naming a count
+    /// twenty-five stubs were this stop, every one of them naming a count
     /// between eighteen and twenty-six, and not one of them said which of the
     /// five doors those values left by. So the answer is which door, and the
-    /// eviction's refusal names each of them apart.
+    /// eviction's stop names each of them apart.
     fn unwritable(&self, key: usize) -> Option<Unwritable> {
         let Some(standing) = self.witnessing else {
             return Some(Unwritable::NoBlockStandsYet);
@@ -3411,15 +3413,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// so they compete: a phi is asked first because an edge writes it and
     /// selection can never take it back, a constant used twice earns one
     /// because it is never reloaded, and the rest are ranked by how often they
-    /// are read. Losing means a frame slot, not a refusal, for a phi as much as
+    /// are read. Losing means a frame slot, not a stop, for a phi as much as
     /// for anything else, because a body whose phis alone outnumber the file is
     /// otherwise a body that cannot be compiled at all.
     ///
-    /// # Who gets an eviction arena, and who is refused one by name
+    /// # Who gets an eviction arena, and who is stopped one by name
     ///
     /// A body where every candidate fit is planned no arena, and a selection
-    /// there that runs out of working registers is refused rather than given
-    /// a slot. That refusal is the first rung of the narrowing ladder and not
+    /// there that runs out of working registers is stopped rather than given
+    /// a slot. That stop is the first rung of the narrowing ladder and not
     /// the end of the body: the next attempt carries a narrowing, a body that
     /// narrows is crowded by that alone, and a crowded body is given the
     /// arena. So the absence is a rung and the census has to be able to read
@@ -3599,11 +3601,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             file: self.registers.free.len(),
             scratch: usize::from(options.scratch_registers),
             banked: self.shape.calls.then(|| self.registers.banked()),
-            parameters: self
-                .shape
-                .calls
-                .then_some(seated_parameters)
-                .unwrap_or_default(),
+            parameters: if self.shape.calls {
+                seated_parameters
+            } else {
+                Default::default()
+            },
             narrowing: self.narrowing,
             replayed: 0,
         };
@@ -3621,8 +3623,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             })
             .saturating_sub(self.narrowing);
         let capacity = budget.saturating_add(spare);
-        #[cfg(feature = "tracing")]
-        ::tracing::trace!(
+        ::wasm_direct_core::tracing::trace!(
             "planseat\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.function.get_name().to_string_lossy(),
             phis.len().saturating_add(others.len()),
@@ -3743,7 +3744,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             if turned && self.held_through.contains(&candidate.key) {
                 crowded = true;
                 replayed += 1;
-                self.frame_planned(&candidate, align);
+                self.frame_planned(candidate, align);
                 continue;
             }
             if self.unsaved_across(candidate) {
@@ -3811,8 +3812,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A parameter is not an instruction, so [`Lowering::plan`] never sees
     /// one: the prologue reads it out of the argument window into a register
     /// of its own and it holds that register until the body returns. Where
-    /// the parameter is one a loop reads, [`Lowering::unwritable`] refuses to
-    /// write it to the frame wherever the selection stands, so that register
+    /// the parameter is one a loop reads, [`Lowering::unwritable`] stops a
+    /// frame write of it wherever the selection stands, so that register
     /// is one the body never gets back and the narrowing ladder cannot reach
     /// it — every rung hands the same parameter the same seat and runs out at
     /// the same place.
@@ -3820,9 +3821,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// That is the whole of what `__divti3` and `__modti3` of
     /// `tests/fixtures/divide-pair.ll` are. Two `i128` parameters are four
     /// registers, the long division reads all four on every turn, and the
-    /// refusal they answered counted nought at every door it names because
+    /// stop they answered counted nought at every door it names because
     /// the file's whole content was those four halves and none of them is in
-    /// the two maps the refusal reads.
+    /// the two maps the stop reads.
     ///
     /// So a narrowed attempt gives them slots here instead. The store stands
     /// in the prologue, which no loop reaches twice, and every reading is a
@@ -3851,7 +3852,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// with its parameters in registers, and a load per reading is a cost no
     /// body should pay for a file it never ran out of; the ladder is where
     /// the cost belongs, because a body that reaches its second rung has
-    /// already been refused once.
+    /// already been stopped once.
     fn frame_parameters(
         &mut self,
         turned: bool,
@@ -3869,10 +3870,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let Some(parameter) = self.function.get_nth_param(index) else {
                     continue;
                 };
-                if self
-                    .spread_fields(parameter.get_type())
-                    .is_some_and(|fields| fields.iter().any(|(_, float)| *float))
-                {
+                if self.spread_fields(parameter.get_type()).is_some_and(
+                    |fields| fields.iter().any(|(_, float)| *float),
+                ) {
                     framing.insert(key_basic(parameter));
                 }
             }
@@ -4018,23 +4018,47 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     InstructionOpcode::Load => {
                         BasicTypeEnum::try_from(instruction.get_type())
                             .ok()
-                            .and_then(|ty| narrow_vectored(ty).map(|(held, _)| held)
-                                .or_else(|| whole_register(ty).filter(|held|
-                                    *held != Vector::X128 && matches!(
-                                        self.pointer_address_width(address::Operand {
-                                            instruction, index: 0,
-                                        }), Ok(address::Width::SixtyFour)))))
+                            .and_then(|ty| {
+                                narrow_vectored(ty)
+                                    .map(|(held, _)| held)
+                                    .or_else(|| {
+                                        whole_register(ty).filter(|held| {
+                                            *held != Vector::X128
+                                                && matches!(
+                                            self.pointer_address_width(
+                                                address::Operand {
+                                                    instruction,
+                                                    index: 0,
+                                                }
+                                            ),
+                                            Ok(address::Width::SixtyFour)
+                                        )
+                                        })
+                                    })
+                            })
                     }
                     InstructionOpcode::Store => instruction
                         .basic_operand(0)
                         .and_then(|operand| operand.value())
                         .map(|value| value.get_type())
-                        .and_then(|ty| narrow_vectored(ty).map(|(held, _)| held)
-                            .or_else(|| whole_register(ty).filter(|held|
-                                *held != Vector::X128 && matches!(
-                                    self.pointer_address_width(address::Operand {
-                                        instruction, index: 1,
-                                    }), Ok(address::Width::SixtyFour))))),
+                        .and_then(|ty| {
+                            narrow_vectored(ty).map(|(held, _)| held).or_else(
+                                || {
+                                    whole_register(ty).filter(|held| {
+                                        *held != Vector::X128
+                                            && matches!(
+                                                self.pointer_address_width(
+                                                    address::Operand {
+                                                        instruction,
+                                                        index: 1,
+                                                    }
+                                                ),
+                                                Ok(address::Width::SixtyFour)
+                                            )
+                                    })
+                                },
+                            )
+                        }),
                     _ => continue,
                 };
                 let Some(width) = width else {
@@ -4067,7 +4091,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// # The second reason a planned value is framed
     ///
     /// A phi is not the only value selection cannot evict. A value a turn of
-    /// a loop reads again is refused by [`Lowering::unwritable`] wherever the
+    /// a loop reads again is stopped by [`Lowering::unwritable`] wherever the
     /// selection stands, so a register holding one is a register the body
     /// never gets back either, and the two are one decision made for two
     /// reasons. So this is asked of any candidate and not only of a phi, and
@@ -4081,7 +4105,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// reached again on the next turn and writes that turn's own value over
     /// the slot before anything reads it; a definition above the loop is
     /// reached once and the slot is written once. It is the eviction standing
-    /// apart from the definition that the turn rule refuses, and this is not
+    /// apart from the definition that the turn rule stops, and this is not
     /// that.
     /// Answers whether a planned value holds a field of a file no frame save
     /// preserves and a call of this body reaches it.
@@ -4237,10 +4261,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// a value the plan seats holds its register from the body's entry to its
     /// exit, which is the whole body for a value that lives over three
     /// instructions, and the bank is fifteen registers wide. Asked here, the
-    /// value takes a bank register if one is free and is refused a seat
+    /// value takes a bank register if one is free and is stopped a seat
     /// otherwise.
     ///
-    /// # Why the exhausted bank is a refusal and not a volatile seat
+    /// # Why the exhausted bank is a stop and not a volatile seat
     ///
     /// It stood here that taking whatever the file had left "costs nothing
     /// when the bank is exhausted". That is false, and it is false in the one
@@ -4263,7 +4287,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// earlier result has to survive every later one, and a body of `n` of
     /// them holds its two operands and `n - 1` answers across a call at once.
     ///
-    /// Refusing here, so that the narrowing ladder selects the body again
+    /// Stopping here, so that the narrowing ladder selects the body again
     /// with fewer seats promised to the plan, was tried against the standing
     /// guest and backed out. It fired 1168 times over the six attempts, took
     /// the stub census from 16 of 5711 records to 60 of 5712, and moved not
@@ -4288,9 +4312,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// # How far the second door reaches
     ///
-    /// Measured by refusing the volatile seat for one lowering of the standing
-    /// guest and counting the refusal by the sentence only it writes. Without
-    /// the bank eviction that refusal fired 1168 times and took the stub
+    /// Measured by stopping the volatile seat for one lowering of the standing
+    /// guest and counting the stop by the sentence only it writes. Without
+    /// the bank eviction that stop fired 1168 times and took the stub
     /// census from 16 of 5712 to 60; with it, 344 times and to 21. So the
     /// eviction seats 824 of the 1168, and the 344 that remain are the values
     /// this still hands a volatile seat and a callee still writes over.
@@ -4308,17 +4332,17 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// # The volatile seat was the whole of what this frontend answered
     /// wrongly, and it is gone
     ///
-    /// The same run said what refusing costs: `half_class` and `quad_class`
-    /// turned from agreeing on all 33 of their arguments into refusing all 33
+    /// The same run said what stopping costs: `half_class` and `quad_class`
+    /// turned from agreeing on all 33 of their arguments into stopping all 33
     /// of them, because they hold more past a call than the bank seats and the
     /// callees they enter happen not to reach that far. So the answer here
-    /// could not be a refusal either. It is neither: a value that crosses a
+    /// could not be a stop either. It is neither: a value that crosses a
     /// call and finds no seat a callee preserves is given a slot in the frame
     /// at its definition, which is [`Lowering::frame_seat`], and a frame slot
     /// is a place no callee can reach at all.
     ///
-    /// The guest paid nothing for it either. The frame seat can refuse where
-    /// the arena is spent, and on the standing guest it refused nowhere new:
+    /// The guest paid nothing for it either. The frame seat can stop where
+    /// the arena is spent, and on the standing guest it stopped nowhere new:
     /// the stub census read 10 of 5712 with the seat and the nine bodies it
     /// gives up for a register are the same nine names it gave up before.
     ///
@@ -4364,16 +4388,16 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// places are ordinary seats, and the coldest of them is as evictable as
     /// anything else the file holds.
     ///
-    /// What that closes is not a corner. Every exhaustion refusal the whole
+    /// What that closes is not a corner. Every exhaustion stop the whole
     /// `lli` judgement answered — 25882 of them over the narrowing ladder,
     /// each one a body that calls nothing — had no candidate at all outside
-    /// this set: 20070 were refused with eight, 3240 with four, and the rest
+    /// this set: 20070 were stopped with eight, 3240 with four, and the rest
     /// with the parameters spread across an aggregate the same guard hid. The
     /// counter [`Lowering::evict`] prints for it was the whole of what was
     /// left.
     /// Whether the block this selection stands in is one a loop turns through.
     ///
-    /// Asked by the refusal so that a body refused for
+    /// Asked by the stop so that a body stopped for
     /// [`Lowering::unwritable`]'s loop rule says so, rather than saying its
     /// candidates all had readings out of reach when what they had was a
     /// writing that would be made twice over a definition made once.
@@ -4417,7 +4441,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Two values whose last read is the same instruction are separated by
     /// where they are defined rather than by whichever the map answered
-    /// first, because a body that lowers on one run and is refused on the
+    /// first, because a body that lowers on one run and is stopped on the
     /// next is a body nobody can measure.
     ///
     /// # Which value the write this makes is allowed to be of
@@ -4429,7 +4453,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// a reading down another, and the load takes a slot nothing ever wrote.
     /// A body whose released pointer came back as a null was one store and
     /// twenty-seven loads of a slot the store never reached, and the
-    /// allocator refused the release rather than the frontend refusing the
+    /// allocator stopped the release rather than the frontend stopping the
     /// body.
     ///
     /// A value a turn of a loop reads again is passed over whatever the
@@ -4439,15 +4463,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// what they cost is what [`Lowering::plan`] seats in the frame at their
     /// definition on a narrower attempt.
     ///
-    /// # Why the refusal counts the spread values apart
+    /// # Why the stop counts the spread values apart
     ///
     /// A value wider than one register is held in [`Lowering::aggregates`]
     /// and in neither of the two maps the first loop reads, so a body whose
-    /// whole file is spent on pairs answered a refusal saying every door held
+    /// whole file is spent on pairs answered a stop saying every door held
     /// nothing and no register was assigned at all. `__divti3` of
     /// `tests/fixtures/divide-pair.ll` is that body: two `i128` parameters
     /// are four registers held from the prologue to the return, the loop that
-    /// divides them reads all four, and the refusal named none of them. So
+    /// divides them reads all four, and the stop named none of them. So
     /// the second loop's doors are counted the same way the first loop's are,
     /// and a reader can tell a file that holds nothing from a file that holds
     /// four halves nothing may write to the frame.
@@ -4493,8 +4517,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 already_framed += 1;
                 continue;
             }
-            if let Some(refused) = self.unwritable(*key) {
-                match refused {
+            if let Some(stopped) = self.unwritable(*key) {
+                match stopped {
                     Unwritable::NoBlockStandsYet => no_block_stands_yet += 1,
                     Unwritable::DefinedWhereTheSurveyNamesNoBlock => {
                         defined_where_the_survey_names_no_block += 1
@@ -4698,48 +4722,51 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         match opcode {
             Opcode::Fstore64LeO32 => self.float_frame_memory(
-                register, stack_pointer()?, displacement, true,
+                register,
+                stack_pointer()?,
+                displacement,
+                true,
             ),
             Opcode::VectorStoreX128 => Emitter::emit(
                 &mut self.body,
                 &OpCode::VectorStoreX128(operands::VectorStoreX128 {
                     value: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     base: Banked {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorStoreX256 => Emitter::emit(
                 &mut self.body,
                 &OpCode::VectorStoreX256(operands::VectorStoreX256 {
                     value: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     base: Banked {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorStoreX512 => Emitter::emit(
                 &mut self.body,
                 &OpCode::VectorStoreX512(operands::VectorStoreX512 {
                     value: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     base: Banked {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::XStore16LeO32 => match self.frame_address_width()? {
@@ -4747,28 +4774,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::XStore16LeO32(operands::XStore16LeO32 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
                     &mut self.body,
                     &OpCode::XStore16LeO64(operands::XStore16LeO64 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -4777,28 +4804,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::XStore32LeO32(operands::XStore32LeO32 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
                     &mut self.body,
                     &OpCode::XStore32LeO64(operands::XStore32LeO64 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -4807,28 +4834,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::XStore64LeO32(operands::XStore64LeO32 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
                     &mut self.body,
                     &OpCode::XStore64LeO64(operands::XStore64LeO64 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -4837,28 +4864,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::XStore8O32(operands::XStore8O32 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
                     &mut self.body,
                     &OpCode::XStore8O64(operands::XStore8O64 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -5005,7 +5032,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             };
             match opcode {
                 Opcode::Fstore64LeO32 => self.float_frame_memory(
-                    *register, stack_pointer()?, displacement, true,
+                    *register,
+                    stack_pointer()?,
+                    displacement,
+                    true,
                 ),
                 Opcode::VectorStoreX128 => Emitter::emit(
                     &mut self.body,
@@ -5018,7 +5048,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorStoreX256 => Emitter::emit(
@@ -5032,7 +5062,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorStoreX512 => Emitter::emit(
@@ -5046,7 +5076,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::XStore16LeO32 => match self.frame_address_width()? {
@@ -5061,7 +5091,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -5075,7 +5105,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -5091,7 +5121,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -5105,7 +5135,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -5121,7 +5151,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -5135,7 +5165,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -5151,7 +5181,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -5165,7 +5195,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -5208,7 +5238,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 self.capacity
             )
         };
-        if let Some(at) = self.free_slots.iter().rposition(|(held, _)| *held == bytes) {
+        if let Some(at) =
+            self.free_slots.iter().rposition(|(held, _)| *held == bytes)
+        {
             let (_, offset) = self.free_slots.remove(at);
             return Ok(Some(offset));
         }
@@ -5220,7 +5252,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(Some(offset))
     }
 
-    /// Answers what a refusal should say this body's eviction arena is.
+    /// Answers what a stop should say this body's eviction arena is.
     ///
     /// A census reader counts the number it is given, so a body that was
     /// planned no arena has to say that in words rather than in a zero a
@@ -5263,7 +5295,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::Xconst32(operands::Xconst32 {
                                 into: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 immediate: narrow,
@@ -5273,7 +5305,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::Xconst64(operands::Xconst64 {
                                 into: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 immediate: value,
@@ -5490,7 +5522,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xmov(operands::Xmov {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     from: Banked {
@@ -5558,9 +5590,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         bank: banked(*float),
                     });
                     match opcode {
-                        Opcode::Fload64LeO32 => self.float_frame_memory(
-                            register, block, at, false,
-                        ),
+                        Opcode::Fload64LeO32 => {
+                            self.float_frame_memory(register, block, at, false)
+                        }
                         Opcode::XLoad64LeO32 => match self
                             .frame_address_width()?
                         {
@@ -5568,7 +5600,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 &mut self.body,
                                 &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
                                     value: Banked {
-                                        register: register,
+                                        register,
                                         file: IntegerFile,
                                     },
                                     base: Banked {
@@ -5582,7 +5614,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 &mut self.body,
                                 &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
                                     value: Banked {
-                                        register: register,
+                                        register,
                                         file: IntegerFile,
                                     },
                                     base: Banked {
@@ -5679,7 +5711,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///   because its row reads before it writes. The survey writes an edge's
     ///   own reading down at the leaving block's terminator, which is below
     ///   every instruction of it, so a phi some other phi's edge carries is
-    ///   refused by this and needs no rule of its own.
+    ///   stopped by this and needs no rule of its own.
     /// * Every reading of the value stands in the block the edge leaves, so
     ///   nothing reads it once the edge has handed the register on.
     /// * One phi edge names the value, or the chosen phi is a local loop's
@@ -5947,7 +5979,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// it are one per field and [`Lowering::spread_value`] reads them back
     /// one per field.
     fn flush(&mut self) -> Result<()> {
-        if let Some(pendingpread {
+        if let Some(PendingSpread {
             registers, fields, ..
         }) = self.pending_spread.take()
         {
@@ -6078,7 +6110,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.registers.release(resident.register);
     }
 
-    /// Transfers a floating-point frame word through the module's pointer width.
+    /// Transfers a floating-point frame word through the module's pointer
+    /// width.
     fn float_frame_memory(
         &mut self,
         value: Register,
@@ -6086,47 +6119,86 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         displacement: i32,
         write: bool,
     ) -> Result<()> {
-        let float = Banked { register: value, file: FloatFile };
-        let base = Banked { register: address, file: IntegerFile };
+        let float = Banked {
+            register: value,
+            file: FloatFile,
+        };
+        let base = Banked {
+            register: address,
+            file: IntegerFile,
+        };
         match self.frame_address_width()? {
             address::Width::ThirtyTwo => {
                 if write {
-                    Emitter::emit(&mut self.body,
+                    Emitter::emit(
+                        &mut self.body,
                         &OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
-                            value: float, base, displacement,
-                        }))
+                            value: float,
+                            base,
+                            displacement,
+                        }),
+                    )
                 } else {
-                    Emitter::emit(&mut self.body,
+                    Emitter::emit(
+                        &mut self.body,
                         &OpCode::Fload64LeO32(operands::Fload64LeO32 {
-                            value: float, base, displacement,
-                        }))
+                            value: float,
+                            base,
+                            displacement,
+                        }),
+                    )
                 }
             }
             address::Width::SixtyFour => {
                 // The allocator lends one register number to each live value
                 // across all banks. Its integer bank carries the float's bits
-                // during this transfer and joins the frame's saved register set.
+                // during this transfer and joins the frame's saved register
+                // set.
                 self.registers.hand(value);
-                self.registers.filed(Filing { register: value, bank: Bank::Integer });
-                let bits = Banked { register: value, file: IntegerFile };
+                self.registers.filed(Filing {
+                    register: value,
+                    bank: Bank::Integer,
+                });
+                let bits = Banked {
+                    register: value,
+                    file: IntegerFile,
+                };
                 if write {
-                    Emitter::emit(&mut self.body,
-                        &OpCode::BitcastIntFromFloat64(operands::BitcastIntFromFloat64 {
-                            into: bits, from: float,
-                        }))?;
-                    Emitter::emit(&mut self.body,
+                    Emitter::emit(
+                        &mut self.body,
+                        &OpCode::BitcastIntFromFloat64(
+                            operands::BitcastIntFromFloat64 {
+                                into: bits,
+                                from: float,
+                            },
+                        ),
+                    )?;
+                    Emitter::emit(
+                        &mut self.body,
                         &OpCode::XStore64LeO64(operands::XStore64LeO64 {
-                            value: bits, base, displacement,
-                        }))
+                            value: bits,
+                            base,
+                            displacement,
+                        }),
+                    )
                 } else {
-                    Emitter::emit(&mut self.body,
+                    Emitter::emit(
+                        &mut self.body,
                         &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
-                            value: bits, base, displacement,
-                        }))?;
-                    Emitter::emit(&mut self.body,
-                        &OpCode::BitcastFloatFromInt64(operands::BitcastFloatFromInt64 {
-                            into: float, from: bits,
-                        }))
+                            value: bits,
+                            base,
+                            displacement,
+                        }),
+                    )?;
+                    Emitter::emit(
+                        &mut self.body,
+                        &OpCode::BitcastFloatFromInt64(
+                            operands::BitcastFloatFromInt64 {
+                                into: float,
+                                from: bits,
+                            },
+                        ),
+                    )
                 }
             }
         }
@@ -6161,48 +6233,51 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         match opcode {
             Opcode::Fstore64LeO32 => self.float_frame_memory(
-                register, stack_pointer()?, displacement, true,
+                register,
+                stack_pointer()?,
+                displacement,
+                true,
             ),
             Opcode::VectorStoreX128 => Emitter::emit(
                 &mut self.body,
                 &OpCode::VectorStoreX128(operands::VectorStoreX128 {
                     value: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     base: Banked {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorStoreX256 => Emitter::emit(
                 &mut self.body,
                 &OpCode::VectorStoreX256(operands::VectorStoreX256 {
                     value: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     base: Banked {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorStoreX512 => Emitter::emit(
                 &mut self.body,
                 &OpCode::VectorStoreX512(operands::VectorStoreX512 {
                     value: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     base: Banked {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::XStore16LeO32 => match self.frame_address_width()? {
@@ -6210,28 +6285,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::XStore16LeO32(operands::XStore16LeO32 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
                     &mut self.body,
                     &OpCode::XStore16LeO64(operands::XStore16LeO64 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -6240,28 +6315,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::XStore32LeO32(operands::XStore32LeO32 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
                     &mut self.body,
                     &OpCode::XStore32LeO64(operands::XStore32LeO64 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -6270,28 +6345,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::XStore64LeO32(operands::XStore64LeO32 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
                     &mut self.body,
                     &OpCode::XStore64LeO64(operands::XStore64LeO64 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -6300,28 +6375,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::XStore8O32(operands::XStore8O32 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
                     &mut self.body,
                     &OpCode::XStore8O64(operands::XStore8O64 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -6477,7 +6552,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// # Why a register the file does not hold is not simply answered
     ///
-    /// It was, and that is the third writer the widened rule was refused
+    /// It was, and that is the third writer the widened rule was stopped
     /// for. A register missing from the free list is missing for one of two
     /// unlike reasons: [`Lowering::flushed`] withheld it for this reading, or
     /// **something else owns it**. A phi's edge store writes a live value's
@@ -6486,7 +6561,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// reader, which writes it, reads it and gives it back to the file at the
     /// end of its own step.
     ///
-    /// Under the narrow rule [`Registers::claimed`] refused exactly those and
+    /// Under the narrow rule [`Registers::claimed`] stopped exactly those and
     /// the slot was loaded. So the answer is the file's wherever the file has
     /// it, and the reading's own register only where the reading is what
     /// holds it — which is [`Resident::held`], set at the one site that
@@ -6614,7 +6689,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             && (self.compared.contains_key(&key_basic(source))
                 || self.masked.contains_key(&key_basic(source)))
         {
-            return self.from_comparison(instruction, order);
+            return self.extend_comparison(instruction, order);
         }
         if matches!(opcode, InstructionOpcode::And | InstructionOpcode::Or)
             && let Some(width) = BasicTypeEnum::try_from(instruction.get_type())
@@ -6706,10 +6781,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 if compared.is_some_and(|ty| self.is_wide(Some(ty))) {
                     return self.wide_compare(instruction, order);
                 }
-                if let Some(width) = compared
-                    .and_then(|ty| BasicTypeEnum::try_from(ty).ok())
-                    .and_then(vectored)
-                {
+                if let Some(width) = compared.and_then(vectored) {
                     return self.record_comparison(instruction, order, width);
                 }
                 self.compare(instruction, order)
@@ -6834,7 +6906,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// emitted where the shuffle that broadcasts it is selected.
     ///
     /// A use of the insertion that is not that shuffle finds no register for
-    /// it and is refused where it asks, which is what keeps this from being
+    /// it and is stopped where it asks, which is what keeps this from being
     /// a lowering that quietly drops a lane.
     fn insert_lane(
         &mut self,
@@ -7111,7 +7183,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// body names a byte of, reserved by the plan and never here. So this
     /// asks two things and states neither: that a window was reserved at all,
     /// and that the one reserved is not narrower than the register about to
-    /// be moved through it. A body that reserved none is refused by name
+    /// be moved through it. A body that reserved none is stopped by name
     /// rather than writing over a frame slot that holds something else.
     fn lane_seat(&self, held: Vector) -> Result<i32> {
         let Some((offset, window)) = self.lane_window else {
@@ -7152,7 +7224,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// lane is read back out of it as a scalar. That is the same pair of
     /// steps the source this comes from wrote before the mid-end folded them
     /// away: a vector stored into an array and one element of that array read
-    /// back. What it costs is a store and a load, and what it costs to refuse
+    /// back. What it costs is a store and a load, and what it costs to stop
     /// it is every body that reads a lane at all.
     fn extract_lane(
         &mut self,
@@ -7189,42 +7261,42 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::VectorStoreX128(operands::VectorStoreX128 {
                     value: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     base: Banked {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorStoreX256 => Emitter::emit(
                 &mut self.body,
                 &OpCode::VectorStoreX256(operands::VectorStoreX256 {
                     value: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     base: Banked {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorStoreX512 => Emitter::emit(
                 &mut self.body,
                 &OpCode::VectorStoreX512(operands::VectorStoreX512 {
                     value: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     base: Banked {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             other => bail!(
@@ -7421,7 +7493,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorStoreX256 => Emitter::emit(
@@ -7435,7 +7507,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorStoreX512 => Emitter::emit(
@@ -7449,7 +7521,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::XStore16LeO32 => match self.frame_address_width()? {
@@ -7464,7 +7536,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -7478,7 +7550,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -7494,7 +7566,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -7508,7 +7580,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -7524,7 +7596,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -7538,7 +7610,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -7554,7 +7626,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -7568,7 +7640,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -7762,7 +7834,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorLoadX256 => Emitter::emit(
@@ -7776,7 +7848,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorLoadX512 => Emitter::emit(
@@ -7790,7 +7862,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: stack_pointer()?,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             other => bail!(
@@ -7879,7 +7951,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         file: VectorFile,
                     },
                     from: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                 }),
@@ -7892,7 +7964,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         file: VectorFile,
                     },
                     from: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                 }),
@@ -7905,7 +7977,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         file: VectorFile,
                     },
                     from: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                 }),
@@ -7927,7 +7999,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// broadcast only where this body held the lane as a scalar first, which
     /// is what the insertion beside it did. A register that arrived whole —
     /// loaded from memory, joined at a phi, answered by a row — never held
-    /// its lowest lane as a scalar, and that shape stood refused.
+    /// its lowest lane as a scalar, and that shape stood stopped.
     ///
     /// It needs no scalar. A broadcast's order names the lowest lane once per
     /// lane, which is a constant lane order like any other, so the shuffle
@@ -7979,11 +8051,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         file: VectorFile,
                     },
                     lhs: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     rhs: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     mask: named,
@@ -7997,11 +8069,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         file: VectorFile,
                     },
                     lhs: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     rhs: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     mask: named,
@@ -8015,11 +8087,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         file: VectorFile,
                     },
                     lhs: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     rhs: Banked {
-                        register: register,
+                        register,
                         file: VectorFile,
                     },
                     mask: named,
@@ -8045,7 +8117,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// holds. The order is a hundred and twenty-eight bits whatever the
     /// register is, so at the two wider widths it names a fraction of the
     /// lanes, and nothing in this tree writes down what the rest take. An
-    /// order naming an undefined lane is not refused for that reason and is
+    /// order naming an undefined lane is not stopped for that reason and is
     /// settled: an undefined lane says the answer's lane is poison, and the
     /// lowest lane of a source already read is one of the values poison
     /// permits.
@@ -8180,7 +8252,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// the whole register, so a shift is reached only where every lane's
     /// count is the same value.
     ///
-    /// Everything else in the family is refused, because the rest are
+    /// Everything else in the family is stopped, because the rest are
     /// lane-wise operations the vector registry does not carry.
     fn vector_arithmetic(
         &mut self,
@@ -8335,7 +8407,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// constant vector every lane of which carries the same byte becomes that
     /// byte, materialized where the shift is; a broadcast becomes the byte it
     /// spreads, which is the register the splat beside it reads.
-    /// A vector whose lanes disagree is refused by name, because PolyASM
+    /// A vector whose lanes disagree is stopped by name, because PolyASM
     /// states one count for the whole register and choosing a lane's count to
     /// stand for the rest would be this frontend answering a question the
     /// source asked differently.
@@ -8377,7 +8449,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::Xconst32(operands::Xconst32 {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             immediate: i32::from(byte),
@@ -8573,7 +8645,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The one settled operation with no LLVM instruction behind it. A lane
     /// order held in a register cannot be a `shufflevector` (that instruction
-    /// carries its order as a constant and LLVM refuses any other), so the
+    /// carries its order as a constant and LLVM stops any other), so the
     /// only spelling a module has for it is an intrinsic, and this reaches
     /// the one whose statement is the step's statement: each order byte
     /// carrying its high bit answers a zero lane and every other byte names a
@@ -8581,7 +8653,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// the other way round is a different operation and is not read here.
     ///
     /// Answering `false` where the name is some other intrinsic leaves the
-    /// caller to go on to whatever else that name spells, and a refusal here
+    /// caller to go on to whatever else that name spells, and a stop here
     /// would take every one of them with it.
     fn vector_swizzle(
         &mut self,
@@ -8680,7 +8752,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// No PolyASM register holds a vector of bits, so a comparison standing
     /// alone has no spelling. What it becomes is decided by what reads it, so
     /// the operands and the predicate are kept and
-    /// [`Lowering::from_comparison`] emits the step.
+    /// [`Lowering::extend_comparison`] emits the step.
     ///
     /// What each side is owed is counted in readers and not in comparisons.
     /// A comparison two steps read is emitted twice and both emissions read
@@ -8785,12 +8857,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// an agreeing lane with ones, whose high bit is the answer, and the
     /// gather reads that. Both are the same bit; they differ only in whether
     /// a step had to put it there. That pair is what a byte search is
-    /// written as, so refusing it would leave every such search with no
+    /// written as, so stopping it would leave every such search with no
     /// spelling here at all.
     ///
     /// An inequality is the equality's gather with every lane flipped, which
     /// is one exclusive disjunction the width's own lane count states, so it
-    /// is spelled here too rather than refused: a byte search that asks which
+    /// is spelled here too rather than stopped: a byte search that asks which
     /// lanes did *not* agree is the same search read the other way round.
     ///
     /// An ordering is spelled the same way as the equality: its row fills a
@@ -8799,9 +8871,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// comparison against a register takes that path too, and one against
     /// zero keeps its single gather.
     ///
-    /// A zero extension is refused by name, because it answers one where
+    /// A zero extension is stopped by name, because it answers one where
     /// every row answers all ones.
-    fn from_comparison(
+    fn extend_comparison(
         &mut self,
         instruction: InstructionValue<'ctx>,
         order: usize,
@@ -8812,7 +8884,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             bail!(Unsupported, "a conversion names no operand");
         };
         if let Some(width) = self.masked.get(&key_basic(source)).copied() {
-            return self.from_lane_mask(instruction, order, source, width);
+            return self.read_lane_mask(instruction, order, source, width);
         }
         let Some(held) = self.compared.get(&key_basic(source)).copied() else {
             bail!(Unsupported, "a conversion reads no recorded comparison");
@@ -8935,11 +9007,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         let right = self.value(held.right, &mut temporary)?;
                         let destination = self.define(instruction, order)?;
                         self.lane_rows(
-                            held.width,
-                            written,
-                            lanes,
-                            left,
-                            right,
+                            held.width, written, lanes, left, right,
                         )?;
                         match held.width.bitmask() {
                             Opcode::VectorBitmask8X128 => Emitter::emit(
@@ -9079,9 +9147,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// each lane's high bit either way.
     ///
     /// The result is recorded as a mask living in a register, so the gather
-    /// that reads it finds it where [`Lowering::from_lane_mask`] looks. A
+    /// that reads it finds it where [`Lowering::read_lane_mask`] looks. A
     /// combination of anything but two comparisons this frontend spells is
-    /// refused by name in [`Lowering::lane_register`].
+    /// stopped by name in [`Lowering::lane_register`].
     fn lane_bitwise(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -9226,7 +9294,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// A recorded comparison holds no register, so its lanes are emitted
     /// here into one; a mask another combination leaves in a register is read
     /// out of it. Anything else, a constant mask among them, holds no
-    /// register and names no step that writes one, and is refused by name.
+    /// register and names no step that writes one, and is stopped by name.
     fn lane_register(
         &mut self,
         value: BasicValueEnum<'ctx>,
@@ -9303,61 +9371,53 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             file: VectorFile,
         };
         match opcode {
-            Opcode::VectorCompareEq8X128 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorCompareEq8X128(operands::VectorCompareEq8X128 {
-                    into,
-                    lhs,
-                    rhs,
-                }),
-            ),
-            Opcode::VectorCompareEq8X256 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorCompareEq8X256(operands::VectorCompareEq8X256 {
-                    into,
-                    lhs,
-                    rhs,
-                }),
-            ),
-            Opcode::VectorCompareEq8X512 => Emitter::emit(
-                &mut self.body,
-                &OpCode::VectorCompareEq8X512(operands::VectorCompareEq8X512 {
-                    into,
-                    lhs,
-                    rhs,
-                }),
-            ),
+            Opcode::VectorCompareEq8X128 => {
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorCompareEq8X128(
+                        operands::VectorCompareEq8X128 { into, lhs, rhs },
+                    ),
+                )
+            }
+            Opcode::VectorCompareEq8X256 => {
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorCompareEq8X256(
+                        operands::VectorCompareEq8X256 { into, lhs, rhs },
+                    ),
+                )
+            }
+            Opcode::VectorCompareEq8X512 => {
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::VectorCompareEq8X512(
+                        operands::VectorCompareEq8X512 { into, lhs, rhs },
+                    ),
+                )
+            }
             Opcode::VectorCompareUlt8X128 => Emitter::emit(
                 &mut self.body,
-                &OpCode::VectorCompareUlt8X128(operands::VectorCompareUlt8X128 {
-                    into,
-                    lhs,
-                    rhs,
-                }),
+                &OpCode::VectorCompareUlt8X128(
+                    operands::VectorCompareUlt8X128 { into, lhs, rhs },
+                ),
             ),
             Opcode::VectorCompareUlteq8X128 => Emitter::emit(
                 &mut self.body,
-                &OpCode::VectorCompareUlteq8X128(operands::VectorCompareUlteq8X128 {
-                    into,
-                    lhs,
-                    rhs,
-                }),
+                &OpCode::VectorCompareUlteq8X128(
+                    operands::VectorCompareUlteq8X128 { into, lhs, rhs },
+                ),
             ),
             Opcode::VectorCompareSlt8X128 => Emitter::emit(
                 &mut self.body,
-                &OpCode::VectorCompareSlt8X128(operands::VectorCompareSlt8X128 {
-                    into,
-                    lhs,
-                    rhs,
-                }),
+                &OpCode::VectorCompareSlt8X128(
+                    operands::VectorCompareSlt8X128 { into, lhs, rhs },
+                ),
             ),
             Opcode::VectorCompareSlteq8X128 => Emitter::emit(
                 &mut self.body,
-                &OpCode::VectorCompareSlteq8X128(operands::VectorCompareSlteq8X128 {
-                    into,
-                    lhs,
-                    rhs,
-                }),
+                &OpCode::VectorCompareSlteq8X128(
+                    operands::VectorCompareSlteq8X128 { into, lhs, rhs },
+                ),
             ),
             other => bail!(
                 InvalidData,
@@ -9374,7 +9434,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// spelled: widening a combined mask back to byte lanes names the bytes
     /// the register holds, which no step here copies, and every other
     /// conversion asks for something no lane carries.
-    fn from_lane_mask(
+    fn read_lane_mask(
         &mut self,
         instruction: InstructionValue<'ctx>,
         order: usize,
@@ -9520,7 +9580,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(Some(register))
     }
 
-    /// Move a scalar float through a full-width address and its own register bank.
+    /// Move a scalar float through a full-width address and its own register
+    /// bank.
     fn float_memory64(
         &mut self,
         width: u32,
@@ -9529,27 +9590,45 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         displacement: i32,
         write: bool,
     ) -> Result<()> {
-        let value = Banked { register: value, file: FloatFile };
-        let base = Banked { register: address, file: IntegerFile };
+        let value = Banked {
+            register: value,
+            file: FloatFile,
+        };
+        let base = Banked {
+            register: address,
+            file: IntegerFile,
+        };
         let row = match (write, width) {
             (false, 32) => OpCode::Fload32LeO64(operands::Fload32LeO64 {
-                value, base, displacement,
+                value,
+                base,
+                displacement,
             }),
             (false, 64) => OpCode::Fload64LeO64(operands::Fload64LeO64 {
-                value, base, displacement,
+                value,
+                base,
+                displacement,
             }),
             (true, 32) => OpCode::Fstore32LeO64(operands::Fstore32LeO64 {
-                value, base, displacement,
+                value,
+                base,
+                displacement,
             }),
             (true, 64) => OpCode::Fstore64LeO64(operands::Fstore64LeO64 {
-                value, base, displacement,
+                value,
+                base,
+                displacement,
             }),
-            (_, width) => bail!(Unsupported, "a scalar float memory access has width {width}"),
+            (_, width) => bail!(
+                Unsupported,
+                "a scalar float memory access has width {width}"
+            ),
         };
         Emitter::emit(&mut self.body, &row)
     }
 
-    /// Move a whole vector through scalar lanes while retaining its pointer width.
+    /// Move a whole vector through scalar lanes while retaining its pointer
+    /// width.
     fn vector_memory64(
         &mut self,
         width: Vector,
@@ -9560,82 +9639,141 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ) -> Result<()> {
         let guarded = self.holding(&[value, address]);
         let bits = self.take()?;
-        let scalar = Banked { register: bits, file: IntegerFile };
-        let vector = Banked { register: value, file: VectorFile };
-        let external = Banked { register: address, file: IntegerFile };
+        let scalar = Banked {
+            register: bits,
+            file: IntegerFile,
+        };
+        let vector = Banked {
+            register: value,
+            file: VectorFile,
+        };
+        let external = Banked {
+            register: address,
+            file: IntegerFile,
+        };
         if width == Vector::X128 {
             if !write {
-                Emitter::emit(&mut self.body, &OpCode::Vconst128(operands::Vconst128 {
-                    into: vector, value: 0,
-                }))?;
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Vconst128(operands::Vconst128 {
+                        into: vector,
+                        value: 0,
+                    }),
+                )?;
             }
             for lane in 0..2_u8 {
                 let offset = self.placed(i32::from(lane) * 8, displacement)?;
                 if write {
-                    Emitter::emit(&mut self.body,
+                    Emitter::emit(
+                        &mut self.body,
                         &OpCode::XExtractV64x2(operands::XExtractV64x2 {
-                            into: scalar, from: vector, immediate: lane,
-                        }))?;
-                    Emitter::emit(&mut self.body,
+                            into: scalar,
+                            from: vector,
+                            immediate: lane,
+                        }),
+                    )?;
+                    Emitter::emit(
+                        &mut self.body,
                         &OpCode::XStore64LeO64(operands::XStore64LeO64 {
-                            value: scalar, base: external, displacement: offset,
-                        }))?;
+                            value: scalar,
+                            base: external,
+                            displacement: offset,
+                        }),
+                    )?;
                 } else {
-                    Emitter::emit(&mut self.body,
+                    Emitter::emit(
+                        &mut self.body,
                         &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
-                            value: scalar, base: external, displacement: offset,
-                        }))?;
-                    Emitter::emit(&mut self.body,
+                            value: scalar,
+                            base: external,
+                            displacement: offset,
+                        }),
+                    )?;
+                    Emitter::emit(
+                        &mut self.body,
                         &OpCode::VInsertX64(operands::VInsertX64 {
-                            into: vector, from: vector, lane_source: scalar, lane,
-                        }))?;
+                            into: vector,
+                            from: vector,
+                            lane_source: scalar,
+                            lane,
+                        }),
+                    )?;
                 }
             }
         } else {
             let window = self.lane_seat(width)?;
-            let frame = Banked { register: stack_pointer()?, file: IntegerFile };
+            let frame = Banked {
+                register: stack_pointer()?,
+                file: IntegerFile,
+            };
             if write {
                 match width {
-                    Vector::X256 => Emitter::emit(&mut self.body,
+                    Vector::X256 => Emitter::emit(
+                        &mut self.body,
                         &OpCode::VectorStoreX256(operands::VectorStoreX256 {
-                            value: vector, base: frame, displacement: window,
-                        })),
-                    Vector::X512 => Emitter::emit(&mut self.body,
+                            value: vector,
+                            base: frame,
+                            displacement: window,
+                        }),
+                    ),
+                    Vector::X512 => Emitter::emit(
+                        &mut self.body,
                         &OpCode::VectorStoreX512(operands::VectorStoreX512 {
-                            value: vector, base: frame, displacement: window,
-                        })),
+                            value: vector,
+                            base: frame,
+                            displacement: window,
+                        }),
+                    ),
                     Vector::X128 => unreachable!(),
                 }?;
             }
-            let bytes = access(width.load()).map(|access| access.width.bytes())
+            let bytes = access(width.load())
+                .map(|access| access.width.bytes())
                 .ok_or_else(|| error!(Unsupported, "vector memory width"))?;
             for offset in (0..i32::from(bytes)).step_by(8) {
                 let outside = self.placed(offset, displacement)?;
                 let inside = self.placed(offset, window)?;
-                let (source, source_offset, destination, destination_offset) = if write {
-                    (frame, inside, external, outside)
-                } else {
-                    (external, outside, frame, inside)
-                };
-                Emitter::emit(&mut self.body,
+                let (source, source_offset, destination, destination_offset) =
+                    if write {
+                        (frame, inside, external, outside)
+                    } else {
+                        (external, outside, frame, inside)
+                    };
+                Emitter::emit(
+                    &mut self.body,
                     &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
-                        value: scalar, base: source, displacement: source_offset,
-                    }))?;
-                Emitter::emit(&mut self.body,
+                        value: scalar,
+                        base: source,
+                        displacement: source_offset,
+                    }),
+                )?;
+                Emitter::emit(
+                    &mut self.body,
                     &OpCode::XStore64LeO64(operands::XStore64LeO64 {
-                        value: scalar, base: destination, displacement: destination_offset,
-                    }))?;
+                        value: scalar,
+                        base: destination,
+                        displacement: destination_offset,
+                    }),
+                )?;
             }
             if !write {
                 match width {
-                    Vector::X256 => Emitter::emit(&mut self.body,
+                    Vector::X256 => Emitter::emit(
+                        &mut self.body,
                         &OpCode::VectorLoadX256(operands::VectorLoadX256 {
-                            value: vector, base: frame, displacement: window,
-                        })),
-                    Vector::X512 => Emitter::emit(&mut self.body,
+                            value: vector,
+                            base: frame,
+                            displacement: window,
+                        }),
+                    ),
+                    Vector::X512 => Emitter::emit(
+                        &mut self.body,
                         &OpCode::VectorLoadX512(operands::VectorLoadX512 {
-                            value: vector, base: frame, displacement: window,
-                        })),
+                            value: vector,
+                            base: frame,
+                            displacement: window,
+                        }),
+                    ),
                     Vector::X128 => unreachable!(),
                 }?;
             }
@@ -9671,8 +9809,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             self.copy8_destinations.get(&copy8_key).copied(),
             self.copy8_sources.get(&copy8_key).copied(),
         ) {
-            #[cfg(feature = "tracing")]
-            ::tracing::trace!(
+            ::wasm_direct_core::tracing::trace!(
                 record = %self.function.get_name().to_string_lossy(),
                 "lowered an exact late eight-byte copy"
             );
@@ -9704,7 +9841,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         {
             let destination = self.define(instruction, order)?;
             if matches!(address_width, address::Width::SixtyFour) {
-                self.vector_memory64(width, destination, address, displacement, false)?;
+                self.vector_memory64(
+                    width,
+                    destination,
+                    address,
+                    displacement,
+                    false,
+                )?;
                 self.discard(temporary);
                 self.expire(instruction, order);
                 return Ok(());
@@ -9721,7 +9864,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::Fload64LeO32 => Emitter::emit(
@@ -9735,7 +9878,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorLoadX128 => Emitter::emit(
@@ -9749,7 +9892,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorLoadX256 => Emitter::emit(
@@ -9763,7 +9906,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorLoadX512 => Emitter::emit(
@@ -9777,7 +9920,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::XLoad16LeU32O32 => match address_width {
@@ -9792,7 +9935,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -9806,7 +9949,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -9822,7 +9965,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -9836,7 +9979,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -9852,7 +9995,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -9866,7 +10009,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -9882,7 +10025,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -9896,7 +10039,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -10047,8 +10190,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     load_opcode(*width)?
                 };
                 let placed = self.placed(*offset, displacement)?;
-                if *float && matches!(address_width, address::Width::SixtyFour) {
-                    self.float_memory64(*width, register, address, placed, false)?;
+                if *float && matches!(address_width, address::Width::SixtyFour)
+                {
+                    self.float_memory64(
+                        *width, register, address, placed, false,
+                    )?;
                     continue;
                 }
                 match opcode {
@@ -10056,7 +10202,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::Fload32LeO32(operands::Fload32LeO32 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: FloatFile,
                             },
                             base: Banked {
@@ -10070,7 +10216,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::Fload64LeO32(operands::Fload64LeO32 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: FloatFile,
                             },
                             base: Banked {
@@ -10084,7 +10230,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::VectorLoadX128(operands::VectorLoadX128 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             base: Banked {
@@ -10098,7 +10244,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::VectorLoadX256(operands::VectorLoadX256 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             base: Banked {
@@ -10112,7 +10258,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::VectorLoadX512(operands::VectorLoadX512 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             base: Banked {
@@ -10128,7 +10274,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &OpCode::XLoad16LeU32O32(
                                 operands::XLoad16LeU32O32 {
                                     value: Banked {
-                                        register: register,
+                                        register,
                                         file: IntegerFile,
                                     },
                                     base: Banked {
@@ -10144,7 +10290,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &OpCode::XLoad16LeU32O64(
                                 operands::XLoad16LeU32O64 {
                                     value: Banked {
-                                        register: register,
+                                        register,
                                         file: IntegerFile,
                                     },
                                     base: Banked {
@@ -10161,7 +10307,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -10175,7 +10321,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -10191,7 +10337,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -10205,7 +10351,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -10221,7 +10367,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -10235,7 +10381,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -10262,7 +10408,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             && matches!(address_width, address::Width::SixtyFour)
         {
             let destination = self.define(instruction, order)?;
-            self.float_memory64(width, destination, address, displacement, false)?;
+            self.float_memory64(
+                width,
+                destination,
+                address,
+                displacement,
+                false,
+            )?;
             self.discard(temporary);
             self.expire(instruction, order);
             return Ok(());
@@ -10289,7 +10441,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::Fload64LeO32 => Emitter::emit(
@@ -10303,7 +10455,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorLoadX128 => Emitter::emit(
@@ -10317,7 +10469,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorLoadX256 => Emitter::emit(
@@ -10331,7 +10483,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorLoadX512 => Emitter::emit(
@@ -10345,7 +10497,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::XLoad16LeU32O32 => match address_width {
@@ -10360,7 +10512,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
@@ -10374,7 +10526,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -10390,7 +10542,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
@@ -10404,7 +10556,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -10420,7 +10572,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
@@ -10434,7 +10586,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -10450,7 +10602,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
@@ -10464,7 +10616,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -10731,7 +10883,13 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             let address = self.operand(instruction, 1, &mut temporary)?;
             let displacement = self.carried(instruction, 1);
             if matches!(address_width, address::Width::SixtyFour) {
-                self.vector_memory64(width, value, address, displacement, true)?;
+                self.vector_memory64(
+                    width,
+                    value,
+                    address,
+                    displacement,
+                    true,
+                )?;
                 self.discard(temporary);
                 self.expire(instruction, order);
                 return Ok(());
@@ -10748,7 +10906,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::Fstore64LeO32 => Emitter::emit(
@@ -10762,7 +10920,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorStoreX128 => Emitter::emit(
@@ -10776,7 +10934,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorStoreX256 => Emitter::emit(
@@ -10790,7 +10948,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorStoreX512 => Emitter::emit(
@@ -10804,7 +10962,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::XStore16LeO32 => match address_width {
@@ -10819,7 +10977,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -10833,7 +10991,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -10849,7 +11007,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -10863,7 +11021,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -10879,7 +11037,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -10893,7 +11051,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -10909,7 +11067,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
@@ -10923,7 +11081,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 register: address,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -11075,8 +11233,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     store_opcode(*width)?
                 };
                 let placed = self.placed(*offset, displacement)?;
-                if *float && matches!(address_width, address::Width::SixtyFour) {
-                    self.float_memory64(*width, register, address, placed, true)?;
+                if *float && matches!(address_width, address::Width::SixtyFour)
+                {
+                    self.float_memory64(
+                        *width, register, address, placed, true,
+                    )?;
                     continue;
                 }
                 match opcode {
@@ -11084,7 +11245,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::Fstore32LeO32(operands::Fstore32LeO32 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: FloatFile,
                             },
                             base: Banked {
@@ -11098,7 +11259,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: FloatFile,
                             },
                             base: Banked {
@@ -11112,7 +11273,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::VectorStoreX128(operands::VectorStoreX128 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             base: Banked {
@@ -11126,7 +11287,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::VectorStoreX256(operands::VectorStoreX256 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             base: Banked {
@@ -11140,7 +11301,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::VectorStoreX512(operands::VectorStoreX512 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             base: Banked {
@@ -11155,7 +11316,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XStore16LeO32(operands::XStore16LeO32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -11169,7 +11330,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XStore16LeO64(operands::XStore16LeO64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -11185,7 +11346,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XStore32LeO32(operands::XStore32LeO32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -11199,7 +11360,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XStore32LeO64(operands::XStore32LeO64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -11215,7 +11376,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XStore64LeO32(operands::XStore64LeO32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -11229,7 +11390,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XStore64LeO64(operands::XStore64LeO64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -11245,7 +11406,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XStore8O32(operands::XStore8O32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -11259,7 +11420,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XStore8O64(operands::XStore8O64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
@@ -11285,7 +11446,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let displacement = self.carried(instruction, 1);
         let stored = Some(kept.get_type());
         let width = self.width(stored)?;
-        if floating(kept) && matches!(address_width, address::Width::SixtyFour) {
+        if floating(kept) && matches!(address_width, address::Width::SixtyFour)
+        {
             self.float_memory64(width, value, address, displacement, true)?;
             self.discard(temporary);
             self.expire(instruction, order);
@@ -11327,7 +11489,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::Fstore64LeO32 => Emitter::emit(
@@ -11341,7 +11503,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorStoreX128 => Emitter::emit(
@@ -11355,7 +11517,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorStoreX256 => Emitter::emit(
@@ -11369,7 +11531,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::VectorStoreX512 => Emitter::emit(
@@ -11383,7 +11545,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: address,
                         file: IntegerFile,
                     },
-                    displacement: displacement,
+                    displacement,
                 }),
             ),
             Opcode::XStore16LeO32 => match address_width {
@@ -11398,7 +11560,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
@@ -11412,7 +11574,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -11428,7 +11590,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
@@ -11442,7 +11604,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -11458,7 +11620,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
@@ -11472,7 +11634,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -11488,7 +11650,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 address::Width::SixtyFour => Emitter::emit(
@@ -11502,7 +11664,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             register: address,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
             },
@@ -11527,18 +11689,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// sum is never emitted. Cranelift emits none of them and this frontend
     /// emitted one per GEP.
     ///
-    /// # What is refused
+    /// # What is stopped
     ///
-    /// A reader that is not an access is refused whole, because the register
+    /// A reader that is not an access is stopped whole, because the register
     /// the alias hands back holds the base and not the address, and anything
     /// but an access would read the base as though it were the address. A
     /// marker call is no reader: nothing is emitted where it stands.
     ///
-    /// A store reading the GEP as the value it writes is refused for the same
+    /// A store reading the GEP as the value it writes is stopped for the same
     /// reason, and so is one reading it on both sides.
     ///
-    /// A fused eight-byte copy is refused because the row it becomes carries
-    /// no displacement at all, and a wide access is refused because its
+    /// A fused eight-byte copy is stopped because the row it becomes carries
+    /// no displacement at all, and a wide access is stopped because its
     /// halves are spelled somewhere this does not reach.
     ///
     /// The base itself is never a question. Aliasing the GEP to it is what
@@ -11661,8 +11823,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             mixed_accesses = mixed_accesses.saturating_add(counted.accesses);
             mixed_others = mixed_others.saturating_add(counted.others);
         }
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
+        ::wasm_direct_core::tracing::debug!(
             "foldcensus\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
             self.function.get_name().to_string_lossy(),
             walked.len(),
@@ -11929,12 +12090,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 } else {
                     (index, 0)
                 };
+                let Ok(scale) = u8::try_from(stride.trailing_zeros()) else {
+                    continue;
+                };
                 self.indexed_loads.insert(
                     key_value(load),
                     IndexedLoad {
                         base,
                         index,
-                        scale: stride.trailing_zeros() as u8,
+                        scale,
                         displacement,
                     },
                 );
@@ -11959,12 +12123,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// it does. And a second address computation can, wherever that one folds
     /// too — the chain's distance is one sum and the reader carries it — so a
     /// GEP reading a GEP is answered against the set still standing rather
-    /// than refused outright. That set only ever shrinks, so the sweep that
+    /// than stopped outright. That set only ever shrinks, so the sweep that
     /// asks this of every candidate until an answer changes nothing is the
     /// whole of the question: a candidate dropped can drop the one above it
     /// and never seat one back.
     ///
-    /// Everything else is refused, because the register the alias hands back
+    /// Everything else is stopped, because the register the alias hands back
     /// holds the base and not the address, and anything but a row carrying
     /// the distance would read the base as though it were the address.
     fn readable(
@@ -12096,9 +12260,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// base, and the add that follows reads the widened index on both sides.
     /// What comes out is the index scaled and no base under it.
     ///
-    /// That was not a refusal. `dlmalloc`'s `free` formed a small-bin
+    /// That was not a stop. `dlmalloc`'s `free` formed a small-bin
     /// address this way and stored a live heap pointer at seventy-two, which
-    /// the stepping lane refused and a compiled lane would have written.
+    /// the stepping lane stopped and a compiled lane would have written.
     /// Naming both registers as owed for the length of this selection is
     /// what keeps the file from handing either of them out, and it costs
     /// nothing wherever the file has anything else to give.
@@ -12248,7 +12412,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             from: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                         }),
@@ -12261,7 +12425,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             from: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                         }),
@@ -12274,7 +12438,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             from: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                         }),
@@ -12287,7 +12451,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 file: IntegerFile,
                             },
                             from: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                         }),
@@ -12386,7 +12550,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(())
     }
 
-    /// Refuses one address computation a working register of its own would
+    /// Stops one address computation a working register of its own would
     /// destroy the base of.
     ///
     /// An address this frontend forms is one add of a base and something
@@ -12579,18 +12743,32 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let right = self.operand(instruction, 1, &mut temporary)?;
         let bits = declared_bits(instruction.get_type().try_into().ok());
         let operation = instruction.get_opcode();
-        let signed = matches!(operation, InstructionOpcode::AShr
-            | InstructionOpcode::SDiv | InstructionOpcode::SRem);
-        let divides = matches!(operation, InstructionOpcode::SDiv | InstructionOpcode::SRem
-            | InstructionOpcode::UDiv | InstructionOpcode::URem);
-        let sensitive = signed || divides || operation == InstructionOpcode::LShr;
+        let signed = matches!(
+            operation,
+            InstructionOpcode::AShr
+                | InstructionOpcode::SDiv
+                | InstructionOpcode::SRem
+        );
+        let divides = matches!(
+            operation,
+            InstructionOpcode::SDiv
+                | InstructionOpcode::SRem
+                | InstructionOpcode::UDiv
+                | InstructionOpcode::URem
+        );
+        let sensitive =
+            signed || divides || operation == InstructionOpcode::LShr;
         let owed = self.holding(&[left, right]);
         let left = if sensitive {
             self.arithmetic_operand(left, bits, signed, &mut temporary)?
-        } else { left };
+        } else {
+            left
+        };
         let right = if divides {
             self.arithmetic_operand(right, bits, signed, &mut temporary)?
-        } else { right };
+        } else {
+            right
+        };
         self.unhold(owed);
         let wide = self.width(instruction.get_type().try_into().ok())? > 32;
         let opcode = match (instruction.get_opcode(), wide) {
@@ -13116,8 +13294,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         let bits = declared_bits(instruction.get_type().try_into().ok());
         let constant = match bits {
-            Some(bits) if bits < u32::BITS && matches!(opcode,
-                InstructionOpcode::And | InstructionOpcode::Or | InstructionOpcode::Xor) =>
+            Some(bits)
+                if bits < u32::BITS
+                    && matches!(
+                        opcode,
+                        InstructionOpcode::And
+                            | InstructionOpcode::Or
+                            | InstructionOpcode::Xor
+                    ) =>
             {
                 constant & ((1_i64 << bits) - 1)
             }
@@ -13129,9 +13313,19 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         };
         let mut temporary = Vec::new();
         let source = self.value(varying, &mut temporary)?;
-        let source = if matches!(opcode, InstructionOpcode::AShr | InstructionOpcode::LShr) {
-            self.arithmetic_operand(source, bits, opcode == InstructionOpcode::AShr, &mut temporary)?
-        } else { source };
+        let source = if matches!(
+            opcode,
+            InstructionOpcode::AShr | InstructionOpcode::LShr
+        ) {
+            self.arithmetic_operand(
+                source,
+                bits,
+                opcode == InstructionOpcode::AShr,
+                &mut temporary,
+            )?
+        } else {
+            source
+        };
         let destination = self.define(instruction, order)?;
         self.immediate_step(form, destination, source)?;
         self.discard(temporary);
@@ -13140,31 +13334,67 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     }
 
     /// Seats a narrow integer's sign or zero bits before word arithmetic.
-    fn arithmetic_operand(&mut self, source: Register, bits: Option<u32>,
-        signed: bool, temporary: &mut Vec<Register>) -> Result<Register>
-    {
+    fn arithmetic_operand(
+        &mut self,
+        source: Register,
+        bits: Option<u32>,
+        signed: bool,
+        temporary: &mut Vec<Register>,
+    ) -> Result<Register> {
         let Some(bits) = bits.filter(|bits| *bits > 0 && *bits < 32) else {
+            return Ok(source);
+        };
+        let Ok(amount) = u8::try_from(32 - bits) else {
             return Ok(source);
         };
         let owed = self.holding(&[source]);
         let widened = self.take()?;
         self.unhold(owed);
         temporary.push(widened);
-        let amount = (32 - bits) as u8;
-        Emitter::emit(&mut self.body, &OpCode::Xshl32U6(operands::Xshl32U6 {
-            into: Banked { register: widened, file: IntegerFile },
-            from: Banked { register: source, file: IntegerFile }, by: amount,
-        }))?;
+        Emitter::emit(
+            &mut self.body,
+            &OpCode::Xshl32U6(operands::Xshl32U6 {
+                into: Banked {
+                    register: widened,
+                    file: IntegerFile,
+                },
+                from: Banked {
+                    register: source,
+                    file: IntegerFile,
+                },
+                by: amount,
+            }),
+        )?;
         if signed {
-            Emitter::emit(&mut self.body, &OpCode::Xshr32SU6(operands::Xshr32SU6 {
-                into: Banked { register: widened, file: IntegerFile },
-                from: Banked { register: widened, file: IntegerFile }, by: amount,
-            }))?;
+            Emitter::emit(
+                &mut self.body,
+                &OpCode::Xshr32SU6(operands::Xshr32SU6 {
+                    into: Banked {
+                        register: widened,
+                        file: IntegerFile,
+                    },
+                    from: Banked {
+                        register: widened,
+                        file: IntegerFile,
+                    },
+                    by: amount,
+                }),
+            )?;
         } else {
-            Emitter::emit(&mut self.body, &OpCode::Xshr32UU6(operands::Xshr32UU6 {
-                into: Banked { register: widened, file: IntegerFile },
-                from: Banked { register: widened, file: IntegerFile }, by: amount,
-            }))?;
+            Emitter::emit(
+                &mut self.body,
+                &OpCode::Xshr32UU6(operands::Xshr32UU6 {
+                    into: Banked {
+                        register: widened,
+                        file: IntegerFile,
+                    },
+                    from: Banked {
+                        register: widened,
+                        file: IntegerFile,
+                    },
+                    by: amount,
+                }),
+            )?;
         }
         Ok(widened)
     }
@@ -13853,7 +14083,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// second widens. Neither is an LLVM value, so neither is seated by the
     /// plan, and a scratch register is exactly what a callee is free to write
     /// over. Both therefore take a bank seat through
-    /// [`Lowering::take_saved`], which refuses by its own sentence where the
+    /// [`Lowering::take_saved`], which stops by its own sentence where the
     /// bank holds none rather than answering a seat the callee destroys.
     ///
     /// The second operand is copied into its seat before the first entry
@@ -13866,7 +14096,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// a callee reached would show as the other operand or as a quotient of
     /// something a callee left behind. All 33 answer what LLVM's own
     /// evaluator answers. On the standing guest `fmodf16`, the one body this
-    /// refusal stubbed, is stubbed no longer: the bank refused a seat on one
+    /// stop stubbed, is stubbed no longer: the bank stopped a seat on one
     /// attempt of it and the narrowing ladder seated it on a later one.
     fn half_quotient(
         &mut self,
@@ -13952,10 +14182,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The bank is asked twice, the second time through
     /// [`Lowering::evict_banked`], which is the ladder
     /// [`Lowering::seat_across`] climbs for a value an LLVM instruction
-    /// defines. Where both answer nothing this refuses instead of falling
+    /// defines. Where both answer nothing this stops instead of falling
     /// back to a scratch seat, because here a scratch seat is not a worse
     /// answer but a wrong one, and the sentence names the reason so a body
-    /// refused for a seat can be told from one refused for a spelling.
+    /// stopped for a seat can be told from one stopped for a spelling.
     ///
     /// A frame slot is not the answer here that it is for a value
     /// [`Lowering::define`] seats. That one is written back by
@@ -14692,7 +14922,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             file: IntegerFile,
                         },
                         rhs: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                     }),
@@ -14707,7 +14937,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         file: IntegerFile,
                     },
                     from: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                 }),
@@ -14758,8 +14988,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
-        let held = compared.and_then(|ty| BasicTypeEnum::try_from(ty).ok());
-        if let Some(BasicTypeEnum::FloatType(float)) = held
+        if let Some(BasicTypeEnum::FloatType(float)) = compared
             && crate::is_wide_float(&float)
         {
             return self.compare_wide_float(instruction, order);
@@ -14767,7 +14996,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut temporary = Vec::new();
         let left = self.operand(instruction, 0, &mut temporary)?;
         let right = self.operand(instruction, 1, &mut temporary)?;
-        if let Some(BasicTypeEnum::FloatType(float)) = held
+        if let Some(BasicTypeEnum::FloatType(float)) = compared
             && crate::is_narrow_float(&float)
         {
             if !crate::is_half_float(&float) {
@@ -15499,7 +15728,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             .basic_operand(0)
             .and_then(|operand| operand.value())
             .map(|operand| operand.get_type());
-        if self.is_narrow(from.and_then(|ty| ty.try_into().ok()))
+        if self.is_narrow(from)
             || self.is_narrow(instruction.get_type().try_into().ok())
         {
             if let Some(symbol) = narrow_float_record(instruction) {
@@ -15882,9 +16111,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// arguments against LLVM's own evaluator and agrees at every one. This
     /// end is not, and cannot be yet: the judgement steps its own side, and
     /// that interpreter walks no float-from-integer row at any width, so a run
-    /// of it reaches a refusal that is not this lane's. What stands for it
+    /// of it reaches a stop that is not this lane's. What stands for it
     /// instead is the walk above and the standing guest, where `f16`'s parser,
-    /// the one body this refusal stubbed, is stubbed no longer.
+    /// the one body this stop stubbed, is stubbed no longer.
     fn half_from_integer(
         &mut self,
         instruction: InstructionValue<'ctx>,
@@ -16485,8 +16714,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The image does carry `__bswapti2`, and this does not enter it. That
     /// record's own body is this same reversal, so a lowering that entered it
-    /// would leave the record answerable only by itself: the record refused,
-    /// and every guest reversal entering a refusal. Spelled here it is two
+    /// would leave the record answerable only by itself: the record stopped,
+    /// and every guest reversal entering a stop. Spelled here it is two
     /// steps at each use and `__bswapti2` lowers with everything else.
     ///
     /// Both reversals land in working registers before either answer half is
@@ -16733,7 +16962,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// Judged at 78 arguments over the six bodies of
     /// `tests/fixtures/pair-product-overflow.ll`, every one of which answers
     /// what LLVM's own evaluator answers, and on the standing guest, where the
-    /// three bodies this refusal used to stub — a rounding by a duration and
+    /// three bodies this stop used to stub — a rounding by a duration and
     /// the two `NonZero` parsers of a pair — are stubbed no longer.
     fn wide_overflowing(
         &mut self,
@@ -17765,7 +17994,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// operand's width before asking whether the operand was a pair, which is
     /// the same reading the four choice intrinsics made one arm over, so a
     /// pair fell past the open-coding and was left as a call to a record no
-    /// sysroot carries. `tests/fixtures/signs-and-limits.ll` stood refused at
+    /// sysroot carries. `tests/fixtures/signs-and-limits.ll` stood stopped at
     /// all twenty-four of its arguments over four bodies saying so.
     ///
     /// A signed sum overflows when the two operands share a sign the answer
@@ -18039,7 +18268,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// hundred and twenty-eight iterations of it at every place a guest
     /// divides, to answer what one record already answers.
     ///
-    /// The record is refused by name when the image carries none, which is a
+    /// The record is stopped by name when the image carries none, which is a
     /// guest built without those builtins and not a division this cannot
     /// express. What zero divides into is whatever that body answers: LLVM
     /// calls the quotient poison there, and every value refines poison.
@@ -18067,9 +18296,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// conversions all arrive here rather than each writing the placement out
     /// again and being able to disagree about it.
     ///
-    /// The record is refused by its own name when the image carries none.
+    /// The record is stopped by its own name when the image carries none.
     /// That is a guest built without those builtins, and not an operator this
-    /// cannot express, and the two read differently only if the refusal says
+    /// cannot express, and the two read differently only if the stop says
     /// which name was looked for.
     ///
     /// An answer of one register is defined the way every other single-
@@ -18409,10 +18638,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.place_registers(record, named.as_str(), &placed, &classes)
     }
 
-    /// Answers which record of this image one name reaches, refusing where it
+    /// Answers which record of this image one name reaches, stopping where it
     /// reaches none it may.
     ///
-    /// The lookup and its three refusals stand apart from the placement
+    /// The lookup and its three stops stand apart from the placement
     /// because two callers place different registers into the same
     /// convention — one an instruction's own operands and one a register it
     /// widened first — and which names this image carries is not a question
@@ -19076,7 +19305,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// reading: `icmp eq i128 %x, 2` came out as `(low == 2) & ((low == 2) ==
     /// 0)`, which is nothing at every argument.
     ///
-    /// It is not a refusal and no step count sees it. The body links, it runs,
+    /// It is not a stop and no step count sees it. The body links, it runs,
     /// and it answers a different number, so what found it was two evaluators
     /// and never this tree reading itself: `tests/fixtures/wide-comparison.ll`
     /// stood red at thirty arguments over ten bodies, at exactly the two
@@ -19130,10 +19359,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 | IntPredicate::SGE
                 | IntPredicate::SLE
         );
-        let equal = match predicate {
-            IntPredicate::EQ => true,
-            _ => false,
-        };
+        let equal = matches!(predicate, IntPredicate::EQ);
         let (Some(first), Some(second)) = (
             instruction.basic_operand(0).and_then(|held| held.value()),
             instruction.basic_operand(1).and_then(|held| held.value()),
@@ -19713,7 +19939,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// # A truncation both of whose ends are wider than a word
     ///
-    /// The only refusal in this whole frontend that the standing guest still
+    /// The only stop in this whole frontend that the standing guest still
     /// reaches for a reason that is not a seat: the stub census reads 10 of
     /// 5712 and nine of the ten give up for a register. This is the tenth. What
     /// it is
@@ -19721,7 +19947,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// [`Lowering::placed_fields`] spreads an integer over two registers and
     /// over exactly two, so a value of more than a hundred and twenty-eight
     /// bits has no shape here at all, and a truncation of one down to a pair
-    /// is refused because the source it would read the low pair out of is not
+    /// is stopped because the source it would read the low pair out of is not
     /// a thing this frontend carries.
     ///
     /// Where it comes from is not a guest that wrote it. `core`'s whole use of
@@ -19751,7 +19977,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// handed to the answer and read as though it still held the operand, or
     /// the answer is written to the frame out of registers nothing has
     /// written yet and loaded back from that slot at its first reading.
-    /// Neither refuses and neither is a step a census can see — the body
+    /// Neither stops and neither is a step a census can see — the body
     /// links, runs, and answers a different number — so the operand is held
     /// from before the answer is defined and the answer from the moment it
     /// exists, and both are given back at the end.
@@ -19937,10 +20163,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// them because those are their halves' own with a carry walked up and
     /// cost nothing to write once the halves are named.
     ///
-    /// Everything else is refused by name. A broad integer has no signature
+    /// Everything else is stopped by name. A broad integer has no signature
     /// ([`crate::flatten`] says so), so it never crosses a call or a return,
     /// and a comparison, a selection or a join over one is a shape no guest in
-    /// this tree has written. A refusal here is a body stubbed and read in the
+    /// this tree has written. A stop here is a body stubbed and read in the
     /// census; a wrong spelling is a body that links, runs, and answers
     /// something else.
     fn broad(
@@ -21423,7 +21649,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// three in. A lowering that passed them the way `select i1 %c, %a, %b`
     /// reads still lowers, still links and still runs; it tests the taken
     /// value and answers the condition wherever the two differ, which is a
-    /// wrong answer and never a refusal.
+    /// wrong answer and never a stop.
     fn choose(
         &mut self,
         opcode: Opcode,
@@ -21791,7 +22017,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// field at a time, so a step that writes the low half can destroy a high
     /// half a later step has not read yet. What comes out then is a low half
     /// that is right beside a high half computed from what the low write left
-    /// behind, which is a wrong number and never a refusal: it links, it runs,
+    /// behind, which is a wrong number and never a stop: it links, it runs,
     /// and it answers something else.
     ///
     /// Whether that happens is asked of the registers and never assumed. A
@@ -21961,7 +22187,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         count: usize,
     ) -> Result<Vec<Register>> {
         let key = key_value(instruction);
-        if let Some(pendingpread {
+        if let Some(PendingSpread {
             key: held,
             registers,
             ..
@@ -22012,7 +22238,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         }
         match self.strewn.get(&key).cloned() {
             Some(placed) if placed.len() == count => {
-                self.pending_spread = Some(pendingpread {
+                self.pending_spread = Some(PendingSpread {
                     key,
                     registers: held.clone(),
                     fields: placed,
@@ -22025,7 +22251,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         Ok(held)
     }
 
-    /// Answers the flattened widths, refusing a type that has none.
+    /// Answers the flattened widths, stopping a type that has none.
     #[inline]
     fn spread(&self, ty: BasicTypeEnum<'ctx>) -> Result<Vec<u32>> {
         match self.spread_widths(ty) {
@@ -22071,7 +22297,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// zero, eight, sixteen and twenty-four. It is the second spread width and
     /// the last one: [`crate::consts::BROAD_HALVES`] says where it comes from,
     /// and a width between the two or above the broad one is answered by
-    /// nothing here, so it is refused wherever it is asked for rather than
+    /// nothing here, so it is stopped wherever it is asked for rather than
     /// seated in a count no arithmetic below reads.
     fn placed_fields(
         &self,
@@ -22166,48 +22392,51 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 temporary.push(register);
                 match opcode {
                     Opcode::Fload64LeO32 => self.float_frame_memory(
-                        register, stack_pointer()?, displacement, false,
+                        register,
+                        stack_pointer()?,
+                        displacement,
+                        false,
                     ),
                     Opcode::VectorLoadX128 => Emitter::emit(
                         &mut self.body,
                         &OpCode::VectorLoadX128(operands::VectorLoadX128 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     Opcode::VectorLoadX256 => Emitter::emit(
                         &mut self.body,
                         &OpCode::VectorLoadX256(operands::VectorLoadX256 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     Opcode::VectorLoadX512 => Emitter::emit(
                         &mut self.body,
                         &OpCode::VectorLoadX512(operands::VectorLoadX512 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     Opcode::XLoad16LeU32O32 => {
@@ -22217,14 +22446,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 &OpCode::XLoad16LeU32O32(
                                     operands::XLoad16LeU32O32 {
                                         value: Banked {
-                                            register: register,
+                                            register,
                                             file: IntegerFile,
                                         },
                                         base: Banked {
                                             register: stack_pointer()?,
                                             file: IntegerFile,
                                         },
-                                        displacement: displacement,
+                                        displacement,
                                     },
                                 ),
                             ),
@@ -22233,14 +22462,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                                 &OpCode::XLoad16LeU32O64(
                                     operands::XLoad16LeU32O64 {
                                         value: Banked {
-                                            register: register,
+                                            register,
                                             file: IntegerFile,
                                         },
                                         base: Banked {
                                             register: stack_pointer()?,
                                             file: IntegerFile,
                                         },
-                                        displacement: displacement,
+                                        displacement,
                                     },
                                 ),
                             ),
@@ -22251,28 +22480,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
                                     register: stack_pointer()?,
                                     file: IntegerFile,
                                 },
-                                displacement: displacement,
+                                displacement,
                             }),
                         ),
                         address::Width::SixtyFour => Emitter::emit(
                             &mut self.body,
                             &OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
                                     register: stack_pointer()?,
                                     file: IntegerFile,
                                 },
-                                displacement: displacement,
+                                displacement,
                             }),
                         ),
                     },
@@ -22281,28 +22510,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
                                     register: stack_pointer()?,
                                     file: IntegerFile,
                                 },
-                                displacement: displacement,
+                                displacement,
                             }),
                         ),
                         address::Width::SixtyFour => Emitter::emit(
                             &mut self.body,
                             &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
                                     register: stack_pointer()?,
                                     file: IntegerFile,
                                 },
-                                displacement: displacement,
+                                displacement,
                             }),
                         ),
                     },
@@ -22311,28 +22540,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                             &mut self.body,
                             &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
                                     register: stack_pointer()?,
                                     file: IntegerFile,
                                 },
-                                displacement: displacement,
+                                displacement,
                             }),
                         ),
                         address::Width::SixtyFour => Emitter::emit(
                             &mut self.body,
                             &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
                                 value: Banked {
-                                    register: register,
+                                    register,
                                     file: IntegerFile,
                                 },
                                 base: Banked {
                                     register: stack_pointer()?,
                                     file: IntegerFile,
                                 },
-                                displacement: displacement,
+                                displacement,
                             }),
                         ),
                     },
@@ -22383,7 +22612,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::Xconst64(operands::Xconst64 {
                         into: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         immediate: half,
@@ -22406,7 +22635,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::Xconst32(operands::Xconst32 {
                         into: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         immediate: 0,
@@ -22445,7 +22674,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Nothing is answered for a type [`Self::placed_fields`] does not place,
     /// and for an array, which PolyASM holds in no register at all. Both are
-    /// refused by the caller, which is where the site the refusal names is.
+    /// stopped by the caller, which is where the site the stop names is.
     fn field_path(
         &self,
         ty: BasicTypeEnum<'ctx>,
@@ -22471,7 +22700,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The index path is walked by [`Self::field_path`], so an insertion
     /// reaches a nested field and an inserted value may itself be an aggregate
-    /// occupying several registers. The refusal that is left names a value
+    /// occupying several registers. The stop that is left names a value
     /// whose register count is not the count its place holds, which is a
     /// disagreement between two readings of the same type and so a guard: a
     /// module LLVM's verifier passed cannot carry one.
@@ -22542,7 +22771,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// an aggregate answers several registers, which is a spread and not a
     /// move.
     ///
-    /// What still refuses is a path through an array, because
+    /// What still stops is a path through an array, because
     /// [`Self::placed_fields`] places no array in registers at all: that is
     /// the placement's hole and not this selection's, and closing it is
     /// deciding how many registers an array of `n` is, which is a plan and not
@@ -28588,7 +28817,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// Everything else is named rather than moved. An integer move was the
     /// default here and a default is a claim about opcodes nobody listed, so
-    /// a conversion this does not know answers a refusal that says which one
+    /// a conversion this does not know answers a stop that says which one
     /// it was instead of a register that happens to hold the right bits.
     ///
     /// The three extension rows read the register a width occupies and not
@@ -28680,8 +28909,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let into = BasicTypeEnum::try_from(instruction.get_type()).ok();
         if instruction.get_opcode() == InstructionOpcode::BitCast
             && let Some((held, _)) = into.and_then(laned)
-            && let Some((source_register, _)) =
-                from.and_then(|ty| ty.try_into().ok()).and_then(laned)
+            && let Some((source_register, _)) = from.and_then(laned)
         {
             if held != source_register {
                 bail!(
@@ -28791,7 +29019,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (InstructionOpcode::SExt, 16) => Opcode::Sext16,
             (InstructionOpcode::SExt, 32) => Opcode::Sext32,
             (InstructionOpcode::BitCast, _) => self.crossing(Crossing {
-                from: from.and_then(|ty| ty.try_into().ok()),
+                from,
                 into: instruction.get_type().try_into().ok(),
             })?,
             (InstructionOpcode::Trunc, _) if truncated.is_some() => {
@@ -28804,7 +29032,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 };
                 row
             }
-            (InstructionOpcode::Trunc, 64) if declared_bits(into) == Some(32) => {
+            (InstructionOpcode::Trunc, 64)
+                if declared_bits(into) == Some(32) =>
+            {
                 Opcode::Zext32
             }
             (
@@ -29005,7 +29235,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// into its place afterwards, so a call of fifteen flattened arguments
     /// held fifteen working registers at once and the file above the window
     /// is what is left over from the window. Six records of `core::fmt` were
-    /// refused there and the refusal says so in its own counts: the maps name
+    /// stopped there and the stop says so in its own counts: the maps name
     /// no value at all, nothing is ranked by the plan, and the file has none
     /// free — an exhaustion with nothing assigned in it is an exhaustion of
     /// working registers and of nothing else.
@@ -29041,8 +29271,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     assembly.template
                 );
             }
-            if matches!(assembly.constraints.as_str(), "=r,0,~{memory}" | "=r,0")
-            {
+            if matches!(
+                assembly.constraints.as_str(),
+                "=r,0,~{memory}" | "=r,0"
+            ) {
                 if arity != 1 {
                     bail!(
                         Unsupported,
@@ -29092,7 +29324,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     .and_then(|last| instruction.basic_operand(last))
                     .and_then(|operand| operand.value())
                 else {
-                    bail!(Unsupported, "the {row:?} instruction names no portable body");
+                    bail!(
+                        Unsupported,
+                        "the {row:?} instruction names no portable body"
+                    );
                 };
                 (arity - 1, record.get_name().to_string_lossy().into_owned())
             }
@@ -29102,9 +29337,15 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return self.library_call(instruction, order, row);
         }
         match self.environment.run(name.as_str()) {
-            Some(crate::Run::Copy) => return self.memory_copy(instruction, order),
-            Some(crate::Run::Move) => return self.memory_move(instruction, order),
-            Some(crate::Run::Set) => return self.memory_set(instruction, order),
+            Some(crate::Run::Copy) => {
+                return self.memory_copy(instruction, order);
+            }
+            Some(crate::Run::Move) => {
+                return self.memory_move(instruction, order);
+            }
+            Some(crate::Run::Set) => {
+                return self.memory_set(instruction, order);
+            }
             Some(crate::Run::Compare) => {
                 return self.memory_compare(instruction, order);
             }
@@ -29258,9 +29499,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     Opcode::XStore64LeO32
                 };
                 match opcode {
-                    Opcode::Fstore64LeO32 => self.float_frame_memory(
-                        value, block, at, true,
-                    ),
+                    Opcode::Fstore64LeO32 => {
+                        self.float_frame_memory(value, block, at, true)
+                    }
                     Opcode::XStore64LeO32 => {
                         match self.frame_address_width()? {
                             address::Width::ThirtyTwo => Emitter::emit(
@@ -29327,17 +29568,23 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             (Some((Callee::Record(record), _)), _) => {
                 let requested = self.call_request(instruction)?;
                 let at = self.body.position();
-                let arguments = carried.saturating_add(usize::from(spilled != 0));
+                let arguments =
+                    carried.saturating_add(usize::from(spilled != 0));
                 // An operator instruction is its row over the descriptor
                 // register, with its portable body as the row's record.
                 match operator.and_then(|row| {
                     ::polyasm_format::operator::carried(
                         row,
-                        Banked { register: Register::R0, file: IntegerFile },
+                        Banked {
+                            register: Register::R0,
+                            file: IntegerFile,
+                        },
                         record,
                     )
                 }) {
-                    Some(row) if arguments == 1 => Emitter::emit(&mut self.body, &row)?,
+                    Some(row) if arguments == 1 => {
+                        Emitter::emit(&mut self.body, &row)?
+                    }
                     _ => self.emit_record_call(record, arguments)?,
                 }
                 if let Some(requested) = requested {
@@ -29368,7 +29615,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::CallIndirect(operands::CallIndirect {
                     target: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                 }),
@@ -30086,7 +30333,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// to a record no sysroot carries. Every neighbouring arm -- the
     /// magnitude, the unsigned saturating pair, the funnel, the byte
     /// reversal -- tests for a pair first and turns aside to a body of its
-    /// own, and `tests/fixtures/wide-choices.ll` stood refused at all ninety
+    /// own, and `tests/fixtures/wide-choices.ll` stood stopped at all ninety
     /// of its arguments over six bodies saying so.
     ///
     /// What the body is, is [`Lowering::wide_compare`]'s ordering and
@@ -34274,7 +34521,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xconst64(operands::Xconst64 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     immediate: held,
@@ -34285,7 +34532,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             &mut self.body,
             &OpCode::Xconst32(operands::Xconst32 {
                 into: Banked {
-                    register: register,
+                    register,
                     file: IntegerFile,
                 },
                 immediate: narrow,
@@ -34322,7 +34569,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// wherever the amount is a multiple of the width, because the amount is
     /// nothing there and the choice below answers the settled operand without
     /// reading either shift; and it is wrong everywhere else, in the one way
-    /// nothing refuses. `tests/fixtures/wide-choices.ll` stood red at eight of
+    /// nothing stops. `tests/fixtures/wide-choices.ll` stood red at eight of
     /// the right funnel's ten arguments and green at all ten of the left's,
     /// and at every bit set over nothing the answer owed was the high operand
     /// carried up and what came back was the high operand moved down.
@@ -34358,69 +34605,114 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         if matches!(address_width, address::Width::SixtyFour)
             && offset_bits < 64
         {
+            let Ok(amount) = u8::try_from(64 - offset_bits) else {
+                bail!(Unsupported, "a relative offset exceeds one register");
+            };
             let widened = self.take()?;
             temporary.push(widened);
-            let amount = (64 - offset_bits) as u8;
-            Emitter::emit(&mut self.body, &OpCode::Xshl64U6(
-                operands::Xshl64U6 {
-                    into: Banked { register: widened, file: IntegerFile },
-                    from: Banked { register: index, file: IntegerFile },
+            Emitter::emit(
+                &mut self.body,
+                &OpCode::Xshl64U6(operands::Xshl64U6 {
+                    into: Banked {
+                        register: widened,
+                        file: IntegerFile,
+                    },
+                    from: Banked {
+                        register: index,
+                        file: IntegerFile,
+                    },
                     by: amount,
-                },
-            ))?;
-            Emitter::emit(&mut self.body, &OpCode::Xshr64SU6(
-                operands::Xshr64SU6 {
-                    into: Banked { register: widened, file: IntegerFile },
-                    from: Banked { register: widened, file: IntegerFile },
+                }),
+            )?;
+            Emitter::emit(
+                &mut self.body,
+                &OpCode::Xshr64SU6(operands::Xshr64SU6 {
+                    into: Banked {
+                        register: widened,
+                        file: IntegerFile,
+                    },
+                    from: Banked {
+                        register: widened,
+                        file: IntegerFile,
+                    },
                     by: amount,
-                },
-            ))?;
+                }),
+            )?;
             index = widened;
         }
         let relative = self.take()?;
         temporary.push(relative);
-        let value = Banked { register: relative, file: IntegerFile };
-        let base_value = Banked { register: base, file: IntegerFile };
-        let index_value = Banked { register: index, file: IntegerFile };
+        let value = Banked {
+            register: relative,
+            file: IntegerFile,
+        };
+        let base_value = Banked {
+            register: base,
+            file: IntegerFile,
+        };
+        let index_value = Banked {
+            register: index,
+            file: IntegerFile,
+        };
         match address_width {
             address::Width::ThirtyTwo => Emitter::emit(
                 &mut self.body,
                 &OpCode::XLoad32LeX32(operands::XLoad32LeX32 {
-                    value, base: base_value, index: index_value,
-                    scale: 0, displacement: 0,
+                    value,
+                    base: base_value,
+                    index: index_value,
+                    scale: 0,
+                    displacement: 0,
                 }),
             ),
             address::Width::SixtyFour => Emitter::emit(
                 &mut self.body,
                 &OpCode::XLoad32LeX64(operands::XLoad32LeX64 {
-                    value, base: base_value, index: index_value,
-                    scale: 0, displacement: 0,
+                    value,
+                    base: base_value,
+                    index: index_value,
+                    scale: 0,
+                    displacement: 0,
                 }),
             ),
         }?;
         let destination = self.define(instruction, order)?;
-        let into = Banked { register: destination, file: IntegerFile };
+        let into = Banked {
+            register: destination,
+            file: IntegerFile,
+        };
         match address_width {
             address::Width::ThirtyTwo => Emitter::emit(
                 &mut self.body,
                 &OpCode::Xadd32(operands::Xadd32 {
-                    into, lhs: base_value, rhs: value,
+                    into,
+                    lhs: base_value,
+                    rhs: value,
                 }),
             ),
             address::Width::SixtyFour => {
-                Emitter::emit(&mut self.body, &OpCode::Xshl64U6(
-                    operands::Xshl64U6 {
-                        into: value, from: value, by: 32,
-                    },
-                ))?;
-                Emitter::emit(&mut self.body, &OpCode::Xshr64SU6(
-                    operands::Xshr64SU6 {
-                        into: value, from: value, by: 32,
-                    },
-                ))?;
-                Emitter::emit(&mut self.body,
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xshl64U6(operands::Xshl64U6 {
+                        into: value,
+                        from: value,
+                        by: 32,
+                    }),
+                )?;
+                Emitter::emit(
+                    &mut self.body,
+                    &OpCode::Xshr64SU6(operands::Xshr64SU6 {
+                        into: value,
+                        from: value,
+                        by: 32,
+                    }),
+                )?;
+                Emitter::emit(
+                    &mut self.body,
                     &OpCode::Xadd64(operands::Xadd64 {
-                        into, lhs: base_value, rhs: value,
+                        into,
+                        lhs: base_value,
+                        rhs: value,
                     }),
                 )
             }
@@ -34476,8 +34768,18 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let right = self.operand(instruction, 1, &mut temporary)?;
                 let owed = self.holding(&[left, right]);
                 let bits = declared_bits(answering);
-                let left = self.arithmetic_operand(left, bits, signed, &mut temporary)?;
-                let right = self.arithmetic_operand(right, bits, signed, &mut temporary)?;
+                let left = self.arithmetic_operand(
+                    left,
+                    bits,
+                    signed,
+                    &mut temporary,
+                )?;
+                let right = self.arithmetic_operand(
+                    right,
+                    bits,
+                    signed,
+                    &mut temporary,
+                )?;
                 self.unhold(owed);
                 let answer = self.take()?;
                 match compare {
@@ -35541,15 +35843,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     .and_then(|operand| operand.value())
                     .map(|operand| operand.get_type());
                 let narrow = matches!(
-                    from.and_then(|ty| BasicTypeEnum::try_from(ty).ok()),
+                    from,
                     Some(BasicTypeEnum::FloatType(float))
                         if crate::is_narrow_float(&float)
                 );
                 let into = instruction.get_type().try_into().ok();
-                if narrow
-                    || self.is_wide(from.and_then(|ty| ty.try_into().ok()))
-                    || self.is_wide(into)
-                {
+                if narrow || self.is_wide(from) || self.is_wide(into) {
                     return Ok(false);
                 }
                 let source_wide = self.width(from)? > 32;
@@ -39811,8 +40110,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let mut temporary = Vec::new();
         let mut named = false;
         for index in 0..arity {
-            let Some(input) =
-                instruction.basic_operand(index).and_then(|held| held.value())
+            let Some(input) = instruction
+                .basic_operand(index)
+                .and_then(|held| held.value())
             else {
                 continue;
             };
@@ -39841,7 +40141,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xconst32(operands::Xconst32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     immediate: 0,
@@ -39868,11 +40168,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             &mut self.body,
             &OpCode::Xmov(operands::Xmov {
                 into: Banked {
-                    register: register,
+                    register,
                     file: IntegerFile,
                 },
                 from: Banked {
-                    register: register,
+                    register,
                     file: IntegerFile,
                 },
             }),
@@ -41397,8 +41697,14 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 Emitter::emit(
                     &mut self.body,
                     &OpCode::Xband32S32(operands::Xband32S32 {
-                        into: Banked { register: narrowed, file: IntegerFile },
-                        from: Banked { register: condition, file: IntegerFile },
+                        into: Banked {
+                            register: narrowed,
+                            file: IntegerFile,
+                        },
+                        from: Banked {
+                            register: condition,
+                            file: IntegerFile,
+                        },
                         immediate: (1_u32 << bits) - 1,
                     }),
                 )?;
@@ -41967,7 +42273,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         source: destination,
                     })?;
                     for pending in &mut moves {
-                        if pending.source == destination && pending.bank == bank {
+                        if pending.source == destination && pending.bank == bank
+                        {
                             pending.source = scratch;
                         }
                     }
@@ -42031,7 +42338,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// asked of the bank each side lands in and never of whether the type is
     /// spelled as a float.
     ///
-    /// A bitcast that would cross into or out of the vector file is refused:
+    /// A bitcast that would cross into or out of the vector file is stopped:
     /// the registry names no step that moves a whole vector register into a
     /// scalar one, and answering a move would answer the scalar register
     /// numbered the same.
@@ -42083,7 +42390,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// The lanes above the value are lanes LLVM's own type never spelled, and
     /// they are written all the same, before the insertion reads the register
     /// it writes into. A register that is read where no writing of it reaches
-    /// is a thing the machines refuse, and a lane no LLVM value names still
+    /// is a thing the machines stop, and a lane no LLVM value names still
     /// has to be a lane the machine can read.
     ///
     /// They are written by the broadcast of a zero byte and not by the
@@ -42182,7 +42489,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: source,
                         file: IntegerFile,
                     },
-                    lane: lane,
+                    lane,
                 }),
             ),
             16 => Emitter::emit(
@@ -42200,7 +42507,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: source,
                         file: IntegerFile,
                     },
-                    lane: lane,
+                    lane,
                 }),
             ),
             32 => Emitter::emit(
@@ -42218,7 +42525,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         register: source,
                         file: IntegerFile,
                     },
-                    lane: lane,
+                    lane,
                 }),
             ),
             other => bail!(
@@ -42535,7 +42842,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// the definition, which every reading is below by what a definition is.
     /// So no dominance question arises and none is asked.
     ///
-    /// The arena is the one thing that can refuse. Its own sentence says so
+    /// The arena is the one thing that can stop. Its own sentence says so
     /// rather than the eviction's, because a body that ran out of frame here
     /// wanted the frame for a reason the plan can act on — a value read past a
     /// call with the bank full — and one that ran out in [`Lowering::evict`]
@@ -42718,7 +43025,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// twenty-one values held, nought of them ranked by the plan, nought
     /// carried through a turn, nought framed, nought a phi, and a free list
     /// of nought. Naming values the survey records no reading of at all took
-    /// the stub census of one saved module from 23 to 20, and the refusals
+    /// the stub census of one saved module from 23 to 20, and the stops
     /// left behind said what the rest were: nought that nothing reads and
     /// twenty-one whose last reading already stood.
     ///
@@ -42875,11 +43182,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             &mut self.body,
             &OpCode::XBand64(operands::XBand64 {
                 into: Banked {
-                    register: register,
+                    register,
                     file: IntegerFile,
                 },
                 lhs: Banked {
-                    register: register,
+                    register,
                     file: IntegerFile,
                 },
                 rhs: Banked {
@@ -42911,7 +43218,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xconst64(operands::Xconst64 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     immediate: offset,
@@ -42932,7 +43239,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::FunctionAddress(operands::FunctionAddress {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     target_index: record,
@@ -42951,7 +43258,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::DataAddress(operands::DataAddress {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     target_index: index,
@@ -42964,7 +43271,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             &mut self.body,
             &OpCode::DataAddress(operands::DataAddress {
                 into: Banked {
-                    register: register,
+                    register,
                     file: IntegerFile,
                 },
                 target_index: index,
@@ -42989,11 +43296,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xadd64U32(operands::Xadd64U32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     from: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     immediate: step,
@@ -43003,11 +43310,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xsub64U32(operands::Xsub64U32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     from: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     immediate: step,
@@ -43027,7 +43334,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// spells: an address read as an integer, and the distance between two
     /// addresses, which is how a heap's extent arrives. Each is the same
     /// arithmetic an instruction would be, so it is emitted as one rather than
-    /// refused, the alternative is a trapping record for every body that asks
+    /// stopped, the alternative is a trapping record for every body that asks
     /// how large the heap is.
     fn constant_expression(
         &mut self,
@@ -43059,7 +43366,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::Xconst32(operands::Xconst32 {
                         into: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         immediate: narrow,
@@ -43069,7 +43376,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::Xconst64(operands::Xconst64 {
                         into: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         immediate: literal,
@@ -43132,7 +43439,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::XBand32(operands::XBand32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43149,7 +43456,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::XBand64(operands::XBand64 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43166,7 +43473,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::XBor32(operands::XBor32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43183,7 +43490,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::XBor64(operands::XBor64 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43200,7 +43507,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::XBxor32(operands::XBxor32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43217,7 +43524,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::XBxor64(operands::XBxor64 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43234,7 +43541,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::XMul32(operands::XMul32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43251,7 +43558,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::XMul64(operands::XMul64 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43268,7 +43575,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xadd32(operands::Xadd32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43285,7 +43592,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xadd64(operands::Xadd64 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43302,7 +43609,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xshl32(operands::Xshl32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43319,7 +43626,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xshl64(operands::Xshl64 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43336,7 +43643,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xshr32S(operands::Xshr32S {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43353,7 +43660,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xshr32U(operands::Xshr32U {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43370,7 +43677,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xshr64S(operands::Xshr64S {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43387,7 +43694,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xshr64U(operands::Xshr64U {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43404,7 +43711,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xsub32(operands::Xsub32 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43421,7 +43728,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 &mut self.body,
                 &OpCode::Xsub64(operands::Xsub64 {
                     into: Banked {
-                        register: register,
+                        register,
                         file: IntegerFile,
                     },
                     lhs: Banked {
@@ -43447,7 +43754,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// `poison` and `undef` are values LLVM leaves wherever a path it proved
     /// unreachable still has to name something, the phis loop unrolling writes
     /// are full of them. Any bit pattern refines them, so zero is one, and
-    /// refusing them would refuse every unrolled loop.
+    /// stopping them would stop every unrolled loop.
     ///
     /// A single-precision constant is narrowed with `as` because Rust spells
     /// a double-to-single conversion no other way: it is a rounding, not a
@@ -43472,7 +43779,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(register);
         }
         if let Some(register) = self.pinned.get(&key).copied() {
-            if self.recording { self.acquired.push(register); }
+            if self.recording {
+                self.acquired.push(register);
+            }
             return Ok(register);
         }
         if let Some((offset, width, bank)) = self.spilled.get(&key).copied() {
@@ -43506,48 +43815,51 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             temporary.push(register);
             match opcode {
                 Opcode::Fload64LeO32 => self.float_frame_memory(
-                    register, stack_pointer()?, displacement, false,
+                    register,
+                    stack_pointer()?,
+                    displacement,
+                    false,
                 ),
                 Opcode::VectorLoadX128 => Emitter::emit(
                     &mut self.body,
                     &OpCode::VectorLoadX128(operands::VectorLoadX128 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: VectorFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorLoadX256 => Emitter::emit(
                     &mut self.body,
                     &OpCode::VectorLoadX256(operands::VectorLoadX256 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: VectorFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::VectorLoadX512 => Emitter::emit(
                     &mut self.body,
                     &OpCode::VectorLoadX512(operands::VectorLoadX512 {
                         value: Banked {
-                            register: register,
+                            register,
                             file: VectorFile,
                         },
                         base: Banked {
                             register: stack_pointer()?,
                             file: IntegerFile,
                         },
-                        displacement: displacement,
+                        displacement,
                     }),
                 ),
                 Opcode::XLoad16LeU32O32 => match self.frame_address_width()? {
@@ -43555,28 +43867,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::XLoad16LeU32O32(operands::XLoad16LeU32O32 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
                         &mut self.body,
                         &OpCode::XLoad16LeU32O64(operands::XLoad16LeU32O64 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -43585,28 +43897,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::XLoad32LeO32(operands::XLoad32LeO32 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
                         &mut self.body,
                         &OpCode::XLoad32LeO64(operands::XLoad32LeO64 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -43615,28 +43927,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::XLoad64LeO32(operands::XLoad64LeO32 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
                         &mut self.body,
                         &OpCode::XLoad64LeO64(operands::XLoad64LeO64 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -43645,28 +43957,28 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::XLoad8U32O32(operands::XLoad8U32O32 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                     address::Width::SixtyFour => Emitter::emit(
                         &mut self.body,
                         &OpCode::XLoad8U32O64(operands::XLoad8U32O64 {
                             value: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             base: Banked {
                                 register: stack_pointer()?,
                                 file: IntegerFile,
                             },
-                            displacement: displacement,
+                            displacement,
                         }),
                     ),
                 },
@@ -43679,7 +43991,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             return Ok(register);
         }
         if let Some(register) = self.registers.assigned.get(&key).copied() {
-            if self.recording { self.acquired.push(register); }
+            if self.recording {
+                self.acquired.push(register);
+            }
             return Ok(register);
         }
         if let Some(register) = self.addresses.get(&key).copied() {
@@ -43704,7 +44018,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::Xconst32(operands::Xconst32 {
                         into: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         immediate: 0,
@@ -43734,7 +44048,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::Xconst32(operands::Xconst32 {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             immediate: narrow,
@@ -43744,7 +44058,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::Xconst64(operands::Xconst64 {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             immediate: constant,
@@ -43764,7 +44078,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::Xconst32(operands::Xconst32 {
                         into: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         immediate: 0,
@@ -43782,7 +44096,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::Xconst32(operands::Xconst32 {
                         into: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         immediate: 0,
@@ -43804,7 +44118,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::Xconst32(operands::Xconst32 {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             immediate: bits,
@@ -43824,22 +44138,22 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let Some(bits) = scalar_float_constant(float, width) else {
                     bail!(Unsupported, "a floating constant is not constant");
                 };
-                match width {
-                    32 => Emitter::emit(
+                match (width, u32::try_from(bits)) {
+                    (32, Ok(value)) => Emitter::emit(
                         &mut self.body,
                         &OpCode::FConst32(operands::FConst32 {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: FloatFile,
                             },
-                            value: bits as u32,
+                            value,
                         }),
                     )?,
                     _ => Emitter::emit(
                         &mut self.body,
                         &OpCode::FConst64(operands::FConst64 {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: FloatFile,
                             },
                             immediate: bits.cast_signed(),
@@ -43865,7 +44179,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::FunctionAddress(operands::FunctionAddress {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: IntegerFile,
                             },
                             target_index: record,
@@ -43884,7 +44198,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     &mut self.body,
                     &OpCode::DataAddress(operands::DataAddress {
                         into: Banked {
-                            register: register,
+                            register,
                             file: IntegerFile,
                         },
                         target_index: index,
@@ -43932,7 +44246,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::VectorSplat8X128(operands::VectorSplat8X128 {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             from: Banked {
@@ -43945,7 +44259,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::VectorSplat8X256(operands::VectorSplat8X256 {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             from: Banked {
@@ -43958,7 +44272,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                         &mut self.body,
                         &OpCode::VectorSplat8X512(operands::VectorSplat8X512 {
                             into: Banked {
-                                register: register,
+                                register,
                                 file: VectorFile,
                             },
                             from: Banked {
@@ -44000,10 +44314,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 );
             }
             other => {
-                #[cfg(feature = "tracing")]
-                ::tracing::warn!(
+                ::wasm_direct_core::tracing::warn!(
                     "no map of this selection holds {}, and no arm of this \
-                     match spells it, so the record it stands in is refused \
+                     match spells it, so the record it stands in is stopped \
                      here; the body is {}, the reading stands in block {:?} \
                      of {}, the definition stands in block {:?}, and the \
                      plan holds it through {} spilled {} strewn {} \
@@ -44030,9 +44343,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                     self.staged,
                     self.last_use.get(&key).copied(),
                 );
-                #[cfg(feature = "tracing")]
                 if let Some(standing) = self.standing() {
-                    ::tracing::warn!(
+                    ::wasm_direct_core::tracing::warn!(
                         "the step that read it is {}, and the census recorded \
                          it read in {:?}, escaping {}, crossing {}, replayed \
                          {}, deferred {}, owing {:?}",
@@ -44054,14 +44366,10 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     ///
     /// The walk that numbers a body and the walk that selects it are one
     /// order, so a position is a step of the layout counted from its first.
-    /// It is read where a refusal is written and nowhere else: a refusal
+    /// It is read where a stop is written and nowhere else: a stop
     /// naming only the value it could not answer says which value is missing
     /// and never which reading asked for it, and those are two different
     /// facts about one fault.
-    ///
-    /// It stands behind the same feature the refusal it serves does, because
-    /// a build that reports nothing has nothing to ask this.
-    #[cfg(feature = "tracing")]
     fn standing(&self) -> Option<InstructionValue<'ctx>> {
         let mut at = 0_usize;
         for block in &self.layout {
@@ -44095,8 +44403,8 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
 
     /// Answers one scalar's width, or nothing when it is not a scalar.
     ///
-    /// This asks rather than refuses, so a caller with a fallback does not
-    /// leave a refusal in the log for something it went on to handle.
+    /// This asks rather than stops, so a caller with a fallback does not
+    /// leave a stop in the log for something it went on to handle.
     fn measure(&self, ty: BasicTypeEnum<'ctx>) -> Option<u32> {
         match ty {
             BasicTypeEnum::IntType(integer) => {
@@ -44131,7 +44439,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
     /// the width [`Lowering::measure`] gives it in the file its type names,
     /// and a byte-laned vector of a width the registry settles answers the
     /// vector file. Anything else answers nothing, which is what every
-    /// selection path that has no vector spelling goes on to refuse by name.
+    /// selection path that has no vector spelling goes on to stop by name.
     #[inline]
     fn classed(&self, ty: BasicTypeEnum<'ctx>) -> Option<(u32, Bank)> {
         if let Some(held) = laned(ty)
@@ -44144,9 +44452,9 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         self.measure(ty).map(|width| (width, banked(is_float(ty))))
     }
 
-    /// Answers one scalar's width, refusing anything that is not one.
+    /// Answers one scalar's width, stopping anything that is not one.
     ///
-    /// The refusal carries its own call site, because the same message from
+    /// The stop carries its own call site, because the same message from
     /// twelve callers says which type is wrong and not which question is.
     /// That is what found a load of a wide integer reaching the scalar path.
     #[track_caller]
@@ -44420,9 +44728,7 @@ fn index_source<'ctx>(
         ) {
             return Some(held);
         }
-        if only_reader(held).is_none() {
-            return None;
-        }
+        only_reader(held)?;
         swallowed.push(key_value(instruction));
         held = instruction.basic_operand(0).and_then(|held| held.value())?;
     }
@@ -44683,14 +44989,14 @@ const fn dividing_record(opcode: InstructionOpcode) -> Option<&'static str> {
     }
 }
 
-/// Answers how one type reads in a refusal.
+/// Answers how one type reads in a stop.
 ///
 /// Inkwell renders a type as the address of the handle carrying it, so a
-/// refusal that named the type named a number that differs between two runs
-/// of the same lowering and said nothing about what was refused: forty-two
-/// refusals about widths read as forty-two addresses. LLVM prints its own
+/// stop that named the type named a number that differs between two runs
+/// of the same lowering and said nothing about what was stopped: forty-two
+/// stops about widths read as forty-two addresses. LLVM prints its own
 /// types, and that spelling is the one the module was written in, so it is
-/// what a refusal says.
+/// what a stop says.
 fn spelled_type(ty: BasicTypeEnum<'_>) -> String {
     ty.print_to_string().to_string()
 }
@@ -44754,7 +45060,7 @@ fn enters_another_body(
 /// A fused multiply and add is here because it is one rounding. Spelling it
 /// as a product and a sum is two, and the two answer differently wherever the
 /// exact product needs more bits than the format keeps, so a wrong answer is
-/// what a spelling would be and a refusal is what the absence of the record
+/// what a spelling would be and a stop is what the absence of the record
 /// has to stay.
 fn intrinsic_record(name: &str) -> Option<&'static str> {
     match name {
@@ -44924,7 +45230,7 @@ fn half_from_integer(instruction: InstructionValue<'_>) -> Option<bool> {
 /// Whether one instruction turns a half into an integer, and how it answers.
 ///
 /// The other end of [`half_from_integer`], read off the operand's type rather
-/// than the answer's, and refusing a brain float for the same reason.
+/// than the answer's, and stopping a brain float for the same reason.
 fn integer_from_half(instruction: InstructionValue<'_>) -> Option<bool> {
     let BasicTypeEnum::FloatType(float) = instruction
         .basic_operand(0)
@@ -45026,13 +45332,10 @@ fn converting_widening(
         InstructionOpcode::UIToFP => false,
         _ => return None,
     };
-    let from = BasicTypeEnum::try_from(
-        instruction
-            .basic_operand(0)
-            .and_then(|held| held.value())?
-            .get_type(),
-    )
-    .ok()?;
+    let from = instruction
+        .basic_operand(0)
+        .and_then(|held| held.value())?
+        .get_type();
     let BasicTypeEnum::IntType(integer) = from else {
         return None;
     };
@@ -45044,13 +45347,10 @@ fn converting_record(
     instruction: InstructionValue<'_>,
 ) -> Option<&'static str> {
     let into = BasicTypeEnum::try_from(instruction.get_type()).ok()?;
-    let from = BasicTypeEnum::try_from(
-        instruction
-            .basic_operand(0)
-            .and_then(|held| held.value())?
-            .get_type(),
-    )
-    .ok()?;
+    let from = instruction
+        .basic_operand(0)
+        .and_then(|held| held.value())?
+        .get_type();
     match (instruction.get_opcode(), from, into) {
         (
             InstructionOpcode::FPExt,
@@ -45127,7 +45427,7 @@ fn narrowed_from_quad(
 /// rounded up to a neighbouring one: each record reads every bit of what it
 /// is handed, so a narrower integer placed in one of them is read together
 /// with whatever the register carried above it, and that is a number and not
-/// a refusal.
+/// a stop.
 fn integer_into_float(
     bits: u32,
     signed: bool,
@@ -45174,7 +45474,7 @@ fn integer_into_float(
 /// Answers the record reading one float as one integer.
 ///
 /// The other direction of [`integer_into_float`], asked the same three
-/// questions and refusing the same widths.
+/// questions and stopping the same widths.
 fn float_into_integer(
     bits: u32,
     signed: bool,
@@ -45250,7 +45550,7 @@ struct QuadOrdering {
 /// they would be two records entered one after the other, which needs the
 /// first answer to survive the second entering, and what survives a call is
 /// the bank a caller is promised and never a register a selection takes for
-/// scratch. They are refused by name.
+/// scratch. They are stopped by name.
 fn quad_ordering(predicate: ::inkwell::FloatPredicate) -> Option<QuadOrdering> {
     use ::inkwell::FloatPredicate;
 
@@ -45308,13 +45608,10 @@ fn comparing_record(instruction: InstructionValue<'_>) -> Option<&'static str> {
     if instruction.get_opcode() != InstructionOpcode::FCmp {
         return None;
     }
-    let BasicTypeEnum::FloatType(float) = BasicTypeEnum::try_from(
-        instruction
-            .basic_operand(0)
-            .and_then(|held| held.value())?
-            .get_type(),
-    )
-    .ok()?
+    let BasicTypeEnum::FloatType(float) = instruction
+        .basic_operand(0)
+        .and_then(|held| held.value())?
+        .get_type()
     else {
         return None;
     };
@@ -45333,7 +45630,7 @@ fn comparing_record(instruction: InstructionValue<'_>) -> Option<&'static str> {
 ///
 /// A half's and a quadruple's remainders answer nothing here. Both have a
 /// name in `libm`, and both of those bodies are ones this image carries as a
-/// stub today, so entering them would answer a trap where a refusal says
+/// stub today, so entering them would answer a trap where a stop says
 /// which body is missing.
 fn remainder_record(instruction: InstructionValue<'_>) -> Option<&'static str> {
     use ::llvm_sys::LLVMTypeKind;
@@ -45385,8 +45682,8 @@ fn soft_float_record(
 /// remainder and a fused multiply and add are each answered by a
 /// `compiler_builtins` body that the module reaches through the instruction
 /// alone: the instruction names an opcode or an intrinsic, and the record's
-/// name is the one the selection chooses. The walk that settles which bodies an image
-/// carries asks this of every instruction it passes, so a body the
+/// name is the one the selection chooses. The walk that settles which bodies an
+/// image carries asks this of every instruction it passes, so a body the
 /// selection enters is a record of the image the selection runs over.
 pub(crate) fn operator_record(
     instruction: InstructionValue<'_>,
@@ -45425,7 +45722,7 @@ fn divides_a_pair(instruction: InstructionValue<'_>) -> bool {
 /// Reads a spread value as the two halves a wide value is carried in.
 ///
 /// Every wide selection asks this question and none of them can proceed
-/// without an answer, so the refusal is written once rather than at each
+/// without an answer, so the stop is written once rather than at each
 /// place a pair is taken apart.
 fn halves(held: &[Register]) -> Result<[Register; 2]> {
     match <[Register; 2]>::try_from(held) {
@@ -45965,7 +46262,7 @@ impl Folded {
     /// Adds another folded address to this one, `sign` times.
     ///
     /// The two are added term by term, which is what makes a name and its own
-    /// negation cancel. An overflow is refused rather than wrapped, because
+    /// negation cancel. An overflow is stopped rather than wrapped, because
     /// an address that wrapped is an address at some other place entirely.
     fn adding(mut self, other: Self, sign: i64) -> Result<Self> {
         let Some(offset) = other
@@ -46000,7 +46297,7 @@ impl Folded {
 /// and never as an instruction, so it never reaches the selection as work to
 /// do. One relocation carries one name, so the sum the expression is has to
 /// come out naming one name once, or none at all. A sum naming more is
-/// refused here, by name.
+/// stopped here, by name.
 pub(crate) fn folded_constant(
     value: ::llvm_sys::prelude::LLVMValueRef,
 ) -> Result<(Option<String>, i64)> {
@@ -46068,7 +46365,7 @@ pub(crate) fn folded_data(
 /// Walks one constant expression into the sum of names and bytes it is.
 ///
 /// `depth` is what bounds the walk: a constant expression is a tree and this
-/// reads it as one, so an expression deeper than a link can carry is refused
+/// reads it as one, so an expression deeper than a link can carry is stopped
 /// rather than followed until the stack runs out.
 fn folded_terms(
     value: ::llvm_sys::prelude::LLVMValueRef,
@@ -46179,11 +46476,11 @@ fn constant_bit_width(value: ::llvm_sys::prelude::LLVMValueRef) -> Option<u32> {
     Some(unsafe { LLVMGetIntTypeWidth(held) })
 }
 
-/// Answers what LLVM prints one value as, for a refusal to name.
+/// Answers what LLVM prints one value as, for a stop to name.
 ///
 /// The printed form is the only description of a constant expression that
-/// says which one it is, and a refusal that cannot be traced to a shape in
-/// the module is a refusal nobody can act on.
+/// says which one it is, and a stop that cannot be traced to a shape in
+/// the module is a stop nobody can act on.
 fn printed(value: ::llvm_sys::prelude::LLVMValueRef) -> String {
     use ::llvm_sys::core::{LLVMDisposeMessage, LLVMPrintValueToString};
 
@@ -46243,7 +46540,7 @@ fn floating(value: BasicValueEnum<'_>) -> bool {
 /// answered by a row is reading bytes that exist, whoever placed them.
 ///
 /// The two shapes reach the same instruction and part company only here, so
-/// the refusal stays exactly where it was and the reach is added beside it.
+/// the stop stays exactly where it was and the reach is added beside it.
 fn wrote_a_lane(value: BasicValueEnum<'_>) -> bool {
     use ::inkwell::values::BasicValue as _;
 
@@ -46275,7 +46572,7 @@ fn declared_bits(ty: Option<BasicTypeEnum<'_>>) -> Option<u32> {
 ///
 /// The flag is what [`Lowering::spread_fields`] answers, and a flattened
 /// field is a scalar: an aggregate holding a vector has no flattening at all,
-/// because [`Lowering::placed_fields`] refuses a type
+/// because [`Lowering::placed_fields`] stops a type
 /// [`Lowering::measure`] has no width for. So the two files here are the
 /// whole set, and this is the one place the flag becomes a bank.
 #[inline]
@@ -46288,7 +46585,7 @@ const fn banked(float: bool) -> Bank {
 /// PolyASM's splat fills every lane with the low byte of an integer register,
 /// so the only insertion it can stand for is one that wrote the lowest lane.
 /// This is that lane's own index, which LLVM states as a number, and it is
-/// never a sentinel: an insertion into any other lane is refused where this
+/// never a sentinel: an insertion into any other lane is stopped where this
 /// is compared against.
 #[inline]
 const fn lowest_lane() -> i64 {
@@ -46368,17 +46665,17 @@ const fn ordered_lanes() -> usize {
 ///
 /// The lanes above the source's count are lanes the source never named and
 /// nothing ever reads — a narrow store writes the object's own bytes and
-/// stops — so they are left holding the order's zero rather than refusing the
+/// stops — so they are left holding the order's zero rather than stopping the
 /// shuffle. That is not padding an order LLVM wrote short: LLVM wrote it
 /// exactly as long as the object, and what is added is the part of the
 /// register the object is not.
 ///
-/// # Why a lane LLVM left undefined is answered and not refused
+/// # Why a lane LLVM left undefined is answered and not stopped
 ///
 /// A lane the order leaves undefined says the answer's lane is poison, and
 /// poison is refined by every value there is: naming any lane of a source
 /// this shuffle already reads is one of the answers LLVM's own reading
-/// permits, so the lowest is named and the order is settled. Refusing it
+/// permits, so the lowest is named and the order is settled. Stopping it
 /// asked the order for a promise poison never made. It costs nothing either:
 /// the row reads the lane it names out of a register it already holds, so no
 /// step, no seat and no memory is spent on a lane no reader has.
@@ -46513,7 +46810,7 @@ fn is_zeroed(value: BasicValueEnum<'_>) -> bool {
 /// Two selections keep a value and emit nothing where they meet it. A
 /// comparison over byte lanes has no register to be held in, so
 /// [`Lowering::record_comparison`] keeps both its sides and
-/// [`Lowering::from_comparison`] reads them again wherever the comparison's
+/// [`Lowering::extend_comparison`] reads them again wherever the comparison's
 /// answer is consumed. A lane written into an empty vector and broadcast is
 /// kept the same way and read again at the splat, or at the shift the splat
 /// counts.
@@ -46521,10 +46818,10 @@ fn is_zeroed(value: BasicValueEnum<'_>) -> bool {
 /// Every such reading stands in a block no walk over this body names, because
 /// the block is the reader's and the reader is chosen by a later pass. So a
 /// value one of them keeps is one no eviction can promise a frame writing
-/// reaches, and [`Lowering::unwritable`] refuses it however the dominance over
+/// reaches, and [`Lowering::unwritable`] stops it however the dominance over
 /// the readings a survey does name comes out. It is asked of the survey and
 /// not of the maps those two passes fill, because the eviction that has to
-/// refuse it can stand before the selection that fills them.
+/// stop it can stand before the selection that fills them.
 fn defers(instruction: InstructionValue<'_>, operand: u32) -> bool {
     match instruction.get_opcode() {
         InstructionOpcode::ICmp => {
@@ -46532,9 +46829,7 @@ fn defers(instruction: InstructionValue<'_>, operand: u32) -> bool {
                 && instruction
                     .basic_operand(0)
                     .and_then(|held| held.value())
-                    .and_then(|held| {
-                        BasicTypeEnum::try_from(held.get_type()).ok()
-                    })
+                    .map(|held| held.get_type())
                     .and_then(vectored)
                     .is_some()
         }
@@ -46575,8 +46870,8 @@ fn counts_a_shift(instruction: InstructionValue<'_>, operand: u32) -> bool {
 /// settled vector operation but the load, the store and the two bitwise ones
 /// is stated over byte lanes, and the three that are not still move whole
 /// registers, so a lane of any other width has no spelling here whatever the
-/// register's total width is. Answering `None` rather than refusing is what
-/// lets the scalar paths go on to refuse in their own words.
+/// register's total width is. Answering `None` rather than stopping is what
+/// lets the scalar paths go on to stop in their own words.
 /// Answers the register one vector occupies and how wide one lane of it is.
 ///
 /// Wider than [`vectored`], which answers only the byte-laned vectors the
@@ -46584,7 +46879,7 @@ fn counts_a_shift(instruction: InstructionValue<'_>, operand: u32) -> bool {
 /// and a scalar load or store of one names its own width, so reading and
 /// writing a lane is settled at whatever widths the scalar rows carry rather
 /// than at a byte alone. Which those are is the registry's answer and not
-/// this function's: a lane width no load spells is refused where the load is
+/// this function's: a lane width no load spells is stopped where the load is
 /// asked for.
 ///
 /// Nothing where the lanes do not fill a register the registry settles, which
@@ -46637,7 +46932,7 @@ fn vectored(ty: BasicTypeEnum<'_>) -> Option<Vector> {
 /// LLVM writes a three-byte copy as a load and a store of `<3 x i8>`, and
 /// three bytes are no register the registry names: [`Vector::holding`]
 /// answers nothing and every scalar path asked for a width answers nothing
-/// either, which is where four records of the packed searcher were refused.
+/// either, which is where four records of the packed searcher were stopped.
 /// The register that holds three bytes is the narrowest one wider than them,
 /// and the bytes above the third are bytes nothing in the source named.
 ///
@@ -46652,7 +46947,7 @@ fn vectored(ty: BasicTypeEnum<'_>) -> Option<Vector> {
 /// Nothing at a width the registry does name, because that is
 /// [`whole_register`]'s answer and two functions answering one type would be
 /// two opinions about which rows move it. Nothing wider than the widest
-/// register either: a vector no register holds at all is refused by name
+/// register either: a vector no register holds at all is stopped by name
 /// where it is asked for.
 fn narrowly(bits: u32) -> Option<(Vector, u32)> {
     if Vector::holding(bits).is_some() {
@@ -46707,7 +47002,7 @@ fn lane_mask(ty: BasicTypeEnum<'_>) -> Option<Vector> {
 ///
 /// A whole register of one byte is what [`Vector::splat`] writes, and it is
 /// the only constant register any step here writes at all. So a constant
-/// whose lanes are not all the same byte answers nothing and is refused by
+/// whose lanes are not all the same byte answers nothing and is stopped by
 /// the caller by name, rather than being written as a run of insertions no
 /// PolyASM step spells.
 ///
@@ -46847,7 +47142,11 @@ pub(crate) fn slots(classes: &[bool]) -> Result<Vec<Register>> {
 /// Answers the integer register the overflow block address takes after the
 /// `carried` values of a list: the next integer register of [`slots`].
 pub(crate) fn block_slot(classes: &[bool], carried: usize) -> Result<Register> {
-    let integers = classes.iter().take(carried).filter(|class| !**class).count();
+    let integers = classes
+        .iter()
+        .take(carried)
+        .filter(|class| !**class)
+        .count();
     Register::named(u8::from_usize_or_max(integers)).ok_or_else(|| {
         error!(
             InvalidData,
@@ -46965,7 +47264,7 @@ fn rmw_operation(
 /// bits, so the words above it are recovered by asking whether the constant is
 /// the one that widening the low word would produce. LLVM gives every equal
 /// constant the same identity, so that question answers exactly, and a
-/// constant that is neither widening is read off its printed form or refused,
+/// constant that is neither widening is read off its printed form or stopped,
 /// never truncated.
 ///
 /// How many halves is passed in rather than read off the type, because it is
@@ -46976,7 +47275,7 @@ fn rmw_operation(
 ///
 /// An undefined or poisoned value is every value at once, so any halves answer
 /// it and the ones that cost nothing to name are the ones taken. It is not a
-/// `ConstantInt`, so the check below would otherwise refuse it.
+/// `ConstantInt`, so the check below would otherwise stop it.
 fn constant_halves(
     integer: ::inkwell::values::IntValue<'_>,
     halves: usize,
@@ -47025,7 +47324,7 @@ fn constant_halves(
 
 /// Spreads one low word and the sign standing above it over a whole spread.
 ///
-/// A spread of no halves at all answers an empty list rather than refusing,
+/// A spread of no halves at all answers an empty list rather than stopping,
 /// because nothing asks for one: every caller states a count a type gave it.
 fn above(spreading: Spreading) -> Vec<i64> {
     let Spreading { low, sign, halves } = spreading;
@@ -47079,7 +47378,7 @@ fn halves_of(text: &str) -> Option<(i64, i64)> {
 /// leave the width on exactly the constant such code most often names.
 ///
 /// A number that does not fit the halves asked for reaches nothing here and
-/// is refused where it was asked for. A number this cannot state whole is not
+/// is stopped where it was asked for. A number this cannot state whole is not
 /// one it may state a part of.
 fn spread_of(text: &str, halves: usize) -> Option<Vec<i64>> {
     let digits = text.rsplit(' ').next()?;
@@ -47135,7 +47434,7 @@ fn halves_of_bits(bits: u128) -> Option<(i64, i64)> {
 /// `is_const` answers of every constant, and `undef`, `poison` and a folded
 /// expression are constants that carry no number at all. Asking one of those
 /// for its number asks LLVM to read a `ConstantFP` where there is none, which
-/// a release LLVM answers by walking off the value rather than by refusing.
+/// a release LLVM answers by walking off the value rather than by stopping.
 /// So whether the value is one is asked here, of the value itself.
 fn is_float_constant(float: ::inkwell::values::FloatValue<'_>) -> bool {
     use ::inkwell::values::AsValueRef;
@@ -47225,7 +47524,7 @@ fn wide_float_constant(
 /// spelled this way, so every measurement loop in a guest goes through one,
 /// and the selection keeps it as a [`Lowering::barrier`] for a compiler that
 /// optimizes the image again.
-/// A non-empty template is real assembly and is refused rather than dropped.
+/// A non-empty template is real assembly and is stopped rather than dropped.
 fn inline_assembly(pointer: PointerValue<'_>) -> Option<InlineAssembly> {
     use ::llvm_sys::core::{
         LLVMGetInlineAsmAsmString, LLVMGetInlineAsmConstraintString,

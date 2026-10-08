@@ -110,13 +110,13 @@ Run these commands from the repository root. Every generated artifact lands
 under the work directory.
 
 ```sh
-cargo test -p furiosa-npu-driver-rngd-guest -p furiosa-npu-driver-rngd-runner
-cargo run -p furiosa-npu-driver-rngd-runner -- build
-cargo run -p furiosa-npu-driver-rngd-runner -- \
+cargo test -p wasm-direct-example-furiosa-npu-driver-rngd-guest -p wasm-direct-example-furiosa-npu-driver-rngd
+cargo run -p wasm-direct-example-furiosa-npu-driver-rngd -- build
+cargo run -p wasm-direct-example-furiosa-npu-driver-rngd -- \
   --module-parameter functions=1 \
   --guest-command 'test -d /sys/bus/pci/drivers/furiosa_rngd && test -e /dev/rngd/npu0mgmt' \
   vm
-cargo run -p furiosa-npu-driver-rngd-runner -- report
+cargo run -p wasm-direct-example-furiosa-npu-driver-rngd -- report
 ```
 
 The TCG VM proves module load, class and node publication, command execution

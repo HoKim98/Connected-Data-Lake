@@ -12,10 +12,8 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::lock::{ATTEMPTS, EXCLUSIVE_NOWAIT};
 use crate::layout;
-
-const EXCLUSIVE_NOWAIT: i32 = 6;
-const ATTEMPTS: u32 = 20_000;
 
 pub(crate) struct Lock(RawFd);
 
@@ -37,9 +35,13 @@ impl Lock {
         loop {
             match builtins::fs::flock(fd, EXCLUSIVE_NOWAIT).await {
                 Ok(()) => return Ok(Self(fd)),
-                Err(error) if *error.kind() == ErrorKind::WouldBlock && attempt < ATTEMPTS => {
+                Err(error)
+                    if *error.kind() == ErrorKind::WouldBlock
+                        && attempt < ATTEMPTS =>
+                {
                     attempt += 1;
-                    let pause = Duration::from_micros(u64::from(attempt.min(40)) * 50);
+                    let pause =
+                        Duration::from_micros(u64::from(attempt.min(40)) * 50);
                     if let Err(error) = builtins::time::sleep(pause).await {
                         let _ = builtins::pipe::close(fd).await;
                         return Err(error);

@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -21,32 +21,29 @@ workspace = true
 
 [features]
 default = []
-# `clap` is a dependency gate and not a behaviour gate: the derive needs
-# `std`, and this crate is also compiled for the PolyASM guest target, which
-# has none. No other gate of this crate stands.
+# `clap` is a dependency gate: the derive needs `std`, and this crate also
+# compiles for the PolyASM guest target, which has none.
 clap = ["dep:clap", "std"]
-# `std` gates nothing of this crate's own: it carries no dependency to
-# forward a feature to, and every module reads `core` and `alloc` only.
-std = []
 # `serde` carries the format's own vocabulary into whatever a stage above
-# serialises. `polytime-core` puts `PointerWidth` on its capability record and
-# could not, so it kept an adapter answering the width in bits — a second
-# spelling of a two-valued enum, which a reader has to narrow back and may
-# narrow to something the enum does not admit. The gate is a dependency gate:
-# nothing of this crate's behaviour turns on it.
+# serialises: `polytime-core` puts `PointerWidth` on its capability record.
+# It is a dependency gate, and the crate's behaviour stays the same with it.
 serde = ["dep:serde"]
-tracing = ["dep:tracing", "tracing?/attributes"]
+# `std`, `tracing` and `tracing-debug` gate nothing of this crate's own: every
+# module reads `core` and `alloc` only, and the crate sits below
+# `wasm-direct-core` (`dlmalloc` reads its heap boundaries on the PolyASM
+# target), so its spans come from the stages that call it. The three names
+# keep one feature vocabulary across the tree for the crates that forward
+# them.
+std = []
+tracing = []
 tracing-debug = ["tracing"]
 
 [dependencies]
-clap = { version = "4", optional = true, default-features = false, features = [
+bitflags = { workspace = true }
+clap = { workspace = true, optional = true, features = [
     "derive",
     "env",
     "std",
 ] }
-bitflags = { workspace = true }
 num_enum = { workspace = true }
-serde = { workspace = true, default-features = false, features = [
-    "derive",
-], optional = true }
-tracing = { workspace = true, optional = true }
+serde = { workspace = true, optional = true, features = ["derive"] }

@@ -5,21 +5,21 @@ use ::core::ops::{Index, IndexMut};
 pub use ::polyasm_format::register::Register;
 
 /// Which function a compute entry launches, and its static workgroup width.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Compute {
     pub record: u32,
     pub workgroup_size: ::core::num::NonZeroU32,
 }
 
 /// Which function the fragment stage enters.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Fragment {
     pub color: FragmentColor,
     pub record: u32,
 }
 
 /// The returned values that supply a fragment's color.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FragmentColor {
     /// A scalar f32 return in floating R0 supplies RGB; alpha is one.
     Luminance,
@@ -33,7 +33,7 @@ pub enum FragmentColor {
 /// writes red, green, blue and alpha at byte offsets 0, 4, 8 and 12 from it.
 /// The floating argument registers are explicit because LLVM and Cranelift
 /// can assign them differently when a hidden structure pointer is present.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RgbaReturn {
     pub address: Register,
     pub horizontal: Register,
@@ -46,14 +46,14 @@ pub struct RgbaReturn {
 /// Addresses are byte offsets, the extent is exact, and initial bytes occupy
 /// the prefix. The remaining bytes start at zero. Memory is private to an
 /// invocation; it is not a network packet or a shared GPU storage allocation.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct LinearMemory<'a> {
     pub bytes: u32,
     pub initial: &'a [u8],
 }
 
 /// The observable result of executing one compute invocation.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 #[repr(u32)]
 pub enum ExecutionStatus {
     #[default]
@@ -137,7 +137,7 @@ impl Invocation {
 }
 
 /// The already-emitted text of one instruction, for `Machine::region`.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Selected {
     pub(crate) bytes: [u8; 2048],
     pub(crate) length: usize,

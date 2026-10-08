@@ -466,7 +466,12 @@ struct Query {
 // route.
 #[cfg_attr(
     not(feature = "gateway-fs"),
-    offload(route = r"^/q6$", method = "POST", arch = "CPU", protocol = "L7/http")
+    offload(
+        route = r"^/q6$",
+        method = "POST",
+        arch = "CPU",
+        protocol = "L7/http"
+    )
 )]
 pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     let Query { depth } = handle.query()?;

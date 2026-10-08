@@ -1,8 +1,8 @@
 //! Owned row selections used by the byte-emission road.
 //!
 //! Each variant retains its row-specific typed operand structure. The only
-//! borrowed registry row, `BrTable32`, is refused during selection and keeps
-//! a payload-free marker solely so the enum remains exhaustive by name.
+//! borrowed registry row, `BrTable32`, ends with an error during selection and
+//! keeps a payload-free marker solely so the enum remains exhaustive by name.
 
 /// One selected PolyASM row with its typed operands kept intact.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

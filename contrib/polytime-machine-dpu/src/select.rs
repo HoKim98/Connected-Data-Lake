@@ -21,9 +21,9 @@
 //! register file a slot names is [`Opcode::banks`], what an opcode does to
 //! memory is [`::polyasm_format::access::access`], and whether it transfers is
 //! [`::polyasm_format::transfer`]. This unit has one integer file and no other,
-//! so [`banked`] is where a floating-point or vector step is refused, and
-//! refusing it there is the difference between a machine that cannot spell
-//! those steps and one that spells them as integer steps and says nothing.
+//! so [`banked`] is where a floating-point or vector step outside the
+//! configured banks ends with an error, and every such step is named rather
+//! than spelled as an integer step.
 
 use polyasm_format::{
     SCHEMA_SLOTS,
@@ -46,7 +46,7 @@ use wasm_direct_core::{
 };
 
 use crate::{
-    consts::{FLOAT_SLOTS, REFUSED_STATUS},
+    consts::{ERROR_STATUS, FLOAT_SLOTS},
     emit, float,
     options::DpuMachineOptions,
     sink::Sink,
@@ -99,7 +99,7 @@ pub struct Selected {
 
     /// The program counter the guest's own image gave the step.
     ///
-    /// Carried so a refusal can name where in the guest's own body it
+    /// Carried so an error can name where in the guest's own body it
     /// happened rather than in this machine's numbering.
     pub pc: u32,
 }
@@ -383,9 +383,10 @@ impl Selected {
     }
 }
 
-/// Refuses a step whose operands name a register file this unit has none of.
+/// Stops with an error at a step whose operands name a register file this unit
+/// has none of.
 ///
-/// The one refusal that has to be made from the opcode alone, and the reason
+/// The one error that comes from the opcode alone, and the reason
 /// [`::polytime_core::machine::Emitter::select`] weighs anything at all. Read
 /// off [`Opcode::banks`], which is where the registry declares which file
 /// each slot indexes: a machine reading the file off the opcode's *name* is
@@ -411,7 +412,7 @@ impl Selected {
 /// machine states the division,
 /// [`crate::options::DpuMachineOptions::vector_registers`] is where a caller
 /// decides it, and [`crate::vector::admits`] is where it reaches every packed
-/// register written. What stands here is the refusal a caller who asks for no
+/// register written. What stands here is the error a caller who asks for no
 /// packed bank receives, and it names the option and never the capability,
 /// because the bank is a thing a caller can have.
 pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
@@ -419,7 +420,7 @@ pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
         match bank {
             Bank::Float => {
                 if !float::spells(opcode) {
-                    float::refuse(opcode)?;
+                    float::unsupported(opcode)?;
                 }
             }
             Bank::Integer => {}
@@ -435,7 +436,7 @@ pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
                     )
                 }
                 if !vector::spells(opcode) {
-                    vector::refuse(opcode)?;
+                    vector::unsupported(opcode)?;
                 }
             }
         }
@@ -443,7 +444,8 @@ pub fn banked(opcode: Opcode, options: &DpuMachineOptions) -> Result<()> {
     Ok(())
 }
 
-/// Refuses a selection naming a register this convention has no room for.
+/// Stops with an error at a selection naming a register this convention has no
+/// room for.
 ///
 /// Which slots name a register is [`Opcode::banks`]'s answer, so a schema
 /// carrying a count where another carries a register (a packed shift is the one
@@ -481,20 +483,12 @@ fn admitted(
 ///
 /// Where the value is written down is [`placement`]'s answer and never this
 /// module's, which is how `polytime-machine-wasm` and
-/// `polytime-machine-ebpf` already ask it. This machine read three rows off
-/// the opcode's *name* and answered the signed immediate field for every
-/// other row: `Xzero` and `Xone` carry theirs in the opcode and have no field
-/// at all, so reading the field answers zero for both and turns every `Xone`
-/// into an `Xzero`, and `FConst32` carries a word-wide unsigned field, which
-/// is the step's `auxiliary` and not its `immediate`.
-///
-/// Naming those three was a second reading of the registry, and the wildcard
-/// under them is what made it silent. `Xpcadd` places the address a
-/// relocation resolved and `Vconst128` places sixteen bytes, and each would
-/// have been placed out of a field it does not carry rather than refused. The
-/// field is chosen off the schema now, as the two machines above choose it,
-/// so a constant row added to the registry reaches this call by the shape it
-/// declares and not by whether somebody added its name here.
+/// `polytime-machine-ebpf` ask it too. `Xzero` and `Xone` carry their value
+/// in the opcode and have no field at all, `FConst32` carries a word-wide
+/// unsigned field (the step's `auxiliary`), `Xpcadd` places the address a
+/// relocation resolved and `Vconst128` places sixteen bytes. The field is
+/// chosen off the schema, as the two machines above choose it, so a constant
+/// row added to the registry reaches this call by the shape it declares.
 #[inline]
 fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u64> {
     let value = match placement(opcode) {
@@ -540,7 +534,7 @@ fn constant_of(selected: &Selected, opcode: Opcode) -> Result<u64> {
 /// How the word-wide field reaches sixty-four bits is the opcode's own
 /// answer. `Xadd64U32` and `Xband64S32` are one schema, one field width and
 /// two readings, and the registry declares which reading each row takes, so
-/// this widens by the declaration and refuses nothing.
+/// this widens by the declaration for every row.
 fn folded(selected: &Selected, opcode: Opcode) -> Result<i64> {
     let answer = match opcode.operand_layout() {
         OperandLayout::TwoRegistersI8 => selected.immediate,
@@ -820,7 +814,7 @@ pub(crate) fn lower(
             };
             emit::jump(sink, options, target)
         }
-        Opcode::Trap => emit::trap(sink, REFUSED_STATUS),
+        Opcode::Trap => emit::trap(sink, ERROR_STATUS),
         Opcode::XmovFp => emit::frame_pointer(sink, first),
         Opcode::Xmov => emit::moved(sink, first, second),
         Opcode::PushFrame | Opcode::StackAlloc32 => {

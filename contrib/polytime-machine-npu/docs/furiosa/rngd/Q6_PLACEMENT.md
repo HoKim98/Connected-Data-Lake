@@ -2,15 +2,15 @@
 
 `examples/lakehouse-q6` `/q6-fs`의 `q6_scan`(`marker::<Accelerator, arch::Npu, _>`)을 한 gateway build가 배치 정책마다 답한다(`benchmarks/q6-placement-*`, 카드 1장은 polylogy claim). 파일 50개, 6.0M 행(열 168 MB)과 60M 행(1.68 GB).
 
-| 호출 1회 | 6.0M | 60M |
-|---|---|---|
-| operand | 3.36 MB | 33.6 MB |
-| host kernel | 0.084 ms | 0.81 ms |
-| PE 코어 본문 | 2.2 ms (1.5 GB/s) | 20.6 ms (1.6 GB/s) |
-| launch | 0.025 ms | 0.025 ms |
-| 열 upload (8.9–9.3 GB/s) | 0.37 ms | 3.6 ms |
-| efficiency의 E | 0.025–0.061 | 0.032–0.076 |
-| 상주 열의 E = 1.1 경계 | 0.051 ms (66 GB/s) | 0.71 ms (47 GB/s) |
+| 호출 1회                 | 6.0M               | 60M                |
+| ------------------------ | ------------------ | ------------------ |
+| operand                  | 3.36 MB            | 33.6 MB            |
+| host kernel              | 0.084 ms           | 0.81 ms            |
+| PE 코어 본문             | 2.2 ms (1.5 GB/s)  | 20.6 ms (1.6 GB/s) |
+| launch                   | 0.025 ms           | 0.025 ms           |
+| 열 upload (8.9–9.3 GB/s) | 0.37 ms            | 3.6 ms             |
+| efficiency의 E           | 0.025–0.061        | 0.032–0.076        |
+| 상주 열의 E = 1.1 경계   | 0.051 ms (66 GB/s) | 0.71 ms (47 GB/s)  |
 
 - efficiency 배치는 블록마다 첫 실행 2회를 카드에서, 나머지 1298회를 host kernel에서 답하고, 질의 pass는 host 배치와 같은 구간에 든다(warm 0.99 [0.95, 1.03], 1.006 [0.999, 1.014]).
 - 카드가 모든 호출을 답하면 warm 질의는 host의 17.4배·23.4배, cold 질의는 6.5배·8.7배다. cold 질의는 열 전체(168.4 MB, 1680.4 MB)를 올리고, warm 질의는 호출마다 bounds page 1개(질의당 0.21 MB)를 올리고 total 17 B를 내린다.

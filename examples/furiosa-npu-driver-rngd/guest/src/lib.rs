@@ -38,7 +38,7 @@ pub const NO_ROOM: i32 = -28;
 /// The name is the vendor contract this crate owes, spelled the way the
 /// reverse-engineering record spells it, so a refusal reports which vendor
 /// function a caller reached.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Unserved {
     contract: &'static str,
 }

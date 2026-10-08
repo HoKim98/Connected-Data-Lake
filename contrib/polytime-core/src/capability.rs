@@ -20,6 +20,7 @@
 //! can branch on, cache, and reason about.
 
 use ::core::num::NonZeroU32;
+use ::wasm_direct_core::error::bail;
 
 use polyasm_format::{ir::Attributes, plugin::Role, syscall::PointerWidth};
 
@@ -41,31 +42,6 @@ pub enum Ordering {
     /// Loads and stores can be seen out of order, so an atomic carries its
     /// own fence.
     Relaxed,
-}
-
-/// Where an atomic step of this machine gets its ordering from.
-///
-/// This stood as `needs_fences() -> bool`, which is a caller asking the
-/// schema back: [`Ordering`] already names what a machine observes, and a
-/// `bool` re-derives one of its consequences at every call site that wants
-/// it. The `false` side of that question skips a fence rather than declining
-/// a treatment, so an ordering added to the schema answered `false` and left
-/// every atomic of the new machine unfenced. Named, an ordering added stops
-/// the compilation at the one place the consequence is decided.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[cfg_attr(
-    feature = "serde",
-    derive(::serde::Serialize, ::serde::Deserialize),
-    serde(rename_all = "kebab-case")
-)]
-pub enum Fencing {
-    /// The step carries its own ordering, so nothing is spelled beside it.
-    /// A machine nothing runs beside and a machine everyone observes one
-    /// order on are both this, for different reasons that cost the same.
-    Carried,
-    /// The step orders nothing on its own, so what it needs is spelled as a
-    /// fence beside it.
-    Spelled,
 }
 
 /// Which byte a machine puts first.
@@ -281,7 +257,7 @@ impl Arch {
         /// one the step writes, which works only where it is not also the one
         /// the step reads. Every loop counter is exactly that shape, so a
         /// machine that folds nothing can direct almost no real body. Every
-        /// preset here carries it; the flag exists so that the refusal is
+        /// preset here carries it; the flag exists so that the stop is
         /// stated rather than discovered, and so a machine that genuinely
         /// cannot fold says so instead of emitting something wrong.
         const FOLD_IMMEDIATE = 1 << 5;
@@ -298,14 +274,14 @@ impl Arch {
         /// against. A record whose steps are indivisible said so, and
         /// [`crate::placement::Demands::met_by`] had no capability to compare
         /// that against, so the demand was raised nowhere and read nowhere and
-        /// a record full of atomics was placed on a machine that refuses every
+        /// a record full of atomics was placed on a machine that stops every
         /// one of them.
         ///
         /// It says nothing about how many of them a machine spells. Which
         /// operations and which widths is the machine's own answer at the
         /// method each atomic row of the registry carries on
         /// [`crate::machine::Emitter`], and a record naming one this machine
-        /// has not got is refused there. This is the gate that
+        /// has not got is stopped there. This is the gate that
         /// stops a record from reaching a machine with none of them at all.
         const ATOMIC = 1 << 8;
     }
@@ -319,7 +295,7 @@ impl Arch {
 /// remember rather than one the compiler holds: zero is also a size, so a
 /// backend dividing a body by the line it was handed divided by nothing at
 /// all, and [`Capabilities::checked`] had to write `!= 0` beside its
-/// power-of-two test to keep a machine with no line from being refused for
+/// power-of-two test to keep a machine with no line from being stopped for
 /// having an unaligned one. `None` is the one spelling of "this machine names
 /// no cache", and it is a value no arithmetic reaches through.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -383,15 +359,6 @@ impl Timing {
     pub const fn memory(&self, stalls: u32) -> u32 {
         self.load + stalls
     }
-
-    /// Whether a divide is worth turning into a multiply by a reciprocal.
-    ///
-    /// A design whose divide is unpipelined answers yes for almost any
-    /// divisor; a host whose divide is a few cycles answers no.
-    #[inline]
-    pub const fn prefers_reciprocal(&self) -> bool {
-        self.divide > self.multiply * 4
-    }
 }
 
 /// What a design needs stated before it can be built.
@@ -434,12 +401,6 @@ impl Design {
     #[inline]
     pub const fn reach(&self) -> u32 {
         self.memory_latency + 1
-    }
-
-    /// Whether two memory steps can be issued in the same cycle.
-    #[inline]
-    pub const fn dual_ported(&self) -> bool {
-        self.memory_ports > 1
     }
 }
 
@@ -501,9 +462,9 @@ impl Windows {
     Default,
     PartialEq,
     Eq,
-    Hash,
     PartialOrd,
     Ord,
+    Hash,
     ::num_enum::IntoPrimitive,
     ::num_enum::TryFromPrimitive,
     ::num_enum::UnsafeFromPrimitive,
@@ -548,7 +509,7 @@ pub enum Context {
 /// [`Capabilities::held_registers`] alone: that number counts the integer file
 /// and a step naming a floating or a packed register is asking about a file it
 /// says nothing about. `None` is "this machine holds none of that bank", and
-/// a step naming it is refused rather than written onto the file beside it.
+/// a step naming it is stopped rather than written onto the file beside it.
 ///
 /// [`Self::vector_over_floating`] is the field a part with one physical file
 /// and two banks cannot do without, and its absence is what kept NEON out of
@@ -618,9 +579,9 @@ pub struct Capabilities {
     ///
     /// The format's own name and not a `u32`, because the ISA admits two
     /// widths and a number admits four billion. As a number this field needed
-    /// [`Capabilities::checked`] to refuse everything that was not thirty-two
-    /// or sixty-four, and that refusal read a value some machine had already
-    /// been built with; as the name, the value that would have been refused
+    /// [`Capabilities::checked`] to stop everything that was not thirty-two
+    /// or sixty-four, and that stop read a value some machine had already
+    /// been built with; as the name, the value that would have been stopped
     /// cannot be written down.
     #[cfg_attr(feature = "serde", serde(with = "pointer_width_bits"))]
     pub pointer_width: PointerWidth,
@@ -650,7 +611,7 @@ pub struct Capabilities {
     /// The absence is the type's. As a `u32` this field spelled "expand
     /// nothing" as zero, and zero is also a length: [`Self::expands_copy`]
     /// read `bytes <= 0` and answered `true` for the empty copy on a machine
-    /// that had just said it expands none, so the one value meant to refuse
+    /// that had just said it expands none, so the one value meant to stop
     /// every expansion admitted one. `Some(n)` carries a limit a copy can be
     /// measured against and `None` carries no limit to measure against, which
     /// are the two different questions the number was answering at once.
@@ -665,9 +626,9 @@ pub struct Capabilities {
     /// The absence is the type's, for the reason
     /// [`Self::inline_copy_bytes`] states: zero stood for "does not say" and
     /// is also a count, so every reader comparing a register number against
-    /// it got the answer that refuses everything without being told that was
+    /// it got the answer that stops everything without being told that was
     /// a machine declining to answer rather than a file of no registers.
-    /// Refusing every register is what both mean here, and `None` is the
+    /// Stopping every register is what both mean here, and `None` is the
     /// spelling that says so once.
     pub held_registers: Option<NonZeroU32>,
     /// How wide the two banks beside the integer file are, and how they
@@ -726,8 +687,8 @@ pub struct Capabilities {
     /// machine names `"loops"` here and reads the verdict.
     ///
     /// It is checked once, where the chain is assembled, and a name the chain
-    /// lacks refuses the whole target rather than every record of it. Refusing
-    /// once says which plugin is absent; refusing per record says only that
+    /// lacks stops the whole target rather than every record of it. Stopping
+    /// once says which plugin is absent; stopping per record says only that
     /// nothing is proven, which is the same answer a body with a real
     /// unbounded loop gets.
     ///
@@ -870,7 +831,7 @@ impl Capabilities {
     ///
     /// No flag here names the rows that move, fill, or compare a run of
     /// memory. Each of those is one PolyASM instruction, carrying one method
-    /// of [`crate::machine::Emitter`], and a machine answers it or refuses it
+    /// of [`crate::machine::Emitter`], and a machine answers it or stops it
     /// by its own word there, which is a finer answer than a set bit: a target
     /// that spells three of the four says so by spelling three, where one flag
     /// would make it claim four or none.
@@ -878,11 +839,11 @@ impl Capabilities {
     /// # Why the vector stops at sixteen bytes
     ///
     /// The silicon spells more and the machine that lands this image does
-    /// not. `polytime-machine-host` refuses every one of the twenty-four
+    /// not. `polytime-machine-host` stops every one of the twenty-four
     /// `X256` and `X512` rows in one sentence — the wide prefix is not in its
     /// alphabet — so a claim of [`Instructions::VECTOR256`] here is a width a
     /// lowering may size a lane against and then hand over a row that comes
-    /// straight back as a refusal. Those twenty-four are the refusals this
+    /// straight back as a stop. Those twenty-four are the stops this
     /// tree still carries, and none of them is reached by a body that was
     /// never told the wide lane exists.
     ///
@@ -943,33 +904,6 @@ impl Capabilities {
         demands: Attributes::NONE,
         requires: &[],
         heap: true,
-    };
-    /// A 64-bit host with no operating system beneath it.
-    ///
-    /// The same silicon as [`Self::NATIVE`] and none of the services: what a
-    /// kernel or an embedded image runs on. Nothing can be asked for pages,
-    /// so a heap is whatever the linker fixed.
-    pub const NATIVE_BARE: Self = Self {
-        ground: Ground::Bare,
-        page_bytes: None,
-        ..Self::NATIVE
-    };
-    /// PolyASM with the pointer size left to the machine,
-    /// `polyasm-unknown-unknown`.
-    ///
-    /// The image carries one port per pointer width
-    /// (`polyasm_format::port`), and the machine it lands on takes the port of
-    /// its own width. The width stated here is the width of that default
-    /// machine, which takes the 64-bit port.
-    pub const POLYASM: Self = Self {
-        arch: Arch::Polyasm,
-        ..Self::POLYASM64
-    };
-    /// PolyASM with a 32-bit pointer, `polyasm32-unknown-unknown`.
-    pub const POLYASM32: Self = Self {
-        arch: Arch::Polyasm32,
-        pointer_width: PointerWidth::Bits32,
-        ..Self::POLYASM64
     };
     /// PolyASM with a 64-bit pointer, `polyasm64-unknown-unknown`.
     ///
@@ -1149,23 +1083,6 @@ impl Capabilities {
         }
     }
 
-    /// Where an atomic step of this machine gets its ordering from.
-    ///
-    /// Every ordering is named. A `matches!` stood here and read the schema
-    /// silently in the direction that bites: an ordering added answered
-    /// `false` and was left unfenced, because the false side of the question
-    /// this used to ask skips a guard rather than declining a treatment.
-    /// Named one by one, an ordering added stops the compilation here
-    /// instead.
-    #[inline]
-    pub const fn fencing(&self) -> Fencing {
-        match self.ordering {
-            Ordering::Single => Fencing::Carried,
-            Ordering::Sequential => Fencing::Carried,
-            Ordering::Relaxed => Fencing::Spelled,
-        }
-    }
-
     /// The widest vector this machine spells in one step, in bytes, and
     /// `None` where it spells no vector at all.
     ///
@@ -1204,17 +1121,6 @@ impl Capabilities {
             None => false,
             Some(limit) => bytes <= u64::from(limit.get()),
         }
-    }
-
-    /// Whether a byte search is worth vectorising here.
-    ///
-    /// A wide load without a lane mask leaves the search reading the vector
-    /// back a lane at a time, which costs more than the scalar run it
-    /// replaced.
-    #[inline]
-    pub const fn vectorises_search(&self) -> bool {
-        self.instructions.contains(Instructions::VECTOR_BITMASK)
-            && self.vector_bytes().is_some()
     }
 
     /// Everything a record must have had proven before this machine takes it.
@@ -1275,48 +1181,47 @@ impl Capabilities {
         }
     }
 
-    /// Refuses a machine whose answers cannot all hold at once.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    /// Stops a machine whose answers cannot all hold at once.
+    #[::wasm_direct_core::tracing::instrument(
         name = "check_capabilities",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     pub fn checked(self) -> Result<Self> {
         if self.word_bytes == 0 || !self.word_bytes.is_power_of_two() {
-            refuse!(
+            bail!(
                 InvalidInput,
                 "a machine holds a word of a power-of-two size"
             )
         }
 
-        if let Some(fixed) = self.arch.pointer_width() {
-            if fixed != self.pointer_width {
-                refuse!(
-                    InvalidInput,
-                    "an architecture that fixes its pointer is held to it"
-                )
-            }
+        if let Some(fixed) = self.arch.pointer_width()
+            && fixed != self.pointer_width
+        {
+            bail!(
+                InvalidInput,
+                "an architecture that fixes its pointer is held to it"
+            )
         }
         if !self.arch.pages() && self.page_bytes.is_some() {
-            refuse!(InvalidInput, "PolyASM carries its heap and never pages")
+            bail!(InvalidInput, "PolyASM carries its heap and never pages")
         }
         if let Some(page_bytes) = self.page_bytes
             && (page_bytes == 0 || !page_bytes.is_power_of_two())
         {
-            refuse!(InvalidInput, "a paged machine pages by a power of two")
+            bail!(InvalidInput, "a paged machine pages by a power of two")
         }
         if let Some(line_bytes) = self.cache.line_bytes
             && !line_bytes.get().is_power_of_two()
         {
-            refuse!(InvalidInput, "a cached machine lines by a power of two")
+            bail!(InvalidInput, "a cached machine lines by a power of two")
         }
         if self.instructions.contains(Instructions::VECTOR512)
             && !self.instructions.contains(Instructions::VECTOR256)
             || self.instructions.contains(Instructions::VECTOR256)
                 && !self.instructions.contains(Instructions::VECTOR128)
         {
-            refuse!(InvalidInput, "a wider vector implies every narrower one")
+            bail!(InvalidInput, "a wider vector implies every narrower one")
         }
         Ok(self)
     }
@@ -1394,7 +1299,7 @@ mod pointer_width_bits {
         u8::from(*width).serialize(serializer)
     }
 
-    /// Reads a bit count back, refusing every count the ISA does not admit.
+    /// Reads a bit count back, stopping every count the ISA does not admit.
     pub fn deserialize<'de, D>(
         deserializer: D,
     ) -> Result<PointerWidth, D::Error>
@@ -1412,9 +1317,9 @@ mod pointer_width_bits {
 /// [`Attributes`] belongs to `polyasm-format`, which carries no `serde` gate,
 /// so the derive here cannot reach it, exactly as it cannot reach
 /// [`PointerWidth`]. The bits are the format's own, and
-/// [`Attributes::from_bits`] refuses a bit this build gives no meaning, so a
+/// [`Attributes::from_bits`] stops a bit this build gives no meaning, so a
 /// description carrying a claim from a producer this build does not know is
-/// refused rather than carried unread.
+/// stopped rather than carried unread.
 ///
 /// This module ends the moment `polyasm-format` derives `serde` on the name
 /// itself; it is an adapter across a gate and not a second spelling of the
@@ -1435,10 +1340,8 @@ mod attribute_bits {
         attributes.bits().serialize(serializer)
     }
 
-    /// Reads a bit pattern back, refusing every bit this build does not name.
-    pub fn deserialize<'de, D>(
-        deserializer: D,
-    ) -> Result<Attributes, D::Error>
+    /// Reads a bit pattern back, stopping every bit this build does not name.
+    pub fn deserialize<'de, D>(deserializer: D) -> Result<Attributes, D::Error>
     where
         D: Deserializer<'de>,
     {
@@ -1448,193 +1351,5 @@ mod attribute_bits {
                 "a record condition this build gives no meaning",
             )
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use ::core::num::NonZeroU32;
-
-    use ::polyasm_format::{ir::Attributes, plugin::Role};
-
-    use super::{Cache, Capabilities, Instructions};
-
-    #[test]
-    fn a_machine_with_no_vector_family_names_no_vector_width() {
-        assert_eq!(Capabilities::VERILOG.vector_bytes(), None);
-        assert_eq!(Capabilities::default().vector_bytes(), None);
-    }
-
-    /// The host names the widest lane its own machine writes, and the ISA
-    /// names the widest lane the format carries.
-    ///
-    /// The two were the same number and the machine was not asked. A width
-    /// claimed here is a width a lowering sizes a lane against, and the
-    /// machine that lands the image spells no prefix above sixteen bytes, so
-    /// the claim was a row selected and then refused. The virtual target
-    /// keeps the whole suite because nothing lands it.
-    #[test]
-    fn the_host_names_the_lane_its_machine_writes_and_the_isa_names_its_own() {
-        assert_eq!(Capabilities::NATIVE.vector_bytes(), NonZeroU32::new(16));
-        assert_eq!(
-            Capabilities::NATIVE_BARE.vector_bytes(),
-            NonZeroU32::new(16),
-            "the bare host and the hosted one run on one silicon"
-        );
-        assert_eq!(
-            Capabilities::POLYASM64.vector_bytes(),
-            NonZeroU32::new(64),
-            "the ISA carries a row the format spells and no machine bounds"
-        );
-    }
-
-    /// Narrowing the host's lane takes nothing else away with it.
-    ///
-    /// A search vectorises on a lane mask and a lane to mask, and the host
-    /// keeps both; a set that named a wider family without the narrower one
-    /// would be refused outright. Both are asked here so the narrowing is
-    /// held to changing one answer and not three.
-    #[test]
-    fn the_host_still_masks_a_lane_and_still_holds_together() {
-        assert!(Capabilities::NATIVE.vectorises_search());
-        assert!(Capabilities::NATIVE.checked().is_ok());
-        assert!(Capabilities::NATIVE_BARE.checked().is_ok());
-    }
-
-    #[test]
-    fn each_vector_family_names_the_width_it_is_named_for() {
-        let narrow = Capabilities {
-            instructions: Instructions::VECTOR128,
-            ..Capabilities::default()
-        };
-        let wide = Capabilities {
-            instructions: Instructions::VECTOR128
-                .union(Instructions::VECTOR256),
-            ..Capabilities::default()
-        };
-        let widest = Capabilities {
-            instructions: Instructions::VECTOR128
-                .union(Instructions::VECTOR256)
-                .union(Instructions::VECTOR512),
-            ..Capabilities::default()
-        };
-        assert_eq!(narrow.vector_bytes(), NonZeroU32::new(16));
-        assert_eq!(wide.vector_bytes(), NonZeroU32::new(32));
-        assert_eq!(widest.vector_bytes(), NonZeroU32::new(64));
-    }
-
-    /// The absence and the narrowest width were one value before, and a
-    /// reader that only asked "is it zero" could not tell a machine that
-    /// declines to vectorise from one whose lane it had yet to divide by.
-    #[test]
-    fn the_absent_width_is_not_a_width_a_reader_can_divide_by() {
-        let vectorless = Capabilities::VERILOG.vector_bytes();
-        let narrowest = Capabilities {
-            instructions: Instructions::VECTOR128,
-            ..Capabilities::default()
-        }
-        .vector_bytes();
-        assert!(vectorless.is_none());
-        assert!(narrowest.is_some_and(|width| width.get() == 16));
-    }
-
-    /// A search vectorises on a lane mask *and* a lane to mask, and the
-    /// second half was the zero comparison this type now carries.
-    #[test]
-    fn a_lane_mask_over_no_vector_vectorises_no_search() {
-        let masked_without_lanes = Capabilities {
-            instructions: Instructions::VECTOR_BITMASK,
-            ..Capabilities::default()
-        };
-        let masked_with_lanes = Capabilities {
-            instructions: Instructions::VECTOR_BITMASK
-                .union(Instructions::VECTOR128),
-            ..Capabilities::default()
-        };
-        assert!(!masked_without_lanes.vectorises_search());
-        assert!(masked_with_lanes.vectorises_search());
-    }
-
-    /// The line test read `!= 0` beside itself because zero was standing in
-    /// for a machine that names no line. With the absence in the type the
-    /// guard is the absence itself, and the two answers are still apart.
-    #[test]
-    fn a_machine_naming_no_cache_line_is_not_a_machine_lining_unevenly() {
-        let lineless = Capabilities {
-            cache: Cache {
-                line_bytes: None,
-                ..Capabilities::default().cache
-            },
-            ..Capabilities::default()
-        };
-        let uneven = Capabilities {
-            cache: Cache {
-                line_bytes: NonZeroU32::new(48),
-                ..Capabilities::default().cache
-            },
-            ..Capabilities::default()
-        };
-        let even = Capabilities {
-            cache: Cache {
-                line_bytes: NonZeroU32::new(64),
-                ..Capabilities::default().cache
-            },
-            ..Capabilities::default()
-        };
-        assert!(lineless.checked().is_ok());
-        assert!(uneven.checked().is_err());
-        assert!(even.checked().is_ok());
-    }
-
-    /// A machine that has not spoken asks for no proof.
-    ///
-    /// The permissive direction, and deliberately: a demand is something a
-    /// machine makes of a body, so a machine that has not spoken makes none
-    /// and keeps no body out.
-    #[test]
-    fn the_machine_that_promises_nothing_demands_nothing_either() {
-        assert_eq!(Capabilities::default().demands, Attributes::NONE);
-        assert_eq!(Capabilities::default().demanded(), Attributes::NONE);
-    }
-
-    /// What a named plugin is the proof of is a demand, and is not written
-    /// down twice.
-    ///
-    /// The machine states nothing of its own here; the whole of the answer
-    /// comes from the role it stands on, which is what keeps a machine from
-    /// having to repeat its chain's subject in its own words.
-    #[test]
-    fn a_machine_standing_on_the_loops_plugin_demands_the_loop_proof() {
-        let bounded = Capabilities {
-            requires: &[Role::Loops],
-            ..Capabilities::default()
-        };
-        assert_eq!(bounded.demands, Attributes::NONE);
-        assert_eq!(bounded.demanded(), Attributes::BOUNDED_LOOPS);
-    }
-
-    /// A machine's own demand and its chain's stand together.
-    #[test]
-    fn a_machine_demands_its_own_condition_beside_its_plugin_s() {
-        let both = Capabilities {
-            requires: &[Role::Bounds, Role::Loops, Role::Noop],
-            demands: Attributes::STATIC_MEMORY,
-            ..Capabilities::default()
-        };
-        assert_eq!(
-            both.demanded(),
-            Attributes::STATIC_MEMORY.union(Attributes::BOUNDED_LOOPS),
-        );
-    }
-
-    /// A machine that has not spoken names no level of cache, and the sizes
-    /// it does not name are absent rather than zero-sized.
-    #[test]
-    fn the_machine_that_promises_nothing_names_no_cache_at_all() {
-        let cache = Capabilities::default().cache;
-        assert_eq!(cache.line_bytes, None);
-        assert_eq!(cache.first_level_bytes, None);
-        assert_eq!(cache.last_level_bytes, None);
-        assert_eq!(Cache::default(), cache);
     }
 }

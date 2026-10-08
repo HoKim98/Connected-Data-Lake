@@ -8,7 +8,7 @@
 
 /// The address width the shared O32 lowering forms.
 ///
-/// Four. Eight-byte addresses remain refused at [`crate::emit::access`].
+/// Four. Eight-byte addresses end with an error at [`crate::emit::access`].
 /// `XLoad64LeO64` and `XStore64LeO64` use their dedicated typed emitters,
 /// which preserve the full base before adding the registered window.
 ///
@@ -41,7 +41,7 @@ pub const FRAME_POINTER: u8 = 29;
 ///
 /// Four thousand and ninety-five: an `add` or a `sub` takes twelve unsigned
 /// bits. A constant past it is materialised into a scratch register first,
-/// which costs an instruction and never a refusal.
+/// which costs an instruction and never an error.
 pub const IMMEDIATE_CEILING: i64 = (1 << 12) - 1;
 
 /// What every emitted procedure and the table that reaches them begin with.
@@ -63,7 +63,7 @@ pub const REGISTERED_WINDOW: bool = true;
 ///
 /// Nineteen, `x0` through `x18`. Everything at [`BASE`] and above is spoken for
 /// (the window, the two scratch registers and the frame pointer), so a file
-/// wider than this is refused rather than overlapped.
+/// wider than this ends with an error rather than overlapped.
 pub const REGISTERS: u8 = 19;
 
 /// The first register a directive may use when it needs one of its own.
@@ -104,6 +104,13 @@ pub(crate) const DECIMAL_RADIX: u64 = 10;
 /// heap.
 pub(crate) const DIGITS: usize = 20;
 
+/// How many registers the AArch64 floating-point file holds.
+///
+/// Thirty-two, which is the architecture's number and not a policy: `v0`
+/// through `v31` are what the encoding can name, and a guest register past
+/// them has no spelling at all.
+pub const FLOAT_REGISTERS: u8 = 32;
+
 /// How many register slots the widest floating-point step names.
 ///
 /// Four, which is `FSelect32`: a destination, a general-file condition and
@@ -114,14 +121,14 @@ pub(crate) const DIGITS: usize = 20;
 /// slots no float row can name.
 pub(crate) const FLOAT_SLOTS: usize = 4;
 
-/// The status a refused body posts before it leaves.
+/// The status a stopped body posts before it leaves.
 ///
 /// One, because PolyASM's `Trap` carries no operand (its schema names none), so
-/// the number a refusal is reported with is this machine's to state. Stating it
-/// here is what keeps a refusal distinguishable from a completion at whatever
+/// the number an error is reported with is this machine's to state. Stating it
+/// here is what keeps an error distinguishable from a completion at whatever
 /// loaded the image, and one rather than zero because zero is what a body that
 /// ran to its end reports.
-pub(crate) const REFUSED_STATUS: u32 = 1;
+pub(crate) const ERROR_STATUS: u32 = 1;
 
 /// The plugins this machine's emission stands on.
 ///
@@ -131,14 +138,14 @@ pub(crate) const REFUSED_STATUS: u32 = 1;
 /// **Bounds**, because a data-path unit addresses host memory through a bus
 /// and the bus checks nothing. An access this machine writes is an offset
 /// added to the base register a body was handed, and the guarded family (the
-/// only bound the format spells inside an instruction) is refused at
+/// only bound the format spells inside an instruction) ends with an error at
 /// [`crate::emit::access`], because no instruction of this convention checks
 /// a limit while it addresses. An address past the registered window is not a
 /// fault here, it is a transaction, so the bound has to be established before
 /// the record is emitted.
 ///
 /// **Loops**, because there is no supervisor on the unit to take a thread
-/// back. [`crate::machine::DpuMachine`] refuses every host call: reaching the
+/// back. [`crate::machine::DpuMachine`] stops at every host call: reaching the
 /// host from here is a doorbell and a completion poll, which a record spells
 /// as a work's `poll` that returns. So nothing outside a body can end it, and
 /// a body that does not end occupies its execution unit until the whole unit

@@ -38,7 +38,7 @@ const ENGINE_LABEL: &str = "polyasm";
 const ENGINE_LABEL: &str = "wasmtime";
 
 #[cfg(feature = "polyasm")]
-const Q6_MODULE_NAME: &str = "lakehouse_q6_guest.poly";
+const Q6_MODULE_NAME: &str = "wasm_direct_example_lakehouse_q6_guest.poly";
 
 #[derive(Copy, Clone, Debug, Default)]
 enum Kind {
@@ -376,14 +376,18 @@ fn main() -> Result<()> {
     }
     let module = match module {
         Some(path) => path,
-        None => example_runner::wasm("lakehouse-q6", "lakehouse_q6_guest")?
-            .to_string_lossy()
-            .into_owned(),
+        None => wasm_direct_example_base::wasm(
+            "lakehouse-q6",
+            "wasm_direct_example_lakehouse_q6_guest",
+        )?
+        .to_string_lossy()
+        .into_owned(),
     };
     let path = match path {
         Some(path) => path,
         None => {
-            let path = example_runner::work_dir("q6")?.join("lineitem.parquet");
+            let path = wasm_direct_example_base::work_dir("q6")?
+                .join("lineitem.parquet");
             fixture::write(&path);
             path.to_string_lossy().into_owned()
         }

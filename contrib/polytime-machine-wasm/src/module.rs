@@ -5,7 +5,8 @@
 //! module is the other half: the sections that say what those instructions
 //! stand on, the register file as globals, the linear memory, the table an
 //! indirect call reads, the standard `wasm-direct` runtime work imports, and
-//! the closed seams that refuse every other operation needing a Polytime host.
+//! the closed seams that end every other operation needing a Polytime host
+//! with an error.
 //! It also publishes every record through the `wasm-direct` work ABI, so the
 //! bytes it answers may be handed straight back to that runtime.
 //!
@@ -42,7 +43,8 @@ use crate::{
         EXPORT_FUNC, EXPORT_GLOBAL, EXPORT_MEMORY, EXPORT_MEMORY_NAME,
         EXPORT_RECORD_PREFIX, EXPORTED_WORK_FUNCTIONS, IMPORT_FUNC,
         IMPORTED_FUNCTIONS, INITIAL_REGISTER, INITIAL_VECTOR, LIMITS_MIN,
-        LIMITS_MIN_64, LOCAL_GROUPS, MISC_MEMORY_COPY, MUTABLE, OP_CALL,
+        LIMITS_MIN_64, LINKED_WORK_FUNCTIONS, LINKED_WORK_SYMBOL_PREFIX,
+        LINKED_WORK_SYMBOLS, LOCAL_GROUPS, MISC_MEMORY_COPY, MUTABLE, OP_CALL,
         OP_END, OP_GLOBAL_GET, OP_GLOBAL_SET, OP_I32_ADD, OP_I32_CONST,
         OP_I32_EQZ, OP_I32_SHL, OP_I32_STORE, OP_I32_STORE8, OP_I32_WRAP_I64,
         OP_I64_ADD, OP_I64_CONST, OP_I64_EQZ, OP_I64_EXTEND_I32_U, OP_I64_SHL,
@@ -51,16 +53,16 @@ use crate::{
         PADDED_LEB_BYTES, PAGE_BYTES_SHIFT, REGISTER_BANKS, RUNTIME_FUNCTIONS,
         RUNTIME_IMPORT_MODULE, RUNTIME_WORK_ABORT_SYMBOL,
         RUNTIME_WORK_READ_SYMBOL, RUNTIME_WORK_WAKE_CURRENT_SYMBOL,
-        RUNTIME_WORK_WAKE_SYMBOL, SCRATCH_LOCALS, SECTION_CODE,
+        RUNTIME_WORK_WAKE_SYMBOL, SCRATCH_LOCALS, SECTION_CODE, SECTION_DATA,
         SECTION_ELEMENT, SECTION_EXPORT, SECTION_FUNCTION, SECTION_GLOBAL,
         SECTION_IMPORT, SECTION_MEMORY, SECTION_TABLE, SECTION_TYPE,
         SIGNATURE_ALLOC, SIGNATURE_DEALLOC, SIGNATURE_FOREIGN, SIGNATURE_HOST,
-        SIGNATURE_RECORD, SIGNATURE_RUNTIME_WORK_READ, SIGNATURE_WORK_ALLOC,
-        SIGNATURE_WORK_RELEASE, SIGNATURE_WORK_STATUS, SIGNATURES,
-        STACK_POINTER_GLOBALS, TABLE_FUNCREF, TYPE_FUNCTION, TYPE_I32,
-        TYPE_I64, TYPE_V128, VECTOR_V128_CONST, WASM_MAGIC, WASM_VERSION,
-        WORK_LAYOUT, WORK_READY, WORK_RESULT_OK, WORK_STATE_WORDS,
-        WORK_SYMBOL_JOIN, WORK_SYMBOL_PREFIX, WORK_SYMBOLS,
+        SIGNATURE_MANIFEST, SIGNATURE_RECORD, SIGNATURE_RUNTIME_WORK_READ,
+        SIGNATURE_WORK_ALLOC, SIGNATURE_WORK_RELEASE, SIGNATURE_WORK_STATUS,
+        SIGNATURES, STACK_POINTER_GLOBALS, TABLE_FUNCREF, TYPE_FUNCTION,
+        TYPE_I32, TYPE_I64, TYPE_V128, VECTOR_V128_CONST, WASM_MAGIC,
+        WASM_VERSION, WORK_LAYOUT, WORK_READY, WORK_RESULT_OK,
+        WORK_STATE_WORDS, WORK_SYMBOL_JOIN, WORK_SYMBOL_PREFIX, WORK_SYMBOLS,
     },
     emit::WasmMachine,
     leb,
@@ -92,35 +94,12 @@ pub struct LinkedModule<'a> {
     /// the guest declared about the work rather than what the work is called.
     ///
     /// A record this names nothing for is a record no work is exported under,
-    /// which the validation refuses before a name is written.
+    /// which ends with an error before a name is written.
     pub names: &'a [(u32, &'a str)],
 
     /// The address width the linked image was built for.
     pub pointer_width: PointerWidth,
 }
-
-/// The WebAssembly section that initializes linear memory.
-const SECTION_DATA: u8 = 0x0b;
-
-/// The type index of a manifest reader, after the standalone signatures.
-const SIGNATURE_MANIFEST: u32 = 9;
-
-/// Two manifest readers follow every linked work's five lifecycle entries.
-const LINKED_WORK_FUNCTIONS: u32 = EXPORTED_WORK_FUNCTIONS + 2;
-
-/// The fixed prefix before an original linked namespace and name.
-const LINKED_WORK_SYMBOL_PREFIX: &str = "wasm-direct::guest::";
-
-/// The suffixes every linked work publishes after its lifecycle entries.
-const LINKED_WORK_SYMBOLS: [&str; 7] = [
-    "alloc",
-    "start",
-    "poll",
-    "drop",
-    "dealloc",
-    "manifest-ptr",
-    "manifest-len",
-];
 
 impl<
     const REGISTERS: usize,
@@ -130,12 +109,11 @@ impl<
 > WasmMachine<REGISTERS, CODE, RECORDS, STEPS>
 {
     /// Writes every opened record as one module and answers its bytes.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "wasm_module",
-        level = tracing::Level::INFO,
-        skip(self, into),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     pub fn module(&self, into: &mut [u8]) -> Result<usize> {
         let mut at = leb::bytes(into, 0, &WASM_MAGIC)?;
         at = leb::bytes(into, at, &WASM_VERSION)?;
@@ -157,12 +135,11 @@ impl<
     /// `linked.lifecycle`. Their original namespace and name, heap allocator,
     /// five distinct lifecycle records, manifests and relocated data are all
     /// retained.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "wasm_linked_module",
-        level = tracing::Level::INFO,
-        skip(self, linked, into),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     pub fn module_linked(
         &self,
         linked: LinkedModule<'_>,
@@ -242,7 +219,7 @@ impl<
         at = leb::byte(into, at, TYPE_I32)?;
         at = leb::unsigned(into, at, 0)?;
 
-        // Closed refusal and foreign seams: (i32, i32) -> ().
+        // Closed error and foreign seams: (i32, i32) -> ().
         at = leb::byte(into, at, TYPE_FUNCTION)?;
         at = leb::unsigned(into, at, 2)?;
         at = leb::byte(into, at, TYPE_I32)?;
@@ -428,7 +405,7 @@ impl<
     /// position tells it from an integer one; a vector register holds a
     /// `v128`, which is a different value type and a different constant to
     /// initialise it with. That is also why the vector bank is declared only
-    /// where the module has one: an engine without the simd proposal refuses a
+    /// where the module has one: an engine without the simd proposal stops at a
     /// module carrying a `v128` global *whole*, so declaring one unasked would
     /// take every record down with it.
     fn globals(&self, into: &mut [u8], at: usize) -> Result<usize> {
@@ -479,7 +456,7 @@ impl<
     /// records this machine opened are published: the functions filling gaps
     /// between record ordinals exist solely to keep call indices valid and
     /// trap when reached, so advertising one as runnable would make an
-    /// unfiltered command enter a known refusal.
+    /// unfiltered command enter a known error.
     fn exports(&self, into: &mut [u8], at: usize) -> Result<usize> {
         let (mut at, length) = self.section(into, at, SECTION_EXPORT)?;
         let opened = u64::try_from(self.opened().len()).map_err(|_| {
@@ -1195,7 +1172,8 @@ impl<
         leb::unsigned(into, at, 0)
     }
 
-    /// Refuses a linked image whose address map or lifecycle is incomplete.
+    /// Stops with an error at a linked image whose address map or lifecycle is
+    /// incomplete.
     fn validate_linked(&self, linked: LinkedModule<'_>) -> Result<()> {
         let expected = if self.options().wide() {
             PointerWidth::Bits64
@@ -1280,7 +1258,8 @@ impl<
         Ok(())
     }
 
-    /// Refuses one lifecycle record that this machine did not emit.
+    /// Stops with an error at one lifecycle record that this machine did not
+    /// emit.
     fn validate_linked_record(&self, record: u32) -> Result<()> {
         if record >= self.declared() || self.record(record).is_none() {
             bail!(
@@ -1407,8 +1386,9 @@ fn work_names<'a>(
     names: &[(u32, &'a str)],
 ) -> Result<(&'a str, &'a str)> {
     let role = Role::Start;
-    let Some((_, carried)) =
-        names.iter().find(|(record, _)| *record == work.function(role))
+    let Some((_, carried)) = names
+        .iter()
+        .find(|(record, _)| *record == work.function(role))
     else {
         bail!(InvalidData, "a linked work begins at an unnamed record")
     };
@@ -1416,7 +1396,10 @@ fn work_names<'a>(
         bail!(InvalidData, "a linked work begins outside the guest prefix")
     };
     let Some((label, held)) = label.rsplit_once(WORK_SYMBOL_JOIN) else {
-        bail!(InvalidData, "a linked work begins at a record naming no role")
+        bail!(
+            InvalidData,
+            "a linked work begins at a record naming no role"
+        )
     };
     if held != Work::kind(role) {
         bail!(InvalidData, "a linked work begins at another role's record")
@@ -1485,8 +1468,8 @@ const fn lowest_decimal_digit(value: u32) -> u8 {
 /// The guest file once per bank the module has, and one more for the stack
 /// pointer. How many banks that is is the policy's answer and not a constant
 /// here, because a module without the simd proposal declares no vector bank at
-/// all. It refuses rather than wrapping: a count that wrapped would declare
-/// fewer globals than the body indexes into.
+/// all. An overflowing count ends with an error: a count that wrapped would
+/// declare fewer globals than the body indexes into.
 #[inline]
 fn register_globals<const REGISTERS: usize>(
     options: &WasmMachineOptions,

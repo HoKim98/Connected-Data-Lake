@@ -48,7 +48,7 @@ type Arch = u32;
 type Router = StaticHttpRouter<()>;
 
 #[cfg(feature = "polyasm")]
-const Q6_MODULE_NAME: &str = "lakehouse_q6_guest.poly";
+const Q6_MODULE_NAME: &str = "wasm_direct_example_lakehouse_q6_guest.poly";
 
 #[derive(Copy, Clone, Debug)]
 enum Kind {

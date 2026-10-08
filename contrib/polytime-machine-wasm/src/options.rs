@@ -8,11 +8,10 @@
 //! [`::polytime_core::capability::Capabilities::pointer_width`].
 //!
 //! One more decides what the module *contains*. The vector file is `v128`
-//! globals, and a module that declares one is refused whole by an engine
-//! without the simd proposal, taking every record in it down and not only the
-//! vector steps. So the switch is not "write vector instructions or refuse
-//! them"; it is which of two modules is written, and it is off only for an
-//! engine that predates a proposal finished in 2021.
+//! globals, and an engine without the simd proposal fails to load a module
+//! that declares one, taking every record in it down along with the vector
+//! steps. So the switch picks which of two modules is written, and it is off
+//! for an engine without the simd proposal alone.
 //!
 //! There is deliberately no switch for the atomic proposal. Exact atomic rows
 //! are always threads-proposal instructions and
@@ -40,8 +39,8 @@ pub struct WasmMachineOptions {
     /// How wide an address the module is written against.
     ///
     /// Thirty-two is `wasm32` and sixty-four is `wasm64`. Nothing else is a
-    /// WebAssembly architecture, so any other answer is refused rather than
-    /// rounded.
+    /// WebAssembly architecture, so any other answer ends with an error and
+    /// stays unrounded.
     #[arg(
         long = "machine-wasm-address-bits",
         env = "POLYTIME_MACHINE_WASM_ADDRESS_BITS",
@@ -83,10 +82,10 @@ pub struct WasmMachineOptions {
     ///
     /// Turning it off is not a policy about what to emit, it is a different
     /// module. The vector file is `v128` globals, and an engine without the
-    /// proposal refuses a module declaring one *whole*, so a body that never
-    /// touched a vector would fail to load beside one that did. That is why
-    /// the option exists at all rather than the machine simply spelling what
-    /// the format has.
+    /// proposal fails to load a module declaring one *whole*, so a body that
+    /// never touched a vector would fail to load beside one that did. That
+    /// is why the option exists at all rather than the machine simply
+    /// spelling what the format has.
     #[arg(
         long = "machine-wasm-simd",
         env = "POLYTIME_MACHINE_WASM_SIMD",
@@ -128,11 +127,10 @@ impl Default for WasmMachineOptions {
 impl WasmMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "wasm_machine_from_env",
-        level = tracing::Level::INFO,
-        skip(),
-    ))]
+        level = Level::INFO,
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
@@ -171,7 +169,7 @@ impl WasmMachineOptions {
     /// here rather than counted at each site so that the global the stack
     /// pointer sits in and the count the global section declares cannot come
     /// to disagree. A body indexing a global the module did not declare is a
-    /// module a validator refuses whole.
+    /// module a validator fails whole.
     #[inline]
     pub const fn banks(&self) -> u64 {
         if self.simd {

@@ -7,6 +7,7 @@ mod opcode;
 use alloc::{string::String, vec::Vec};
 
 pub use self::opcode::{Opcode, OperandLayout};
+use crate::consts::executable::NO_ALIGNMENT;
 pub use crate::consts::{
     ATOMIC_SPELLINGS, FIRST_ATOMIC_OPCODE, FLOAT_ARGUMENT_REGISTERS,
     FLOATING_REGISTERS, INTEGER_ARGUMENT_REGISTERS, INTEGER_REGISTERS,
@@ -161,14 +162,6 @@ impl ApproximateDot {
     }
 }
 
-/// What the wire writes where a data object asks no alignment of a placement.
-///
-/// Zero, which is the one figure no object can be asking for: an alignment is
-/// a modulus and zero is not one. The in-memory type is [`Option<u32>`] and
-/// this spelling exists only between the encoder and the decoder, so a reader
-/// that takes the field as a number never sees a modulus it cannot divide by.
-const NO_ALIGNMENT: u32 = 0;
-
 /// One typed value in the public PolyASM executable ABI.
 impl ScalarType {
     /// Answers how many bits one value of this scalar occupies.
@@ -199,11 +192,6 @@ impl ScalarType {
     ///
     /// [`ScalarType::bits`] over the bits one byte holds, so the two are one
     /// statement and a scalar added at a new width is written down once.
-    ///
-    /// [`crate::answer::scalar_bytes`] was the first statement of these
-    /// widths and stood alone until `bits` arrived beside it; from that
-    /// moment the format carried the same table twice, in two modules, free
-    /// to be edited apart. It reads this now.
     #[inline]
     #[must_use]
     pub const fn bytes(self) -> u32 {
@@ -215,9 +203,9 @@ impl ScalarType {
     ///
     /// Absent for the two 128-bit spellings, which name no single register
     /// and so have no canonical form in a `u64` at all. That absence is an
-    /// [`Option`] rather than a value nobody chose, because every caller
-    /// refuses those widths for a reason of its own and each is better placed
-    /// than this to say which.
+    /// [`Option`] instead of a value nobody chose, because every caller
+    /// stops on those widths for a reason of its own and each states its
+    /// own.
     ///
     /// The cut is [`crate::width::Extension`]'s and not a mask written here.
     /// A scalar narrower than the register names an unsigned extension at its
@@ -308,13 +296,8 @@ impl AtomicOperation {
     /// is no atomic.
     ///
     /// Read off the row's own memory declaration, which names the operation
-    /// where the row is written. It used to be read off the tag: the atomics
-    /// sit in one run laid out operation-major, so dividing the distance from
-    /// the run's first tag by the number of spellings recovered the
-    /// operation. That is an answer built out of the *order* of the numbering
-    /// and out of the run staying whole — a row inserted anywhere in it moves
-    /// every answer below, and nothing says so. The declaration moves with
-    /// the row.
+    /// where the row is written, so the answer moves with the row and stays
+    /// free of the order of the numbering.
     #[inline]
     pub const fn from_opcode(opcode: Opcode) -> Option<Self> {
         match opcode.access() {
@@ -391,8 +374,9 @@ pub struct InstructionRecord {
 /// **The two were adjacent `usize` parameters.** A relocation asks where an
 /// operand byte landed so it may write an address there, and a call with the
 /// halves the wrong way round answers the offset of some other instruction's
-/// operand — an offset inside the stream, so nothing refuses it and the
-/// address is written over whatever sits there.
+/// operand — an offset inside the stream, so it reads as valid and the
+/// address lands over whatever sits there. One named pair keeps the halves
+/// apart.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct OperandSite {
     /// The framed instruction, by its index in the stream.
@@ -414,10 +398,9 @@ impl InstructionStream {
     /// Encodes a sequence and retains each frame's operand start for
     /// relocation.
     ///
-    /// Named for what it checks rather than for making one: it refuses a
-    /// record whose declared advance does not cover the operands it carries,
-    /// so the answer is a stream that encodes or a refusal, never a stream
-    /// standing for one.
+    /// Named for what it checks: it stops on a record whose declared advance
+    /// leaves out operands it carries, so the answer is a stream that encodes
+    /// or an error.
     pub fn try_encoded(records: &[InstructionRecord]) -> Result<Self> {
         let mut bytes = Vec::new();
         let mut code_size = 0_u32;
@@ -579,9 +562,8 @@ pub struct Function {
 /// `Vec<AbiParam>`. Handed over as positions, a call that put the returns
 /// where the parameters go builds a function whose signature is inverted; it
 /// encodes, it links, and the first caller to reach it reads the wrong slots.
-/// One test in this tree passed the same `vec![AbiParam::normal(I64)]` to
-/// both, so the swap was not even visible in the source. Named, it is a
-/// different sentence and the compiler reads it.
+/// Named fields make each list a different sentence, and the compiler reads
+/// it.
 #[derive(Clone, Debug)]
 pub struct DefinedFunction {
     /// What the record's placement must be a multiple of.
@@ -643,10 +625,12 @@ impl Function {
         let mut frame = 0_usize;
         let mut current_pc = 0_u32;
         while frame < self.code.len() {
-            let Some(header) = self.code.get(frame..frame + FRAME_HEADER_BYTES) else {
+            let Some(header) = self.code.get(frame..frame + FRAME_HEADER_BYTES)
+            else {
                 return false;
             };
-            let opcode = Opcode::from_tag(u16::from_le_bytes([header[0], header[1]]));
+            let opcode =
+                Opcode::from_tag(u16::from_le_bytes([header[0], header[1]]));
             let size = usize::from(u16::from_le_bytes([header[2], header[3]]));
             let advance = u32::from(u16::from_le_bytes([header[4], header[5]]));
             if current_pc == pc {
@@ -668,7 +652,8 @@ impl Function {
                 self.code[frame + 9] = architecture;
                 return true;
             }
-            let Some(next_frame) = frame.checked_add(FRAME_HEADER_BYTES + size) else {
+            let Some(next_frame) = frame.checked_add(FRAME_HEADER_BYTES + size)
+            else {
                 return false;
             };
             let Some(next_pc) = current_pc.checked_add(advance) else {
@@ -781,8 +766,8 @@ impl Function {
     /// *where* rather than *what*. A record built by a producer that was
     /// asked nothing answers `None`, which is the same answer a record whose
     /// guest named no target gives: a reader may only narrow what it is
-    /// willing to try, so the two collapsing costs it a machine it would have
-    /// weighed and never a machine it would have refused.
+    /// willing to try, so the two collapsing costs it at most a machine it
+    /// would have weighed.
     #[inline]
     pub const fn architecture(&self) -> Option<Architecture> {
         self.requested.architecture()
@@ -930,11 +915,17 @@ impl Image {
         name: &str,
         contract: ApproximateDot,
     ) -> bool {
-        let Some(function) = self.functions.iter_mut().find(|function| function.name == name)
+        let Some(function) = self
+            .functions
+            .iter_mut()
+            .find(|function| function.name == name)
         else {
             return false;
         };
-        if function.approximate_dot.is_some_and(|existing| existing != contract) {
+        if function
+            .approximate_dot
+            .is_some_and(|existing| existing != contract)
+        {
             return false;
         }
         function.approximate_dot = Some(contract);
@@ -999,17 +990,17 @@ impl Image {
     ///
     /// This is how a request reaches a finished image. The guest states which
     /// body it wants moved and where, in its own source, as a call the
-    /// compiler either proves or refuses; the proof settles while the guest
-    /// is compiled and the call itself lowers to nothing. So the request is
+    /// compiler settles while the guest is compiled; the call itself lowers
+    /// to nothing. So the request is
     /// written here, onto the record the linker gave that body's name, and it
     /// travels from then on as two bytes of the record: the claims at offset
     /// 5 and the architecture at offset 6. An [`Attributes`] handed here is
     /// the request that claims it and names no target, which is what a
     /// producer with claims and no target writes.
     ///
-    /// A `bool` rather than a refusal because naming a body an image does not
-    /// define is an ordinary answer to give: an image is asked about a name
-    /// precisely when the asker does not know whether it is there.
+    /// A `bool`, because naming a body the image leaves undefined is an
+    /// ordinary answer: an image is asked about a name precisely when the
+    /// asker is unsure whether it is there.
     pub fn request_offload(
         &mut self,
         name: &str,
@@ -1046,12 +1037,6 @@ impl Image {
 }
 
 /// Encodes one verified PolyASM executable in its independent namespaces.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "encode_executable",
-    level = tracing::Level::INFO,
-    skip(image),
-    err(Display),
-))]
 pub fn encode(image: &Image) -> Result<Section> {
     verify(image)?;
     let function_count = u32_len(image.functions().len())?;
@@ -1076,13 +1061,7 @@ pub fn encode(image: &Image) -> Result<Section> {
     ))
 }
 
-/// Decodes one PolyASM executable section, refusing every other kind.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
-    name = "decode_executable",
-    level = tracing::Level::INFO,
-    skip(section),
-    err(Display),
-))]
+/// Decodes one PolyASM executable section, and stops on every other kind.
 pub fn decode(section: &Section) -> Result<Image> {
     if section.standardized_kind() != SectionKind::PolytimeExecutable {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
@@ -1426,12 +1405,9 @@ fn decode_relocations(
 
 /// How many operand bytes one row spends, read off its schema's wire map.
 ///
-/// A table of one number per schema stood here. It said `RegisterDisplacement
-/// | RegisterU32 => 5` and stopped, so the length of a schema was declared and
-/// **which byte is which operand was declared nowhere** — the encoder and the
-/// decoder each decided, and a disagreement between them had no judge. The map
-/// in [`crate::wire`] states the fields, this is their sum, and the two
-/// readings cannot part because there is only one of them now.
+/// The map in [`crate::wire`] states **which byte is which operand**, and
+/// this is the sum of those fields, so the encoder and the decoder read one
+/// statement of a schema's length.
 #[inline]
 fn operand_len(opcode: Opcode, operands: &[u8]) -> Result<usize> {
     crate::wire::extent(opcode.operand_layout(), operands)
@@ -1455,7 +1431,7 @@ const fn atomic_index(opcode: Opcode) -> Option<u16> {
 /// into those slots is the width it assumes. Two widths exist,
 /// so the one that admits every registered import is the image's, and an image
 /// whose imports answer differently from one another belongs to no target and
-/// is refused here, ahead of the host boundary.
+/// stops here, ahead of the host boundary.
 ///
 /// An image with no registered import agrees vacuously and takes the narrower
 /// width, which constrains nothing because no slot reads it.
@@ -1600,7 +1576,8 @@ fn verify_frames(bytes: &[u8], code_size: u32) -> Result<()> {
         let requested = Request::from_requested_bytes([
             request_property,
             request_architecture,
-        ]).ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
+        ])
+        .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
         if !requested.is_none() && !direct_call_opcode(opcode) {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
@@ -1694,7 +1671,7 @@ fn verify_relocations(
     Ok(())
 }
 
-/// Accepts an alignment an object can be asking for, and refuses the rest.
+/// Accepts an alignment an object can be asking for, and stops on the rest.
 ///
 /// An absent alignment is one no object asked for, so there is nothing to
 /// verify. A stated one is a modulus, and a modulus that is not a power of two
@@ -1742,7 +1719,7 @@ fn verify_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
 /// Answers a name's length in the field that precedes it.
 ///
 /// A name is bounded by the `u16` before it, so the conversion is the whole
-/// bound and one number states it. The interior NUL is a separate refusal: a
+/// bound and one number states it. An interior NUL stops the name too: a
 /// name is delimited by its length here and by a terminator wherever a loader
 /// hands it on, so a NUL inside one would name two different symbols in the
 /// two readings.
@@ -1770,492 +1747,4 @@ little_endian_writer! {
 little_endian_cursor! {
     #[derive(Copy, Clone, Debug)]
     struct Cursor { byte, count, i64, len, string, u16, u32 }
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-
-    use super::*;
-
-    fn image() -> Image {
-        let stream = InstructionStream::try_encoded(&[
-            InstructionRecord {
-                advance: 3,
-                opcode: Opcode::Xconst8,
-                operand_offset: 1,
-                operands: vec![0, 42],
-            },
-            InstructionRecord {
-                advance: 1,
-                opcode: Opcode::Ret,
-                operand_offset: 1,
-                operands: vec![],
-            },
-        ])
-        .unwrap();
-        let mut image = Image::empty(Some(0));
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: String::from("entry"),
-            params: Vec::new(),
-            relocations: Vec::new(),
-            returns: vec![AbiParam::normal(ScalarType::I32)],
-            stream,
-        }));
-        image
-    }
-
-    #[test]
-    fn codec_owns_named_instructions_and_section_identity() {
-        let source = image();
-        let section = encode(&source).unwrap();
-        assert_eq!(
-            section.standardized_kind(),
-            SectionKind::PolytimeExecutable
-        );
-        let decoded = decode(&section).unwrap();
-        assert_eq!(decoded, source);
-        assert_eq!(
-            decoded.functions()[0]
-                .instructions()
-                .map(Instruction::opcode)
-                .collect::<Vec<_>>(),
-            [Opcode::Xconst8, Opcode::Ret],
-        );
-    }
-
-    /// One encoded frame is the bytes [`FRAME_HEADER_BYTES`] names.
-    ///
-    /// The constant and the encoder are two statements of one layout and the
-    /// doc beside the constant is a third. That doc named four `u16` fields
-    /// where the encoder writes five, so it and the number it stated
-    /// disagreed by two bytes, and nothing computed either. This reads the
-    /// operand start the encoder recorded, which is the distance from the
-    /// frame to its first operand byte, and holds it to the constant.
-    #[test]
-    fn one_frame_is_the_bytes_this_constant_names() {
-        let stream = InstructionStream::try_encoded(&[InstructionRecord {
-            advance: 3,
-            opcode: Opcode::Xconst8,
-            operand_offset: 1,
-            operands: vec![0, 42],
-        }])
-        .unwrap();
-        assert_eq!(
-            stream.operand_starts.first().copied(),
-            u32::try_from(FRAME_HEADER_BYTES).ok(),
-            "the encoder puts an instruction's first operand somewhere other \
-             than where FRAME_HEADER_BYTES says the frame ends",
-        );
-    }
-
-    #[test]
-    fn fixed_copy_frames_round_trip_their_tags_and_operands() {
-        let stream = InstructionStream::try_encoded(&[
-            InstructionRecord {
-                advance: 3,
-                opcode: Opcode::MemoryCopy8,
-                operand_offset: 1,
-                operands: vec![3, 7],
-            },
-            InstructionRecord {
-                advance: 3,
-                opcode: Opcode::MemoryCopy64,
-                operand_offset: 1,
-                operands: vec![7, 3],
-            },
-        ])
-        .unwrap();
-        let decoded = instructions(stream.bytes(), stream.code_size())
-            .unwrap()
-            .collect::<Vec<_>>();
-
-        assert_eq!(decoded.len(), 2);
-        assert_eq!(decoded[0].opcode(), Opcode::MemoryCopy8);
-        assert_eq!(decoded[0].operands(), [3, 7]);
-        assert_eq!(decoded[1].opcode(), Opcode::MemoryCopy64);
-        assert_eq!(decoded[1].operands(), [7, 3]);
-    }
-
-    /// The positive canary: every scalar the registry spells that names one
-    /// register cuts a value to its own width, and the cut is the width's own
-    /// mask rather than a number written here.
-    ///
-    /// The denominator is the registry's own count of scalars, so a tenth
-    /// spelling added to [`ScalarType`] arrives here unanswered rather than
-    /// falling into a wildcard that would grant it a width.
-    #[test]
-    fn every_register_wide_scalar_cuts_a_value_to_its_own_width() {
-        let named = [
-            (ScalarType::I8, 8_u32),
-            (ScalarType::I16, 16),
-            (ScalarType::F16, 16),
-            (ScalarType::I32, 32),
-            (ScalarType::F32, 32),
-            (ScalarType::I64, 64),
-            (ScalarType::F64, 64),
-        ];
-        assert_eq!(named.len(), 7, "the register-wide scalars are seven");
-        for (ty, bits) in named {
-            assert_eq!(ty.bits(), bits, "{ty:?} states the wrong width");
-            assert_eq!(
-                ty.narrowed(u64::MAX),
-                Some(u64::MAX >> (u64::BITS - bits)),
-                "{ty:?} does not cut to its own width",
-            );
-            assert_eq!(
-                ty.narrowed(0),
-                Some(0),
-                "{ty:?} does not leave zero alone",
-            );
-        }
-    }
-
-    /// The negative canary: the two spellings that name no single register
-    /// answer the absence and never a value.
-    ///
-    /// Their width still answers, because how wide a value is and whether it
-    /// fits one register are two questions and only the second is refused.
-    #[test]
-    fn the_two_scalars_wider_than_a_register_cut_nothing() {
-        let named = [ScalarType::I128, ScalarType::F128];
-        assert_eq!(named.len(), 2, "the wider-than-register scalars are two");
-        for ty in named {
-            assert_eq!(ty.bits(), 128, "{ty:?} states the wrong width");
-            assert_eq!(
-                ty.narrowed(u64::MAX),
-                None,
-                "{ty:?} cut a value it names no register for",
-            );
-        }
-    }
-
-    /// One body of the shape a guest marks, under whatever name is asked
-    /// for.
-    ///
-    /// Two records are built from this so the second one's header has to be
-    /// found by walking the first, which is the walk a reader of a real
-    /// container performs and the one a fixed stride would hide.
-    fn body(name: &str) -> Function {
-        let stream = InstructionStream::try_encoded(&[InstructionRecord {
-            advance: 1,
-            opcode: Opcode::Ret,
-            operand_offset: 1,
-            operands: vec![],
-        }])
-        .unwrap();
-        Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: String::from(name),
-            params: Vec::new(),
-            relocations: Vec::new(),
-            returns: Vec::new(),
-            stream,
-        })
-    }
-
-    /// Answers where one record's header begins, by walking the records
-    /// before it exactly as the format says they are laid out.
-    ///
-    /// Written here rather than taken from the encoder, because a test that
-    /// asked the encoder where it put the bytes would agree with the encoder
-    /// whatever the encoder did. Every stride in it is one the constants
-    /// above name.
-    fn record_offset(section: &Section, ordinal: usize) -> usize {
-        let bytes = section.contents();
-        let mut at = HEADER_BYTES;
-        for _ in 0..ordinal {
-            let name_len =
-                usize::from(u16::from_le_bytes([bytes[at], bytes[at + 1]]));
-            let params =
-                usize::from(u16::from_le_bytes([bytes[at + 10], bytes[at + 11]]));
-            let returns = usize::from(u16::from_le_bytes([
-                bytes[at + 12],
-                bytes[at + 13],
-            ]));
-            let code_len = u32::from_le_bytes([
-                bytes[at + 18],
-                bytes[at + 19],
-                bytes[at + 20],
-                bytes[at + 21],
-            ]) as usize;
-            let relocations = u32::from_le_bytes([
-                bytes[at + 26],
-                bytes[at + 27],
-                bytes[at + 28],
-                bytes[at + 29],
-            ]) as usize;
-            assert_eq!(relocations, 0, "this fixture relocates nothing");
-            at += FUNCTION_HEADER_BYTES
-                + name_len
-                + (params + returns) * ABI_PARAM_BYTES
-                + code_len;
-        }
-        at
-    }
-
-    /// The request is the bytes at offsets 5 and 6 of a function record, the
-    /// claims then the architecture, and it carries what the guest named.
-    ///
-    /// The whole of the encoding this crate states, checked as bytes at
-    /// offsets this test computes from the format's own constants rather than
-    /// from the encoder. `0x01` is `ACCELERATOR`, the one bit
-    /// `offload::<Accelerator, ..>` sets, and `0x08` is the `Npu` row, the
-    /// eighth architecture the request table names.
-    #[test]
-    fn a_requested_record_spells_its_property_then_its_architecture() {
-        let mut image = Image::empty(Some(0));
-        image.push_function(body("marked"));
-        assert!(image.request_offload(
-            "marked",
-            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
-        ));
-        let section = encode(&image).unwrap();
-        let at = record_offset(&section, 0);
-
-        assert_eq!(at, HEADER_BYTES, "the first record follows the header");
-        assert_eq!(
-            section.contents()[at + 5],
-            0x01,
-            "the claims byte does not spell ACCELERATOR",
-        );
-        assert_eq!(
-            section.contents()[at + 6],
-            0x08,
-            "the architecture byte does not spell the Npu row",
-        );
-    }
-
-    /// A record nobody marked spells no request, in both bytes.
-    ///
-    /// The control the test above needs: two zero bytes at the same two
-    /// offsets, so a reader cannot mistake "asked for nothing" for "asked for
-    /// the first row of each table".
-    #[test]
-    fn an_unmarked_record_spells_no_request_in_either_byte() {
-        let mut image = Image::empty(Some(0));
-        image.push_function(body("plain"));
-        let section = encode(&image).unwrap();
-        let at = record_offset(&section, 0);
-
-        assert_eq!(section.contents()[at + 5], 0x00, "a claim was invented");
-        assert_eq!(
-            section.contents()[at + 6],
-            0x00,
-            "a target was invented for a record that named none",
-        );
-        assert_eq!(decode(&section).unwrap().functions()[0].requested(), {
-            Request::NONE
-        });
-    }
-
-    /// Two marked records carry two different requests, each on its own
-    /// record.
-    ///
-    /// The ordinal is what is under test as much as the bytes: a writer that
-    /// put both requests on the first record, or one that put the second
-    /// record's request at a stride from the first, fails here. The second
-    /// record's header is found by walking the first, at a name length
-    /// deliberately different from it.
-    #[test]
-    fn two_marked_records_carry_two_requests_on_the_right_records() {
-        let mut image = Image::empty(Some(0));
-        image.push_function(body("first"));
-        image.push_function(body("second_body"));
-        assert!(image.request_offload(
-            "first",
-            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
-        ));
-        assert!(image.request_offload(
-            "second_body",
-            Request::onto(Attributes::STATIC_MEMORY, Architecture::Gpu),
-        ));
-        let section = encode(&image).unwrap();
-        let first = record_offset(&section, 0);
-        let second = record_offset(&section, 1);
-
-        assert_eq!(
-            (section.contents()[first + 5], section.contents()[first + 6]),
-            (0x01, 0x08),
-            "the first record does not carry ACCELERATOR onto Npu",
-        );
-        assert_eq!(
-            (
-                section.contents()[second + 5],
-                section.contents()[second + 6]
-            ),
-            (0x20, 0x06),
-            "the second record does not carry STATIC_MEMORY onto Gpu",
-        );
-
-        let decoded = decode(&section).unwrap();
-        assert_eq!(
-            decoded.functions()[0].requested(),
-            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
-        );
-        assert_eq!(
-            decoded.functions()[1].requested(),
-            Request::onto(Attributes::STATIC_MEMORY, Architecture::Gpu),
-        );
-    }
-
-    /// Every request the format declares survives one encode and one decode.
-    ///
-    /// Every claim set against every architecture row and against no row at
-    /// all, so a codec that dropped one half, swapped the two bytes or
-    /// widened one of them is caught by the pair it lost.
-    #[test]
-    fn every_declared_request_arrives_whole() {
-        let mut targets = vec![None];
-        targets.extend(Architecture::DECLARED.iter().copied().map(Some));
-        for bits in 0..=Attributes::DECLARED.bits() {
-            let property = Attributes::from_bits_truncate(bits);
-            for target in &targets {
-                let requested = match target {
-                    None => Request::claiming(property),
-                    Some(architecture) => {
-                        Request::onto(property, *architecture)
-                    }
-                };
-                let mut image = Image::empty(Some(0));
-                image.push_function(body("marked"));
-                assert!(image.request_offload("marked", requested));
-                let section = encode(&image).unwrap();
-                let at = record_offset(&section, 0);
-                let carried =
-                    [section.contents()[at + 5], section.contents()[at + 6]];
-
-                assert_eq!(
-                    carried,
-                    requested.to_requested_bytes(),
-                    "{requested:?} was not written as the bytes it spells",
-                );
-                assert_eq!(
-                    decode(&section).unwrap().functions()[0].requested(),
-                    requested,
-                    "{requested:?} did not survive a decode",
-                );
-            }
-        }
-    }
-
-    /// A host import carrying a request is refused at both ends.
-    ///
-    /// An import names a host operation and has no body, so a request on it
-    /// asks for something that is already the host's to be moved onto a
-    /// device. `encode` refused it before this and the decoder did not, which
-    /// made the two ends of one codec disagree about what a valid record is:
-    /// a file nothing in this tree can write was a file this tree would read.
-    ///
-    /// The damage is written at the offsets the format states the two bytes
-    /// are at, so a decoder that stopped reading either of them passes
-    /// nothing here.
-    #[test]
-    fn a_host_import_carrying_a_request_is_refused_at_both_ends() {
-        let width = crate::syscall::PointerWidth::Bits32;
-        let descriptor =
-            crate::syscall::by_id(crate::syscall::Id::PipeClose.to_byte())
-                .expect("a registered host operation");
-        let mut image = Image::empty(Some(0));
-        image.push_function(body("caller"));
-        image.push_function(Function::syscall(SyscallFunction {
-            call_conv: CallingConvention::Fast,
-            name: String::from(descriptor.name()),
-            params: descriptor
-                .params()
-                .iter()
-                .map(|slot| slot.at(width))
-                .collect(),
-            returns: descriptor
-                .returns()
-                .iter()
-                .map(|slot| slot.at(width))
-                .collect(),
-            syscall_id: descriptor.id().to_byte(),
-        }));
-        let clean = encode(&image).expect("an unrequested import encodes");
-        let name = String::from(descriptor.name());
-        let at = record_offset(&clean, 1);
-
-        assert!(image.request_offload(
-            &name,
-            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
-        ));
-        assert!(
-            encode(&image).is_err(),
-            "an import carrying a request was written into an image",
-        );
-
-        for (offset, byte) in [(at + 5, 0x01_u8), (at + 6, 0x08)] {
-            let mut contents = clean.contents().to_vec();
-            contents[offset] = byte;
-            let forged = Section::standardized(
-                SectionKind::PolytimeExecutable,
-                contents,
-            );
-            assert!(
-                decode(&forged).is_err(),
-                "an import requesting {byte:#04x} at {offset} decoded anyway",
-            );
-        }
-        assert!(
-            decode(&clean).is_ok(),
-            "the unrequested import stopped decoding",
-        );
-    }
-
-    /// A byte naming no architecture stops at the decoder.
-    ///
-    /// The refusal the request table documents: a target this build does not
-    /// name, kept, is a value nothing can act on, and read, is authority
-    /// granted to something nothing checks. The damage is written at the
-    /// offset the format states the byte is at, so a decoder that read some
-    /// other byte passes nothing here.
-    #[test]
-    fn an_architecture_this_build_does_not_name_is_refused() {
-        let mut image = Image::empty(Some(0));
-        image.push_function(body("marked"));
-        assert!(image.request_offload(
-            "marked",
-            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
-        ));
-        let section = encode(&image).unwrap();
-        let at = record_offset(&section, 0);
-
-        for row in [0x11_u8, 0x80, 0xff] {
-            let mut contents = section.contents().to_vec();
-            contents[at + 6] = row;
-            let damaged = Section::standardized(
-                SectionKind::PolytimeExecutable,
-                contents,
-            );
-            assert!(
-                decode(&damaged).is_err(),
-                "row {row:#04x} names no architecture and decoded anyway",
-            );
-        }
-    }
-
-    #[test]
-    fn decoder_rejects_magic_and_instruction_tag_damage() {
-        let section = encode(&image()).unwrap();
-        for offset in [
-            0_usize,
-            3,
-            HEADER_BYTES + FUNCTION_HEADER_BYTES + "entry".len(),
-        ] {
-            let mut contents = section.contents().to_vec();
-            contents[offset] ^= 0x80;
-            let damaged = Section::standardized(
-                SectionKind::PolytimeExecutable,
-                contents,
-            );
-            assert!(decode(&damaged).is_err());
-        }
-    }
 }

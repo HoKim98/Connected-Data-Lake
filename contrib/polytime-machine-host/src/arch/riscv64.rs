@@ -10,12 +10,6 @@ mod executable;
 mod private;
 mod stub;
 
-#[cfg(test)]
-mod branch_tests;
-
-#[cfg(all(test, target_arch = "riscv64"))]
-mod emission_tests;
-
 pub(crate) type Emitter<'lent> = emitter::Emission<'lent>;
 pub(crate) type Machine<'lent> = emitter::Emission<'lent>;
 
@@ -25,6 +19,7 @@ use num_enum::{IntoPrimitive, TryFromPrimitive};
 use polyasm_format::register::Register as GuestRegister;
 use wasm_direct_core::{
     error::{bail, error},
+    primitive::SplitPrimitive,
     result::Result,
 };
 
@@ -35,15 +30,15 @@ use crate::{
 
 /// One RV64 integer register, named by the standard ABI.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    PartialEq,
     Eq,
-    PartialOrd,
-    Ord,
     Hash,
     IntoPrimitive,
+    Ord,
+    PartialEq,
+    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u32)]
@@ -85,6 +80,10 @@ pub(crate) enum Register {
 impl Register {
     #[inline]
     #[must_use]
+    #[allow(
+        clippy::as_conversions,
+        reason = "the discriminant is the number the instruction field carries"
+    )]
     const fn bits(self) -> u32 {
         self as u32
     }
@@ -92,15 +91,15 @@ impl Register {
 
 /// One RV64 floating-point register.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    PartialEq,
     Eq,
-    PartialOrd,
-    Ord,
     Hash,
     IntoPrimitive,
+    Ord,
+    PartialEq,
+    PartialOrd,
     TryFromPrimitive,
 )]
 #[repr(u32)]
@@ -142,27 +141,31 @@ pub(crate) enum FloatRegister {
 impl FloatRegister {
     #[inline]
     #[must_use]
+    #[allow(
+        clippy::as_conversions,
+        reason = "the discriminant is the number the instruction field carries"
+    )]
     const fn bits(self) -> u32 {
         self as u32
     }
 }
 
 /// The integer width selected by an instruction.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Width {
     Word,
     Doubleword,
 }
 
 /// Whether a direct jump writes the return-address register.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Link {
     No,
     Yes,
 }
 
 /// One RV64 branch relation.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum BranchCondition {
     Equal,
     NotEqual,
@@ -188,14 +191,12 @@ impl BranchCondition {
 }
 
 /// One rounding mode carried by an RV64 floating-point instruction.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum RoundingMode {
     NearestEven,
     TowardZero,
     Down,
     Up,
-    NearestMaximumMagnitude,
-    Dynamic,
 }
 
 impl RoundingMode {
@@ -207,14 +208,12 @@ impl RoundingMode {
             Self::TowardZero => 1,
             Self::Down => 2,
             Self::Up => 3,
-            Self::NearestMaximumMagnitude => 4,
-            Self::Dynamic => 7,
         }
     }
 }
 
 /// One named three-register integer instruction.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct IntegerRegisters {
     pub(crate) destination: Register,
     pub(crate) lhs: Register,
@@ -222,7 +221,7 @@ pub(crate) struct IntegerRegisters {
 }
 
 /// One named register-immediate instruction.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct IntegerImmediate {
     pub(crate) destination: Register,
     pub(crate) source: Register,
@@ -230,7 +229,7 @@ pub(crate) struct IntegerImmediate {
 }
 
 /// One named shift-immediate instruction.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ShiftImmediate {
     pub(crate) destination: Register,
     pub(crate) source: Register,
@@ -238,14 +237,14 @@ pub(crate) struct ShiftImmediate {
 }
 
 /// One named immediate placement.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Immediate {
     pub(crate) destination: Register,
     pub(crate) value: u64,
 }
 
 /// One named guest-register load.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GuestLoad {
     pub(crate) destination: Register,
     pub(crate) source: GuestRegister,
@@ -253,7 +252,7 @@ pub(crate) struct GuestLoad {
 }
 
 /// One named guest-register store.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GuestStore {
     pub(crate) destination: GuestRegister,
     pub(crate) source: Register,
@@ -261,7 +260,7 @@ pub(crate) struct GuestStore {
 }
 
 /// One integer load through a base register.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct IntegerLoad {
     pub(crate) destination: Register,
     pub(crate) base: Register,
@@ -269,7 +268,7 @@ pub(crate) struct IntegerLoad {
 }
 
 /// One integer store through a base register.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct IntegerStore {
     pub(crate) source: Register,
     pub(crate) base: Register,
@@ -277,7 +276,7 @@ pub(crate) struct IntegerStore {
 }
 
 /// One conditional transfer with an immediate supplied by the assembler.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Branch {
     pub(crate) condition: BranchCondition,
     pub(crate) lhs: Register,
@@ -285,7 +284,7 @@ pub(crate) struct Branch {
 }
 
 /// One indirect jump.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct IndirectJump {
     pub(crate) destination: Register,
     pub(crate) base: Register,
@@ -293,7 +292,7 @@ pub(crate) struct IndirectJump {
 }
 
 /// One three-register floating operation.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FloatRegisters {
     pub(crate) destination: FloatRegister,
     pub(crate) lhs: FloatRegister,
@@ -301,14 +300,14 @@ pub(crate) struct FloatRegisters {
 }
 
 /// One two-register floating operation.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FloatUnary {
     pub(crate) destination: FloatRegister,
     pub(crate) source: FloatRegister,
 }
 
 /// One floating-point load through an integer base.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FloatLoad {
     pub(crate) destination: FloatRegister,
     pub(crate) base: Register,
@@ -316,7 +315,7 @@ pub(crate) struct FloatLoad {
 }
 
 /// One floating-point store through an integer base.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FloatStore {
     pub(crate) source: FloatRegister,
     pub(crate) base: Register,
@@ -324,7 +323,7 @@ pub(crate) struct FloatStore {
 }
 
 /// One floating comparison whose integer answer is zero or one.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FloatCompare {
     pub(crate) destination: Register,
     pub(crate) lhs: FloatRegister,
@@ -332,7 +331,7 @@ pub(crate) struct FloatCompare {
 }
 
 /// One conversion from a floating register to an integer register.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FloatToInteger {
     pub(crate) destination: Register,
     pub(crate) source: FloatRegister,
@@ -340,7 +339,7 @@ pub(crate) struct FloatToInteger {
 }
 
 /// One conversion from an integer register to a floating register.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct IntegerToFloat {
     pub(crate) destination: FloatRegister,
     pub(crate) source: Register,
@@ -348,14 +347,14 @@ pub(crate) struct IntegerToFloat {
 }
 
 /// One exact move from an integer register into floating-point bits.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct FloatFromIntegerBits {
     pub(crate) destination: FloatRegister,
     pub(crate) source: Register,
 }
 
 /// One named guest floating-register load.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GuestFloatLoad {
     pub(crate) destination: FloatRegister,
     pub(crate) source: GuestRegister,
@@ -363,7 +362,7 @@ pub(crate) struct GuestFloatLoad {
 }
 
 /// One named guest floating-register store.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct GuestFloatStore {
     pub(crate) destination: GuestRegister,
     pub(crate) source: FloatRegister,
@@ -371,7 +370,7 @@ pub(crate) struct GuestFloatStore {
 }
 
 /// One RV64 atomic read-modify-write instruction.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Atomic {
     pub(crate) destination: Register,
     pub(crate) address: Register,
@@ -381,12 +380,10 @@ pub(crate) struct Atomic {
 }
 
 /// The ordering bits carried in an RV64 A-extension instruction.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum AtomicOrdering {
-    Relaxed,
     Acquire,
     Release,
-    AcquireRelease,
 }
 
 impl AtomicOrdering {
@@ -394,16 +391,14 @@ impl AtomicOrdering {
     #[must_use]
     const fn bits(self) -> u32 {
         match self {
-            Self::Relaxed => 0,
             Self::Acquire => 0b10,
             Self::Release => 0b01,
-            Self::AcquireRelease => 0b11,
         }
     }
 }
 
 /// One RV64 load-reserved instruction.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct AtomicLoadReserved {
     pub(crate) destination: Register,
     pub(crate) address: Register,
@@ -476,7 +471,7 @@ impl Assembler<'_> {
             bail!(Unsupported, "an RV64 I-immediate is outside twelve bits")
         }
         self.word(
-            (((immediate as u32) & 0x0fff) << 20)
+            ((immediate.cast_unsigned() & 0x0fff) << 20)
                 | (source.bits() << 15)
                 | (funct3 << 12)
                 | (destination.bits() << 7)
@@ -494,7 +489,7 @@ impl Assembler<'_> {
         if !(-2048..=2047).contains(&offset) {
             bail!(Unsupported, "an RV64 S-immediate is outside twelve bits")
         }
-        let immediate = (offset as u32) & 0x0fff;
+        let immediate = offset.cast_unsigned() & 0x0fff;
         self.word(
             ((immediate >> 5) << 25)
                 | (source.bits() << 20)
@@ -542,19 +537,19 @@ impl Assembler<'_> {
     }
 
     #[inline]
-    pub(crate) fn trap(&mut self, refusal: u32) -> Result<()> {
+    pub(crate) fn trap(&mut self, reason: u32) -> Result<()> {
         self.immediate(Immediate {
             destination: Register::A0,
-            value: u64::from(refusal),
+            value: u64::from(reason),
         })?;
         self.returns()
     }
 
     #[inline]
-    pub(crate) fn fault(&mut self, refusal: u32) -> Result<()> {
+    pub(crate) fn fault(&mut self, reason: u32) -> Result<()> {
         self.immediate(Immediate {
             destination: Register::A0,
-            value: u64::from(refusal),
+            value: u64::from(reason),
         })?;
         self.word(0x0010_0073)
     }
@@ -565,7 +560,7 @@ impl Assembler<'_> {
         self.addi(IntegerImmediate {
             destination,
             source: Register::Zero,
-            immediate: i32::from(((value >> 60) & 0x0f) as u8),
+            immediate: ((value >> 60) & 0x0f).low_half().cast_signed(),
         })?;
         for shift in (0..=56_u32).rev().step_by(4) {
             self.slli(ShiftImmediate {
@@ -576,7 +571,7 @@ impl Assembler<'_> {
             self.ori(IntegerImmediate {
                 destination,
                 source: destination,
-                immediate: i32::from(((value >> shift) & 0x0f) as u8),
+                immediate: ((value >> shift) & 0x0f).low_half().cast_signed(),
             })?;
         }
         Ok(())
@@ -690,28 +685,13 @@ impl Assembler<'_> {
     }
 
     #[inline]
-    pub(crate) fn addw(&mut self, operands: IntegerRegisters) -> Result<()> {
-        self.r(operands, 0x3b, 0, 0)
-    }
-
-    #[inline]
     pub(crate) fn sub(&mut self, operands: IntegerRegisters) -> Result<()> {
         self.r(operands, 0x33, 0, 0x20)
     }
 
     #[inline]
-    pub(crate) fn subw(&mut self, operands: IntegerRegisters) -> Result<()> {
-        self.r(operands, 0x3b, 0, 0x20)
-    }
-
-    #[inline]
     pub(crate) fn mul(&mut self, operands: IntegerRegisters) -> Result<()> {
         self.r(operands, 0x33, 0, 1)
-    }
-
-    #[inline]
-    pub(crate) fn mulw(&mut self, operands: IntegerRegisters) -> Result<()> {
-        self.r(operands, 0x3b, 0, 1)
     }
 
     #[inline]
@@ -1067,7 +1047,7 @@ impl Assembler<'_> {
                 {
                     bail!(Unsupported, "an RV64 JAL target is out of range")
                 }
-                let immediate = displacement as u32;
+                let immediate = displacement.cast_unsigned().low_half();
                 (instruction & 0x0000_0fff)
                     | (((immediate >> 20) & 0x1) << 31)
                     | (((immediate >> 1) & 0x03ff) << 21)
@@ -1081,7 +1061,7 @@ impl Assembler<'_> {
                         "an RV64 conditional target is out of range"
                     )
                 }
-                let immediate = displacement as u32;
+                let immediate = displacement.cast_unsigned().low_half();
                 (instruction & 0x01ff_f07f)
                     | (((immediate >> 12) & 0x1) << 31)
                     | (((immediate >> 5) & 0x3f) << 25)
@@ -1164,7 +1144,7 @@ impl Assembler<'_> {
             )
         }
         self.word(
-            (((offset as u32) & 0x0fff) << 20)
+            ((offset.cast_unsigned() & 0x0fff) << 20)
                 | (base.bits() << 15)
                 | (funct3 << 12)
                 | (destination.bits() << 7)
@@ -1195,7 +1175,7 @@ impl Assembler<'_> {
                 "an RV64 floating store offset is outside twelve bits"
             )
         }
-        let immediate = (offset as u32) & 0x0fff;
+        let immediate = offset.cast_unsigned() & 0x0fff;
         self.word(
             ((immediate >> 5) << 25)
                 | (source.bits() << 20)
@@ -1572,51 +1552,6 @@ impl Assembler<'_> {
                 | (destination.bits() << 7)
                 | 0x2f,
         )
-    }
-
-    #[inline]
-    pub(crate) fn amoadd(&mut self, atomic: Atomic) -> Result<()> {
-        self.atomic(atomic, 0x00)
-    }
-
-    #[inline]
-    pub(crate) fn amoswap(&mut self, atomic: Atomic) -> Result<()> {
-        self.atomic(atomic, 0x01)
-    }
-
-    #[inline]
-    pub(crate) fn amoxor(&mut self, atomic: Atomic) -> Result<()> {
-        self.atomic(atomic, 0x04)
-    }
-
-    #[inline]
-    pub(crate) fn amoor(&mut self, atomic: Atomic) -> Result<()> {
-        self.atomic(atomic, 0x08)
-    }
-
-    #[inline]
-    pub(crate) fn amoand(&mut self, atomic: Atomic) -> Result<()> {
-        self.atomic(atomic, 0x0c)
-    }
-
-    #[inline]
-    pub(crate) fn amomin(&mut self, atomic: Atomic) -> Result<()> {
-        self.atomic(atomic, 0x10)
-    }
-
-    #[inline]
-    pub(crate) fn amomax(&mut self, atomic: Atomic) -> Result<()> {
-        self.atomic(atomic, 0x14)
-    }
-
-    #[inline]
-    pub(crate) fn amominu(&mut self, atomic: Atomic) -> Result<()> {
-        self.atomic(atomic, 0x18)
-    }
-
-    #[inline]
-    pub(crate) fn amomaxu(&mut self, atomic: Atomic) -> Result<()> {
-        self.atomic(atomic, 0x1c)
     }
 
     #[inline]

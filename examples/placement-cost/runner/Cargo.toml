@@ -1,10 +1,10 @@
 [package]
-name = "placement-cost-runner"
+name = "wasm-direct-example-placement-cost"
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
-default-run = "placement-cost-runner"
+default-run = "wasm-direct-example-placement-cost"
 
 [[bin]]
 name = "placement-cost-disk-client"
@@ -14,10 +14,10 @@ path = "src/disk_client.rs"
 name = "placement-cost-disk-large-check"
 path = "src/disk_large_check.rs"
 
+[dependencies]
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+wasm-direct-example-base = { workspace = true }
+
 [[test]]
 name = "durable"
 path = "tests/durable.rs"
-
-[dependencies]
-example-runner = { workspace = true }
-clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }

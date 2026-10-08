@@ -4,7 +4,7 @@
 
 ## 순서키와 동률
 
-BF16 bit열 `b:u16`의 순서키는 `sign=((b as i16)>>15) as u16`, `key=(((b&0x7fff)^sign)−sign)+0x8000`을 u16 순환 연산으로 계산한다. 키는 양의 유한값에서 크기와 함께 커지고, 음의 유한값에서 0에 가까울수록 커진다. 두 부호의 0은 키 `0x8000`을 공유한다. `greedy_bf16`은 행 한 순회로 두 축약(최대키, 크기 bit `b&0x7fff` 최대)을 구하고, 크기 bit 최대가 `0x7f80` 이상(NaN·무한대)이면 선택을 거절한다. 64개 block OR로 최대키 인코딩의 첫 block을 찾아 같은 키의 가장 작은 vocabulary 인덱스를 반환한다.
+BF16 bit열 `b:u16`의 순서키는 `sign=((b as i16)>>15) as u16`, `key=(((b&0x7fff)^sign)−sign)+0x8000`을 u16 순환 연산으로 계산한다. 키는 양의 유한값에서 크기와 함께 커지고, 음의 유한값에서 0에 가까울수록 커진다. 두 부호의 0은 키 `0x8000`을 공유한다. `greedy_bf16`은 행 한 순회로 두 축약(최대키, 크기 bit `b&0x7fff` 최대)을 구하고, 크기 bit 최대가 `0x7f80` 이상(NaN·무한대)이면 선택을 멈춘다. 64개 block OR로 최대키 인코딩의 첫 block을 찾아 같은 키의 가장 작은 vocabulary 인덱스를 반환한다.
 
 b7 native ELF의 BF16 행은 요소당 2B다. `0x2cefa70→0x26f1840→0x2f99070`은 행을 순회하고 strict greater 비교로 선택 인덱스를 만든다. 순서키와 token ordinal은 정수이며 PE의 packet lane 배치와 분리된다.
 

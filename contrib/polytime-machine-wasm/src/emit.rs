@@ -42,8 +42,8 @@
 //! a slice the caller lends. There is no `extern crate alloc` here.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
-//! Anything said is said through `tracing`, behind the `tracing` and
-//! `tracing-debug` features. Nothing here prints.
+//! Every span goes through [`::wasm_direct_core::tracing`], which the
+//! `tracing` feature switches on.
 
 use polyasm_format::ir::Program;
 use polyasm_format::{operands::OpCode, register::Register, spill::Slot};
@@ -148,7 +148,7 @@ pub(crate) enum Bank {
     /// ones.
     ///
     /// The one bank whose globals a module may not declare unconditionally: an
-    /// engine without the simd proposal refuses a module carrying a `v128`
+    /// engine without the simd proposal fails a module carrying a `v128`
     /// global whole, so whether these exist is
     /// [`WasmMachineOptions::simd`]'s answer and every reader of a vector
     /// global asks it first.
@@ -525,7 +525,7 @@ impl<
     /// planned for. The flag exists so the caller picks the width, so the
     /// width this target has is the width it reports.
     ///
-    /// Two answers are refusals and each is a property of the target. There is
+    /// Two answers are errors and each is a property of the target. There is
     /// no fused branch: a comparison and a `br_if` are two instructions and
     /// always are. And no register is held, because there are no registers,
     /// `held_registers` is zero because the file is globals and an engine
@@ -554,9 +554,9 @@ impl<
     /// own zero.
     ///
     /// A file too wide to count in the width this field carries answers the
-    /// absence, and nothing reads it: [`crate::module`] refuses such a file
-    /// before it declares a global for it, so no module reaches the machine
-    /// that answers it.
+    /// absence, and nothing reads it: [`crate::module`] ends such a file with
+    /// an error before it declares a global for it, so no module reaches the
+    /// machine that answers it.
     ///
     /// Two are affirmative and worth saying. A bulk copy is one instruction,
     /// which almost nothing else in this tree can claim. And the ordering is
@@ -645,7 +645,7 @@ impl<
         &mut self.registers
     }
 
-    /// Refuses to run what it wrote.
+    /// Answers an error: the device runs what this machine writes.
     ///
     /// A WebAssembly module runs inside an engine, reached by instantiating
     /// it. That is a runtime's work and not an emission, so it is not this
@@ -658,7 +658,7 @@ impl<
         )
     }
 
-    /// Refuses a host call, for the same reason it refuses to run.
+    /// Answers a host call with an error, as `enter` answers a run.
     #[inline]
     fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         bail!(
@@ -1267,12 +1267,20 @@ impl<
             OpCode::Fpow64(operands) => Selected::Fpow64(*operands),
             OpCode::F32FromF16(operands) => Selected::F32FromF16(*operands),
             OpCode::F32FromBf16(operands) => Selected::F32FromBf16(*operands),
-            OpCode::F32FromF8E4m3(operands) => Selected::F32FromF8E4m3(*operands),
-            OpCode::F32FromF8E5m2(operands) => Selected::F32FromF8E5m2(*operands),
+            OpCode::F32FromF8E4m3(operands) => {
+                Selected::F32FromF8E4m3(*operands)
+            }
+            OpCode::F32FromF8E5m2(operands) => {
+                Selected::F32FromF8E5m2(*operands)
+            }
             OpCode::F16FromF32(operands) => Selected::F16FromF32(*operands),
             OpCode::Bf16FromF32(operands) => Selected::Bf16FromF32(*operands),
-            OpCode::F8E4m3FromF32(operands) => Selected::F8E4m3FromF32(*operands),
-            OpCode::F8E5m2FromF32(operands) => Selected::F8E5m2FromF32(*operands),
+            OpCode::F8E4m3FromF32(operands) => {
+                Selected::F8E4m3FromF32(*operands)
+            }
+            OpCode::F8E5m2FromF32(operands) => {
+                Selected::F8E5m2FromF32(*operands)
+            }
             OpCode::Fneg32(operands) => Selected::Fneg32(*operands),
             OpCode::Fabs32(operands) => Selected::Fabs32(*operands),
             OpCode::Fadd64(operands) => Selected::Fadd64(*operands),
@@ -4328,12 +4336,12 @@ impl<
         Ok(bytes.len())
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "wasm_open",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(record = ?record),
         err(Display),
-    ))]
+    )]
     #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
@@ -4351,12 +4359,11 @@ impl<
         Ok(())
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "wasm_close",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     #[inline]
     fn close(&mut self) -> Result<usize> {
         let Some(record) = self.open else {
@@ -4402,8 +4409,8 @@ impl<
 
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        let Trapped { refusal, site } = trapped;
-        self.assemble(|assembler| assembler.write_trap(refusal.code(), site.pc))
+        let Trapped { reason, site } = trapped;
+        self.assemble(|assembler| assembler.write_trap(reason.code(), site.pc))
     }
 
     #[inline]
@@ -6876,7 +6883,7 @@ impl<
             *operands;
         self.assemble(|assembler| {
             assembler.put(OP_I64_CONST)?;
-            assembler.put_signed(i64::from(immediate))?;
+            assembler.put_signed(immediate)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
     }
@@ -9480,7 +9487,7 @@ impl<
         let ::polyasm_format::operands::carried::Trap { site } = *operands;
         self.assemble(|assembler| {
             assembler.put(OP_I32_CONST)?;
-            assembler.put_signed(i64::from(crate::consts::REFUSED_KIND))?;
+            assembler.put_signed(i64::from(crate::consts::ERROR_KIND))?;
             assembler.put(OP_I32_CONST)?;
             assembler.put_signed(i64::from(site))?;
             assembler.put_indexed(OP_CALL, FUNCTION_TRAP)?;
@@ -12504,7 +12511,8 @@ impl<
             let placed =
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD8_U))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD8_U))?;
             assembler.memory_argument(1, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -12524,7 +12532,8 @@ impl<
             let placed =
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD16_U))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD16_U))?;
             assembler.memory_argument(2, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -12561,7 +12570,8 @@ impl<
             let placed =
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD32_U))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD32_U))?;
             assembler.memory_argument(4, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -12598,7 +12608,8 @@ impl<
             let placed =
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_LOAD))?;
             assembler.memory_argument(8, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -12636,7 +12647,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE8))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE8))?;
             assembler.memory_argument(1, placed)
         })
     }
@@ -12658,7 +12670,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE16))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE16))?;
             assembler.memory_argument(2, placed)
         })
     }
@@ -12697,7 +12710,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE32))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE32))?;
             assembler.memory_argument(4, placed)
         })
     }
@@ -12736,7 +12750,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_STORE))?;
             assembler.memory_argument(8, placed)
         })
     }
@@ -12777,7 +12792,9 @@ impl<
             assembler.push(Bank::Integer, into.register, Kind::I64)?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_COMPARE_EXCHANGE_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW8_COMPARE_EXCHANGE_U,
+            ))?;
             assembler.memory_argument(1, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -12796,7 +12813,9 @@ impl<
             assembler.push(Bank::Integer, into.register, Kind::I64)?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_COMPARE_EXCHANGE_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW16_COMPARE_EXCHANGE_U,
+            ))?;
             assembler.memory_argument(2, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -12871,7 +12890,9 @@ impl<
             assembler.push(Bank::Integer, into.register, Kind::I64)?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_COMPARE_EXCHANGE))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW_COMPARE_EXCHANGE,
+            ))?;
             assembler.memory_argument(8, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -12911,7 +12932,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_ADD_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW8_ADD_U,
+            ))?;
             assembler.memory_argument(1, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -12933,7 +12956,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_ADD_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW16_ADD_U,
+            ))?;
             assembler.memory_argument(2, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -12973,7 +12998,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW32_ADD_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW32_ADD_U,
+            ))?;
             assembler.memory_argument(4, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13013,7 +13040,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_ADD))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_ADD))?;
             assembler.memory_argument(8, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13053,7 +13081,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_SUB_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW8_SUB_U,
+            ))?;
             assembler.memory_argument(1, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13075,7 +13105,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_SUB_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW16_SUB_U,
+            ))?;
             assembler.memory_argument(2, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13115,7 +13147,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW32_SUB_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW32_SUB_U,
+            ))?;
             assembler.memory_argument(4, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13155,7 +13189,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_SUB))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_SUB))?;
             assembler.memory_argument(8, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13195,7 +13230,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_AND_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW8_AND_U,
+            ))?;
             assembler.memory_argument(1, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13217,7 +13254,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_AND_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW16_AND_U,
+            ))?;
             assembler.memory_argument(2, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13257,7 +13296,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW32_AND_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW32_AND_U,
+            ))?;
             assembler.memory_argument(4, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13297,7 +13338,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_AND))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_AND))?;
             assembler.memory_argument(8, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13463,7 +13505,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_OR_U))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_OR_U))?;
             assembler.memory_argument(1, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13485,7 +13528,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_OR_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW16_OR_U,
+            ))?;
             assembler.memory_argument(2, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13565,7 +13610,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_OR))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_OR))?;
             assembler.memory_argument(8, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13605,7 +13651,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_XOR_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW8_XOR_U,
+            ))?;
             assembler.memory_argument(1, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13627,7 +13675,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_XOR_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW16_XOR_U,
+            ))?;
             assembler.memory_argument(2, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13667,7 +13717,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW32_XOR_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW32_XOR_U,
+            ))?;
             assembler.memory_argument(4, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13707,7 +13759,8 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_XOR))?;
+            assembler
+                .put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_XOR))?;
             assembler.memory_argument(8, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13747,7 +13800,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW8_EXCHANGE_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW8_EXCHANGE_U,
+            ))?;
             assembler.memory_argument(1, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13771,7 +13826,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW16_EXCHANGE_U))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW16_EXCHANGE_U,
+            ))?;
             assembler.memory_argument(2, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -13859,7 +13916,9 @@ impl<
                 assembler.address(base.register, i64::from(displacement))?;
             assembler.push(Bank::Integer, operand.register, Kind::I64)?;
             assembler.put(OP_PREFIX_ATOMIC)?;
-            assembler.put_unsigned(u64::from(crate::consts::ATOMIC_I64_RMW_EXCHANGE))?;
+            assembler.put_unsigned(u64::from(
+                crate::consts::ATOMIC_I64_RMW_EXCHANGE,
+            ))?;
             assembler.memory_argument(8, placed)?;
             assembler.pop(Bank::Integer, into.register, Kind::I64)
         })
@@ -17317,7 +17376,7 @@ impl<
 /// Answers the innermost segment's index, which is the depth a branch to the
 /// dispatch loop uses.
 ///
-/// One less than the count, and it refuses where nothing is marked:
+/// One less than the count, and an error where nothing is marked:
 /// a fixup recorded before any segment exists would otherwise name the
 /// segment before the first.
 #[inline]
@@ -17341,8 +17400,9 @@ fn segment_count(count: usize) -> Result<u64> {
 /// Answers a register-file width as an index into the globals.
 ///
 /// A width is a `usize` (a `const` parameter on one road and a field on the
-/// other), and a global index is a `u32`. It refuses rather than truncating
-/// because a truncated width would index the float bank into the integer one.
+/// other), and a global index is a `u32`. A width past `u32` ends with an
+/// error, because a truncated width would index the float bank into the
+/// integer one.
 #[inline]
 fn register_width(registers: usize) -> Result<u32> {
     u32::try_from(registers).map_err(|_| {
@@ -17521,8 +17581,8 @@ impl<'a> Assembler<'a> {
             ) else {
                 bail!(OutOfMemory, "a patch names bytes outside the record")
             };
-            leb::patch(&mut self.code, segment_at, segment)?;
-            leb::patch(&mut self.code, depth_at, depth)?;
+            leb::patch(self.code, segment_at, segment)?;
+            leb::patch(self.code, depth_at, depth)?;
         }
         let Some(bytes) = self
             .written
@@ -17552,7 +17612,7 @@ impl<'a> Assembler<'a> {
             bail!(
                 Unsupported,
                 "this module declares no vector file; an engine without the \
-                 simd proposal refuses a module carrying v128 globals whole"
+                 simd proposal fails a module carrying v128 globals whole"
             )
         }
         Ok(())
@@ -17568,7 +17628,8 @@ impl<'a> Assembler<'a> {
         }
     }
 
-    /// Refuses two halves of one answer directed at the same register.
+    /// Stops with an error at two halves of one answer directed at the same
+    /// register.
     #[inline]
     pub(crate) fn distinct_answers(
         &self,
@@ -17712,7 +17773,7 @@ impl<'a> Assembler<'a> {
                         Unsupported,
                         "this module declares no vector file, so guest \
                          register {register_number} of it names no global; an engine \
-                         without the simd proposal refuses a module carrying \
+                         without the simd proposal fails a module carrying \
                          a v128 global whole"
                     )
                 }
@@ -17754,9 +17815,9 @@ impl<'a> Assembler<'a> {
     /// The mask is not a register-file word: bit zero names the first register
     /// in the saved bank, not `R0`.  Both directions therefore ask
     /// [`::polyasm_format::saved`] for the register and the descending slot
-    /// rather than interpreting either here.  A bit that names nothing is
-    /// refused before any access is written, so it cannot silently shift all
-    /// later registers by one slot.
+    /// rather than interpreting either here.  A bit that names nothing ends
+    /// with an error before any access is written, so every later register
+    /// keeps its slot.
     fn walked_saved(
         &mut self,
         preserved: u32,
@@ -17850,7 +17911,7 @@ impl<'a> Assembler<'a> {
     /// release the same reservation sequentially while being exclusive at
     /// runtime. The linear construction counter has no control-flow state to
     /// distinguish them, so an underflow after a landing closes that path's
-    /// frame rather than refusing the whole valid record.
+    /// frame and the whole valid record goes through.
     fn released_frame(&self, bytes: u32) -> Result<u32> {
         match ::polyasm_format::frame::released(::polyasm_format::frame::Move {
             bytes,
@@ -17870,21 +17931,21 @@ impl<'a> Assembler<'a> {
         if !self.open {
             bail!(InvalidInput, "a directive arrived with no record open")
         }
-        self.written = leb::byte(&mut self.code, self.written, value)?;
+        self.written = leb::byte(self.code, self.written, value)?;
         Ok(())
     }
 
     /// Writes one unsigned number in as few bytes as it takes.
     #[inline]
     pub(crate) fn put_unsigned(&mut self, value: u64) -> Result<()> {
-        self.written = leb::unsigned(&mut self.code, self.written, value)?;
+        self.written = leb::unsigned(self.code, self.written, value)?;
         Ok(())
     }
 
     /// Writes one signed number in as few bytes as it takes.
     #[inline]
     pub(crate) fn put_signed(&mut self, value: i64) -> Result<()> {
-        self.written = leb::signed(&mut self.code, self.written, value)?;
+        self.written = leb::signed(self.code, self.written, value)?;
         Ok(())
     }
 
@@ -17893,7 +17954,7 @@ impl<'a> Assembler<'a> {
     #[inline]
     pub(crate) fn put_padded(&mut self, value: u32) -> Result<u32> {
         let at = self.written;
-        self.written = leb::padded(&mut self.code, at, value)?;
+        self.written = leb::padded(self.code, at, value)?;
         u32::try_from(at).map_err(|_| {
             error!(OutOfMemory, "a record outgrew what a patch can name")
         })
@@ -18089,21 +18150,21 @@ impl<'a> Assembler<'a> {
             .copy_within(self.body..self.written, self.body + bytes);
         self.written += bytes;
         let mut at = self.body;
-        at = leb::byte(&mut self.code, at, OP_LOOP)?;
-        at = leb::byte(&mut self.code, at, BLOCK_TYPE_EMPTY)?;
+        at = leb::byte(self.code, at, OP_LOOP)?;
+        at = leb::byte(self.code, at, BLOCK_TYPE_EMPTY)?;
         for _ in 0..count {
-            at = leb::byte(&mut self.code, at, OP_BLOCK)?;
-            at = leb::byte(&mut self.code, at, BLOCK_TYPE_EMPTY)?;
+            at = leb::byte(self.code, at, OP_BLOCK)?;
+            at = leb::byte(self.code, at, BLOCK_TYPE_EMPTY)?;
         }
-        at = leb::byte(&mut self.code, at, OP_LOCAL_GET)?;
-        at = leb::unsigned(&mut self.code, at, u64::from(LOCAL_DISPATCH))?;
-        at = leb::byte(&mut self.code, at, OP_BR_TABLE)?;
-        at = leb::unsigned(&mut self.code, at, arms)?;
+        at = leb::byte(self.code, at, OP_LOCAL_GET)?;
+        at = leb::unsigned(self.code, at, u64::from(LOCAL_DISPATCH))?;
+        at = leb::byte(self.code, at, OP_BR_TABLE)?;
+        at = leb::unsigned(self.code, at, arms)?;
         for index in 0..count {
-            at = leb::unsigned(&mut self.code, at, segment_count(index)?)?;
+            at = leb::unsigned(self.code, at, segment_count(index)?)?;
         }
-        at = leb::unsigned(&mut self.code, at, arms.saturating_sub(1))?;
-        leb::byte(&mut self.code, at, OP_END)?;
+        at = leb::unsigned(self.code, at, arms.saturating_sub(1))?;
+        leb::byte(self.code, at, OP_END)?;
         Ok(bytes)
     }
 
@@ -18161,11 +18222,11 @@ impl<'a> Assembler<'a> {
         self.put_indexed(OP_CALL, FUNCTION_FOREIGN)
     }
 
-    /// Writes a refusal as the host call that names it and the trap after it.
+    /// Writes an error as the host call that names it and the trap after it.
     ///
-    /// `unreachable` alone would refuse without saying what is refused or
-    /// where, and a guest shown a site is the whole point of carrying the
-    /// program counter this far.
+    /// `unreachable` alone would stop without saying why or where, and a guest
+    /// shown a site is the whole point of carrying the program counter this
+    /// far.
     pub(crate) fn write_trap(&mut self, kind: u32, pc: u32) -> Result<()> {
         self.put(OP_I32_CONST)?;
         self.put_signed(i64::from(kind))?;

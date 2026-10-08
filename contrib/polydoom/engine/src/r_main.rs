@@ -1,29 +1,34 @@
+pub use crate::consts::r_main::{
+    DBITS, DISTMAP, FIELDOFVIEW, LIGHTLEVELS, LIGHTSCALESHIFT, LIGHTSEGSHIFT,
+    LIGHTZSHIFT, MAXLIGHTSCALE, MAXLIGHTZ, NUMCOLORMAPS,
+};
 use crate::d_player::PlayerId;
 use crate::doomdef::SCREENHEIGHT;
 use crate::doomdef::SCREENWIDTH;
 use crate::game_state::GameState;
 use crate::game_state::Render;
 use crate::index::ToIndex;
-use crate::m_fixed::fixed_div;
-use crate::m_fixed::fixed_mul;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACBITS;
 use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
+use crate::m_fixed::fixed_div;
+use crate::m_fixed::fixed_mul;
 use crate::p_setup::PSetupState;
 use crate::p_setup::SegId;
 use crate::p_setup::SubsectorId;
+use crate::r_bsp::NF_SUBSECTOR;
 use crate::r_bsp::clear_clip_segs;
 use crate::r_bsp::clear_draw_segs;
 use crate::r_bsp::render_bspnode;
-use crate::r_bsp::NF_SUBSECTOR;
 use crate::r_data::r_init_data;
 use crate::r_defs::Node;
+use crate::r_draw::RDrawState;
 use crate::r_draw::init_buffer;
 use crate::r_draw::init_translation_tables;
-use crate::r_draw::RDrawState;
 use crate::r_draw::{
-    draw_column, draw_column_low, draw_fuzz_column, draw_fuzz_column_low, draw_span, draw_span_low,
-    draw_translated_column, draw_translated_column_low,
+    draw_column, draw_column_low, draw_fuzz_column, draw_fuzz_column_low,
+    draw_span, draw_span_low, draw_translated_column,
+    draw_translated_column_low,
 };
 use crate::r_plane::clear_planes;
 use crate::r_plane::draw_planes;
@@ -31,17 +36,17 @@ use crate::r_segs::RSegsState;
 use crate::r_sky::init_sky_map;
 use crate::r_things::clear_sprites;
 use crate::r_things::draw_masked;
+use crate::tables::ANG90;
+use crate::tables::ANG180;
+use crate::tables::ANG270;
+use crate::tables::ANGLETOFINESHIFT;
+use crate::tables::Angle;
+use crate::tables::FINEANGLES;
 use crate::tables::fine_cosine;
 use crate::tables::fine_sine;
 use crate::tables::fine_tangent;
 use crate::tables::slope_div;
 use crate::tables::tan_to_angle;
-use crate::tables::Angle;
-use crate::tables::ANG180;
-use crate::tables::ANG270;
-use crate::tables::ANG90;
-use crate::tables::ANGLETOFINESHIFT;
-use crate::tables::FINEANGLES;
 
 // A colormap is identified by its row index into r_data.colormaps (each row
 // is 256 bytes) rather than a raw pointer into that Vec.
@@ -51,7 +56,7 @@ pub type ColormapId = i32;
 // init_light_tables); walllights/spritelights instead reference *which* row
 // to use, since setup_frame can redirect them at scalelightfixed when the
 // player has a fixed colormap active (invulnerability/light-amp goggles).
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub enum LightRow48 {
     Normal(usize),
     Fixed,
@@ -59,7 +64,7 @@ pub enum LightRow48 {
 
 /// The column drawer the renderer picks per detail level and sprite kind.
 /// A `match` dispatches it, so every drawer stays a direct call.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ColumnDrawer {
     Column,
     ColumnLow,
@@ -85,7 +90,7 @@ impl ColumnDrawer {
 }
 
 /// The span drawer the renderer picks per detail level.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SpanDrawer {
     Span,
     SpanLow,
@@ -188,10 +193,6 @@ impl RMainState {
         }
     }
 }
-
-pub const SLOPEBITS: u32 = 11;
-pub const DBITS: u32 = FRACBITS - SLOPEBITS;
-pub const FIELDOFVIEW: i32 = 2048;
 pub fn point_on_side(x: Fixed, y: Fixed, node: &Node) -> i32 {
     if node.dx == Fixed::ZERO {
         if x <= node.x {
@@ -207,7 +208,8 @@ pub fn point_on_side(x: Fixed, y: Fixed, node: &Node) -> i32 {
     }
     let dx = x - node.x;
     let dy = y - node.y;
-    if (node.dy ^ node.dx ^ dx ^ dy).to_bits().cast_unsigned() & 0x80000000 != 0 {
+    if (node.dy ^ node.dx ^ dx ^ dy).to_bits().cast_unsigned() & 0x80000000 != 0
+    {
         if (node.dy ^ dx).to_bits().cast_unsigned() & 0x80000000 != 0 {
             return 1;
         }
@@ -220,7 +222,12 @@ pub fn point_on_side(x: Fixed, y: Fixed, node: &Node) -> i32 {
     }
     1
 }
-pub fn point_on_seg_side(p_setup: &PSetupState, x: Fixed, y: Fixed, line: SegId) -> i32 {
+pub fn point_on_seg_side(
+    p_setup: &PSetupState,
+    x: Fixed,
+    y: Fixed,
+    line: SegId,
+) -> i32 {
     let line_v1 = p_setup.vertexes[p_setup.seg(line).v1.0 as usize];
     let line_v2 = p_setup.vertexes[p_setup.seg(line).v2.0 as usize];
     let lx: Fixed = line_v1.x;
@@ -263,24 +270,40 @@ fn vector_to_angle(mut x: Fixed, mut y: Fixed) -> Angle {
         if y >= Fixed::ZERO {
             if x > y {
                 tan_to_angle(
-                    slope_div(y.to_bits().cast_unsigned(), x.to_bits().cast_unsigned()).idx(),
+                    slope_div(
+                        y.to_bits().cast_unsigned(),
+                        x.to_bits().cast_unsigned(),
+                    )
+                    .idx(),
                 )
             } else {
                 (ANG90 - Angle(1))
                     - tan_to_angle(
-                        slope_div(x.to_bits().cast_unsigned(), y.to_bits().cast_unsigned()).idx(),
+                        slope_div(
+                            x.to_bits().cast_unsigned(),
+                            y.to_bits().cast_unsigned(),
+                        )
+                        .idx(),
                     )
             }
         } else {
             y = -y;
             if x > y {
                 -tan_to_angle(
-                    slope_div(y.to_bits().cast_unsigned(), x.to_bits().cast_unsigned()).idx(),
+                    slope_div(
+                        y.to_bits().cast_unsigned(),
+                        x.to_bits().cast_unsigned(),
+                    )
+                    .idx(),
                 )
             } else {
                 ANG270
                     + tan_to_angle(
-                        slope_div(x.to_bits().cast_unsigned(), y.to_bits().cast_unsigned()).idx(),
+                        slope_div(
+                            x.to_bits().cast_unsigned(),
+                            y.to_bits().cast_unsigned(),
+                        )
+                        .idx(),
                     )
             }
         }
@@ -290,12 +313,20 @@ fn vector_to_angle(mut x: Fixed, mut y: Fixed) -> Angle {
             if x > y {
                 (ANG180 - Angle(1))
                     - tan_to_angle(
-                        slope_div(y.to_bits().cast_unsigned(), x.to_bits().cast_unsigned()).idx(),
+                        slope_div(
+                            y.to_bits().cast_unsigned(),
+                            x.to_bits().cast_unsigned(),
+                        )
+                        .idx(),
                     )
             } else {
                 ANG90
                     + tan_to_angle(
-                        slope_div(x.to_bits().cast_unsigned(), y.to_bits().cast_unsigned()).idx(),
+                        slope_div(
+                            x.to_bits().cast_unsigned(),
+                            y.to_bits().cast_unsigned(),
+                        )
+                        .idx(),
                     )
             }
         } else {
@@ -303,12 +334,20 @@ fn vector_to_angle(mut x: Fixed, mut y: Fixed) -> Angle {
             if x > y {
                 ANG180
                     + tan_to_angle(
-                        slope_div(y.to_bits().cast_unsigned(), x.to_bits().cast_unsigned()).idx(),
+                        slope_div(
+                            y.to_bits().cast_unsigned(),
+                            x.to_bits().cast_unsigned(),
+                        )
+                        .idx(),
                     )
             } else {
                 (ANG270 - Angle(1))
                     - tan_to_angle(
-                        slope_div(x.to_bits().cast_unsigned(), y.to_bits().cast_unsigned()).idx(),
+                        slope_div(
+                            x.to_bits().cast_unsigned(),
+                            y.to_bits().cast_unsigned(),
+                        )
+                        .idx(),
                     )
             }
         }
@@ -321,8 +360,9 @@ pub fn point_to_angle(r_main: &RMainState, x: Fixed, y: Fixed) -> Angle {
 }
 /// The angle of the line from `(x1, y1)` to `(x2, y2)`.
 ///
-/// Vanilla's `R_PointToAngle2` does this by moving the view point to `(x1, y1)`, clobbering
-/// `viewx`/`viewy`; nothing reads them before `R_SetupFrame` sets them again, so this leaves them.
+/// Vanilla's `R_PointToAngle2` does this by moving the view point to `(x1,
+/// y1)`, clobbering `viewx`/`viewy`; nothing reads them before `R_SetupFrame`
+/// sets them again, so this leaves them.
 pub fn point_to_angle2(x1: Fixed, y1: Fixed, x2: Fixed, y2: Fixed) -> Angle {
     vector_to_angle(x2 - x1, y2 - y1)
 }
@@ -337,11 +377,16 @@ pub fn point_to_dist(r_main: &RMainState, x: Fixed, y: Fixed) -> Fixed {
     } else {
         fixed_div(dy, dx)
     };
-    let angle: i32 = (tan_to_angle((frac >> DBITS).to_bits().idx()) + ANG90).fine() as i32;
+    let angle: i32 =
+        (tan_to_angle((frac >> DBITS).to_bits().idx()) + ANG90).fine() as i32;
     let dist: Fixed = fixed_div(dx, fine_sine(angle.idx()));
     dist
 }
-pub fn scale_from_global_angle(r_main: &RMainState, r_segs: &RSegsState, visangle: Angle) -> Fixed {
+pub fn scale_from_global_angle(
+    r_main: &RMainState,
+    r_segs: &RSegsState,
+    visangle: Angle,
+) -> Fixed {
     let anglea: Angle = ANG90 + (visangle - r_main.viewangle);
     let angleb: Angle = ANG90 + (visangle - r_segs.rw_normalangle);
     let sinea: Fixed = fine_sine(anglea.fine());
@@ -378,7 +423,8 @@ pub fn init_texture_mapping(r_draw: &RDrawState, r_main: &mut RMainState) {
         while r_main.viewangletox[i.idx()] > x {
             i += 1;
         }
-        r_main.xtoviewangle[x.idx()] = Angle((i << ANGLETOFINESHIFT).cast_unsigned()) - ANG90;
+        r_main.xtoviewangle[x.idx()] =
+            Angle((i << ANGLETOFINESHIFT).cast_unsigned()) - ANG90;
     }
     for i in 0..(FINEANGLES / 2) as usize {
         if r_main.viewangletox[i] == -1 {
@@ -389,10 +435,10 @@ pub fn init_texture_mapping(r_draw: &RDrawState, r_main: &mut RMainState) {
     }
     r_main.clipangle = r_main.xtoviewangle[0];
 }
-pub const DISTMAP: i32 = 2;
 pub fn init_light_tables(r_main: &mut RMainState) {
     for i in 0..LIGHTLEVELS {
-        let startmap: i32 = (LIGHTLEVELS - 1 - i) * 2 * NUMCOLORMAPS / LIGHTLEVELS;
+        let startmap: i32 =
+            (LIGHTLEVELS - 1 - i) * 2 * NUMCOLORMAPS / LIGHTLEVELS;
         for j in 0..MAXLIGHTZ {
             let mut scale: Fixed = fixed_div(
                 SCREENWIDTH / 2 * FRACUNIT,
@@ -425,7 +471,8 @@ pub fn execute_set_view_size(render: &mut Render) {
         render.r_draw.viewheight = (render.r_main.setblocks * 168 / 10) & !7;
     }
     render.r_main.detailshift = render.r_main.setdetail.cast_unsigned();
-    render.r_draw.viewwidth = render.r_draw.scaledviewwidth >> render.r_main.detailshift;
+    render.r_draw.viewwidth =
+        render.r_draw.scaledviewwidth >> render.r_main.detailshift;
     render.r_main.centery = render.r_draw.viewheight / 2;
     render.r_main.centerx = render.r_draw.viewwidth / 2;
     render.r_main.centerxfrac = Fixed::from_int(render.r_main.centerx);
@@ -448,25 +495,31 @@ pub fn execute_set_view_size(render: &mut Render) {
     let viewheight = render.r_draw.viewheight;
     init_buffer(&mut render.r_draw, scaledviewwidth, viewheight);
     init_texture_mapping(&render.r_draw, &mut render.r_main);
-    render.r_things.pspritescale = FRACUNIT * render.r_draw.viewwidth / SCREENWIDTH;
-    render.r_things.pspriteiscale = FRACUNIT * SCREENWIDTH / render.r_draw.viewwidth;
+    render.r_things.pspritescale =
+        FRACUNIT * render.r_draw.viewwidth / SCREENWIDTH;
+    render.r_things.pspriteiscale =
+        FRACUNIT * SCREENWIDTH / render.r_draw.viewwidth;
     for i in 0..render.r_draw.viewwidth.idx() {
         render.r_things.screenheightarray[i] = render.r_draw.viewheight as i16;
     }
     for i in 0..render.r_draw.viewheight {
-        let mut dy: Fixed = Fixed::from_int(i - render.r_draw.viewheight / 2) + FRACUNIT / 2;
+        let mut dy: Fixed =
+            Fixed::from_int(i - render.r_draw.viewheight / 2) + FRACUNIT / 2;
         dy = dy.abs();
         render.r_plane.yslope[i.idx()] = fixed_div(
-            (render.r_draw.viewwidth << render.r_main.detailshift) / 2 * FRACUNIT,
+            (render.r_draw.viewwidth << render.r_main.detailshift) / 2
+                * FRACUNIT,
             dy,
         );
     }
     for i in 0..render.r_draw.viewwidth.idx() {
-        let cosadj: Fixed = fine_cosine(render.r_main.xtoviewangle[i].fine()).abs();
+        let cosadj: Fixed =
+            fine_cosine(render.r_main.xtoviewangle[i].fine()).abs();
         render.r_plane.distscale[i] = fixed_div(FRACUNIT, cosadj);
     }
     for i in 0..LIGHTLEVELS {
-        let startmap: i32 = (LIGHTLEVELS - 1 - i) * 2 * NUMCOLORMAPS / LIGHTLEVELS;
+        let startmap: i32 =
+            (LIGHTLEVELS - 1 - i) * 2 * NUMCOLORMAPS / LIGHTLEVELS;
         for j in 0..MAXLIGHTSCALE as i32 {
             let mut level: i32 = startmap
                 - j * SCREENWIDTH
@@ -486,7 +539,8 @@ pub fn r_init(state: &mut GameState) {
     r_init_data(state);
     doom_print!(state.io.platform, ".");
     doom_print!(state.io.platform, ".");
-    let (screenblocks, detail_level) = (state.ui.m_menu.screenblocks, state.ui.m_menu.detail_level);
+    let (screenblocks, detail_level) =
+        (state.ui.m_menu.screenblocks, state.ui.m_menu.detail_level);
     set_view_size(&mut state.render.r_main, screenblocks, detail_level);
     doom_print!(state.io.platform, ".");
     init_light_tables(&mut state.render.r_main);
@@ -496,7 +550,11 @@ pub fn r_init(state: &mut GameState) {
     doom_print!(state.io.platform, ".");
     state.render.r_main.framecount = 0;
 }
-pub fn point_in_subsector(p_setup: &PSetupState, x: Fixed, y: Fixed) -> SubsectorId {
+pub fn point_in_subsector(
+    p_setup: &PSetupState,
+    x: Fixed,
+    y: Fixed,
+) -> SubsectorId {
     if p_setup.numnodes == 0 {
         return SubsectorId(0);
     }
@@ -520,11 +578,14 @@ pub fn setup_frame(state: &mut GameState, player_id: PlayerId) {
     let player_mo = state.world.p_mobj.mo(player_mo_id);
     state.render.r_main.viewx = player_mo.x;
     state.render.r_main.viewy = player_mo.y;
-    state.render.r_main.viewangle = player_mo.angle + state.render.r_main.viewangleoffset;
+    state.render.r_main.viewangle =
+        player_mo.angle + state.render.r_main.viewangleoffset;
     state.render.r_main.extralight = extralight;
     state.render.r_main.viewz = viewz;
-    state.render.r_main.viewsin = fine_sine(state.render.r_main.viewangle.fine());
-    state.render.r_main.viewcos = fine_cosine(state.render.r_main.viewangle.fine());
+    state.render.r_main.viewsin =
+        fine_sine(state.render.r_main.viewangle.fine());
+    state.render.r_main.viewcos =
+        fine_cosine(state.render.r_main.viewangle.fine());
     state.render.r_main.sscount = 0;
     if fixedcolormap != 0 {
         let colormap = fixedcolormap;
@@ -558,10 +619,3 @@ pub fn render_player_view(state: &mut GameState, player_id: PlayerId) {
     draw_planes(state);
     draw_masked(state);
 }
-pub const LIGHTLEVELS: i32 = 16;
-pub const MAXLIGHTSCALE: usize = 48;
-pub const LIGHTSCALESHIFT: u32 = 12;
-pub const MAXLIGHTZ: usize = 128;
-pub const LIGHTZSHIFT: u32 = 20;
-pub const NUMCOLORMAPS: i32 = 32;
-pub const LIGHTSEGSHIFT: u32 = 4;

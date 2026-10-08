@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a: Vec<_> = example_runner::arguments();
+    let a: Vec<_> = wasm_direct_example_base::arguments();
     if a.len() != 2 {
         return Err("usage: retention-analyze OUTPUT_ROOT".into());
     }

@@ -1,23 +1,24 @@
-//! The filtered product sum of the TPC-H Q6 scan ([`crate::compiler::native_scan::q6`])
-//! on the vector unit of the PE that serves the linear class.
+//! The filtered product sum of the TPC-H Q6 scan
+//! ([`crate::compiler::native_scan::q6`]) on the vector unit of the PE that
+//! serves the linear class.
 //!
-//! The body enters where [`crate::compiler::native_scan::emit`] enters: the guest
-//! registers R0..R9 at X19 (ship dates, their count, discounts, their count,
-//! quantities, their count, prices, their count, the bounds and the total),
-//! the guest block at X20 through the write-back alias and the page log at
-//! X23. A pass DMA-stages `64 × R` rows of the four columns into the 64
+//! The body enters where [`crate::compiler::native_scan::emit`] enters: the
+//! guest registers R0..R9 at X19 (ship dates, their count, discounts, their
+//! count, quantities, their count, prices, their count, the bounds and the
+//! total), the guest block at X20 through the write-back alias and the page log
+//! at X23. A pass DMA-stages `64 × R` rows of the four columns into the 64
 //! slices of the PE, `R` rows a slice, and the Mains of [`stages`] reduce them
 //! to two words a lane:
 //!
 //! - every column check is one 32-bit ring compare `(x - a) mod 2^32 < len`:
-//!   the ship date compare is the scan's own, and for values in `[0, 2^31)`
-//!   the discount and quantity compares equal the scan's 64-bit ones;
+//!   the ship date compare is the scan's own, and for values in `[0, 2^31)` the
+//!   discount and quantity compares equal the scan's 64-bit ones;
 //! - the masks select the rows, each product `price × discount` stays below
 //!   2^31, and each lane adds its products mod 2^32 and their high halves
 //!   `product >> 16` exactly;
-//! - the per-lane unsigned maxima of the three 64-bit columns tell whether
-//!   the pass lies in that narrow domain: zero high words, low words below
-//!   2^31, and the largest discount times the largest price below 2^31.
+//! - the per-lane unsigned maxima of the three 64-bit columns tell whether the
+//!   pass lies in that narrow domain: zero high words, low words below 2^31,
+//!   and the largest discount times the largest price below 2^31.
 //!
 //! The core rebuilds each lane's exact sum `2^16·H + ((W - 2^16·H) mod 2^32)`,
 //! adds a narrow pass's sum to the `i128` total and its overflow flag, and
@@ -28,82 +29,33 @@
 
 use polytime_machine_host::raw::PAGE_LOG_REGISTER;
 
-use crate::compiler::{device::{NativeDeviceTask, sram_page_table},
-    isa::{Condition, MainSfrImage, RngdAssembler, TucCommand, TucOperand, Width}, native_core::three};
-
-/// SCM scratch of the body: the task ABI's Normal write-back window below
-/// the incoming task stack, which the linear launcher leaves to its body.
-const SCM: u64 = 0x31_4000;
-const SCM_PAGES: u64 = SCM;
-/// What the scratch holds between calls: the stamp of its templates, the
-/// rows a slice their counts name, and the call constants in their fields.
-const SCM_STATE: u64 = SCM + 0xc0;
-const SCM_DESCRIPTORS: u64 = SCM + 0x100;
-const SCM_MAINS: u64 = SCM + 0x1000;
-/// Byte step between two Main images in the scratch.
-const MAIN_STEP: u64 = 1344;
-
-/// Rows of one column block a slice takes in a pass, at most.
-pub const MAX_ROWS: u64 = 2048;
-/// A pass's rows a slice: a multiple of this, so that each alternating run
-/// holds whole chunks and each date block whole 32-byte flits.
-const GRAIN: u64 = if 4 * CHUNK as u64 > 8 { 4 * CHUNK as u64 } else { 8 };
-const SLICES: u64 = 64;
-const SLICE_WINDOW: u64 = 0x1000_0000;
-const SLICE_STRIDE: u64 = 0x40_0000;
-const EMPTY_SLOT: u64 = 0xffff_ffff;
-
-// Slice SRAM, for `MAX_ROWS` rows a slice.
-const S_DATES: u32 = 0x0_0000;
-const S_DISCOUNTS: u32 = 0x0_2000;
-const S_QUANTITIES: u32 = 0x0_6000;
-const S_PRICES: u32 = 0x0_a000;
-const S_DATE_SHIFT: u32 = 0x0_e000;
-const S_DATE_MASK: u32 = 0x1_0000;
-const S_DATE_WIDE: u32 = 0x1_2000;
-const S_DISCOUNT_SHIFT: u32 = 0x1_6000;
-const S_DISCOUNT_MASK: u32 = 0x1_a000;
-const S_QUANTITY_SHIFT: u32 = 0x1_e000;
-const S_QUANTITY_MASK: u32 = 0x2_2000;
-const S_MASK: u32 = 0x2_6000;
-const S_MASK2: u32 = 0x2_a000;
-const S_SELECTED: u32 = 0x2_e000;
-const S_PRODUCT: u32 = 0x3_2000;
-/// Result flits of a slice: product sums mod 2^32, high-half sums, and the
-/// unsigned maxima of the discounts, quantities and prices (sign-flipped).
-const S_RESULTS: u32 = 0x3_6000;
-const RESULT_BYTES: u64 = 160;
-/// Result bytes of one slice in the frame.
-const RESULT_STRIDE: u64 = 256;
-
-/// The second input set: the next pass's columns arrive there while the
-/// Mains read the current pass's.
-const SET_STRIDE: u32 = 0x4_0000;
-
-/// The four columns: argument slot of the base, row bytes, slice SRAM.
-const COLUMNS: [(u32, u64, u32); 4] =
-    [(0, 4, S_DATES), (2, 8, S_DISCOUNTS), (4, 8, S_QUANTITIES), (6, 8, S_PRICES)];
+use crate::compiler::{
+    device::{NativeDeviceTask, sram_page_table},
+    isa::{
+        Condition, MainSfrImage, RngdAssembler, TucCommand, TucOperand, Width,
+    },
+    native_core::three,
+};
+use crate::consts::compiler::native_scan_vector::{
+    ADD_WRAP, C_DATE, C_DISCOUNT, C_QUANTITY, CHUNK, COLUMNS, DATE_FLITS,
+    DC_CIVAC, DC_CVAC, DC_IVAC, EMPTY_SLOT, FRAME, FXP_ADD, FXP_MUL,
+    FXP_RSHIFT, GRAIN, INT_ADD, INT_MAX, L_BASE, L_COLUMNS, L_CONSTANTS,
+    L_DAYS, L_DIRTY, L_DISCOUNT_LOW, L_DONE, L_HIGH, L_LIMIT, L_LOW,
+    L_NEXT_DONE, L_NEXT_R, L_OVERFLOW, L_PATCHED, L_R, L_RESULTS, L_RESULTS_PA,
+    L_ROWS, L_SET, L_SPAN, L_START, L_TOTAL, LOCALS_END, LOGIC_AND, LOGIC_OP,
+    LOGIC_XOR, MAIN_STEP, MUL, RESULT_BYTES, RESULT_STRIDE, S_DATE_MASK,
+    S_DATE_SHIFT, S_DATE_WIDE, S_DATES, S_DISCOUNT_MASK, S_DISCOUNT_SHIFT,
+    S_DISCOUNTS, S_MASK, S_MASK2, S_PRICES, S_PRODUCT, S_QUANTITIES,
+    S_QUANTITY_MASK, S_QUANTITY_SHIFT, S_RESULTS, S_SELECTED, SAVED, SCM,
+    SCM_DESCRIPTORS, SCM_MAINS, SCM_PAGES, SCM_STATE, SET_STRIDE, SHIFT,
+    SLICE_STRIDE, SLICE_WINDOW, SLICES, SUB_SAT, WIDE_FLITS,
+};
+pub use crate::consts::compiler::native_scan_vector::{MAX_ROWS, STACK_BYTES};
 
 /// Mode word of a vector unit: operation, operand selector, always.
-const fn always(op: u64, arg: u64) -> u64 { 0xf000_0100 | arg << 4 | op }
-
-// Unit offsets of the Main image.
-const LOGIC_AND: usize = 0x258;
-const LOGIC_XOR: usize = 0x288;
-const FXP_ADD: usize = 0x2d8;
-const FXP_MUL: usize = 0x308;
-const FXP_RSHIFT: usize = 0x320;
-
-// Operation codes.
-const ADD_WRAP: u64 = 2;
-const SUB_SAT: u64 = 4;
-const SHIFT: u64 = 1;
-const LOGIC_OP: u64 = 1;
-const MUL: u64 = 2;
-const INT_ADD: u32 = 0;
-const INT_MAX: u32 = 1;
-/// Alternating-run chunk: flits of one run before the other's.
-const CHUNK: u16 = 16;
+const fn always(op: u64, arg: u64) -> u64 {
+    0xf000_0100 | arg << 4 | op
+}
 
 /// Route word: each unit of `chain` takes the previous one's output, the
 /// first takes the cluster input `io`, the output nibble takes the last.
@@ -117,7 +69,12 @@ fn route(chain: &[usize], io: u32, out: usize) -> u32 {
     word | previous << (4 * out)
 }
 
-fn unit(main: &mut MainSfrImage, at: usize, mode: u64, scalar: u32) -> Result<(), String> {
+fn unit(
+    main: &mut MainSfrImage,
+    at: usize,
+    mode: u64,
+    scalar: u32,
+) -> Result<(), String> {
     main.set_u32(at, mode as u32)?;
     main.set_u32(at + 4, (mode >> 32) as u32)?;
     main.set_u32(at + 8, scalar)
@@ -138,7 +95,9 @@ struct Stage {
 fn flits(source: u32, target: u32, shift: u8) -> Result<Stage, String> {
     let mut m = MainSfrImage::zeroed();
     m.set_u32(0x0c, 0x80)?;
-    for offset in 0x10..0x18 { m.set_u8(offset, 0xff)?; }
+    for offset in 0x10..0x18 {
+        m.set_u8(offset, 0xff)?;
+    }
     for axis in 0..8 {
         m.set_u16(0x20 + 2 * axis, 1)?;
         m.set_u16(0x110 + 2 * axis, 1)?;
@@ -155,7 +114,9 @@ fn flits(source: u32, target: u32, shift: u8) -> Result<Stage, String> {
     m.set_u8(0x10c, 32)?;
     m.set_u8(0x10d, 32)?;
     m.set_i32(0x120, 32)?;
-    for offset in 0x140..0x160 { m.set_u8(offset, 0xff)?; }
+    for offset in 0x140..0x160 {
+        m.set_u8(offset, 0xff)?;
+    }
     m.set_u16(0x160, 0x1005)?;
     m.set_u8(0x164, 0xff)?;
     m.set_u32(0x1c8, 0x0005_0000)?;
@@ -165,25 +126,42 @@ fn flits(source: u32, target: u32, shift: u8) -> Result<Stage, String> {
     m.set_u8(0x3f2, 1)?;
     m.set_u8(0x3f3, 1)?;
     m.set_u32(0x3f8, 0x4000)?;
-    Ok(Stage { main: m, counts: vec![(0x22, 2, shift), (0x50, 4, shift), (0x110, 2, shift)], scalars: Vec::new(),
-        branch: None })
+    Ok(Stage {
+        main: m,
+        counts: vec![(0x22, 2, shift), (0x50, 4, shift), (0x110, 2, shift)],
+        scalars: Vec::new(),
+        branch: None,
+    })
 }
 
 /// [`flits`] whose flits reduce, per lane and in order, into one committed
 /// flit at `target`: `op` names the row operation, `seed` its start value.
-fn reduced(source: u32, target: u32, shift: u8, op: u32, seed: u32) -> Result<Stage, String> {
+fn reduced(
+    source: u32,
+    target: u32,
+    shift: u8,
+    op: u32,
+    seed: u32,
+) -> Result<Stage, String> {
     let mut stage = flits(source, target, shift)?;
     let m = &mut stage.main;
     m.set_u16(0x110, 1)?;
     m.set_u32(0x3b0, 0x0105 | op << 16 | op << 20)?;
     m.set_u32(0x3b8, seed)?;
     m.set_u32(0x3bc, seed)?;
-    for axis in 0..8 { m.set_u16(0x3c0 + 2 * axis, 1)?; }
+    for axis in 0..8 {
+        m.set_u16(0x3c0 + 2 * axis, 1)?;
+    }
     m.set_u16(0x3c0, 2)?;
     m.set_u8(0x3d0, 1)?;
     // Flit count, accumulation steps (bytes 3..4 of the reduce word) and the
     // accumulator axis of the steps.
-    stage.counts = vec![(0x22, 2, shift), (0x50, 4, shift), (0x3b3, 2, shift), (0x3c2, 2, shift)];
+    stage.counts = vec![
+        (0x22, 2, shift),
+        (0x50, 4, shift),
+        (0x3b3, 2, shift),
+        (0x3c2, 2, shift),
+    ];
     Ok(stage)
 }
 
@@ -191,7 +169,13 @@ fn reduced(source: u32, target: u32, shift: u8, op: u32, seed: u32) -> Result<St
 /// shift` flits each: the first run's chunk writes the register file of the
 /// unit `module`, the second run's chunk reads it beside its own flit, and
 /// the second run's results commit at `target`.
-fn paired(first: u32, second: u32, target: u32, shift: u8, module: u8) -> Result<Stage, String> {
+fn paired(
+    first: u32,
+    second: u32,
+    target: u32,
+    shift: u8,
+    module: u8,
+) -> Result<Stage, String> {
     let mut stage = flits(first, target, shift)?;
     let chunk_shift = CHUNK.trailing_zeros() as u8;
     let m = &mut stage.main;
@@ -208,25 +192,31 @@ fn paired(first: u32, second: u32, target: u32, shift: u8, module: u8) -> Result
     m.set_u8(0x454, 0x23)?;
     m.set_u8(0x455, 0x02)?;
     for indexer in [0x4e8_usize, 0x508] {
-        for axis in 0..8 { m.set_u16(indexer + 2 * axis, 1)?; }
+        for axis in 0..8 {
+            m.set_u16(indexer + 2 * axis, 1)?;
+        }
         m.set_u16(indexer, CHUNK)?;
         m.set_u16(indexer + 16, 32)?;
     }
-    stage.counts = vec![(0x26, 2, shift + chunk_shift), (0x50, 4, shift - 1), (0x110, 2, shift),
-        (0x4ea, 2, shift + chunk_shift), (0x50a, 2, shift + chunk_shift)];
+    stage.counts = vec![
+        (0x26, 2, shift + chunk_shift),
+        (0x50, 4, shift - 1),
+        (0x110, 2, shift),
+        (0x4ea, 2, shift + chunk_shift),
+        (0x50a, 2, shift + chunk_shift),
+    ];
     stage.branch = Some(branch);
     Ok(stage)
 }
 
-/// The constant slots of a call: the ring compare's shift and limit of the
-/// ship dates, discounts and quantities.
-const C_DATE: u8 = 0;
-const C_DISCOUNT: u8 = 2;
-const C_QUANTITY: u8 = 4;
-
 /// The ring shift of a column: `y = x + c` (mod 2^32) maps the ring
 /// interval's start to `i32::MIN`.
-fn ring_shift(source: u32, target: u32, shift: u8, constant: u8) -> Result<Stage, String> {
+fn ring_shift(
+    source: u32,
+    target: u32,
+    shift: u8,
+    constant: u8,
+) -> Result<Stage, String> {
     let mut stage = flits(source, target, shift)?;
     stage.main.set_u32(0x2d0, route(&[0], 5, 4))?;
     unit(&mut stage.main, FXP_ADD, always(ADD_WRAP, 0), 0)?;
@@ -236,7 +226,12 @@ fn ring_shift(source: u32, target: u32, shift: u8, constant: u8) -> Result<Stage
 
 /// The ring mask of shifted words: `-1` where `y < c` (signed), else 0:
 /// the saturating difference keeps the sign, the arithmetic shift spreads it.
-fn ring_mask(source: u32, target: u32, shift: u8, constant: u8) -> Result<Stage, String> {
+fn ring_mask(
+    source: u32,
+    target: u32,
+    shift: u8,
+    constant: u8,
+) -> Result<Stage, String> {
     let mut stage = flits(source, target, shift)?;
     stage.main.set_u32(0x2d0, route(&[0, 3], 5, 4))?;
     unit(&mut stage.main, FXP_ADD, always(SUB_SAT, 0), 0)?;
@@ -246,21 +241,30 @@ fn ring_mask(source: u32, target: u32, shift: u8, constant: u8) -> Result<Stage,
 }
 
 /// Lane-wise `first AND second` of two runs of `R >> shift` flits.
-fn and(first: u32, second: u32, target: u32, shift: u8) -> Result<Stage, String> {
+fn and(
+    first: u32,
+    second: u32,
+    target: u32,
+    shift: u8,
+) -> Result<Stage, String> {
     let mut stage = paired(first, second, target, shift, 1)?;
     stage.main.set_u32(0x250, route(&[0], 6, 5))?;
-    unit(&mut stage.main, LOGIC_AND, 0x0088_0000_0002_0020 | LOGIC_OP, 0)?;
+    unit(
+        &mut stage.main,
+        LOGIC_AND,
+        0x0088_0000_0002_0020 | LOGIC_OP,
+        0,
+    )?;
     Ok(stage)
 }
 
 /// The Mains of one pass over input set `set`, in order.
 fn stages(set: u32) -> Result<Vec<Stage>, String> {
-    // Shifts that turn R rows into flit counts.
-    const DATE_FLITS: u8 = 3;
-    const WIDE_FLITS: u8 = 2;
-    let [dates, discounts, quantities, prices] = COLUMNS.map(|(_, _, sram)| sram + set * SET_STRIDE);
+    let [dates, discounts, quantities, prices] =
+        COLUMNS.map(|(_, _, sram)| sram + set * SET_STRIDE);
     let mut stages = vec![
-        // Ship dates: y = date - a + 2^31 (mod 2^32), mask = -(y < len - 2^31).
+        // Ship dates: y = date - a + 2^31 (mod 2^32), mask = -(y < len -
+        // 2^31).
         ring_shift(dates, S_DATE_SHIFT, DATE_FLITS, C_DATE)?,
         ring_mask(S_DATE_SHIFT, S_DATE_MASK, DATE_FLITS, C_DATE + 1)?,
     ];
@@ -274,9 +278,19 @@ fn stages(set: u32) -> Result<Vec<Stage>, String> {
     stages.push(wide);
     stages.extend([
         ring_shift(discounts, S_DISCOUNT_SHIFT, WIDE_FLITS, C_DISCOUNT)?,
-        ring_mask(S_DISCOUNT_SHIFT, S_DISCOUNT_MASK, WIDE_FLITS, C_DISCOUNT + 1)?,
+        ring_mask(
+            S_DISCOUNT_SHIFT,
+            S_DISCOUNT_MASK,
+            WIDE_FLITS,
+            C_DISCOUNT + 1,
+        )?,
         ring_shift(quantities, S_QUANTITY_SHIFT, WIDE_FLITS, C_QUANTITY)?,
-        ring_mask(S_QUANTITY_SHIFT, S_QUANTITY_MASK, WIDE_FLITS, C_QUANTITY + 1)?,
+        ring_mask(
+            S_QUANTITY_SHIFT,
+            S_QUANTITY_MASK,
+            WIDE_FLITS,
+            C_QUANTITY + 1,
+        )?,
         and(S_DATE_WIDE, S_DISCOUNT_MASK, S_MASK, WIDE_FLITS)?,
         and(S_MASK, S_QUANTITY_MASK, S_MASK2, WIDE_FLITS)?,
         and(S_MASK2, discounts, S_SELECTED, WIDE_FLITS)?,
@@ -294,10 +308,23 @@ fn stages(set: u32) -> Result<Vec<Stage>, String> {
     unit(&mut high.main, FXP_RSHIFT, always(SHIFT, 0), 16)?;
     stages.push(high);
     // Unsigned maxima of the 64-bit columns: sign-flipped, then signed.
-    for (index, source) in [discounts, quantities, prices].into_iter().enumerate() {
-        let mut maximum = reduced(source, S_RESULTS + 64 + 32 * index as u32, WIDE_FLITS, INT_MAX, 0x8000_0000)?;
+    for (index, source) in
+        [discounts, quantities, prices].into_iter().enumerate()
+    {
+        let mut maximum = reduced(
+            source,
+            S_RESULTS + 64 + 32 * index as u32,
+            WIDE_FLITS,
+            INT_MAX,
+            0x8000_0000,
+        )?;
         maximum.main.set_u32(0x250, route(&[2], 6, 5))?;
-        unit(&mut maximum.main, LOGIC_XOR, always(LOGIC_OP, 0), 0x8000_0000)?;
+        unit(
+            &mut maximum.main,
+            LOGIC_XOR,
+            always(LOGIC_OP, 0),
+            0x8000_0000,
+        )?;
         stages.push(maximum);
     }
     Ok(stages)
@@ -307,7 +334,9 @@ fn stages(set: u32) -> Result<Vec<Stage>, String> {
 /// the patch tables: `(SCM address u32, bytes u8, kind u8, shift or
 /// constant u8, set u8)`; kind 0 stores `R >> shift`, kind 1 the call
 /// constant.
-fn templates(sets: &[Vec<Stage>]) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
+fn templates(
+    sets: &[Vec<Stage>],
+) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String> {
     let mut images = Vec::new();
     let mut counts = Vec::new();
     let mut scalars = Vec::new();
@@ -318,11 +347,15 @@ fn templates(sets: &[Vec<Stage>]) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String>
             images.extend_from_slice(stage.main.bytes());
             images.resize(MAIN_STEP as usize * (ordinal + 1), 0);
             for &(offset, bytes, shift) in &stage.counts {
-                counts.extend_from_slice(&((at + offset as u64) as u32).to_le_bytes());
+                counts.extend_from_slice(
+                    &((at + offset as u64) as u32).to_le_bytes(),
+                );
                 counts.extend_from_slice(&[bytes, 0, shift, set as u8]);
             }
             for &(offset, constant) in &stage.scalars {
-                scalars.extend_from_slice(&((at + offset as u64) as u32).to_le_bytes());
+                scalars.extend_from_slice(
+                    &((at + offset as u64) as u32).to_le_bytes(),
+                );
                 scalars.extend_from_slice(&[4, 1, constant, set as u8]);
             }
         }
@@ -330,41 +363,13 @@ fn templates(sets: &[Vec<Stage>]) -> Result<(Vec<u8>, Vec<u8>, Vec<u8>), String>
     Ok((images, counts, scalars))
 }
 
-// Frame of the body (native stack, write-back alias).
-const SAVED: u32 = 96;
-const L_ROWS: u32 = SAVED;
-const L_DONE: u32 = SAVED + 8;
-const L_R: u32 = SAVED + 16;
-/// The rows a slice each input set's counts name.
-const L_PATCHED: u32 = SAVED + 24;
-const L_BASE: u32 = SAVED + 40;
-const L_TOTAL: u32 = SAVED + 48;
-const L_LOW: u32 = SAVED + 56;
-const L_HIGH: u32 = SAVED + 64;
-const L_OVERFLOW: u32 = SAVED + 72;
-const L_START: u32 = SAVED + 80;
-const L_DAYS: u32 = SAVED + 88;
-const L_DISCOUNT_LOW: u32 = SAVED + 96;
-const L_SPAN: u32 = SAVED + 104;
-const L_LIMIT: u32 = SAVED + 112;
-const L_RESULTS: u32 = SAVED + 120;
-const L_RESULTS_PA: u32 = SAVED + 128;
-/// Column bases (guest offsets), then the call constants (u32 each).
-const L_COLUMNS: u32 = SAVED + 136;
-const L_CONSTANTS: u32 = SAVED + 168;
-/// Nonzero while the scratch holds Main bytes its caches have not cleaned.
-const L_DIRTY: u32 = SAVED + 192;
-/// The input set of the current pass, and the next pass's start and rows.
-const L_SET: u32 = SAVED + 200;
-const L_NEXT_DONE: u32 = SAVED + 208;
-const L_NEXT_R: u32 = SAVED + 216;
-const LOCALS_END: u32 = SAVED + 224;
-const FRAME: u32 = LOCALS_END + 256 + (SLICES * RESULT_STRIDE) as u32;
-/// Native stack of the body.
-pub const STACK_BYTES: usize = FRAME as usize + 16;
-
 /// `X{dst} = PA` of the write-back VA in X{va}: `at s1e1r` and `par_el1`.
-fn physical(a: &mut RngdAssembler, dst: u8, va: u8, scratch: u8) -> Result<(), String> {
+fn physical(
+    a: &mut RngdAssembler,
+    dst: u8,
+    va: u8,
+    scratch: u8,
+) -> Result<(), String> {
     a.emit_word(0xd508_7800 | u32::from(va)); // at s1e1r, x{va}
     a.emit_word(0xd503_3fdf); // isb
     a.emit_word(0xd538_7400 | u32::from(dst)); // mrs x{dst}, par_el1
@@ -374,37 +379,6 @@ fn physical(a: &mut RngdAssembler, dst: u8, va: u8, scratch: u8) -> Result<(), S
     a.and_reg64(scratch, va, scratch)?;
     a.orr_reg64(dst, dst, scratch)
 }
-
-/// A data-cache operation `op` (a `dc` word without its register) over
-/// `[X{at}, X{at} + X{bytes})`. Uses X8..X11.
-fn cache_range(a: &mut RngdAssembler, op: u32, at: u8, bytes: u8) -> Result<(), String> {
-    a.emit_word(0xd53b_002a); // mrs x10, ctr_el0
-    a.lsr_imm64(10, 10, 16)?;
-    a.mov_imm64(11, 15)?;
-    a.and_reg64(10, 10, 11)?;
-    a.mov_imm64(11, 4)?;
-    a.emit_word(0x9aca_216a); // lslv x10, x11, x10
-    a.sub_imm64(11, 10, 1)?;
-    a.mov_imm64(8, u64::MAX)?;
-    a.eor_reg64(11, 11, 8)?;
-    a.and_reg64(8, at, 11)?;
-    a.add_reg64(9, at, bytes)?;
-    let (next, done) = (a.label(), a.label());
-    a.dsb_sy();
-    a.bind(next)?;
-    a.cmp_reg64(8, 9)?;
-    a.b_cond(Condition::Cs, done)?;
-    a.emit_word(op | 8);
-    a.add_reg64(8, 8, 10)?;
-    a.b(next)?;
-    a.bind(done)?;
-    a.dsb_sy();
-    Ok(())
-}
-
-const DC_CVAC: u32 = 0xd50b_7a20;
-const DC_IVAC: u32 = 0xd508_7620;
-const DC_CIVAC: u32 = 0xd50b_7e20;
 
 /// The scalar scan over rows `[X0, X1)`, added to the frame's total. Uses
 /// X0..X17 and X24..X26.
@@ -462,8 +436,14 @@ fn umin(a: &mut RngdAssembler, dst: u8, bound: u8) -> Result<(), String> {
 /// `(x - low) mod 2^64 <= span` as `(a, len)`, `x - a mod 2^32 < len`.
 /// X4 = low, X5 = span on entry; X2 = a, X3 = len on exit. Uses X6, X7.
 fn discount_ring(a: &mut RngdAssembler) -> Result<(), String> {
-    let (all, wrapped, set, low_high, joined, empty) =
-        (a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+    let (all, wrapped, set, low_high, joined, empty) = (
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+    );
     a.mov_imm64(6, u64::MAX)?;
     a.cmp_reg64(5, 6)?;
     a.b_cond(Condition::Eq, all)?;
@@ -521,42 +501,92 @@ fn ring_constants(a: &mut RngdAssembler, slot: u8) -> Result<(), String> {
 /// table, with `prefetch` the next pass's columns into the other set (tags
 /// 6..9) beside the Mains, then the result flits (tag 5); with `inputs` the
 /// set's own columns first (tags 1..4). Each batch holds at most 60 commands.
-fn pass_batches(stages: usize, set: usize, inputs: bool, prefetch: bool, branches: &[Option<u64>])
-    -> Result<Vec<Vec<(TucCommand, [TucOperand; 4])>>, String>
-{
+fn pass_batches(
+    stages: usize,
+    set: usize,
+    inputs: bool,
+    prefetch: bool,
+    branches: &[Option<u64>],
+) -> Result<Vec<Vec<(TucCommand, [TucOperand; 4])>>, String> {
     let imm = TucOperand::Immediate;
     let empty = [imm(0); 4];
     let load = TucCommand::registers(4, [0; 4], false)?;
     let write = TucCommand::registers(2, [0, 1, 0, 0], false)?;
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
-    let slot = |index: u64, tag: u64| [imm((SCM_DESCRIPTORS + 256 * index) | tag << 40), imm(EMPTY_SLOT),
-        imm(EMPTY_SLOT), imm(EMPTY_SLOT)];
+    let slot = |index: u64, tag: u64| {
+        [
+            imm((SCM_DESCRIPTORS + 256 * index) | tag << 40),
+            imm(EMPTY_SLOT),
+            imm(EMPTY_SLOT),
+            imm(EMPTY_SLOT),
+        ]
+    };
     let columns = COLUMNS.len() as u64;
     let mut commands = vec![
-        (TucCommand::imm_to_sfr(0, 1)?, [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)]),
-        (load, [imm(0x00ff_0200_1000_0000 | SCM_PAGES), imm(0), imm(0), imm(0)]),
-        (TucCommand::imm_to_sfr(0, 128)?, [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::imm_to_sfr(0, 1)?,
+            [imm(0x0000_0001_00ff_0030), imm(0), imm(0), imm(0)],
+        ),
+        (
+            load,
+            [
+                imm(0x00ff_0200_1000_0000 | SCM_PAGES),
+                imm(0),
+                imm(0),
+                imm(0),
+            ],
+        ),
+        (
+            TucCommand::imm_to_sfr(0, 128)?,
+            [imm(0x0000_0001_00ff_0200), imm(0), imm(0), imm(0)],
+        ),
     ];
     if inputs {
-        for column in 0..columns { commands.push((dma, slot(set as u64 * columns + column, column + 1))); }
-        for tag in 1..=columns as u16 { commands.push((TucCommand::wait(false, 1, tag), empty)); }
+        for column in 0..columns {
+            commands
+                .push((dma, slot(set as u64 * columns + column, column + 1)));
+        }
+        for tag in 1..=columns as u16 {
+            commands.push((TucCommand::wait(false, 1, tag), empty));
+        }
     }
     if prefetch {
         let other = 1 - set as u64;
-        for column in 0..columns { commands.push((dma, slot(other * columns + column, column + 6))); }
+        for column in 0..columns {
+            commands.push((dma, slot(other * columns + column, column + 6)));
+        }
     }
     for index in 0..stages {
         let ordinal = set * stages + index;
-        commands.push((load, [imm(0x00ff_1000_a500_0000 | (SCM_MAINS + MAIN_STEP * ordinal as u64)), imm(0),
-            imm(0), imm(0)]));
+        commands.push((
+            load,
+            [
+                imm(0x00ff_1000_a500_0000
+                    | (SCM_MAINS + MAIN_STEP * ordinal as u64)),
+                imm(0),
+                imm(0),
+                imm(0),
+            ],
+        ));
         if let Some(word) = branches[index] {
-            commands.push((write, [imm(word), imm(0x0000_0008_00ff_1230), imm(0), imm(0)]));
+            commands.push((
+                write,
+                [imm(word), imm(0x0000_0008_00ff_1230), imm(0), imm(0)],
+            ));
         }
-        commands.extend([(TucCommand::execute(false, 0, 0x2b), empty), (TucCommand::wait(false, 0, 0), empty)]);
+        commands.extend([
+            (TucCommand::execute(false, 0, 0x2b), empty),
+            (TucCommand::wait(false, 0, 0), empty),
+        ]);
     }
-    commands.extend([(dma, slot(2 * columns, 5)), (TucCommand::wait(false, 1, 5), empty)]);
+    commands.extend([
+        (dma, slot(2 * columns, 5)),
+        (TucCommand::wait(false, 1, 5), empty),
+    ]);
     if prefetch {
-        for tag in 6..6 + columns as u16 { commands.push((TucCommand::wait(false, 1, tag), empty)); }
+        for tag in 6..6 + columns as u16 {
+            commands.push((TucCommand::wait(false, 1, tag), empty));
+        }
     }
     Ok(commands.chunks(60).map(<[_]>::to_vec).collect())
 }
@@ -584,7 +614,9 @@ fn input_descriptors(a: &mut RngdAssembler) -> Result<(), String> {
         a.mul_reg64(22, 22, 0)?;
         a.mov_imm64(1, SCM_DESCRIPTORS + 256 * index as u64)?;
         a.add_reg64(22, 22, 1)?;
-        for offset in (0..256_u32).step_by(8) { a.store(Width::Dword, 31, 22, offset)?; }
+        for offset in (0..256_u32).step_by(8) {
+            a.store(Width::Dword, 31, 22, offset)?;
+        }
         a.load(Width::Dword, 1, 31, L_COLUMNS + 8 * index as u32)?;
         a.add_reg64(1, 1, 5)?;
         a.lsl_imm64(6, 2, width.trailing_zeros() as u8)?;
@@ -600,7 +632,11 @@ fn input_descriptors(a: &mut RngdAssembler) -> Result<(), String> {
         a.mov_imm64(7, SLICES)?;
         for base in [0x20_u32, 0x50] {
             for axis in 0..8 {
-                let register = match axis { 1 => 6, 2 => 7, _ => 1 };
+                let register = match axis {
+                    1 => 6,
+                    2 => 7,
+                    _ => 1,
+                };
                 a.store(Width::Half, register, 22, base + 2 * axis)?;
             }
         }
@@ -620,8 +656,13 @@ fn input_descriptors(a: &mut RngdAssembler) -> Result<(), String> {
 /// The counts of input set X0's Mains for X3 rows a slice, when they name
 /// another count: the patch table at X{table} of `entries` entries. Uses
 /// X1, X2, X4..X8.
-fn patch_counts(a: &mut RngdAssembler, table: crate::compiler::isa::Label, entries: u64) -> Result<(), String> {
-    let (next, half, word, stored, done) = (a.label(), a.label(), a.label(), a.label(), a.label());
+fn patch_counts(
+    a: &mut RngdAssembler,
+    table: crate::compiler::isa::Label,
+    entries: u64,
+) -> Result<(), String> {
+    let (next, half, word, stored, done) =
+        (a.label(), a.label(), a.label(), a.label(), a.label());
     a.lsl_imm64(8, 0, 3)?;
     a.add_imm64(8, 8, L_PATCHED as u16)?;
     a.mov_sp(7)?;
@@ -673,8 +714,25 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
     let (images, counts, scalars) = templates(&sets)?;
     let mut a = RngdAssembler::new();
     let skip = a.label();
-    let (pass, tail, stalled, narrow_sum, next_pass, scalar_entry, descriptors_entry, patch_entry) =
-        (a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label(), a.label());
+    let (
+        pass,
+        tail,
+        stalled,
+        narrow_sum,
+        next_pass,
+        scalar_entry,
+        descriptors_entry,
+        patch_entry,
+    ) = (
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+        a.label(),
+    );
     a.b(skip)?;
     let page_data = a.append_data_aligned(&sram_page_table(), 16)?;
     let image_data = a.append_data_aligned(&images, 16)?;
@@ -725,7 +783,9 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
     a.cmp_reg64(3, 6)?;
     a.csel64(3, 3, 6, Condition::Lt)?;
     ring_constants(&mut a, C_QUANTITY)?;
-    for local in [L_LOW, L_HIGH, L_OVERFLOW, L_DONE, L_SET] { a.store(Width::Dword, 31, 31, local)?; }
+    for local in [L_LOW, L_HIGH, L_OVERFLOW, L_DONE, L_SET] {
+        a.store(Width::Dword, 31, 31, local)?;
+    }
     // Physical addresses: the guest block and the frame's result area.
     physical(&mut a, 1, 20, 2)?;
     a.store(Width::Dword, 1, 31, L_BASE)?;
@@ -735,12 +795,15 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
     physical(&mut a, 2, 1, 3)?;
     a.store(Width::Dword, 2, 31, L_RESULTS_PA)?;
     a.mov_imm64(3, SLICES * RESULT_STRIDE)?;
-    cache_range(&mut a, DC_CIVAC, 1, 3)?;
+    a.cache_range(DC_CIVAC, 1, 3)?;
     // The page table and the Main templates enter the scratch once for this
     // text (its address and the templates' word sum name them); the call
     // constants enter their fields when they change.
-    let stamp = images.chunks(8).fold(0_u64, |sum, word|
-        sum.wrapping_add(u64::from_le_bytes(word.try_into().unwrap_or_default())));
+    let stamp = images.chunks(8).fold(0_u64, |sum, word| {
+        sum.wrapping_add(u64::from_le_bytes(
+            word.try_into().unwrap_or_default(),
+        ))
+    });
     {
         let (held, same, written) = (a.label(), a.label(), a.label());
         a.mov_imm64(24, SCM_STATE)?;
@@ -753,11 +816,25 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
         a.adr(1, page_data)?;
         a.mov_imm64(2, SCM_PAGES)?;
         a.mov_imm64(3, 16)?;
-        crate::compiler::native_core::copy_words(&mut a, 1, 2, 3, 4, [5, 6, 7, 8])?;
+        crate::compiler::native_core::copy_words(
+            &mut a,
+            1,
+            2,
+            3,
+            4,
+            [5, 6, 7, 8],
+        )?;
         a.adr(1, image_data)?;
         a.mov_imm64(2, SCM_MAINS)?;
         a.mov_imm64(3, images.len() as u64 / 8)?;
-        crate::compiler::native_core::copy_words(&mut a, 1, 2, 3, 4, [5, 6, 7, 8])?;
+        crate::compiler::native_core::copy_words(
+            &mut a,
+            1,
+            2,
+            3,
+            4,
+            [5, 6, 7, 8],
+        )?;
         a.store(Width::Dword, 25, 24, 0)?;
         a.store(Width::Dword, 31, 24, 8)?;
         a.store(Width::Dword, 31, 24, 16)?;
@@ -803,7 +880,9 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
     // The out descriptor: each slice's result flits to its frame slot.
     {
         a.mov_imm64(22, SCM_DESCRIPTORS + 256 * 2 * COLUMNS.len() as u64)?;
-        for offset in (0..256_u32).step_by(8) { a.store(Width::Dword, 31, 22, offset)?; }
+        for offset in (0..256_u32).step_by(8) {
+            a.store(Width::Dword, 31, 22, offset)?;
+        }
         a.mov_imm64(1, SLICE_WINDOW + u64::from(S_RESULTS))?;
         a.store(Width::Dword, 1, 22, 0x10)?;
         a.load(Width::Dword, 1, 31, L_RESULTS_PA)?;
@@ -811,7 +890,14 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
         a.mov_imm64(1, 1)?;
         a.mov_imm64(2, SLICES)?;
         for base in [0x20_u32, 0x50] {
-            for axis in 0..8 { a.store(Width::Half, if axis == 1 { 2 } else { 1 }, 22, base + 2 * axis)?; }
+            for axis in 0..8 {
+                a.store(
+                    Width::Half,
+                    if axis == 1 { 2 } else { 1 },
+                    22,
+                    base + 2 * axis,
+                )?;
+            }
         }
         a.mov_imm64(1, RESULT_BYTES)?;
         a.store(Width::Word, 1, 22, 0x30)?;
@@ -865,13 +951,16 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
         zero_branch(&mut a, 1, descriptors)?;
         a.store(Width::Dword, 31, 31, L_DIRTY)?;
         a.mov_imm64(1, SCM_PAGES)?;
-        a.mov_imm64(2, SCM_MAINS + MAIN_STEP * images.len() as u64 / MAIN_STEP - SCM_PAGES)?;
-        cache_range(&mut a, DC_CVAC, 1, 2)?;
+        a.mov_imm64(
+            2,
+            SCM_MAINS + MAIN_STEP * images.len() as u64 / MAIN_STEP - SCM_PAGES,
+        )?;
+        a.cache_range(DC_CVAC, 1, 2)?;
         a.b(cleaned)?;
         a.bind(descriptors)?;
         a.mov_imm64(1, SCM_DESCRIPTORS)?;
         a.mov_imm64(2, 256 * (2 * COLUMNS.len() as u64 + 1))?;
-        cache_range(&mut a, DC_CVAC, 1, 2)?;
+        a.cache_range(DC_CVAC, 1, 2)?;
         a.bind(cleaned)?;
     }
     // The pass's batches: set, whether the first pass stages its own
@@ -880,8 +969,14 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
     a.begin_tuc_queue_with_timeout(11, 12, 13, 16, Some(stalled))?;
     {
         let submitted = a.label();
-        let variants = [(0_usize, true, false), (0, true, true), (0, false, false), (0, false, true),
-            (1, false, false), (1, false, true)];
+        let variants = [
+            (0_usize, true, false),
+            (0, true, true),
+            (0, false, false),
+            (0, false, true),
+            (1, false, false),
+            (1, false, true),
+        ];
         let labels = variants.iter().map(|_| a.label()).collect::<Vec<_>>();
         // Selector: set · 4 + first · 2 + prefetch, the first pass alone
         // staging its own columns.
@@ -911,8 +1006,15 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
         a.b(submitted)?;
         for (&(set, first, prefetch), &label) in variants.iter().zip(&labels) {
             a.bind(label)?;
-            for commands in pass_batches(count, set, first, prefetch, &branches)? {
-                a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(stalled))?;
+            for commands in
+                pass_batches(count, set, first, prefetch, &branches)?
+            {
+                a.submit_tuc_batch_with_completion(
+                    &commands,
+                    11,
+                    [12, 13, 14, 15],
+                    Some(stalled),
+                )?;
             }
             a.b(submitted)?;
         }
@@ -920,7 +1022,7 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
     }
     a.load(Width::Dword, 1, 31, L_RESULTS)?;
     a.mov_imm64(3, SLICES * RESULT_STRIDE)?;
-    cache_range(&mut a, DC_IVAC, 1, 3)?;
+    a.cache_range(DC_IVAC, 1, 3)?;
     // Narrow domain and the exact lane sums: X2 the sum, X3 the bad bits,
     // X4 the largest discount, X5 the largest price.
     a.load(Width::Dword, 1, 31, L_RESULTS)?;
@@ -949,7 +1051,9 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
                 a.eor_reg64(7, 7, 6)?;
                 a.lsr_imm64(8, 7, 31)?;
                 a.orr_reg64(3, 3, 8)?;
-                if let Some(register) = track { umax(&mut a, register, 7)?; }
+                if let Some(register) = track {
+                    umax(&mut a, register, 7)?;
+                }
             }
         }
         a.add_imm64(1, 1, RESULT_STRIDE as u16)?;
@@ -1030,11 +1134,18 @@ pub fn emit() -> Result<NativeDeviceTask, String> {
     a.bind(patch_entry)?;
     patch_counts(&mut a, count_data, counts.len() as u64 / 8)?;
     a.ret(30)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 64 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 64,
+    })
 }
 
 /// Branch to `target` when X{register} holds 0.
-fn zero_branch(a: &mut RngdAssembler, register: u8, target: crate::compiler::isa::Label) -> Result<(), String> {
+fn zero_branch(
+    a: &mut RngdAssembler,
+    register: u8,
+    target: crate::compiler::isa::Label,
+) -> Result<(), String> {
     a.cmp_imm64(register, 0)?;
     a.b_cond(Condition::Eq, target)
 }

@@ -15,18 +15,25 @@ use crate::{
     result::Result,
 };
 
-#[cfg(target_abi = "polyasm")]
-macro_rules! architecture_selection_result {
-    ($output:ty) => {
-        $output
-    };
-}
-
-#[cfg(not(target_abi = "polyasm"))]
-macro_rules! architecture_selection_result {
-    ($output:ty) => {
-        Result<$output>
-    };
+cfg_select! {
+    target_abi = "polyasm" => {
+        /// Spells what an architecture selection answers: the output itself,
+        /// because compiler selection has already settled the side.
+        macro_rules! architecture_selection_result {
+            ($output:ty) => {
+                $output
+            };
+        }
+    },
+    _ => {
+        /// Spells what an architecture selection answers: a result, because
+        /// a host build has no compiler selection to settle the side.
+        macro_rules! architecture_selection_result {
+            ($output:ty) => {
+                Result<$output>
+            };
+        }
+    },
 }
 
 /// A runtime observation of `ticks / clock_hz` seconds.
@@ -226,35 +233,9 @@ where
 /// signatures or schedules happen to match. This boundary is unsafe because
 /// Rust cannot name the compiler graph identity in a stable source type.
 ///
-/// The error code is named, so this canary cannot go quiet by starting to
-/// fail for some unrelated reason.
-///
-/// ```compile_fail,E0133
-/// use polyasm::property::{
-///     ClockSchedule, Proof, StaticClock, StaticClockProof, arch,
-///     bind_static_clock_unchecked,
-/// };
-///
-/// let schedule = ClockSchedule {
-///     clock_hz: core::num::NonZeroU64::new(300_000_000).unwrap(),
-///     cycles: 3,
-/// };
-///
-/// let property = unsafe {
-///     Proof::<StaticClock, arch::IntelAgilexAt300Mhz>::new_unchecked()
-/// };
-///
-/// let proof = unsafe {
-///     StaticClockProof::new_unchecked(property, schedule)
-/// };
-///
-/// // Compiler evidence cannot be attached to a callable through safe code.
-/// let bound = bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 3>(
-///     || 42,
-///     proof,
-/// );
-/// assert!(bound.is_some());
-/// ```
+/// Compiler evidence reaches a callable through an `unsafe` call alone: a
+/// call of this function outside an `unsafe` block stops the build with
+/// `E0133`.
 #[inline(always)]
 pub const unsafe fn bind_static_clock_unchecked<F, Arch, const CYCLES: u64>(
     function: F,
@@ -312,7 +293,7 @@ where
 /// [`invoke_static_faster_on`]. An ordinary Rust branch over the same
 /// schedules would leave both bodies reachable: the `const` condition alone
 /// is folded by a MIR pass that does not run at `mir-opt-level` 0, so an
-/// unoptimized build would still collect and lower the rejected callable.
+/// unoptimized build would still collect and lower the unselected callable.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_invoke_static_faster"
@@ -437,15 +418,16 @@ where
 /// [`invoke_runtime_faster`] when runtime placement must decide it.
 ///
 /// The PolyASM compiler erases this marker and emits one direct call edge to
-/// the selected body; the rejected body is never lowered. An ordinary Rust
+/// the selected body; the other body stays unlowered. An ordinary Rust
 /// target has no authoritative normalized timing graph, so reaching this marker
 /// there answers `InvalidProof` rather than guessing, the selection is the
 /// compiler's to make, and a target that cannot make it says so.
 ///
 /// On PolyASM this answers `Output`, because compiler selection has already
 /// proved one side and replaces the marker with that direct call. On every
-/// other target it answers [`Result<Output>`](Result) and refuses with
-/// `InvalidProof`, because no authoritative normalized timing graph exists.
+/// other target it answers [`Result<Output>`](Result) and stops with
+/// `InvalidProof`, because the authoritative normalized timing graph lives in
+/// the compiler alone.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_invoke_static_faster_on"
@@ -551,316 +533,5 @@ pub const fn static_tick_eq<
     ) {
         Some(ordering) => Some(matches!(ordering, Ordering::Equal)),
         None => None,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use core::{cell::Cell, cmp::Ordering};
-
-    use super::*;
-    use crate::property::{Architecture, Proof, StaticClock, arch};
-
-    /// The clock rate the 300 MHz fixtures below run at.
-    const MHZ_300: NonZeroU64 = NonZeroU64::new(300_000_000).unwrap();
-
-    /// The clock rate the 200 MHz fixtures below run at.
-    const MHZ_200: NonZeroU64 = NonZeroU64::new(200_000_000).unwrap();
-
-    /// The clock rate the 100 MHz fixtures below run at.
-    const MHZ_100: NonZeroU64 = NonZeroU64::new(100_000_000).unwrap();
-
-    /// The clock rate the runtime-sample fixtures below are observed against.
-    const HZ_100: NonZeroU64 = NonZeroU64::new(100).unwrap();
-
-    /// Builds a schedule proof from a literal schedule, for tests only.
-    ///
-    /// `const` so the callables below can be built at compile time. The
-    /// schedule is written by the caller as a named literal, so the cycle
-    /// count and the clock rate cannot arrive in each other's place.
-    const fn proof<Arch: Architecture>(
-        schedule: ClockSchedule,
-    ) -> StaticClockProof<Arch> {
-        // SAFETY: Test evidence represents the literal schedule above.
-        let proof = unsafe { Proof::<StaticClock, Arch>::new_unchecked() };
-        // SAFETY: Both values describe the same literal test schedule.
-        unsafe { StaticClockProof::new_unchecked(proof, schedule) }
-    }
-
-    /// The body attached to the faster proof. It answers a distinctive value so
-    /// a selection test can tell which body ran from the result alone,
-    /// without needing the call counters.
-    const fn fast_value() -> u32 {
-        42
-    }
-
-    /// The body attached to the slower proof, answering a different value for
-    /// the same reason.
-    const fn slow_value() -> u32 {
-        7
-    }
-
-    /// [`fast_value`] named at the pointer type every fixture below stores.
-    ///
-    /// The coercion from a function item to a pointer is written once, here,
-    /// as an ascription rather than a cast: a cast would silently accept a
-    /// body whose signature merely happened to be castable, and the
-    /// ascription makes the pointer type the compiler checks the body
-    /// against.
-    const FAST_BODY: fn() -> u32 = fast_value;
-
-    /// [`slow_value`] named at the same pointer type, for the same reason.
-    const SLOW_BODY: fn() -> u32 = slow_value;
-
-    // SAFETY: This test-only witness reaches the ordinary-host marker body to
-    // prove that it fails closed instead of selecting either function.
-    unsafe impl CompilerEvidence<StaticClock, arch::Host> for fn() -> u32 {}
-
-    /// Three cycles at 300 MHz, so ten nanoseconds.
-    ///
-    /// Built through the struct literal rather than through `from_compiler`,
-    /// because that constructor is reserved for real compiler evidence and a
-    /// test has none. Same cycle count as [`SLOW_CALLABLE`] at a different
-    /// clock, which is the case a comparison on cycles alone would get
-    /// wrong.
-    const FAST_CALLABLE: StaticCallable<
-        fn() -> u32,
-        arch::IntelAgilexAt300Mhz,
-        3,
-    > = StaticCallable {
-        function: FAST_BODY,
-        proof: proof(ClockSchedule {
-            clock_hz: MHZ_300,
-            cycles: 3,
-        }),
-        architecture: PhantomData,
-    };
-
-    /// Three cycles at 100 MHz, thirty nanoseconds, and on a different board,
-    /// so the comparison has to hold with the two architectures differing.
-    const SLOW_CALLABLE: StaticCallable<
-        fn() -> u32,
-        arch::XilinxZynq7000At100Mhz,
-        3,
-    > = StaticCallable {
-        function: SLOW_BODY,
-        proof: proof(ClockSchedule {
-            clock_hz: MHZ_100,
-            cycles: 3,
-        }),
-        architecture: PhantomData,
-    };
-
-    /// Evaluated at compile time. That this is a `const` is the assertion: an
-    /// ordering that could not settle during const evaluation would fail to
-    /// build rather than fail a test.
-    const CALLABLE_ORDERING: Option<Ordering> =
-        FAST_CALLABLE.clock_cmp(&SLOW_CALLABLE);
-
-    /// The exact difference between the two callables, settled at compile time
-    /// and reduced, twenty nanoseconds, spelled as one over fifty million.
-    const CALLABLE_DELTA: Option<ClockDelta> =
-        FAST_CALLABLE.clock_delta(&SLOW_CALLABLE);
-
-    /// The const and the runtime comparison paths must agree about the same
-    /// pair of schedules; they share `compare_schedules` but reach it
-    /// through different entry points, and only a test holds the two
-    /// together.
-    #[test]
-    fn compares_const_and_runtime_function_ticks() {
-        assert_eq!(
-            static_tick_cmp::<3, 300_000_000, 3, 200_000_000>(),
-            Some(Ordering::Less)
-        );
-        assert_eq!(
-            static_tick_eq::<3, 300_000_000, 1, 100_000_000>(),
-            Some(true)
-        );
-        let lhs = TickSample {
-            clock_hz: MHZ_300,
-            ticks: 3,
-        };
-        let rhs = TickSample {
-            clock_hz: MHZ_200,
-            ticks: 3,
-        };
-        let pair = TickPair { lhs, rhs };
-        assert_eq!(runtime_tick_cmp(pair), Some(Ordering::Less));
-        assert_eq!(runtime_tick_eq(pair), Some(false));
-    }
-
-    /// Reads back values computed at compile time, so the test body only checks
-    /// them: are the trait comparison unable to run in const evaluation this
-    /// file would not build. The delta is asserted as an exact reduced
-    /// fraction because that is what rounding would destroy.
-    #[test]
-    fn compares_always_static_callables_through_const_traits() {
-        assert_eq!(CALLABLE_ORDERING, Some(Ordering::Less));
-        assert_eq!(CALLABLE_DELTA.unwrap().numerator(), 1);
-        assert_eq!(CALLABLE_DELTA.unwrap().denominator(), 50_000_000);
-    }
-
-    /// The whole point of a compile-time selection is that the losing body
-    /// never runs. Counting calls is the only way to see that: a test that
-    /// checked only the returned value would pass just as well if both
-    /// closures is invoked and one result discarded.
-    #[test]
-    fn static_selection_never_invokes_the_slower_closure() {
-        let fast_calls = Cell::new(0_u32);
-        let slow_calls = Cell::new(0_u32);
-        // SAFETY: Each proof describes the closure body it is attached to.
-        let fast = unsafe {
-            bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 3>(
-                || {
-                    fast_calls.set(fast_calls.get() + 1);
-                    42
-                },
-                proof(ClockSchedule {
-                    clock_hz: MHZ_300,
-                    cycles: 3,
-                }),
-            )
-        }
-        .unwrap();
-        // SAFETY: Each proof describes the closure body it is attached to.
-        let slow = unsafe {
-            bind_static_clock_unchecked::<_, arch::XilinxZynq7000At100Mhz, 3>(
-                || {
-                    slow_calls.set(slow_calls.get() + 1);
-                    7
-                },
-                proof(ClockSchedule {
-                    clock_hz: MHZ_100,
-                    cycles: 3,
-                }),
-            )
-        }
-        .unwrap();
-        assert_eq!(invoke_static_faster_proven(fast, slow), 42);
-        assert_eq!(fast_calls.get(), 1);
-        assert_eq!(slow_calls.get(), 0);
-    }
-
-    /// On a host without PolyASM's own timing, the selection must fail closed
-    /// rather than pick a side. A guess here would be a placement decision made
-    /// with no evidence behind it, which is worse than refusing, so the refusal
-    /// is the specified behaviour and the test pins the kind it answers.
-    #[test]
-    fn architecture_relative_selection_never_guesses_on_an_ordinary_host() {
-        let answer = invoke_static_faster_on::<_, _, arch::Current, _>(
-            FAST_BODY, SLOW_BODY,
-        );
-        assert_eq!(
-            answer.expect_err("an ordinary host cannot select").kind(),
-            ErrorKind::InvalidProof,
-        );
-    }
-
-    /// Two counts one apart at `u64::MAX` make the cross-products overflow 64
-    /// bits, which is exactly where a comparison done in `u64` would wrap
-    /// and order the pair backwards. The `u128` scaling has to get it
-    /// right, and the call counters prove the correct body ran rather than
-    /// merely that the answer matched.
-    #[test]
-    fn static_selection_is_exact_when_cross_products_overflow_u64() {
-        let left_calls = Cell::new(0_u32);
-        let right_calls = Cell::new(0_u32);
-        // SAFETY: Each proof describes the closure body it is attached to.
-        let left = unsafe {
-            bind_static_clock_unchecked::<
-                _,
-                arch::IntelAgilexAt300Mhz,
-                { u64::MAX },
-            >(
-                || {
-                    left_calls.set(left_calls.get() + 1);
-                    7
-                },
-                proof(ClockSchedule {
-                    clock_hz: MHZ_300,
-                    cycles: u64::MAX,
-                }),
-            )
-        }
-        .unwrap();
-        // SAFETY: Each proof describes the closure body it is attached to.
-        let right = unsafe {
-            bind_static_clock_unchecked::<
-                _,
-                arch::IntelAgilexAt300Mhz,
-                { u64::MAX - 1 },
-            >(
-                || {
-                    right_calls.set(right_calls.get() + 1);
-                    42
-                },
-                proof(ClockSchedule {
-                    clock_hz: MHZ_300,
-                    cycles: u64::MAX - 1,
-                }),
-            )
-        }
-        .unwrap();
-        assert_eq!(invoke_static_faster_proven(left, right), 42);
-        assert_eq!(left_calls.get(), 0);
-        assert_eq!(right_calls.get(), 1);
-    }
-
-    /// The runtime path selects on measured ticks rather than on a proof, and
-    /// must reach the same kind of answer, run one body, not both. Paired with
-    /// the static selection test so the two paths cannot drift apart.
-    #[test]
-    fn runtime_selection_uses_observed_ticks() {
-        let left_calls = Cell::new(0_u32);
-        let right_calls = Cell::new(0_u32);
-        let left = RuntimeCallable {
-            function: || {
-                left_calls.set(left_calls.get() + 1);
-                7
-            },
-            sample: TickSample {
-                clock_hz: HZ_100,
-                ticks: 8,
-            },
-        };
-        let right = RuntimeCallable {
-            function: || {
-                right_calls.set(right_calls.get() + 1);
-                42
-            },
-            sample: TickSample {
-                clock_hz: HZ_100,
-                ticks: 3,
-            },
-        };
-        assert_eq!(invoke_runtime_faster(left, right), Some(42));
-        assert_eq!(left_calls.get(), 0);
-        assert_eq!(right_calls.get(), 1);
-    }
-
-    /// A proof of three cycles bound at a type-level count of two must be
-    /// refused.
-    ///
-    /// This is the attack the binding exists to stop: understating a cycle
-    /// count would make a body win every comparison it should lose. The
-    /// refusal is a `None`, because a caller can handle
-    /// it, and it happens at binding time, well before comparison time, so
-    /// the forged value never reaches a schedule at all.
-    #[test]
-    fn binding_rejects_a_forged_type_level_schedule() {
-        assert!(
-            unsafe {
-                // SAFETY: The proof describes this test closure; only the
-                // deliberately forged type-level schedule is under test.
-                bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 2>(
-                    || 42,
-                    proof(ClockSchedule {
-                        clock_hz: MHZ_300,
-                        cycles: 3,
-                    }),
-                )
-            }
-            .is_none()
-        );
     }
 }

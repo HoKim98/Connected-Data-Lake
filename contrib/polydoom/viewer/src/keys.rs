@@ -1,54 +1,15 @@
-//! Keyboard mapping to the engine's key codes (m_controls.rs values).
+//! Keyboard mapping to the DOOM key codes of [`polydoom_pure::keys`].
 //!
 //! winit logical keys (layout-aware) come first, winit physical key codes
 //! (evdev scan codes) second. The guest's X11 client
 //! (`guest/src/keys.rs`) maps X11 keysyms onto the same values.
 
+use polydoom_pure::keys::{
+    BACKSPACE, DELETE, DOWN_ARROW, END, ENTER, ESCAPE, FIRE, HOME, INSERT,
+    LEFT_ARROW, PAGE_DOWN, PAGE_UP, PAUSE, RALT, RIGHT_ARROW, RSHIFT,
+    STRAFE_LEFT, STRAFE_RIGHT, TAB, UP_ARROW, USE, from_char, function,
+};
 use winit::keyboard::{Key, KeyCode, NamedKey};
-
-pub const RIGHT_ARROW: u8 = 0xae;
-pub const LEFT_ARROW: u8 = 0xac;
-pub const UP_ARROW: u8 = 0xad;
-pub const DOWN_ARROW: u8 = 0xaf;
-pub const STRAFE_LEFT: u8 = 0xa0;
-pub const STRAFE_RIGHT: u8 = 0xa1;
-pub const USE: u8 = 0xa2;
-pub const FIRE: u8 = 0xa3;
-pub const ESCAPE: u8 = 27;
-pub const ENTER: u8 = 13;
-pub const TAB: u8 = 9;
-pub const BACKSPACE: u8 = 0x7f;
-pub const PAUSE: u8 = 0xff;
-pub const RSHIFT: u8 = 0x80 + 0x36;
-pub const RALT: u8 = 0x80 + 0x38;
-
-/// Function keys F1..F12.
-pub fn function(number: u8) -> Option<u8> {
-    match number {
-        1..=10 => Some(0x80 + 0x3b + number - 1),
-        11 => Some(0x80 + 0x57),
-        12 => Some(0x80 + 0x58),
-        _ => None,
-    }
-}
-
-/// Printable character to engine key: letters fold to lowercase, Space is
-/// "use", "," and "." strafe, "+" and "=" grow the view, "-" and "_" shrink it.
-pub fn from_char(character: char) -> Option<u8> {
-    Some(match character {
-        ' ' => USE,
-        ',' | '<' => STRAFE_LEFT,
-        '.' | '>' => STRAFE_RIGHT,
-        '=' | '+' => b'=',
-        '-' | '_' => b'-',
-        '\t' => TAB,
-        '\r' | '\n' => ENTER,
-        '\u{1b}' => ESCAPE,
-        '\u{8}' | '\u{7f}' => BACKSPACE,
-        other if other.is_ascii_graphic() => other.to_ascii_lowercase() as u8,
-        _ => return None,
-    })
-}
 
 /// winit logical key (layout-aware, modifiers stripped) to engine key.
 pub fn from_logical(key: &Key) -> Option<u8> {
@@ -56,7 +17,9 @@ pub fn from_logical(key: &Key) -> Option<u8> {
         Key::Character(text) => {
             let mut characters = text.chars();
             match (characters.next(), characters.next()) {
-                (Some(character), None) => from_char(character),
+                (Some(character), None) => {
+                    u8::try_from(character).ok().and_then(from_char)
+                }
                 _ => None,
             }
         }
@@ -65,6 +28,7 @@ pub fn from_logical(key: &Key) -> Option<u8> {
     }
 }
 
+/// winit named key to engine key.
 fn from_named(named: NamedKey) -> Option<u8> {
     use NamedKey as N;
     Some(match named {
@@ -81,12 +45,12 @@ fn from_named(named: NamedKey) -> Option<u8> {
         N::Tab => TAB,
         N::Backspace => BACKSPACE,
         N::Pause => PAUSE,
-        N::Home => 0x80 + 0x47,
-        N::End => 0x80 + 0x4f,
-        N::PageUp => 0x80 + 0x49,
-        N::PageDown => 0x80 + 0x51,
-        N::Insert => 0x80 + 0x52,
-        N::Delete => 0x80 + 0x53,
+        N::Home => HOME,
+        N::End => END,
+        N::PageUp => PAGE_UP,
+        N::PageDown => PAGE_DOWN,
+        N::Insert => INSERT,
+        N::Delete => DELETE,
         N::F1 => return function(1),
         N::F2 => return function(2),
         N::F3 => return function(3),
@@ -124,12 +88,12 @@ pub fn from_code(code: KeyCode) -> Option<u8> {
         K::Pause => PAUSE,
         K::Equal => b'=',
         K::Minus => b'-',
-        K::Home => 0x80 + 0x47,
-        K::End => 0x80 + 0x4f,
-        K::PageUp => 0x80 + 0x49,
-        K::PageDown => 0x80 + 0x51,
-        K::Insert => 0x80 + 0x52,
-        K::Delete => 0x80 + 0x53,
+        K::Home => HOME,
+        K::End => END,
+        K::PageUp => PAGE_UP,
+        K::PageDown => PAGE_DOWN,
+        K::Insert => INSERT,
+        K::Delete => DELETE,
         K::F1 => return function(1),
         K::F2 => return function(2),
         K::F3 => return function(3),
@@ -203,7 +167,7 @@ pub fn from_name(name: &str) -> Option<u8> {
         "pause" => PAUSE,
         _ => {
             if let Some(number) =
-                lower.strip_prefix('f').and_then(|n| n.parse::<u8>().ok())
+                lower.strip_prefix('f').and_then(|n| n.parse::<u32>().ok())
             {
                 return function(number);
             }

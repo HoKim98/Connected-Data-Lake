@@ -3,11 +3,11 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 use core::fmt::Write;
-use tensor_guest::{consts::MESSAGES, engine};
 use wasm_direct_core::{
     builtins::clock, error::ErrorKind, fs, math::consts::*, path::PathBuf,
     result::Result,
 };
+use wasm_direct_example_tensor_guest::{consts::MESSAGES, engine};
 use wasm_direct_service_ai_inference_protocol::{
     request::Chat, response::text,
 };
@@ -46,7 +46,7 @@ async fn run(arguments: &[&str]) -> Result<()> {
 
 fn main() -> Result<()> {
     use clap::Parser;
-    let args = example_runner::Arguments::parse();
+    let args = wasm_direct_example_base::Arguments::parse();
     let arguments: Vec<_> = args.arguments.iter().map(String::as_str).collect();
     wasm_direct_core::try_block_on(run(&arguments))
 }

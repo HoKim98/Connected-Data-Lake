@@ -13,19 +13,22 @@ fn invalid(s: impl ToString) -> io::Error {
 }
 pub fn run_from_environment()
 -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let input = PathBuf::from(example_runner::setting("PLACEMENT_SNAPSHOT")?);
-    let output =
-        PathBuf::from(example_runner::setting("PLACEMENT_OUTPUT_DIR")?);
+    let input =
+        PathBuf::from(wasm_direct_example_base::setting("PLACEMENT_SNAPSHOT")?);
+    let output = PathBuf::from(wasm_direct_example_base::setting(
+        "PLACEMENT_OUTPUT_DIR",
+    )?);
     fs::create_dir_all(&output)?;
     let budget: usize =
-        example_runner::setting("PLACEMENT_OPERATOR_BYTES")?.parse()?;
-    let batch: usize = example_runner::setting("PLACEMENT_BATCH")
+        wasm_direct_example_base::setting("PLACEMENT_OPERATOR_BYTES")?
+            .parse()?;
+    let batch: usize = wasm_direct_example_base::setting("PLACEMENT_BATCH")
         .unwrap_or_else(|_| "1024".into())
         .parse()?;
     let expected_rows: u64 =
-        example_runner::setting("PLACEMENT_EXPECT_ROWS")?.parse()?;
+        wasm_direct_example_base::setting("PLACEMENT_EXPECT_ROWS")?.parse()?;
     let expected_sum: i128 =
-        example_runner::setting("PLACEMENT_EXPECT_SUM")?.parse()?;
+        wasm_direct_example_base::setting("PLACEMENT_EXPECT_SUM")?.parse()?;
     let root = loop {
         let p = output.join(format!(
             "spill-{}-{}",

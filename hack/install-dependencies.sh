@@ -3,7 +3,7 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -e -o pipefail
 
 ###########################################################
@@ -64,7 +64,7 @@ ${_PROMPT} apt-get install -y \
 rustup default stable
 
 ###########################################################
-#   Install Wasmtime (for testing)                        #
+#   Install Wasmtime (wasm32-wasip2 runner)               #
 ###########################################################
 
 cargo install wasmtime-cli \

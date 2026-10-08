@@ -45,8 +45,8 @@ pub fn command(args: &[String]) -> io::Result<bool> {
     let output = Path::new(&args[3]);
     let generator = args.get(4).map(String::as_str).unwrap_or("tpchgen-cli");
     let adapter = args.get(5).map(PathBuf::from).unwrap_or(
-        example_runner::current_executable()?
-            .with_file_name("placement-cost-parquet-runner"),
+        wasm_direct_example_base::current_executable()?
+            .with_file_name("wasm-direct-example-placement-cost-parquet"),
     );
     fs::create_dir(output)?;
     let mut generation = Command::new(generator);

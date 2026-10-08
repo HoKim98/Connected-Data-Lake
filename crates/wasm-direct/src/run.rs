@@ -11,7 +11,7 @@ use wasm_direct_core::{
 #[cfg(feature = "dylib-polytime")]
 use wasm_direct_dylib_polytime as polytime;
 
-use crate::{guest::dispatch, watcher::validate_filename};
+use crate::{guest::dispatch, watcher::module_type};
 
 /// An enumeration for the WebAssembly runtimes one guest can be run on.
 ///
@@ -60,8 +60,8 @@ impl Driven for dylib::native::NativeWorkModule {
     fn drive(&self, rt: &LocalRuntime, symbol: &Symbol<String>) -> Result<()> {
         let Symbol { namespace, name } = symbol.clone();
         // SAFETY: the module was opened through `crate::guest::open_native`,
-        // which refuses a library whose strong imports this process does not
-        // define, and a work symbol of a native guest carries the work ABI
+        // which admits only a library whose strong imports this process
+        // defines, and a work symbol of a native guest carries the work ABI
         // this binary's own bindings write.
         let template = unsafe { self.get(namespace, name) }?;
         let instance = template.instantiate()?.typed()?;
@@ -105,8 +105,8 @@ struct EngineSet {
     rt: LocalRuntime,
     /// What a thread of this run builds its own runtime from.
     ///
-    /// [`Self::rt`] is this thread's and cannot be lent to another: a local
-    /// runtime drives the tasks of the thread it was built on. A run that
+    /// [`Self::rt`] belongs to this thread alone: a local runtime drives the
+    /// tasks of the thread it was built on. A run that
     /// drives a guest on more than one thread therefore carries the request
     /// rather than the runtime, and each thread answers it for itself.
     runtime: RuntimeBuilder,
@@ -134,8 +134,9 @@ impl EngineSet {
         rt: &LocalRuntime,
         mut instance: dylib::handle::TypedGuestWork<(), (), T>,
     ) -> Result<()> {
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!("Running one guest work to completion");
+        ::wasm_direct_core::tracing::debug!(
+            "Running one guest work to completion"
+        );
 
         rt.block_on(async move { instance().await })
     }
@@ -187,13 +188,12 @@ impl EngineSet {
     /// thread that made it and leave every other thread's guest with no
     /// memory at all, which is why nothing here reserves and
     /// the PolyASM lane reserves per thread as it instantiates instead.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "drive_threads",
-        level = tracing::Level::INFO,
-        skip(self, module, selected),
+        level = Level::INFO,
         fields(works = selected.len(), threads = ?self.threads),
         err(Display),
-    ))]
+    )]
     fn drive_threads<M: Driven>(
         &self,
         module: &M,
@@ -230,18 +230,19 @@ impl EngineSet {
     /// A native guest and nothing else. The container an emitted image was
     /// written from is no concern of this lane: it neither looks for one
     /// beside the object nor reserves anything from it, because a native guest
-    /// addresses no guest memory and an object that does is refused by
+    /// addresses no guest memory and an object that does stops at
     /// [`crate::guest::open_native`] as an image belonging to the lane that
     /// emits.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "run_native",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(filename = ?filename),
         err(Display),
-    ))]
+    )]
     fn run_native(&self, filename: ::std::path::PathBuf) -> Result<usize> {
-        // SAFETY: the library is one this caller named, and what it may
-        // refuse to open is answered before it is mapped.
+        // SAFETY: the library is one this caller named, and the open answers
+        // an error for an object outside this process's reach before it is
+        // mapped.
         let module = unsafe { crate::guest::open_native(&filename) }?;
         let selected = self.selected(&module)?;
         self.drive_threads(&module, &selected)
@@ -249,26 +250,22 @@ impl EngineSet {
 
     /// Runs every selected work of one PolyASM container, each exactly once.
     ///
-    /// Which lane the container is entered on is the lane's own answer and
-    /// nothing this function decides: an image is emitted and opened, or the
-    /// container is decoded in this process, and either way what comes back
-    /// publishes works under the names the container carries.
+    /// Which lane the container is entered on is the lane's own answer: an
+    /// image is emitted and opened, or the container is decoded in this
+    /// process, and either way what comes back publishes works under the names
+    /// the container carries.
     ///
-    /// What this answers is how many works ran and never how many the table
-    /// holds. Counting the table made every name this command was ever given
-    /// answer the same number: a name no guest publishes reported as many
-    /// works as a name that exists, no guest was entered either way, and every
-    /// green this lane ever printed had measured nothing. So the count is the
-    /// number of guests driven, [`Self::ran`] refuses a run that drove none,
-    /// and a name that selects nothing is refused here exactly as it is for a
-    /// native module.
+    /// What this answers is how many works ran, so the count is the number of
+    /// guests driven, [`Self::ran`] stops a run that drove none
+    /// with an error, and a name that selects nothing stops here exactly as
+    /// it does for a native module.
     #[cfg(feature = "dylib-polytime")]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "run_polytime",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(filename = ?filename),
         err(Display),
-    ))]
+    )]
     fn run_polytime(&self, filename: ::std::path::PathBuf) -> Result<usize> {
         let module = self.polytime.open(&filename)?;
         let selected = self.selected(&module)?;
@@ -278,7 +275,7 @@ impl EngineSet {
     #[cfg(feature = "dylib-wasm-wasmtime")]
     /// Runs one guest work of a Wasmtime module, exactly once.
     ///
-    /// `precompiled` names which loader is used and is never inferred here.
+    /// `precompiled` names which loader is used, as the caller declares it.
     /// `load` is `Module::new`, which compiles the whole module through
     /// Cranelift on every process, so a measured run given a `.wasm` reports
     /// one compilation of the module on top of the work. That cost scales
@@ -288,12 +285,12 @@ impl EngineSet {
     /// The table is ordered before it is filtered, so the works of one module
     /// are driven in the same order on this engine as on the others and a
     /// name picks out the same work wherever it is asked for.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "run_wasmtime",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(filename = ?filename, precompiled = ?precompiled),
         err(Display),
-    ))]
+    )]
     fn run_wasmtime(
         &self,
         filename: ::std::path::PathBuf,
@@ -301,8 +298,7 @@ impl EngineSet {
     ) -> Result<usize> {
         type Arch = u32;
 
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
+        ::wasm_direct_core::tracing::debug!(
             "Loading a Wasmtime module: precompiled={precompiled}"
         );
 
@@ -332,28 +328,17 @@ impl EngineSet {
         Ok(ran)
     }
 
-    /// Runs one artifact, and refuses a run that drove no work at all.
+    /// Runs one artifact, and stops with an error when it drove no work.
     ///
-    /// A filter that matches nothing selects nothing, every loop above then
-    /// falls out of its `for` with no error, and the process exits 0 having
-    /// measured its own startup and called it a guest. That is a recorded
-    /// falsehood, and never a recorded failure, and it is not hypothetical:
-    /// `#[export]` kebab-cases the name it is handed, so the work declared as
-    /// `name = "scale00"` is published as `scale-00`, and `--name scale00`
-    /// produced a complete `perf stat` block, an `exit_status 0` and a figure
-    /// that belonged to no guest. A `--work` ordinal is worse still, because
-    /// an out-of-range index is a number that always looks well formed.
+    /// A filter that matches nothing selects nothing, so an empty selection is
+    /// an error: `#[export]` kebab-cases the name it is handed (the work
+    /// declared as `name = "scale00"` is published as `scale-00`), and a run
+    /// of zero works measures the process startup alone. The two callers of a
+    /// filter (a name and an ordinal) fail the same way.
     ///
-    /// So an empty selection is an error, and the two callers of a filter (a
-    /// name and an ordinal) fail the same way rather than one of them being
-    /// caught by counting output files afterwards.
-    ///
-    /// A precompiled artifact is asked for by name rather than found by
-    /// looking beside the module. Preferring a sibling `.cwasm` whenever one
-    /// happened to exist would make "did this run compile?" depend on what an
-    /// earlier run left in the directory, which is the same class of silent
-    /// substitution as a lane falling back: the measurement has to declare
-    /// what it wants and fail if it is not there.
+    /// A precompiled artifact is asked for by name, so "did this run
+    /// compile?" depends on the request alone: the measurement declares what
+    /// it wants and fails when it is absent.
     fn run(
         &self,
         filename: ::std::path::PathBuf,
@@ -365,7 +350,7 @@ impl EngineSet {
         if filename.extension().is_some_and(|ext| ext == "cwasm") {
             return Self::ran(self.run_wasmtime(filename, true)?, &display);
         }
-        let Some(ty) = validate_filename(&filename) else {
+        let Some(ty) = module_type(&filename) else {
             bail!(InvalidData, "unsupported path: {display}")
         };
         let ran = dispatch!(
@@ -384,7 +369,8 @@ impl EngineSet {
         Self::ran(ran, &display)
     }
 
-    /// Accepts a run that drove at least one work and refuses one that did not.
+    /// Accepts a run that drove at least one work and stops one that drove
+    /// none with an error.
     #[inline]
     fn ran(ran: usize, display: &str) -> Result<()> {
         if ran == 0 {
@@ -459,14 +445,13 @@ impl Builder {
     /// Compiles what the request names, then runs it.
     ///
     /// The compile is the same request the `build` command issues, read from
-    /// one place so the two commands cannot ask `cargo` for different things.
+    /// one place so the two commands ask `cargo` for the same things.
     ///
-    /// A precompiled artifact is left beside every wasm module here and not
-    /// on the measured pass. A measured run must not compile and Wasmtime's
-    /// `Module::new` does, so the compile happens in the pass that is already
-    /// allowed to compile because it is the one that ran `cargo`, and the
-    /// measured pass is handed the `.cwasm` by name. With no artifact
-    /// directory there is nothing to hand it to, so nothing is written.
+    /// A precompiled artifact is left beside every wasm module here, in the
+    /// pass that ran `cargo`. Wasmtime's `Module::new` compiles, so the
+    /// measured pass takes the `.cwasm` by name and compiles nothing. An
+    /// artifact directory is where the `.cwasm` lands, so a request without
+    /// one writes none.
     ///
     /// No PolyASM image is written here, and none is looked for. The lane that
     /// enters a container emits its own image at the moment it opens one, so
@@ -495,7 +480,7 @@ impl Builder {
             wasmtime,
         } = self;
 
-        let temp = crate::build::Request {
+        let temp = crate::guest::Build {
             artifact_dir: artifact_dir.as_deref(),
             features: features.as_deref(),
             package: &package,
@@ -516,7 +501,8 @@ impl Builder {
             {
                 bail!(
                     InvalidInput,
-                    "machine record execution uses --machine-record and its register ABI"
+                    "machine record execution uses --machine-record and its \
+                     register ABI"
                 )
             }
             let result = machine.run(&files);

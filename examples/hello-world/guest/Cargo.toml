@@ -1,17 +1,17 @@
 [package]
-name = "hello-world-guest"
+name = "wasm-direct-example-hello-world-guest"
 
 authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -20,11 +20,10 @@ workspace = true
 [lib]
 crate-type = ["cdylib", "rlib", "staticlib"]
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
-
 [features]
 default = ["unwind"]
 std = ["wasm-direct-core/std"]
+tracing = ["wasm-direct-core/tracing"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
@@ -34,5 +33,3 @@ wasm-direct-core = { workspace = true, features = [
     "macros",
 ] }
 wasm-direct-http = { workspace = true }
-
-httparse = { workspace = true }

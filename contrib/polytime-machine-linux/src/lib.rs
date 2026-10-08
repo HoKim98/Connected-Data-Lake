@@ -25,12 +25,14 @@
 //! `read_data`, `update_data`, and `reset_data` observe, replace, and restore
 //! that same allocation; a test-run repeat retains writes between invocations.
 
+#![cfg_attr(all(feature = "std", target_os = "linux"), feature(macro_attr))]
 #![no_std]
 
 extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+mod consts;
 mod object;
 mod program;
 #[cfg(all(feature = "std", target_os = "linux"))]

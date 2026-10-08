@@ -51,7 +51,7 @@ pub struct AotBackendOptions {
     /// Virtual bytes the body of an uncompiled record occupies.
     ///
     /// A record left out of one pass still has to be a record, so it is
-    /// emitted as the one instruction that refuses to be entered. This is how
+    /// emitted as the one instruction that stops every entry. This is how
     /// wide that instruction is spelled.
     #[arg(
         long = "aot-stub-advance",

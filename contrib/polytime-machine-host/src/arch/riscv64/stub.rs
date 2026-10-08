@@ -1,77 +1,84 @@
 //! RV64GC native entry stubs.
 
-extern crate alloc;
-
-use alloc::vec::Vec;
-use core::mem;
-use polyasm_format::{
+use ::alloc::vec::Vec;
+#[cfg(target_arch = "riscv64")]
+use ::core::mem;
+#[cfg(target_arch = "riscv64")]
+use ::polyasm_format::{
     register::Register as GuestRegister, syscall::PointerWidth, work::Role,
 };
-use wasm_direct_core::{error::error, result::Result};
+use ::wasm_direct_core::{
+    error::error, primitive::SplitPrimitive, result::Result,
+};
 
 use super::emitter::Emission;
 use super::{Register, word_bytes};
+#[cfg(target_arch = "riscv64")]
 use crate::native::{
-    NativeEntryStub, NativeIndirectStub, NativeManifestLengthStub,
-    NativeManifestPointerStub, NativeRefusalStub, NativeStub,
-    NativeStubRelocation, NativeStubTarget,
+    NativeEntryStub, NativeManifestLengthStub, NativeManifestPointerStub,
+    NativeTrapStub,
+};
+use crate::native::{
+    NativeIndirectStub, NativeStub, NativeStubRelocation, NativeStubTarget,
 };
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct IntegerImmediate {
     destination: Register,
     source: Register,
     immediate: i32,
 }
 
-#[derive(Copy, Clone)]
+#[cfg(target_arch = "riscv64")]
+#[derive(Clone, Copy)]
 struct IntegerRegisters {
     destination: Register,
     lhs: Register,
     rhs: Register,
 }
 
-#[derive(Copy, Clone)]
+#[cfg(target_arch = "riscv64")]
+#[derive(Clone, Copy)]
 struct EncodedInteger {
     registers: IntegerRegisters,
     funct3: u32,
     funct7: u32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct IntegerLoad {
     destination: Register,
     base: Register,
     offset: i32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct EncodedLoad {
     loaded: IntegerLoad,
     funct3: u32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct IntegerStore {
     source: Register,
     base: Register,
     offset: i32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct ShiftImmediate {
     destination: Register,
     source: Register,
     amount: u32,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct StubImmediate {
     destination: Register,
     value: u64,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct StubBranch {
     condition: StubCondition,
     lhs: Register,
@@ -79,32 +86,35 @@ struct StubBranch {
     displacement: i32,
 }
 
-#[derive(Copy, Clone)]
+#[cfg(target_arch = "riscv64")]
+#[derive(Clone, Copy)]
 struct StubPendingBranch {
     condition: StubCondition,
     lhs: Register,
     rhs: Register,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct StubJumpRegister {
     destination: Register,
     base: Register,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 struct StubAddress {
     destination: Register,
     target: NativeStubTarget,
 }
 
-#[derive(Copy, Clone)]
+#[cfg(target_arch = "riscv64")]
+#[derive(Clone, Copy)]
 struct StubTransfer {
     patch: usize,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 enum StubCondition {
+    #[cfg(target_arch = "riscv64")]
     Equal,
     NotEqual,
 }
@@ -113,6 +123,7 @@ impl StubCondition {
     #[inline]
     const fn bits(self) -> u32 {
         match self {
+            #[cfg(target_arch = "riscv64")]
             Self::Equal => 0,
             Self::NotEqual => 1,
         }
@@ -137,6 +148,228 @@ impl StubEmission {
         self.code.extend_from_slice(&instruction.to_le_bytes());
     }
 
+    #[inline]
+    fn addi(&mut self, added: IntegerImmediate) -> Result<()> {
+        let IntegerImmediate {
+            destination,
+            source,
+            immediate,
+        } = added;
+        if !(-2048..=2047).contains(&immediate) {
+            return Err(error!(
+                Unsupported,
+                "an RV64 stub I-immediate is outside twelve bits"
+            ));
+        }
+        self.word(
+            ((immediate.cast_unsigned() & 0x0fff) << 20)
+                | (source.bits() << 15)
+                | (destination.bits() << 7)
+                | 0x13,
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn slli(&mut self, shifted: ShiftImmediate) -> Result<()> {
+        let ShiftImmediate {
+            destination,
+            source,
+            amount,
+        } = shifted;
+        if amount >= u64::BITS {
+            return Err(error!(
+                Unsupported,
+                "an RV64 stub shift exceeds its register"
+            ));
+        }
+        self.word(
+            (amount << 20)
+                | (source.bits() << 15)
+                | (1 << 12)
+                | (destination.bits() << 7)
+                | 0x13,
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn ori(&mut self, immediate: IntegerImmediate) -> Result<()> {
+        let IntegerImmediate {
+            destination,
+            source,
+            immediate,
+        } = immediate;
+        if !(0..=0x7ff).contains(&immediate) {
+            return Err(error!(
+                Unsupported,
+                "an RV64 stub OR immediate is outside eleven positive bits"
+            ));
+        }
+        self.word(
+            (immediate.cast_unsigned() << 20)
+                | (source.bits() << 15)
+                | (6 << 12)
+                | (destination.bits() << 7)
+                | 0x13,
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn immediate(&mut self, placed: StubImmediate) -> Result<()> {
+        let StubImmediate { destination, value } = placed;
+        self.addi(IntegerImmediate {
+            destination,
+            source: Register::Zero,
+            immediate: ((value >> 60) & 0x0f).low_half().cast_signed(),
+        })?;
+        for shift in (0..=56_u32).rev().step_by(4) {
+            self.slli(ShiftImmediate {
+                destination,
+                source: destination,
+                amount: 4,
+            })?;
+            self.ori(IntegerImmediate {
+                destination,
+                source: destination,
+                immediate: ((value >> shift) & 0x0f).low_half().cast_signed(),
+            })?;
+        }
+        Ok(())
+    }
+
+    #[inline]
+    fn address(&mut self, addressed: StubAddress) -> Result<()> {
+        let StubAddress {
+            destination,
+            target,
+        } = addressed;
+        let offset = self.offset()?;
+        self.word((destination.bits() << 7) | 0x17);
+        self.addi(IntegerImmediate {
+            destination,
+            source: destination,
+            immediate: 0,
+        })?;
+        self.relocations
+            .push(NativeStubRelocation { offset, target });
+        Ok(())
+    }
+
+    #[inline]
+    fn load(&mut self, encoded: EncodedLoad) -> Result<()> {
+        let EncodedLoad { loaded, funct3 } = encoded;
+        let IntegerLoad {
+            destination,
+            base,
+            offset,
+        } = loaded;
+        if !(-2048..=2047).contains(&offset) {
+            return Err(error!(
+                Unsupported,
+                "an RV64 stub load offset is outside twelve bits"
+            ));
+        }
+        self.word(
+            ((offset.cast_unsigned() & 0x0fff) << 20)
+                | (base.bits() << 15)
+                | (funct3 << 12)
+                | (destination.bits() << 7)
+                | 0x03,
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn load_doubleword(&mut self, loaded: IntegerLoad) -> Result<()> {
+        self.load(EncodedLoad { loaded, funct3: 3 })
+    }
+
+    #[inline]
+    fn store_doubleword(&mut self, stored: IntegerStore) -> Result<()> {
+        let IntegerStore {
+            source,
+            base,
+            offset,
+        } = stored;
+        if !(-2048..=2047).contains(&offset) {
+            return Err(error!(
+                Unsupported,
+                "an RV64 stub store offset is outside twelve bits"
+            ));
+        }
+        let immediate = offset.cast_unsigned() & 0x0fff;
+        self.word(
+            ((immediate >> 5) << 25)
+                | (source.bits() << 20)
+                | (base.bits() << 15)
+                | (3 << 12)
+                | ((immediate & 0x1f) << 7)
+                | 0x23,
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn branch(&mut self, branch: StubBranch) -> Result<()> {
+        let StubBranch {
+            condition,
+            lhs,
+            rhs,
+            displacement,
+        } = branch;
+        if displacement & 1 != 0 {
+            return Err(error!(
+                InvalidData,
+                "an RV64 stub branch is unaligned"
+            ));
+        }
+        if !(-4096..=4094).contains(&displacement) {
+            return Err(error!(
+                Unsupported,
+                "an RV64 stub conditional target is out of range"
+            ));
+        }
+        let immediate = displacement.cast_unsigned();
+        self.word(
+            (((immediate >> 12) & 1) << 31)
+                | (((immediate >> 5) & 0x3f) << 25)
+                | (rhs.bits() << 20)
+                | (lhs.bits() << 15)
+                | (condition.bits() << 12)
+                | (((immediate >> 1) & 0x0f) << 8)
+                | (((immediate >> 11) & 1) << 7)
+                | 0x63,
+        );
+        Ok(())
+    }
+
+    #[inline]
+    fn jump_register(&mut self, jumped: StubJumpRegister) {
+        let StubJumpRegister { destination, base } = jumped;
+        self.word((base.bits() << 15) | (destination.bits() << 7) | 0x67);
+    }
+
+    #[inline]
+    fn returns(&mut self) {
+        self.jump_register(StubJumpRegister {
+            destination: Register::Zero,
+            base: Register::Ra,
+        });
+    }
+
+    #[inline]
+    fn finish(self) -> NativeStub {
+        NativeStub {
+            code: self.code,
+            relocations: self.relocations,
+        }
+    }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl StubEmission {
     #[inline]
     fn integer(&mut self, encoded: EncodedInteger) {
         let EncodedInteger {
@@ -187,97 +420,6 @@ impl StubEmission {
     }
 
     #[inline]
-    fn addi(&mut self, added: IntegerImmediate) -> Result<()> {
-        let IntegerImmediate {
-            destination,
-            source,
-            immediate,
-        } = added;
-        if !(-2048..=2047).contains(&immediate) {
-            return Err(error!(
-                Unsupported,
-                "an RV64 stub I-immediate is outside twelve bits"
-            ));
-        }
-        self.word(
-            (((immediate as u32) & 0x0fff) << 20)
-                | (source.bits() << 15)
-                | (destination.bits() << 7)
-                | 0x13,
-        );
-        Ok(())
-    }
-
-    #[inline]
-    fn slli(&mut self, shifted: ShiftImmediate) -> Result<()> {
-        let ShiftImmediate {
-            destination,
-            source,
-            amount,
-        } = shifted;
-        if amount >= u64::BITS {
-            return Err(error!(
-                Unsupported,
-                "an RV64 stub shift exceeds its register"
-            ));
-        }
-        self.word(
-            (amount << 20)
-                | (source.bits() << 15)
-                | (1 << 12)
-                | (destination.bits() << 7)
-                | 0x13,
-        );
-        Ok(())
-    }
-
-    #[inline]
-    fn ori(&mut self, immediate: IntegerImmediate) -> Result<()> {
-        let IntegerImmediate {
-            destination,
-            source,
-            immediate,
-        } = immediate;
-        if !(0..=0x7ff).contains(&immediate) {
-            return Err(error!(
-                Unsupported,
-                "an RV64 stub OR immediate is outside eleven positive bits"
-            ));
-        }
-        self.word(
-            ((immediate as u32) << 20)
-                | (source.bits() << 15)
-                | (6 << 12)
-                | (destination.bits() << 7)
-                | 0x13,
-        );
-        Ok(())
-    }
-
-    #[inline]
-    fn immediate(&mut self, placed: StubImmediate) -> Result<()> {
-        let StubImmediate { destination, value } = placed;
-        self.addi(IntegerImmediate {
-            destination,
-            source: Register::Zero,
-            immediate: ((value >> 60) & 0x0f) as i32,
-        })?;
-        for shift in (0..=56_u32).rev().step_by(4) {
-            self.slli(ShiftImmediate {
-                destination,
-                source: destination,
-                amount: 4,
-            })?;
-            self.ori(IntegerImmediate {
-                destination,
-                source: destination,
-                immediate: ((value >> shift) & 0x0f) as i32,
-            })?;
-        }
-        Ok(())
-    }
-
-    #[inline]
     fn local_call(&mut self, target: NativeStubTarget) -> Result<()> {
         let offset = self.offset()?;
         self.word((Register::Ra.bits() << 7) | 0x6f);
@@ -293,24 +435,6 @@ impl StubEmission {
         self.word(
             (Register::Ra.bits() << 15) | (Register::Ra.bits() << 7) | 0x67,
         );
-        self.relocations
-            .push(NativeStubRelocation { offset, target });
-        Ok(())
-    }
-
-    #[inline]
-    fn address(&mut self, addressed: StubAddress) -> Result<()> {
-        let StubAddress {
-            destination,
-            target,
-        } = addressed;
-        let offset = self.offset()?;
-        self.word((destination.bits() << 7) | 0x17);
-        self.addi(IntegerImmediate {
-            destination,
-            source: destination,
-            immediate: 0,
-        })?;
         self.relocations
             .push(NativeStubRelocation { offset, target });
         Ok(())
@@ -335,96 +459,8 @@ impl StubEmission {
     }
 
     #[inline]
-    fn load(&mut self, encoded: EncodedLoad) -> Result<()> {
-        let EncodedLoad { loaded, funct3 } = encoded;
-        let IntegerLoad {
-            destination,
-            base,
-            offset,
-        } = loaded;
-        if !(-2048..=2047).contains(&offset) {
-            return Err(error!(
-                Unsupported,
-                "an RV64 stub load offset is outside twelve bits"
-            ));
-        }
-        self.word(
-            (((offset as u32) & 0x0fff) << 20)
-                | (base.bits() << 15)
-                | (funct3 << 12)
-                | (destination.bits() << 7)
-                | 0x03,
-        );
-        Ok(())
-    }
-
-    #[inline]
     fn load_word_unsigned(&mut self, loaded: IntegerLoad) -> Result<()> {
         self.load(EncodedLoad { loaded, funct3: 6 })
-    }
-
-    #[inline]
-    fn load_doubleword(&mut self, loaded: IntegerLoad) -> Result<()> {
-        self.load(EncodedLoad { loaded, funct3: 3 })
-    }
-
-    #[inline]
-    fn store_doubleword(&mut self, stored: IntegerStore) -> Result<()> {
-        let IntegerStore {
-            source,
-            base,
-            offset,
-        } = stored;
-        if !(-2048..=2047).contains(&offset) {
-            return Err(error!(
-                Unsupported,
-                "an RV64 stub store offset is outside twelve bits"
-            ));
-        }
-        let immediate = (offset as u32) & 0x0fff;
-        self.word(
-            ((immediate >> 5) << 25)
-                | (source.bits() << 20)
-                | (base.bits() << 15)
-                | (3 << 12)
-                | ((immediate & 0x1f) << 7)
-                | 0x23,
-        );
-        Ok(())
-    }
-
-    #[inline]
-    fn branch(&mut self, branch: StubBranch) -> Result<()> {
-        let StubBranch {
-            condition,
-            lhs,
-            rhs,
-            displacement,
-        } = branch;
-        if displacement & 1 != 0 {
-            return Err(error!(
-                InvalidData,
-                "an RV64 stub branch is unaligned"
-            ));
-        }
-        if !(-4096..=4094).contains(&displacement) {
-            return Err(error!(
-                Unsupported,
-                "an RV64 stub conditional target is out of range"
-            ));
-        }
-        let immediate = displacement as u32;
-        self.word(
-            (((immediate >> 12) & 1) << 31)
-                | (((immediate >> 5) & 0x3f) << 25)
-                | (rhs.bits() << 20)
-                | (lhs.bits() << 15)
-                | (condition.bits() << 12)
-                | (((immediate >> 1) & 0x0f) << 8)
-                | (((immediate >> 11) & 1) << 7)
-                | 0x63,
-        );
-        Ok(())
     }
 
     #[inline]
@@ -523,86 +559,9 @@ impl StubEmission {
         bytes.copy_from_slice(&patched.to_le_bytes());
         Ok(())
     }
-
-    #[inline]
-    fn jump_register(&mut self, jumped: StubJumpRegister) {
-        let StubJumpRegister { destination, base } = jumped;
-        self.word((base.bits() << 15) | (destination.bits() << 7) | 0x67);
-    }
-
-    #[inline]
-    fn returns(&mut self) {
-        self.jump_register(StubJumpRegister {
-            destination: Register::Zero,
-            base: Register::Ra,
-        });
-    }
-
-    #[inline]
-    fn finish(self) -> NativeStub {
-        NativeStub {
-            code: self.code,
-            relocations: self.relocations,
-        }
-    }
 }
 
 impl Emission<'_> {
-    /// Emits the body used for a refused record.
-    #[inline]
-    pub fn emit_refusal_stub(
-        &self,
-        _command: NativeRefusalStub,
-    ) -> Result<NativeStub> {
-        let mut stub = StubEmission::default();
-        stub.addi(IntegerImmediate {
-            destination: Register::T0,
-            source: Register::Zero,
-            immediate: 0,
-        })?;
-        stub.store_doubleword(IntegerStore {
-            source: Register::T0,
-            base: Register::S1,
-            offset: 0,
-        })?;
-        stub.immediate(StubImmediate {
-            destination: Register::A0,
-            value: u64::from(self.options.status_trapped),
-        })?;
-        stub.returns();
-        Ok(stub.finish())
-    }
-
-    /// Emits a manifest-address reader.
-    #[inline]
-    pub fn emit_manifest_pointer_stub(
-        &self,
-        _command: NativeManifestPointerStub,
-    ) -> Result<NativeStub> {
-        let mut stub = StubEmission::default();
-        stub.address(StubAddress {
-            destination: Register::A0,
-            target: NativeStubTarget::Manifest,
-        })?;
-        stub.returns();
-        Ok(stub.finish())
-    }
-
-    /// Emits a manifest-length reader.
-    #[inline]
-    pub fn emit_manifest_length_stub(
-        &self,
-        command: NativeManifestLengthStub,
-    ) -> Result<NativeStub> {
-        let mut stub = StubEmission::default();
-        stub.immediate(StubImmediate {
-            destination: Register::A0,
-            value: u64::from(command.byte_length),
-        })?;
-        stub.returns();
-        Ok(stub.finish())
-    }
-
     /// Emits the computed-record dispatcher entry.
     #[inline]
     pub fn emit_indirect_stub(
@@ -662,12 +621,76 @@ impl Emission<'_> {
         stub.returns();
         Ok(stub.finish())
     }
+}
+
+#[cfg(target_arch = "riscv64")]
+impl Emission<'_> {
+    /// Emits the body used for a record that stops.
+    #[inline]
+    pub fn emit_trap_stub(
+        &self,
+        _command: NativeTrapStub,
+    ) -> Result<NativeStub> {
+        let mut stub = StubEmission::default();
+        stub.addi(IntegerImmediate {
+            destination: Register::T0,
+            source: Register::Zero,
+            immediate: 0,
+        })?;
+        stub.store_doubleword(IntegerStore {
+            source: Register::T0,
+            base: Register::S1,
+            offset: 0,
+        })?;
+        stub.immediate(StubImmediate {
+            destination: Register::A0,
+            value: u64::from(self.options.status_trapped),
+        })?;
+        stub.returns();
+        Ok(stub.finish())
+    }
+
+    /// Emits a manifest-address reader.
+    #[inline]
+    pub fn emit_manifest_pointer_stub(
+        &self,
+        _command: NativeManifestPointerStub,
+    ) -> Result<NativeStub> {
+        let mut stub = StubEmission::default();
+        stub.address(StubAddress {
+            destination: Register::A0,
+            target: NativeStubTarget::Manifest,
+        })?;
+        stub.returns();
+        Ok(stub.finish())
+    }
+
+    /// Emits a manifest-length reader.
+    #[inline]
+    pub fn emit_manifest_length_stub(
+        &self,
+        command: NativeManifestLengthStub,
+    ) -> Result<NativeStub> {
+        let mut stub = StubEmission::default();
+        stub.immediate(StubImmediate {
+            destination: Register::A0,
+            value: u64::from(command.byte_length),
+        })?;
+        stub.returns();
+        Ok(stub.finish())
+    }
 
     /// Emits one externally visible lifecycle entry.
     #[inline]
     /// Enters the image's heap records through their ordinary integer ABI.
-    pub fn emit_record_stub(&self, command: crate::native::NativeRecordStub) -> Result<NativeStub> {
-        let crate::native::NativeRecordStub { record, stack_pointer } = command;
+    pub fn emit_record_stub(
+        &self,
+        command: crate::native::NativeRecordStub,
+    ) -> Result<NativeStub> {
+        let crate::native::NativeRecordStub {
+            record,
+            stack_pointer,
+        } = command;
         let word = i32::try_from(word_bytes())
             .map_err(|_| error!(InvalidData, "an RV64 word is too wide"))?;
         let mut stub = StubEmission::default();
@@ -747,12 +770,28 @@ impl Emission<'_> {
         })?;
 
         for index in 0..3_i32 {
-            stub.load_doubleword(IntegerLoad { destination: Register::T0, base: Register::S3, offset: index * word })?;
-            stub.store_doubleword(IntegerStore { source: Register::T0, base: Register::S1, offset: index * word })?;
+            stub.load_doubleword(IntegerLoad {
+                destination: Register::T0,
+                base: Register::S3,
+                offset: index * word,
+            })?;
+            stub.store_doubleword(IntegerStore {
+                source: Register::T0,
+                base: Register::S1,
+                offset: index * word,
+            })?;
         }
         stub.local_call(NativeStubTarget::Record(record))?;
-        stub.load_doubleword(IntegerLoad { destination: Register::T0, base: Register::S1, offset: 0 })?;
-        stub.store_doubleword(IntegerStore { source: Register::T0, base: Register::S3, offset: 0 })?;
+        stub.load_doubleword(IntegerLoad {
+            destination: Register::T0,
+            base: Register::S1,
+            offset: 0,
+        })?;
+        stub.store_doubleword(IntegerStore {
+            source: Register::T0,
+            base: Register::S3,
+            offset: 0,
+        })?;
         for (destination, offset) in [
             (Register::S4, 16),
             (Register::S3, 24),
@@ -775,6 +814,7 @@ impl Emission<'_> {
         stub.returns();
         Ok(stub.finish())
     }
+
     pub fn emit_entry_stub(
         &self,
         command: NativeEntryStub,

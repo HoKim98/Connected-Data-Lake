@@ -7,16 +7,12 @@
 
 use alloc::string::String;
 
+pub use crate::consts::settings::CONFIG_PATH;
 use serde::{Deserialize, Serialize};
-use wasm_direct_core::{
-    error::ErrorKind, fs, path::PathBuf, result::Result,
-};
-
-/// The configuration file every polylogy crate reads.
-pub const CONFIG_PATH: &str = "/etc/polylogy/config.json";
+use wasm_direct_core::{error::ErrorKind, fs, path::PathBuf, result::Result};
 
 /// The fields this crate reads from the configuration file.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     /// The polylogy state directory; the store lives in `<state>/kube`.
@@ -34,7 +30,7 @@ impl Default for Settings {
 }
 
 /// The control-plane timings.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Kube {
     /// Seconds a node stays Ready after its last heartbeat.

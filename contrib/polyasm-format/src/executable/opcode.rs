@@ -153,19 +153,7 @@ macro_rules! define_opcodes {
         /// the registry's own layout assertions run at compile time. Neither
         /// is a second statement of the numbers, because both are written by
         /// this macro out of the one list of rows below.
-        #[derive(
-            Copy,
-            Clone,
-            Debug,
-            PartialEq,
-            Eq,
-            PartialOrd,
-            Ord,
-            Hash,
-            ::num_enum::IntoPrimitive,
-            ::num_enum::TryFromPrimitive,
-            ::num_enum::UnsafeFromPrimitive,
-        )]
+        #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, ::num_enum::IntoPrimitive, ::num_enum::TryFromPrimitive, ::num_enum::UnsafeFromPrimitive)]
         #[repr(u16)]
         pub enum Opcode { $($name = $tag,)+ }
 

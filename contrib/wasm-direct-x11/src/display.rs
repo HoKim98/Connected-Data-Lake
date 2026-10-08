@@ -8,6 +8,8 @@ extern crate alloc;
 use alloc::{format, string::String, vec::Vec};
 use core::net::{Ipv4Addr, SocketAddrV4};
 
+pub use crate::consts::display::COOKIE_NAME;
+use crate::consts::display::{FAMILY_INTERNET, FAMILY_LOCAL};
 use wasm_direct_core::{
     builtins,
     error::bail,
@@ -17,13 +19,6 @@ use wasm_direct_core::{
     primitive::{SplitPrimitive, U64Primitive},
     result::Result,
 };
-
-/// The authorization protocol name this client speaks.
-pub const COOKIE_NAME: &[u8] = b"MIT-MAGIC-COOKIE-1";
-
-/// Family codes of Xauthority entries.
-const FAMILY_INTERNET: u16 = 0;
-const FAMILY_LOCAL: u16 = 256;
 
 /// Reads a whole file through `pread` until end of file and closes it
 /// explicitly.

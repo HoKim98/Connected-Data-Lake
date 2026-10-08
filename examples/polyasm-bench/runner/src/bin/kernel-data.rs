@@ -5,7 +5,7 @@ mod kernels;
 mod payload_digest;
 
 fn main() -> std::io::Result<()> {
-    let directory = example_runner::arguments()
+    let directory = wasm_direct_example_base::arguments()
         .into_iter()
         .map(std::ffi::OsString::from)
         .nth(1)

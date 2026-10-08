@@ -22,22 +22,20 @@ use polylogy_graph::{
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{builtins, error::ErrorKind};
 
-use crate::fault::{Result, bail};
+pub use crate::consts::ledger::VM_GROUP_LABEL;
 use crate::{
     action::{Action, Outcome},
     attr,
     config::Config,
+    fault::{Result, bail},
     kmod, lock,
     pci::{self, Binding, Function},
     process, vfio,
     vm::{self, Passthrough, VmSpec},
 };
 
-/// The label naming the cgroup of a lease's VM.
-pub const VM_GROUP_LABEL: &str = "polylogy.io/vm-cgroup";
-
 /// One acquire request.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Request {
     pub demand: Demand,
@@ -56,7 +54,7 @@ pub struct Request {
 }
 
 /// A ledger answer and the hardware changes behind it.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub lease: Lease,
@@ -64,7 +62,7 @@ pub struct Report {
 }
 
 /// How one function of a class stands for a new lease.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Standing {
     /// Unbound, or vfio-pci with a closed group.
@@ -76,7 +74,7 @@ pub enum Standing {
 }
 
 /// One function of a class and how it stands.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Survey {
     pub function: Function,
@@ -405,7 +403,9 @@ impl<'a> Ledger<'a> {
         for report in self.reclaim_locked().await? {
             outcomes.extend(report.outcomes);
         }
-        if devices.is_empty() || devices.iter().any(|device| device.kube.is_none()) {
+        if devices.is_empty()
+            || devices.iter().any(|device| device.kube.is_none())
+        {
             bail!(
                 InvalidInput,
                 "a recorded lease takes Kubernetes devices alone"
@@ -417,12 +417,7 @@ impl<'a> Ledger<'a> {
                     wanted.kube.is_some() && wanted.kube == device.kube
                 })
             }) {
-                bail!(
-                    ResourceBusy,
-                    "lease {} holds {}",
-                    lease.id,
-                    taken.id
-                );
+                bail!(ResourceBusy, "lease {} holds {}", lease.id, taken.id);
             }
         }
         let now = now_unix_ms().await?;
@@ -555,20 +550,37 @@ impl<'a> Ledger<'a> {
     /// The device record (the class's `record_attributes` under each
     /// function's management device) and the BAR windows of every leased
     /// function, as the grant brought them up.
-    async fn snapshot(&self, lease: &mut Lease, class: &AcceleratorClass) -> Result<()> {
-        for device in lease.devices.iter_mut().filter(|device| !device.bdf.is_empty()) {
+    async fn snapshot(
+        &self,
+        lease: &mut Lease,
+        class: &AcceleratorClass,
+    ) -> Result<()> {
+        for device in lease
+            .devices
+            .iter_mut()
+            .filter(|device| !device.bdf.is_empty())
+        {
             if let Some(management) = &class.management_class
                 && !class.record_attributes.is_empty()
-                && let Some(name) = management_device(self.config, class, &device.bdf).await?
+                && let Some(name) =
+                    management_device(self.config, class, &device.bdf).await?
             {
                 for attribute in &class.record_attributes {
-                    let path = format!("{}/class/{management}/{name}/{attribute}", self.config.sysfs);
+                    let path = format!(
+                        "{}/class/{management}/{name}/{attribute}",
+                        self.config.sysfs
+                    );
                     if let Some(text) = attr::text_opt(&path).await? {
                         device.record.insert(attribute.clone(), text);
                     }
                 }
             }
-            if let Some(text) = attr::text_opt(&format!("{}/resource", self.config.device(&device.bdf))).await? {
+            if let Some(text) = attr::text_opt(&format!(
+                "{}/resource",
+                self.config.device(&device.bdf)
+            ))
+            .await?
+            {
                 device.windows = windows(&text);
             }
         }
@@ -902,7 +914,9 @@ pub async fn standing(
 /// The memory BARs of a function's sysfs `resource` file: one
 /// `start end flags` line per BAR, the six BARs first.
 fn windows(text: &str) -> Vec<Window> {
-    let hex = |word: &str| u64::from_str_radix(word.trim_start_matches("0x"), 16).ok();
+    let hex = |word: &str| {
+        u64::from_str_radix(word.trim_start_matches("0x"), 16).ok()
+    };
     text.lines()
         .take(6)
         .zip(0_u32..)
@@ -910,7 +924,11 @@ fn windows(text: &str) -> Vec<Window> {
             let mut words = line.split_whitespace();
             let start = hex(words.next()?)?;
             let end = hex(words.next()?)?;
-            (start != 0 && end > start).then(|| Window { bar, bus_address: start, bytes: end - start + 1 })
+            (start != 0 && end > start).then(|| Window {
+                bar,
+                bus_address: start,
+                bytes: end - start + 1,
+            })
         })
         .collect()
 }
@@ -962,7 +980,8 @@ pub async fn unhealthy(
     let Some(name) = management_device(config, class, bdf).await? else {
         return Ok(None);
     };
-    let path = format!("{}/class/{management}/{name}/{attribute}", config.sysfs);
+    let path =
+        format!("{}/class/{management}/{name}/{attribute}", config.sysfs);
     Ok(attr::text_opt(&path)
         .await?
         .filter(|reading| reading != healthy)

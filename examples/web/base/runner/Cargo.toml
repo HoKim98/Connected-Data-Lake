@@ -1,8 +1,8 @@
 [package]
-name = "example-web-runner"
-version.workspace = true
+name = "wasm-direct-example-web-base"
 edition.workspace = true
+version.workspace = true
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "std", "help"] }
-example-web = { path = ".." }
+clap = { workspace = true, features = ["derive", "env", "help", "std"] }
+wasm-direct-example-web = { workspace = true }

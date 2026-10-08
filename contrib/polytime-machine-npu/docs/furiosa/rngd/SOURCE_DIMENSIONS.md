@@ -4,11 +4,11 @@
 
 함수의 I64 매개변수 register를 shift 0의 기원으로 둔다. destination bank가 Integer이고 register 하나를 쓰는 명령에 규칙을 적용한다.
 
-| opcode | destination 기원 |
-|---|---|
-| `Xmov` | source register의 기원 |
-| `Xshr64UU6` | source 기원과 `step.aux`의 합; 합계는 64 미만 |
-| 그 밖의 Integer write | 독립 값 |
+| opcode                | destination 기원                              |
+| --------------------- | --------------------------------------------- |
+| `Xmov`                | source register의 기원                        |
+| `Xshr64UU6`           | source 기원과 `step.aux`의 합; 합계는 64 미만 |
+| 그 밖의 Integer write | 독립 값                                       |
 
 `Xshr64UU6`의 양수 shift를 수집하고 각 공개 폭 `W`에 `W >> shift`를 적용한다. 0보다 큰 결과와 원본 폭을 정렬·중복 제거한다. 예를 들어 source의 `width >> 4`는 공개 폭 896에서 56을, 4864에서 304를 만든다. Floating register는 별도 bank를 사용한다.
 

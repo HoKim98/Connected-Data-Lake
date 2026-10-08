@@ -7,12 +7,11 @@ use alloc::{
 };
 
 use polylogy_graph::{
-    Edge, EdgeBody, Graph, Vertex,
-    id,
+    Edge, EdgeBody, Graph, Vertex, id,
     vertex::{
-        AcsBits, AcsState, Body, ClassDevice, IbPort, IommuGroup, LinkState, Machine, Memory,
-        MemoryTier, Module, NetInterface, Numa, PciFunction, PciInfo, PciPort, PortRole,
-        RootComplex,
+        AcsBits, AcsState, Body, ClassDevice, IbPort, IommuGroup, LinkState,
+        Machine, Memory, MemoryTier, Module, NetInterface, Numa, PciFunction,
+        PciInfo, PciPort, PortRole, RootComplex,
     },
 };
 
@@ -155,7 +154,12 @@ pub fn pci_info(function: &Function) -> PciInfo {
 }
 
 fn role(function: &Function) -> Option<PortRole> {
-    match function.capabilities.pcie.as_ref().map(|pcie| pcie.port_type) {
+    match function
+        .capabilities
+        .pcie
+        .as_ref()
+        .map(|pcie| pcie.port_type)
+    {
         Some(PortType::RootPort) => Some(PortRole::RootPort),
         Some(PortType::SwitchUpstream) => Some(PortRole::SwitchUpstream),
         Some(PortType::SwitchDownstream) => Some(PortRole::SwitchDownstream),
@@ -205,15 +209,21 @@ fn lid(text: Option<&String>) -> Option<u32> {
 }
 
 fn edge(graph: &mut Graph, from: &str, to: &str, body: EdgeBody) {
-    graph.edges.push(Edge::new(from.to_string(), to.to_string(), body));
+    graph
+        .edges
+        .push(Edge::new(from.to_string(), to.to_string(), body));
 }
 
 /// The address an interface owns: the permanent one of a bond member, else
 /// the current one; six octets and nonzero.
 fn own_mac(interface: &crate::net::Interface) -> Option<&String> {
-    let mac = interface.perm_address.as_ref().or(interface.address.as_ref())?;
+    let mac = interface
+        .perm_address
+        .as_ref()
+        .or(interface.address.as_ref())?;
     let digits = mac.split(':').collect::<alloc::vec::Vec<_>>();
-    (digits.len() == 6 && digits.iter().any(|digit| *digit != "00")).then_some(mac)
+    (digits.len() == 6 && digits.iter().any(|digit| *digit != "00"))
+        .then_some(mac)
 }
 
 /// The vertex of one network interface of this machine, aliased by its
@@ -281,7 +291,8 @@ pub fn build(observation: &Observation) -> Graph {
         }),
     );
     if let Some(uuid) = &system.identity.product_uuid {
-        machine_vertex = machine_vertex.alias(format!("uuid:{}", uuid.to_ascii_lowercase()));
+        machine_vertex =
+            machine_vertex.alias(format!("uuid:{}", uuid.to_ascii_lowercase()));
     }
     graph.vertices.push(machine_vertex);
 
@@ -324,16 +335,27 @@ pub fn build(observation: &Observation) -> Graph {
             edge(&mut graph, &numa, &memory, EdgeBody::Contains);
         }
         for (position, distance) in node.distances.iter().enumerate() {
-            let Some(other) = system.nodes.get(position) else { continue };
+            let Some(other) = system.nodes.get(position) else {
+                continue;
+            };
             if other.index != node.index {
                 let to = id::numa(machine_key, other.index);
-                edge(&mut graph, &numa, &to, EdgeBody::NumaDistance { distance: *distance });
+                edge(
+                    &mut graph,
+                    &numa,
+                    &to,
+                    EdgeBody::NumaDistance {
+                        distance: *distance,
+                    },
+                );
             }
         }
     }
     let numa_of = |node: Option<i32>| {
         node.and_then(|node| u32::try_from(node).ok())
-            .filter(|node| system.nodes.iter().any(|known| known.index == *node))
+            .filter(|node| {
+                system.nodes.iter().any(|known| known.index == *node)
+            })
     };
 
     // Root complexes and the PCI tree.
@@ -350,7 +372,12 @@ pub fn build(observation: &Observation) -> Graph {
             }),
         ));
         match numa_node {
-            Some(node) => edge(&mut graph, &id::numa(machine_key, node), &rc, EdgeBody::Contains),
+            Some(node) => edge(
+                &mut graph,
+                &id::numa(machine_key, node),
+                &rc,
+                EdgeBody::Contains,
+            ),
             None => edge(&mut graph, &machine, &rc, EdgeBody::Contains),
         }
     }
@@ -363,15 +390,22 @@ pub fn build(observation: &Observation) -> Graph {
         let vertex = pci_vertex(machine_key, function);
         let this = vertex.id.clone();
         graph.vertices.push(vertex);
-        match function.parent.as_deref().and_then(|parent| by_bdf.get(parent)) {
+        match function
+            .parent
+            .as_deref()
+            .and_then(|parent| by_bdf.get(parent))
+        {
             Some(parent) => {
                 let from = id::pci(machine_key, &parent.bdf);
-                let inside_switch = role(parent) == Some(PortRole::SwitchUpstream)
+                let inside_switch = role(parent)
+                    == Some(PortRole::SwitchUpstream)
                     && role(function) == Some(PortRole::SwitchDownstream);
                 let body = if inside_switch {
                     EdgeBody::Contains
                 } else {
-                    EdgeBody::PciLink { link: link(function) }
+                    EdgeBody::PciLink {
+                        link: link(function),
+                    }
                 };
                 edge(&mut graph, &from, &this, body);
             }
@@ -382,13 +416,16 @@ pub fn build(observation: &Observation) -> Graph {
             }
         }
         for device in &function.class_devices {
-            let class = id::class_device(machine_key, &device.class, &device.name);
+            let class =
+                id::class_device(machine_key, &device.class, &device.name);
             graph.vertices.push(Vertex::new(
                 class.clone(),
                 Body::ClassDevice(ClassDevice {
                     class: device.class.clone(),
                     name: device.name.clone(),
-                    dev: device.dev.map(|(major, minor)| format!("{major}:{minor}")),
+                    dev: device
+                        .dev
+                        .map(|(major, minor)| format!("{major}:{minor}")),
                 }),
             ));
             edge(&mut graph, &this, &class, EdgeBody::Exposes);
@@ -407,7 +444,12 @@ pub fn build(observation: &Observation) -> Graph {
         ));
         for member in &group.members {
             if by_bdf.contains_key(member.as_str()) {
-                edge(&mut graph, &vertex, &id::pci(machine_key, member), EdgeBody::Contains);
+                edge(
+                    &mut graph,
+                    &vertex,
+                    &id::pci(machine_key, member),
+                    EdgeBody::Contains,
+                );
             }
         }
     }
@@ -432,8 +474,12 @@ pub fn build(observation: &Observation) -> Graph {
         edge(&mut graph, &machine, &vertex, EdgeBody::Contains);
     }
     for function in &pci.functions {
-        let Some(driver) = &function.driver else { continue };
-        let Some(module) = observation.driver_modules.get(driver) else { continue };
+        let Some(driver) = &function.driver else {
+            continue;
+        };
+        let Some(module) = observation.driver_modules.get(driver) else {
+            continue;
+        };
         edge(
             &mut graph,
             &id::module(machine_key, module),
@@ -446,17 +492,39 @@ pub fn build(observation: &Observation) -> Graph {
 
     // Network interfaces and their stacking.
     let network = &observation.network;
-    let names: BTreeSet<&str> = network.interfaces.iter().map(|it| it.name.as_str()).collect();
+    let names: BTreeSet<&str> = network
+        .interfaces
+        .iter()
+        .map(|it| it.name.as_str())
+        .collect();
     for interface in &network.interfaces {
         let vertex = id::net_interface(machine_key, &interface.name);
         let net = interface_vertex(machine_key, interface, network);
         graph.vertices.push(net);
-        match interface.pci.as_deref().filter(|bdf| by_bdf.contains_key(bdf)) {
-            Some(bdf) => edge(&mut graph, &id::pci(machine_key, bdf), &vertex, EdgeBody::Exposes),
+        match interface
+            .pci
+            .as_deref()
+            .filter(|bdf| by_bdf.contains_key(bdf))
+        {
+            Some(bdf) => edge(
+                &mut graph,
+                &id::pci(machine_key, bdf),
+                &vertex,
+                EdgeBody::Exposes,
+            ),
             None => edge(&mut graph, &machine, &vertex, EdgeBody::Contains),
         }
-        for lower in interface.lower.iter().filter(|lower| names.contains(lower.as_str())) {
-            edge(&mut graph, &vertex, &id::net_interface(machine_key, lower), EdgeBody::Lower);
+        for lower in interface
+            .lower
+            .iter()
+            .filter(|lower| names.contains(lower.as_str()))
+        {
+            edge(
+                &mut graph,
+                &vertex,
+                &id::net_interface(machine_key, lower),
+                EdgeBody::Lower,
+            );
         }
     }
 
@@ -482,10 +550,19 @@ pub fn build(observation: &Observation) -> Graph {
             }
             graph.vertices.push(ib);
             match device.pci.as_deref().filter(|bdf| by_bdf.contains_key(bdf)) {
-                Some(bdf) => edge(&mut graph, &id::pci(machine_key, bdf), &vertex, EdgeBody::Exposes),
+                Some(bdf) => edge(
+                    &mut graph,
+                    &id::pci(machine_key, bdf),
+                    &vertex,
+                    EdgeBody::Exposes,
+                ),
                 None => edge(&mut graph, &machine, &vertex, EdgeBody::Contains),
             }
-            for netdev in device.netdevs.iter().filter(|it| names.contains(it.as_str())) {
+            for netdev in device
+                .netdevs
+                .iter()
+                .filter(|it| names.contains(it.as_str()))
+            {
                 let upper = id::net_interface(machine_key, netdev);
                 let is_ipoib = network
                     .interfaces

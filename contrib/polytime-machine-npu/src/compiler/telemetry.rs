@@ -5,12 +5,8 @@
 //! kind's pairs, and the runtime reads them through the lead PE's window
 //! into `telemetry/` rows.
 
+use crate::consts::compiler::telemetry::{AREA_END, AREA_START};
 use std::{collections::BTreeMap, sync::Mutex};
-
-/// Counter area: the phase pairs past the matrix bodies' sixteen in IPC
-/// queue 56, up to the end of the queues.
-const AREA_START: u64 = 0x40_e100;
-const AREA_END: u64 = 0x41_0000;
 
 struct Area {
     next: u64,
@@ -22,7 +18,10 @@ static AREA: Mutex<Option<Area>> = Mutex::new(None);
 /// Opens the counter area for a profiled compile, or closes it.
 pub fn enable(on: bool) {
     if let Ok(mut area) = AREA.lock() {
-        *area = on.then(|| Area { next: AREA_START, kinds: BTreeMap::new() });
+        *area = on.then(|| Area {
+            next: AREA_START,
+            kinds: BTreeMap::new(),
+        });
     }
 }
 
@@ -41,6 +40,8 @@ pub fn counters(kind: &str, phases: u64) -> Option<u64> {
     }
     area.next = end;
     area.kinds.insert(kind.to_owned(), base);
-    eprintln!("telemetry counters {kind} {base:#x} pairs {phases}");
+    ::wasm_direct_core::tracing::info!(
+        "telemetry counters {kind} {base:#x} pairs {phases}"
+    );
     Some(base)
 }

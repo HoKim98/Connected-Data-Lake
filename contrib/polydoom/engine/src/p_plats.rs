@@ -1,11 +1,10 @@
 use crate::doomdef::TICRATE;
 use crate::game_state::GameState;
 use crate::i_system::error;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACUNIT;
 use crate::m_random::p_random;
-use crate::p_floor::move_plane;
 use crate::p_floor::ResultE;
+use crate::p_floor::move_plane;
 use crate::p_setup::PSetupState;
 use crate::p_spec::{Direction, Plane};
 use crate::p_tick::PTickState;
@@ -15,29 +14,30 @@ use alloc::vec::Vec;
 use crate::p_mobj::SectorSpecial;
 use crate::p_mobj::ThinkerFn;
 use crate::p_setup::LineId;
+use crate::p_spec::Plat;
 use crate::p_spec::find_highest_floor_surrounding;
 use crate::p_spec::find_lowest_floor_surrounding;
 use crate::p_spec::find_next_highest_floor;
 use crate::p_spec::sectors_with_line_tag;
-use crate::p_spec::Plat;
 use crate::p_tick::add_thinker;
 use crate::p_tick::remove_thinker;
 
+pub use crate::consts::p_plats::{MAXPLATS, PLATSPEED, PLATWAIT};
 use crate::p_tick::ThinkerId;
 use crate::p_tick::ThinkerKind;
 use crate::p_tick::ThinkerPayload;
-use crate::s_sound::s_start_sound;
 use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum PlatE {
     Up,
     Down,
     Waiting,
     InStasis,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum PlattypeE {
     PerpetualRaise,
     DownWaitUpStay,
@@ -45,12 +45,9 @@ pub enum PlattypeE {
     RaiseToNearestAndChange,
     BlazeDWUS,
 }
-pub const PLATWAIT: i32 = 3;
-pub const PLATSPEED: Fixed = FRACUNIT;
-pub const MAXPLATS: usize = 30;
 
 // Generation-checked handle into PPlatsState's arena -- mirrors DoorId.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlatId {
     index: u32,
     generation: u32,
@@ -110,11 +107,11 @@ impl PPlatsState {
     // Called once, from run_thinkers' reaper, when a Plat-kind thinker is
     // reaped.
     pub fn dealloc(&mut self, id: PlatId) {
-        if let Some(slot) = self.plats.get_mut(id.index as usize) {
-            if slot.generation == id.generation {
-                slot.plat = None;
-                self.free_list.push(id.index);
-            }
+        if let Some(slot) = self.plats.get_mut(id.index as usize)
+            && slot.generation == id.generation
+        {
+            slot.plat = None;
+            self.free_list.push(id.index);
         }
     }
 }
@@ -140,18 +137,30 @@ pub fn plat_raise(state: &mut GameState, id: PlatId) {
                 || plat.kind == PlattypeE::RaiseToNearestAndChange)
                 && state.world.p_tick.leveltime & 7 == 0
             {
-                s_start_sound(state, SoundOrigin::Sector(plat.sector), SfxName::Stnmov);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(plat.sector),
+                    SfxName::Stnmov,
+                );
             }
             if res == ResultE::Crushed && !plat.crush {
                 let p = state.world.p_plats.get_mut(id).expect("live plat");
                 p.count = p.wait;
                 p.status = PlatE::Down;
-                s_start_sound(state, SoundOrigin::Sector(plat.sector), SfxName::Pstart);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(plat.sector),
+                    SfxName::Pstart,
+                );
             } else if res == ResultE::Pastdest {
                 let p = state.world.p_plats.get_mut(id).expect("live plat");
                 p.count = p.wait;
                 p.status = PlatE::Waiting;
-                s_start_sound(state, SoundOrigin::Sector(plat.sector), SfxName::Pstop);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(plat.sector),
+                    SfxName::Pstop,
+                );
                 match plat.kind {
                     PlattypeE::BlazeDWUS
                     | PlattypeE::DownWaitUpStay
@@ -182,7 +191,11 @@ pub fn plat_raise(state: &mut GameState, id: PlatId) {
                 let p = state.world.p_plats.get_mut(id).expect("live plat");
                 p.count = p.wait;
                 p.status = PlatE::Waiting;
-                s_start_sound(state, SoundOrigin::Sector(plat.sector), SfxName::Pstop);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(plat.sector),
+                    SfxName::Pstop,
+                );
             }
         }
         PlatE::Waiting => {
@@ -190,18 +203,39 @@ pub fn plat_raise(state: &mut GameState, id: PlatId) {
             p.count -= 1;
             if p.count == 0 {
                 let low = p.low;
-                if state.world.p_setup.sector_mut(plat.sector).floorheight == low {
-                    state.world.p_plats.get_mut(id).expect("live plat").status = PlatE::Up;
+                if state.world.p_setup.sector_mut(plat.sector).floorheight
+                    == low
+                {
+                    state
+                        .world
+                        .p_plats
+                        .get_mut(id)
+                        .expect("live plat")
+                        .status = PlatE::Up;
                 } else {
-                    state.world.p_plats.get_mut(id).expect("live plat").status = PlatE::Down;
+                    state
+                        .world
+                        .p_plats
+                        .get_mut(id)
+                        .expect("live plat")
+                        .status = PlatE::Down;
                 }
-                s_start_sound(state, SoundOrigin::Sector(plat.sector), SfxName::Pstart);
+                s_start_sound(
+                    state,
+                    SoundOrigin::Sector(plat.sector),
+                    SfxName::Pstart,
+                );
             }
         }
         PlatE::InStasis => {}
     }
 }
-pub fn do_plat(state: &mut GameState, line: LineId, kind: PlattypeE, amount: i32) -> bool {
+pub fn do_plat(
+    state: &mut GameState,
+    line: LineId,
+    kind: PlattypeE,
+    amount: i32,
+) -> bool {
     let linev = state.world.p_setup.line(line);
     let mut rtn = false;
     if kind == PlattypeE::PerpetualRaise {
@@ -229,11 +263,17 @@ pub fn do_plat(state: &mut GameState, line: LineId, kind: PlattypeE, amount: i32
         match kind {
             PlattypeE::RaiseToNearestAndChange => {
                 plat.speed = PLATSPEED / 2;
-                let neighbor_sector_id =
-                    state.world.p_setup.sides[linev.front_side().0 as usize].sector;
-                let neighbor_pic = state.world.p_setup.sector_mut(neighbor_sector_id).floorpic;
+                let neighbor_sector_id = state.world.p_setup.sides
+                    [linev.front_side().0 as usize]
+                    .sector;
+                let neighbor_pic =
+                    state.world.p_setup.sector_mut(neighbor_sector_id).floorpic;
                 state.world.p_setup.sector_mut(sec).floorpic = neighbor_pic;
-                plat.high = find_next_highest_floor(&mut state.world.p_setup, sec, floorheight);
+                plat.high = find_next_highest_floor(
+                    &mut state.world.p_setup,
+                    sec,
+                    floorheight,
+                );
                 plat.wait = 0;
                 plat.status = PlatE::Up;
                 state.world.p_setup.sector_mut(sec).special = 0;
@@ -241,9 +281,11 @@ pub fn do_plat(state: &mut GameState, line: LineId, kind: PlattypeE, amount: i32
             }
             PlattypeE::RaiseAndChange => {
                 plat.speed = PLATSPEED / 2;
-                let neighbor_sector_id =
-                    state.world.p_setup.sides[linev.front_side().0 as usize].sector;
-                let neighbor_pic = state.world.p_setup.sector_mut(neighbor_sector_id).floorpic;
+                let neighbor_sector_id = state.world.p_setup.sides
+                    [linev.front_side().0 as usize]
+                    .sector;
+                let neighbor_pic =
+                    state.world.p_setup.sector_mut(neighbor_sector_id).floorpic;
                 state.world.p_setup.sector_mut(sec).floorpic = neighbor_pic;
                 plat.high = floorheight + amount * FRACUNIT;
                 plat.wait = 0;
@@ -252,7 +294,10 @@ pub fn do_plat(state: &mut GameState, line: LineId, kind: PlattypeE, amount: i32
             }
             PlattypeE::DownWaitUpStay => {
                 plat.speed = PLATSPEED * 4;
-                plat.low = find_lowest_floor_surrounding(&mut state.world.p_setup, sec);
+                plat.low = find_lowest_floor_surrounding(
+                    &mut state.world.p_setup,
+                    sec,
+                );
                 if plat.low > floorheight {
                     plat.low = floorheight;
                 }
@@ -263,7 +308,10 @@ pub fn do_plat(state: &mut GameState, line: LineId, kind: PlattypeE, amount: i32
             }
             PlattypeE::BlazeDWUS => {
                 plat.speed = PLATSPEED * 8;
-                plat.low = find_lowest_floor_surrounding(&mut state.world.p_setup, sec);
+                plat.low = find_lowest_floor_surrounding(
+                    &mut state.world.p_setup,
+                    sec,
+                );
                 if plat.low > floorheight {
                     plat.low = floorheight;
                 }
@@ -274,11 +322,17 @@ pub fn do_plat(state: &mut GameState, line: LineId, kind: PlattypeE, amount: i32
             }
             PlattypeE::PerpetualRaise => {
                 plat.speed = PLATSPEED;
-                plat.low = find_lowest_floor_surrounding(&mut state.world.p_setup, sec);
+                plat.low = find_lowest_floor_surrounding(
+                    &mut state.world.p_setup,
+                    sec,
+                );
                 if plat.low > floorheight {
                     plat.low = floorheight;
                 }
-                plat.high = find_highest_floor_surrounding(&mut state.world.p_setup, sec);
+                plat.high = find_highest_floor_surrounding(
+                    &mut state.world.p_setup,
+                    sec,
+                );
                 if plat.high < floorheight {
                     plat.high = floorheight;
                 }
@@ -297,12 +351,17 @@ pub fn do_plat(state: &mut GameState, line: LineId, kind: PlattypeE, amount: i32
             ThinkerPayload::Plat(plat_arena_id),
             ThinkerKind::Plat,
         );
-        state.world.p_setup.sector_mut(sec).specialdata = Some(SectorSpecial::Plat(plat_id));
+        state.world.p_setup.sector_mut(sec).specialdata =
+            Some(SectorSpecial::Plat(plat_id));
         add_active_plat(&mut state.world.p_plats, plat_id);
     }
     rtn
 }
-pub fn activate_in_stasis(p_plats: &mut PPlatsState, p_tick: &PTickState, tag: i32) {
+pub fn activate_in_stasis(
+    p_plats: &mut PPlatsState,
+    p_tick: &PTickState,
+    tag: i32,
+) {
     for i in 0..MAXPLATS {
         if let Some(id) = p_plats.activeplats[i] {
             let plat_id = p_tick.plat_payload(id);
@@ -343,15 +402,15 @@ pub fn remove_active_plat(
     plat_id: PlatId,
 ) {
     for i in 0..MAXPLATS {
-        if let Some(id) = p_plats.activeplats[i] {
-            if p_tick.plat_payload(id) == plat_id {
-                let p = p_plats.get_mut(plat_id).expect("live plat");
-                let sector = p.sector;
-                remove_thinker(&mut p.thinker);
-                p_setup.sector_mut(sector).specialdata = None;
-                p_plats.activeplats[i] = None;
-                return;
-            }
+        if let Some(id) = p_plats.activeplats[i]
+            && p_tick.plat_payload(id) == plat_id
+        {
+            let p = p_plats.get_mut(plat_id).expect("live plat");
+            let sector = p.sector;
+            remove_thinker(&mut p.thinker);
+            p_setup.sector_mut(sector).specialdata = None;
+            p_plats.activeplats[i] = None;
+            return;
         }
     }
     error("P_RemoveActivePlat: can't find plat!");

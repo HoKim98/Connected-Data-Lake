@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use wasm_direct_core::result::Result;
 
 use crate::{
+    consts::discover::MODULES,
     fragment,
     kernel::{self, Module},
     kube::{self, Reading},
@@ -25,10 +26,8 @@ use crate::{
     tool::Tools,
 };
 
-const MODULES: &str = "/sys/module";
-
 /// Everything one walk observes.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Observation {
     /// `/proc/sys/kernel/arch`.
     pub arch: Option<String>,
@@ -47,7 +46,10 @@ pub struct Observation {
 /// A module lists the drivers it registers under `drivers/` as
 /// `<bus>:<driver>`; the walk asks the module whose name the driver spells
 /// first and the remaining modules after it.
-async fn driver_modules(pci: &Pci, modules: &[Module]) -> BTreeMap<String, String> {
+async fn driver_modules(
+    pci: &Pci,
+    modules: &[Module],
+) -> BTreeMap<String, String> {
     let drivers: BTreeSet<&str> = pci
         .functions
         .iter()
@@ -58,7 +60,9 @@ async fn driver_modules(pci: &Pci, modules: &[Module]) -> BTreeMap<String, Strin
     let mut order: Vec<&str> = Vec::new();
     for driver in &drivers {
         let spelled = driver.replace('-', "_");
-        if let Some(module) = modules.iter().find(|module| module.name == spelled) {
+        if let Some(module) =
+            modules.iter().find(|module| module.name == spelled)
+        {
             order.push(module.name.as_str());
         }
     }
@@ -73,7 +77,9 @@ async fn driver_modules(pci: &Pci, modules: &[Module]) -> BTreeMap<String, Strin
         }
         let dir = sysfs::join(&sysfs::join(MODULES, module), "drivers");
         for entry in sysfs::names(&dir).await {
-            let Some(driver) = entry.strip_prefix("pci:") else { continue };
+            let Some(driver) = entry.strip_prefix("pci:") else {
+                continue;
+            };
             if pending.remove(driver) {
                 out.insert(driver.to_string(), module.to_string());
             }
@@ -117,7 +123,7 @@ pub struct Reach {
 }
 
 /// What the parts past the walk answer besides the graph.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Report {
     pub clusters: Vec<Reading>,
     pub traces: Vec<Trace>,
@@ -127,14 +133,22 @@ pub struct Report {
 /// SNMP crawl, the Kubernetes clusters and the paths to them, the egress
 /// interfaces tied to the switch ports that learned them and every route
 /// hop the physical walk confirms drawn solid.
-pub async fn reach(observation: &Observation, reach: &Reach) -> (Graph, Report) {
+pub async fn reach(
+    observation: &Observation,
+    reach: &Reach,
+) -> (Graph, Report) {
     let machine = observation.system.identity.machine_id.as_str();
     let mut graph = fragment::build(observation);
     let mut report = Report::default();
     #[cfg(feature = "snmp")]
     if let Some(config) = &reach.network {
-        let crawl = crate::snmp::crawl::crawl(config, &observation.network).await;
-        graph.merge(crate::snmp::join::build(&crawl, machine, &observation.network));
+        let crawl =
+            crate::snmp::crawl::crawl(config, &observation.network).await;
+        graph.merge(crate::snmp::join::build(
+            &crawl,
+            machine,
+            &observation.network,
+        ));
     }
     if let Some(config) = &reach.kubernetes {
         let (clusters, readings) = kube::read(config, &reach.tools).await;
@@ -142,9 +156,15 @@ pub async fn reach(observation: &Observation, reach: &Reach) -> (Graph, Report) 
         report.clusters = readings;
     }
     if let Some(config) = &reach.paths {
-        let (paths, traces, devices) =
-            route::trace(config, &reach.tools, machine, &observation.network, &report.clusters, &graph)
-                .await;
+        let (paths, traces, devices) = route::trace(
+            config,
+            &reach.tools,
+            machine,
+            &observation.network,
+            &report.clusters,
+            &graph,
+        )
+        .await;
         graph.merge(paths);
         route::tie(&mut graph, machine, &observation.network, &devices);
         report.traces = traces;

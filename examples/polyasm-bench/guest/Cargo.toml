@@ -1,17 +1,17 @@
 [package]
-name = "polyasm-bench-guest"
+name = "wasm-direct-example-polyasm-bench-guest"
 
 authors = { workspace = true }
 description = "The three-lane PolyASM measurement"
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]

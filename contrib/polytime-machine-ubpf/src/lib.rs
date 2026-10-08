@@ -26,6 +26,7 @@
 //! closed PolyASM host-operation namespace.
 
 #![feature(const_trait_impl)]
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate std;
@@ -34,7 +35,6 @@ pub mod consts;
 mod copy;
 pub mod elf;
 mod frame;
-mod global;
 pub mod machine;
 pub mod options;
 mod packet;

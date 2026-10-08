@@ -37,8 +37,8 @@ pub struct UbpfMachineOptions {
     ///
     /// The kernel's frame is five hundred and twelve bytes because the
     /// verifier says so, not because the instruction set does. A run in this
-    /// process reserves what a caller asks for, which is what lets a body the
-    /// kernel would refuse be placed here instead.
+    /// process reserves what a caller asks for, which lets a body larger than
+    /// the kernel's frame run here.
     #[arg(
         long = "machine-ubpf-frame-bytes",
         env = "POLYTIME_MACHINE_UBPF_FRAME_BYTES",
@@ -91,11 +91,10 @@ impl Default for UbpfMachineOptions {
 impl UbpfMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "ubpf_machine_from_env",
-        level = tracing::Level::INFO,
-        skip(),
-    ))]
+        level = Level::INFO,
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }

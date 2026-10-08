@@ -9,7 +9,7 @@
 //! bodies.
 //!
 //! Nothing is written until all of that succeeds. In particular, a body the
-//! target cannot spell refuses the whole compilation rather than leaving a
+//! target cannot spell stops the whole compilation rather than leaving a
 //! module in which that record is an `unreachable` placeholder. The output
 //! buffer is likewise completed in memory before [`::std::fs::write`] sees
 //! the destination, so a retry caused by a short arena never creates a
@@ -29,55 +29,16 @@ use ::polytime_machine_wasm::{
     LINEAR_BYTES, PAGE_BYTES, WasmMachine, WasmMachineOptions,
     module::LinkedModule,
 };
-use ::wasm_direct_core::{error::ErrorKind, result::Result};
+use ::wasm_direct_core::{
+    error::{ErrorKind, bail, error},
+    result::Result,
+};
 
+use crate::consts::wasm::{
+    CODE_BYTES, HEAP_BYTES, LINKED_MEMORY_BYTES, MAX_MODULE_BYTES, STACK_BYTES,
+    STEPS_PER_RECORD,
+};
 use crate::emitter::{Linked, linked_program};
-
-/// Bytes reserved for every record's WebAssembly instructions together.
-///
-/// The machine is deliberately fixed-arena: it can be embedded in a target
-/// that owns no allocator, while this compiler chooses a generous build-time
-/// arena and constructs it directly on the heap. Sixty-four mebibytes covers
-/// more than a million ordinary WebAssembly instructions and costs the build
-/// process only while an explicitly requested `.wasm` is being produced.
-const CODE_BYTES: usize = 1 << 26;
-
-/// Bytes of heap guaranteed between initialized data and the private stack.
-///
-/// One WebAssembly page is also the module allocator's growth unit. Keeping
-/// one in the initial memory means the source allocator has a non-empty
-/// extent even for an image whose initialized data ends on a page boundary.
-const HEAP_BYTES: u64 = PAGE_BYTES as u64;
-
-/// Largest module arena this compiler retries with.
-///
-/// A WebAssembly binary uses thirty-two-bit section and body lengths, and a
-/// one-gibibyte compiler-side buffer is already wider than any image this
-/// fixed instruction arena can produce. The ceiling also distinguishes a
-/// short output slice from a semantic `OutOfMemory` refusal: the latter is
-/// returned after bounded retries rather than making the compiler chase the
-/// format's four-gibibyte theoretical limit.
-const MAX_MODULE_BYTES: usize = 1 << 30;
-
-/// How many landing and transfer fixups one record may carry.
-///
-/// This arena is reset when a record closes, so its bound is per body and not
-/// per module. It is intentionally wider than the executable function-count
-/// bound: a single generated state machine may have many more basic-block
-/// edges than the image has functions.
-const STEPS_PER_RECORD: usize = 1 << 20;
-
-/// Bytes in the private stack at the top of the declared linear memory.
-const STACK_BYTES: u64 = PAGE_BYTES as u64;
-
-/// The maximum linear memory whose heap boundary the PolyASM linker can name.
-///
-/// Linked data addresses and heap-boundary records are currently `u32` even
-/// for a `polyasm64` image. A `wasm64` module can declare more memory, but
-/// doing so here would make the linker truncate the heap authority before the
-/// WebAssembly target ever saw it, so both widths close at the linker's real
-/// boundary.
-const LINKED_MEMORY_BYTES: u64 = 1_u64 << u32::BITS;
 
 /// The build-time machine, whose large arenas are constructed by
 /// [`WasmMachine::boxed`] without ever materialising on the compiler stack.
@@ -157,7 +118,7 @@ pub(crate) fn compile(
 /// Answers how far the relocated program data reaches.
 fn linked_bytes(linked: &Linked) -> Result<u64> {
     u64::try_from(linked.data.len())
-        .map_err(|_| refused!(OutOfMemory, "linked data outgrew an address"))
+        .map_err(|_| error!(OutOfMemory, "linked data outgrew an address"))
 }
 
 /// Counts manifests exactly as the module carries them after optional C
@@ -173,10 +134,10 @@ fn manifest_bytes(linked: &Linked) -> Result<u64> {
                 _ => &work.manifest,
             };
             let length = u64::try_from(manifest.len()).map_err(|_| {
-                refused!(OutOfMemory, "a work manifest outgrew an address")
+                error!(OutOfMemory, "a work manifest outgrew an address")
             })?;
             bytes.checked_add(length).ok_or_else(|| {
-                refused!(OutOfMemory, "work manifests overflowed an address")
+                error!(OutOfMemory, "work manifests overflowed an address")
             })
         })
 }
@@ -186,32 +147,30 @@ fn geometry(initialized_bytes: u64, manifest_bytes: u64) -> Result<Geometry> {
     let stack_required = initialized_bytes
         .checked_add(HEAP_BYTES)
         .and_then(|bytes| bytes.checked_add(STACK_BYTES))
-        .ok_or_else(|| {
-            refused!(OutOfMemory, "guest memory extent overflowed")
-        })?;
+        .ok_or_else(|| error!(OutOfMemory, "guest memory extent overflowed"))?;
     let stack_end = stack_required
         .max(LINEAR_BYTES)
         .div_ceil(u64::from(PAGE_BYTES))
         .checked_mul(u64::from(PAGE_BYTES))
-        .ok_or_else(|| refused!(OutOfMemory, "guest pages overflowed"))?;
+        .ok_or_else(|| error!(OutOfMemory, "guest pages overflowed"))?;
     let linear_bytes = stack_end
         .checked_add(manifest_bytes)
-        .ok_or_else(|| refused!(OutOfMemory, "guest manifests overflowed"))?
+        .ok_or_else(|| error!(OutOfMemory, "guest manifests overflowed"))?
         .div_ceil(u64::from(PAGE_BYTES))
         .checked_mul(u64::from(PAGE_BYTES))
-        .ok_or_else(|| refused!(OutOfMemory, "guest pages overflowed"))?;
+        .ok_or_else(|| error!(OutOfMemory, "guest pages overflowed"))?;
     if linear_bytes > LINKED_MEMORY_BYTES {
-        refuse!(
+        bail!(
             OutOfMemory,
             "the linked image needs {linear_bytes} bytes, past the linker's \
              {LINKED_MEMORY_BYTES}-byte address space",
         )
     }
     let Some(stack_base) = stack_end.checked_sub(STACK_BYTES) else {
-        refuse!(InvalidData, "the module has no room for its private stack")
+        bail!(InvalidData, "the module has no room for its private stack")
     };
     if stack_base <= initialized_bytes {
-        refuse!(
+        bail!(
             InvalidData,
             "the guest heap ends no higher than its initialized data",
         )
@@ -247,7 +206,7 @@ fn options(
 /// length that exceeds the binary format nor a fixed machine arena from
 /// either: all are `OutOfMemory`. The estimate includes every byte copied
 /// verbatim and deliberately overprices each work and record; a short slice
-/// is retried geometrically, while a persistent semantic refusal reaches the
+/// is retried geometrically, while a persistent semantic stop reaches the
 /// caller after the bounded module-size ceiling.
 fn module(machine: &BuildMachine, linked: &Linked) -> Result<Vec<u8>> {
     // The name each record was compiled under, which is where the module
@@ -264,21 +223,19 @@ fn module(machine: &BuildMachine, linked: &Linked) -> Result<Vec<u8>> {
         .try_fold(0_usize, |bytes, work| {
             bytes.checked_add(work.manifest.len())
         })
-        .ok_or_else(|| refused!(OutOfMemory, "work manifests overflowed"))?;
+        .ok_or_else(|| error!(OutOfMemory, "work manifests overflowed"))?;
     let work_bytes = linked
         .lifecycle
         .works
         .len()
         .checked_mul(1 << 11)
-        .ok_or_else(|| refused!(OutOfMemory, "work wrappers overflowed"))?;
+        .ok_or_else(|| error!(OutOfMemory, "work wrappers overflowed"))?;
     let record_bytes = machine
         .declared()
         .try_into()
         .ok()
         .and_then(|records: usize| records.checked_mul(32))
-        .ok_or_else(|| {
-            refused!(OutOfMemory, "record declarations overflowed")
-        })?;
+        .ok_or_else(|| error!(OutOfMemory, "record declarations overflowed"))?;
     let copied = machine
         .instructions()
         .len()
@@ -287,7 +244,7 @@ fn module(machine: &BuildMachine, linked: &Linked) -> Result<Vec<u8>> {
         .and_then(|bytes| bytes.checked_add(work_bytes))
         .and_then(|bytes| bytes.checked_add(record_bytes))
         .and_then(|bytes| bytes.checked_add(1 << 16))
-        .ok_or_else(|| refused!(OutOfMemory, "module estimate overflowed"))?;
+        .ok_or_else(|| error!(OutOfMemory, "module estimate overflowed"))?;
     let mut capacity = copied
         .checked_next_power_of_two()
         .unwrap_or(MAX_MODULE_BYTES)
@@ -295,7 +252,7 @@ fn module(machine: &BuildMachine, linked: &Linked) -> Result<Vec<u8>> {
     loop {
         let mut output = Vec::new();
         output.try_reserve_exact(capacity).map_err(|_| {
-            refused!(
+            error!(
                 OutOfMemory,
                 "the compiler cannot reserve {capacity} module bytes",
             )

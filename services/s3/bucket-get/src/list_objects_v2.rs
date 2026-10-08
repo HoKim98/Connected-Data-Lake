@@ -1,4 +1,4 @@
-extern crate alloc;
+//! `ListObjectsV2`.
 
 use alloc::{format, string::String, vec, vec::Vec};
 
@@ -11,43 +11,38 @@ use cdl::prelude::{
 use futures::TryStreamExt;
 use serde::Deserialize;
 
+/// The `versions` query parameter; the listing serves current objects alone.
 #[derive(Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum EncodingType {
-    #[default]
-    #[serde(rename = "")]
-    None,
-    Url,
-}
-
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "snake_case")]
 pub enum Versions {
+    /// The current object versions.
     #[default]
     #[serde(rename = "")]
     None,
 }
 
+/// `ListObjectsV2` over the target bucket.
 pub(super) struct Api {
+    /// The character that groups keys into common prefixes.
     pub(super) delimiter: Delimiter,
-    #[allow(dead_code)]
-    pub(super) encoding_type: EncodingType,
+    /// The request.
     pub(super) handle: HttpHandle,
+    /// The prefix the listed keys start with.
     pub(super) prefix: String,
+    /// The object versions the listing covers.
     pub(super) versions: Versions,
 }
 
 impl Api {
+    /// Lists the objects under the prefix.
     pub(super) async fn handle(self) -> Result<HttpResponse> {
         let Self {
             delimiter,
-            encoding_type: _,
             handle,
             prefix,
             versions: Versions::None,
         } = self;
 
-        // Validate prefix
+        // Stop on a malformed prefix
         let name = handle.path().into();
         if prefix.starts_with('/') || prefix.contains("//") {
             bail!(InvalidInput, "Invalid prefix");
@@ -70,7 +65,7 @@ impl Api {
 
                     let mut listdir = object.listdir().await?;
                     while let Some(entry) = listdir.try_next().await? {
-                        // Do nothing if the entry is not a real path.
+                        // Skip `.`, `..` and names outside UTF-8.
                         let name = match entry.name().ok().and_then(|name| {
                             str::from_utf8(name.to_bytes()).ok()
                         }) {
@@ -101,8 +96,6 @@ impl Api {
                         }
                     }
                     let key_count = common_prefixes.len() + contents.len();
-
-                    // TODO: Collect the maximum ahead `O(1)`.
                     let max_keys = key_count;
 
                     ListObjectsResult {
@@ -151,19 +144,19 @@ impl Api {
                     common_prefixes: None,
                 }
             }
-            _ => bail!(NotFound, "unsupported file"),
+            _ => bail!(NotFound, "the object names a special file"),
         };
         handle.ok().await?.xml(&body).await
     }
 }
 
+/// Builds the `Contents` entry of one object.
 fn into_object_content(
     metadata: ObjectMetadata,
     object_path: &str,
 ) -> ObjectContent {
     let is_dir = metadata.is_dir();
     ObjectContent {
-        // etag: metadata.etag,
         etag: None,
         key: {
             let mut key: String = object_path.trim_start_matches('/').into();

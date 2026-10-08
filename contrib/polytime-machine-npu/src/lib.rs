@@ -2,24 +2,30 @@
 //! compiler from PolyASM images to device stages (lifting, stage plans over
 //! the target description, lowering), and the resident runtime.
 #![cfg_attr(not(feature = "std"), no_std)]
+
 extern crate alloc;
+
 pub mod arch;
-pub mod error;
-pub mod layout;
-pub mod pci;
-#[cfg(feature = "std")]
-pub mod stage;
 #[cfg(feature = "std")]
 pub mod compiler;
+mod consts;
+pub mod error;
+pub mod layout;
 #[cfg(feature = "std")]
 pub mod lift;
-#[cfg(feature = "std")]
-pub mod schedule;
-#[cfg(feature = "std")]
-pub mod target;
+pub mod pci;
 #[cfg(all(feature = "linux", target_os = "linux"))]
 pub mod runtime;
 #[cfg(feature = "std")]
-pub use arch::furiosa::device;
-pub use arch::{Architecture, FuriosaArchitecture, WarboyConfig};
-pub use error::{Error, Result};
+pub mod schedule;
+#[cfg(feature = "std")]
+pub mod stage;
+#[cfg(feature = "std")]
+pub mod target;
+
+#[cfg(feature = "std")]
+pub use self::arch::furiosa::device;
+pub use self::{
+    arch::{Architecture, FuriosaArchitecture, WarboyConfig},
+    error::{Error, Result},
+};

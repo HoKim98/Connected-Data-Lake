@@ -197,7 +197,7 @@ impl<T> Shared<T> {
 }
 
 /// One PCI function this driver holds.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Holder {
     /// The bound function.
     device: *mut bindings::pci_dev,
@@ -333,7 +333,7 @@ static DRIVER_NAME: Shared<[u8; NAME_BYTES]> = Shared::new([0; NAME_BYTES]);
 static REGISTERED: AtomicU32 = AtomicU32::new(0);
 
 /// What an attribute publishes.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum Kind {
     /// The channel's value, `tempN_input`, `power1_average` or `power1_max`.
     Value,

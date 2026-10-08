@@ -69,7 +69,7 @@ impl<'a> External<'a> {
                 }
                 self.length = Some(number(value)?);
             }
-            // Checksummed and extension metadata require an explicit verifier.
+            // Checksummed and extension metadata take an explicit checker.
             _ => return None,
         }
         Some(())

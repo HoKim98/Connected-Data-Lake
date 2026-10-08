@@ -30,14 +30,13 @@ pub use self::{
 };
 use crate::{
     api::{self, Ctx},
+    clock::ALPHABET,
+    consts::control::PASSES,
     json,
     registry::{Registry, Resource},
     status::{ApiError, ApiResult},
     store::{self, Store},
 };
-
-/// Passes one reconcile runs at most.
-const PASSES: usize = 8;
 
 /// Runs every controller until the store settles; answers what the
 /// controllers left undone. A controller that stops leaves the others
@@ -73,7 +72,11 @@ pub(crate) fn namespace_live(store: &Store, namespace: &str) -> bool {
 }
 
 /// The built-in resource of a group and plural.
-pub(crate) fn resource(registry: &Registry, group: &str, plural: &str) -> Resource {
+pub(crate) fn resource(
+    registry: &Registry,
+    group: &str,
+    plural: &str,
+) -> Resource {
     registry
         .resources
         .iter()
@@ -84,7 +87,9 @@ pub(crate) fn resource(registry: &Registry, group: &str, plural: &str) -> Resour
             builtin
                 .resources
                 .into_iter()
-                .find(|resource| resource.group == group && resource.plural == plural)
+                .find(|resource| {
+                    resource.group == group && resource.plural == plural
+                })
                 .unwrap_or_else(|| Resource {
                     group: group.to_owned(),
                     version: String::from("v1"),
@@ -103,47 +108,89 @@ pub(crate) fn resource(registry: &Registry, group: &str, plural: &str) -> Resour
 }
 
 /// The resource of an object's `apiVersion` and `kind`.
-pub(crate) fn resource_of<'r>(registry: &'r Registry, object: &Value) -> Option<&'r Resource> {
-    registry.by_api_version(json::text(object, &["apiVersion"]), json::text(object, &["kind"]))
+pub(crate) fn resource_of<'r>(
+    registry: &'r Registry,
+    object: &Value,
+) -> Option<&'r Resource> {
+    registry
+        .by_api_version(
+            json::text(object, &["apiVersion"]),
+            json::text(object, &["kind"]),
+        )
         .or_else(|| {
-            let (group, _) = crate::registry::split_api_version(json::text(object, &["apiVersion"]));
+            let (group, _) = crate::registry::split_api_version(json::text(
+                object,
+                &["apiVersion"],
+            ));
             registry.by_kind(group, json::text(object, &["kind"]))
         })
 }
 
 /// The storage key of an object of a resource.
 pub(crate) fn key_of(resource: &Resource, object: &Value) -> String {
-    let namespace = if resource.namespaced { json::namespace(object) } else { "" };
+    let namespace = if resource.namespaced {
+        json::namespace(object)
+    } else {
+        ""
+    };
     store::key(&resource.storage(), namespace, json::name(object))
 }
 
 /// Deletes an object the way a client delete does, with background
 /// propagation.
-pub(crate) fn remove(store: &mut Store, ctx: Ctx<'_>, resource: &Resource, key: &str) -> ApiResult<()> {
+pub(crate) fn remove(
+    store: &mut Store,
+    ctx: Ctx<'_>,
+    resource: &Resource,
+    key: &str,
+) -> ApiResult<()> {
     if store.get(key).is_none() {
         return Ok(());
     }
-    api::delete(ctx, store, resource, key, &Value::Null, &api::Query::default())?;
+    api::delete(
+        ctx,
+        store,
+        resource,
+        key,
+        &Value::Null,
+        &api::Query::default(),
+    )?;
     Ok(())
 }
 
 /// Deletes a pod at once, past its grace period.
-pub(crate) fn remove_now(store: &mut Store, ctx: Ctx<'_>, resource: &Resource, key: &str) -> ApiResult<()> {
+pub(crate) fn remove_now(
+    store: &mut Store,
+    ctx: Ctx<'_>,
+    resource: &Resource,
+    key: &str,
+) -> ApiResult<()> {
     if store.get(key).is_none() {
         return Ok(());
     }
-    api::delete(ctx, store, resource, key, &json!({ "gracePeriodSeconds": 0 }), &api::Query::default())?;
+    api::delete(
+        ctx,
+        store,
+        resource,
+        key,
+        &json!({ "gracePeriodSeconds": 0 }),
+        &api::Query::default(),
+    )?;
     Ok(())
 }
 
 /// Whether a pod reports the Ready condition.
 pub(crate) fn pod_ready(pod: &Value) -> bool {
-    json::condition(pod, "Ready").is_some_and(|condition| json::text(condition, &["status"]) == "True")
+    json::condition(pod, "Ready")
+        .is_some_and(|condition| json::text(condition, &["status"]) == "True")
 }
 
 /// Whether a pod ended.
 pub(crate) fn pod_terminal(pod: &Value) -> bool {
-    matches!(json::text(pod, &["status", "phase"]), "Succeeded" | "Failed")
+    matches!(
+        json::text(pod, &["status", "phase"]),
+        "Succeeded" | "Failed"
+    )
 }
 
 /// Whether a pod counts as active (neither deleting nor ended).
@@ -157,15 +204,23 @@ pub(crate) fn owned_pods(store: &Store, owner: &Value) -> Vec<(String, Value)> {
     store
         .range("pods", Some(json::namespace(owner)))
         .filter(|(_, pod)| {
-            json::controller(pod).is_some_and(|reference| json::text(reference, &["uid"]) == uid)
+            json::controller(pod)
+                .is_some_and(|reference| json::text(reference, &["uid"]) == uid)
         })
         .map(|(key, pod)| (key.clone(), pod.clone()))
         .collect()
 }
 
 /// A pod from a template, owned by `owner`.
-pub(crate) fn pod_from_template(owner: &Value, template_path: &[&str], name: Option<&str>, prefix: &str) -> Value {
-    let template = json::at(owner, template_path).cloned().unwrap_or_else(|| json!({}));
+pub(crate) fn pod_from_template(
+    owner: &Value,
+    template_path: &[&str],
+    name: Option<&str>,
+    prefix: &str,
+) -> Value {
+    let template = json::at(owner, template_path)
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let mut pod = json!({
         "apiVersion": "v1",
         "kind": "Pod",
@@ -181,11 +236,17 @@ pub(crate) fn pod_from_template(owner: &Value, template_path: &[&str], name: Opt
             meta.insert("name".to_string(), json!(name));
         }
         None => {
-            meta.insert("generateName".to_string(), json!(format!("{prefix}-")));
+            meta.insert(
+                "generateName".to_string(),
+                json!(format!("{prefix}-")),
+            );
         }
     }
     meta.insert("namespace".to_string(), json!(json::namespace(owner)));
-    meta.insert("ownerReferences".to_string(), json!([json::owner_reference(owner, true)]));
+    meta.insert(
+        "ownerReferences".to_string(),
+        json!([json::owner_reference(owner, true)]),
+    );
     pod
 }
 
@@ -223,7 +284,6 @@ pub(crate) fn fingerprint(value: &Value) -> String {
         state ^= u64::from(byte);
         state = state.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    const ALPHABET: &[u8] = b"bcdfghjklmnpqrstvwxz2456789";
     let mut out = String::new();
     let mut rest = state;
     for _ in 0..10 {

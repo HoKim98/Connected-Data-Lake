@@ -17,16 +17,16 @@ use core::time::Duration;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::builtins;
 
-use crate::fault::{Result, bail};
 use crate::{
     attr,
     cgroup::{self, Group},
     config::Config,
+    fault::{Result, bail},
     process,
 };
 
 /// The machine shape of a VM.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VmSpec {
     /// The qemu tool name.
@@ -84,7 +84,7 @@ impl Default for VmSpec {
 }
 
 /// One leased function and the host switch above it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Passthrough {
     pub function: String,
@@ -98,7 +98,7 @@ pub struct Passthrough {
 }
 
 /// The files of one VM under `<state>/vm`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VmFiles {
     pub pidfile: String,
@@ -118,7 +118,7 @@ impl VmFiles {
 }
 
 /// A running VM.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Running {
     pub id: String,
@@ -163,12 +163,16 @@ pub fn topology(functions: &[Passthrough], switches: bool) -> Vec<String> {
         chassis += 1;
         let root = format!("rp{index}");
         let reserve = prefetch64_window(members)
-            .map_or_else(String::new, |bytes| format!(",pref64-reserve={bytes}"));
+            .map_or_else(String::new, |bytes| {
+                format!(",pref64-reserve={bytes}")
+            });
         devices.push(format!(
             "pcie-root-port,id={root},bus=pcie.0,chassis={chassis},slot=0{reserve}"
         ));
-        let members: Vec<&str> =
-            members.iter().map(|member| member.function.as_str()).collect();
+        let members: Vec<&str> = members
+            .iter()
+            .map(|member| member.function.as_str())
+            .collect();
         match switch {
             Some(_) => {
                 let upstream = format!("up{index}");

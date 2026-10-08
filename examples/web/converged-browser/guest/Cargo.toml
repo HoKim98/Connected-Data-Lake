@@ -1,9 +1,11 @@
 [package]
-name = "converged-browser-guest"
-version.workspace = true
+name = "wasm-direct-example-web-converged-browser-guest"
 edition.workspace = true
+version.workspace = true
+
 [lib]
 crate-type = ["rlib"]
 
 [dependencies]
 wasm-direct-core = { workspace = true }
+wasm-direct-example-web-converged-nvme-websocket-guest = { workspace = true }

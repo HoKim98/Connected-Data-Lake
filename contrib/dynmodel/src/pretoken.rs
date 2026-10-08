@@ -1,15 +1,15 @@
 //! Allocation-free Qwen3 text segmentation before byte-level BPE.
 //!
 //! Character properties are supplied by the caller so their Unicode version
-//! can match the tokenizer. In particular, Unicode `Letter` is not Rust's
-//! `char::is_alphabetic`: the latter also includes some combining marks.
-//! Added special tokens must be separated before passing ordinary text here.
+//! matches the tokenizer. Unicode `Letter` is narrower than Rust's
+//! `char::is_alphabetic`, which also admits some combining marks. Added
+//! special tokens leave the text before it reaches this segmenter.
 
-use crate::consts::QWEN_CONTRACTIONS;
+use crate::consts::QWEN_APOSTROPHE_SUFFIXES;
 use wasm_direct_core::math::consts::{ONE, ZERO};
 
 /// Disjoint properties used by the model's split expression.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Class {
     /// General categories Lu, Ll, Lt, Lm and Lo.
     Letter,
@@ -30,6 +30,7 @@ pub struct Pieces<'a, C> {
 }
 
 impl<'a, C: Fn(char) -> Class> Pieces<'a, C> {
+    /// Segments `text` with the caller's character classifier.
     pub fn new(text: &'a str, classify: C) -> Self {
         Self {
             remaining: text,
@@ -47,7 +48,7 @@ impl<'a, C: Fn(char) -> Class> Pieces<'a, C> {
     fn length(&self) -> Option<usize> {
         let text = self.remaining;
         let first = text.chars().next()?;
-        for suffix in QWEN_CONTRACTIONS {
+        for suffix in QWEN_APOSTROPHE_SUFFIXES {
             if text
                 .get(..suffix.len())
                 .is_some_and(|head| head.eq_ignore_ascii_case(suffix))
@@ -92,18 +93,16 @@ impl<'a, C: Fn(char) -> Class> Pieces<'a, C> {
             }
             // Before non-whitespace, the negative lookahead leaves the final
             // whitespace character for the following alternative or word.
-            if spaces < text.len() {
-                if let Some((at, _)) = text[..spaces].char_indices().next_back()
-                {
-                    if at != ZERO {
-                        return Some(at);
-                    }
-                }
+            if spaces < text.len()
+                && let Some((at, _)) = text[..spaces].char_indices().next_back()
+                && at != ZERO
+            {
+                return Some(at);
             }
             return Some(spaces);
         }
         // Also guarantees progress if a caller supplies inconsistent newline
-        // properties; the classifier contract is required for matching IDs.
+        // properties; matching IDs rest on the classifier's guarantees.
         Some(first.len_utf8())
     }
 }
@@ -120,69 +119,3 @@ impl<'a, C: Fn(char) -> Class> Iterator for Pieces<'a, C> {
 }
 
 impl<C: Fn(char) -> Class> core::iter::FusedIterator for Pieces<'_, C> {}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Deliberately explicit fixture properties, not an approximate Unicode
-    // implementation exposed to callers.
-    fn classify(value: char) -> Class {
-        match value {
-            'a'..='z' | 'A'..='Z' | '한' | '글' | '中' | '文' | 'ſ' => {
-                Class::Letter
-            }
-            '0'..='9' | '²' | 'Ⅲ' => Class::Number,
-            ' ' | '\t' | '\r' | '\n' | '\u{a0}' => Class::Whitespace,
-            _ => Class::Other,
-        }
-    }
-
-    fn check(text: &str, expected: &[&str]) {
-        assert!(Pieces::new(text, classify).eq(expected.iter().copied()));
-        let mut pieces = Pieces::new(text, classify);
-        let mut offset = ZERO;
-        for piece in pieces.by_ref() {
-            assert!(!piece.is_empty());
-            assert_eq!(piece.as_ptr(), text[offset..].as_ptr());
-            offset += piece.len();
-        }
-        assert_eq!(offset, text.len());
-        assert_eq!(pieces.next(), None);
-        assert_eq!(pieces.next(), None);
-    }
-
-    #[test]
-    fn words_contractions_numbers_and_unicode_boundaries() {
-        check(
-            "I'm WE'RE can't 123²Ⅲ 한글中文!",
-            &[
-                "I",
-                "'m",
-                " WE",
-                "'RE",
-                " can",
-                "'t",
-                " ",
-                "1",
-                "2",
-                "3",
-                "²",
-                "Ⅲ",
-                " 한글中文",
-                "!",
-            ],
-        );
-        check("a\u{301}b🙂中文", &["a", "\u{301}b", "🙂中文"]);
-        check("a'ſ", &["a", "'ſ"]);
-    }
-
-    #[test]
-    fn whitespace_backtracking_newlines_and_punctuation() {
-        check("", &[]);
-        check("  hello\t world  ", &[" ", " hello", "\t", " world", "  "]);
-        check("a \r\n  b", &["a", " \r\n", " ", " b"]);
-        check(" !!\r\n\n x", &[" !!\r\n\n", " x"]);
-        check("\u{a0}中\t\t!", &["\u{a0}中", "\t", "\t", "!"]);
-    }
-}

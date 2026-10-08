@@ -103,8 +103,16 @@ impl<E: Environment, O: Observer + ?Sized> Environment for Observed<'_, E, O> {
 
     #[inline]
     fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
-        let Calling { answers, arguments, ordinal } = calling;
-        let written = self.inner.call(Calling { answers: &mut *answers, arguments, ordinal })?;
+        let Calling {
+            answers,
+            arguments,
+            ordinal,
+        } = calling;
+        let written = self.inner.call(Calling {
+            answers: &mut *answers,
+            arguments,
+            ordinal,
+        })?;
         let answered = answers.get(..written).unwrap_or(&[]);
         self.observer.hosted(ordinal, arguments, answered);
         Ok(written)

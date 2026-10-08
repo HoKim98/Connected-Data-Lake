@@ -25,11 +25,11 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
 fn client_node() -> &'static str {
-    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| example_runner::setting("Q6_CLIENT_NODE").expect("configure Q6_CLIENT_NODE in .env"));
+    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| wasm_direct_example_base::setting("Q6_CLIENT_NODE").expect("configure Q6_CLIENT_NODE in .env"));
     VALUE.as_str()
 }
 fn storage_node() -> &'static str {
-    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| example_runner::setting("Q6_STORAGE_NODE").expect("configure Q6_STORAGE_NODE in .env"));
+    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| wasm_direct_example_base::setting("Q6_STORAGE_NODE").expect("configure Q6_STORAGE_NODE in .env"));
     VALUE.as_str()
 }
 const SAMPLE_TARGET_PERIOD_NS: u64 = 100_000_000;
@@ -46,13 +46,13 @@ const DEFAULT_KUBE_CONTEXT: &str = "default";
 /// operator's cluster instead of one workstation. The fallback is kubectl's
 /// own default, `$HOME/.kube/config`.
 fn required_kubeconfig() -> String {
-    example_runner::setting("KUBECONFIG")
+    wasm_direct_example_base::setting("KUBECONFIG")
         .ok()
         .filter(|kubeconfig| !kubeconfig.is_empty())
         .unwrap_or_else(|| {
             format!(
                 "{}/.kube/config",
-                example_runner::setting("HOME").unwrap_or_default()
+                wasm_direct_example_base::setting("HOME").unwrap_or_default()
             )
         })
 }
@@ -64,7 +64,7 @@ fn required_kubeconfig() -> String {
 /// `kubectl get nodes -l node-role.kubernetes.io/kiss=Compute`, so pinning one
 /// cluster's context would hold the schedule to one cluster.
 fn required_kube_context() -> String {
-    example_runner::setting("KUBE_CONTEXT")
+    wasm_direct_example_base::setting("KUBE_CONTEXT")
         .ok()
         .filter(|context| !context.is_empty())
         .unwrap_or_else(|| String::from(DEFAULT_KUBE_CONTEXT))
@@ -261,7 +261,7 @@ struct ObserveControllerArgs {
     environment_output: PathBuf,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct RunRow {
     global_order: u32,
     record_id: String,
@@ -273,7 +273,7 @@ struct RunRow {
     warmup_id: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct RangeEntry {
     ordinal: u64,
     file: String,
@@ -281,7 +281,7 @@ struct RangeEntry {
     length_bytes: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct FrozenPlan {
     snapshot_id: String,
     schema_id: i32,
@@ -292,7 +292,7 @@ struct FrozenPlan {
     expected_storage_input_sequence: Vec<RangeEntry>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct FrozenOperation {
     logical_operation_id: String,
     query_parameters: ::serde_json::Value,
@@ -302,13 +302,13 @@ struct FrozenOperation {
     result_type: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct FrozenEngine {
     datafusion_partitions: u32,
     iceberg_scan_task_granularity: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FrozenPlacement {
     client_node: String,
@@ -319,7 +319,7 @@ struct FrozenPlacement {
     storage_pod_uid: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FrozenNetwork {
     client_pod_ip: String,
@@ -337,13 +337,13 @@ struct FrozenNetwork {
     dnat_observed: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct FrozenRoundPolicy {
     max_total_seconds: f64,
     stop_new_work_margin_seconds: f64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct InvocationRoundEvidence {
     schema_version: String,
@@ -358,7 +358,7 @@ struct InvocationRoundEvidence {
     hard_stop_monotonic_seconds: f64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct FrozenResourceIsolation {
     namespace: String,
     namespace_uid: String,
@@ -379,14 +379,14 @@ struct FrozenResourceIsolation {
     evidence_file: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct FrozenEnvironment {
     frozen_before_first_warmup: bool,
     evidence_file: String,
     identities: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FrozenOpeningGate {
     resolved_before_first_warmup: bool,
@@ -394,7 +394,7 @@ struct FrozenOpeningGate {
     evidence_file: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct FrozenPrefreezeOracle {
     evidence_file: String,
     sha256: String,
@@ -403,7 +403,7 @@ struct FrozenPrefreezeOracle {
     completed_monotonic_ns: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OpeningGateEvidence {
     schema_version: String,
@@ -448,7 +448,7 @@ struct FrozenConfig {
     prefreeze_oracle: FrozenPrefreezeOracle,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResourceFinalObservation {
     schema_version: String,
@@ -481,7 +481,7 @@ struct ResourceFinalObservation {
     cleanup_request_recorded: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EnvironmentFinalObservation {
     schema_version: String,
@@ -507,7 +507,7 @@ struct CaptureRoundRegistration {
     ledger_path: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ResourceFinalEvidence {
     schema_version: String,
@@ -540,7 +540,7 @@ struct ResourceFinalEvidence {
     client_had_no_volume_mount: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EnvironmentFinalEvidence {
     schema_version: String,
@@ -552,7 +552,7 @@ struct EnvironmentFinalEvidence {
     remained_fixed: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureRoundEvidence {
     round_id: String,
@@ -569,7 +569,7 @@ struct CaptureRoundEvidence {
     result_access_deferred: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureFrozenConfig {
     file: String,
@@ -577,7 +577,7 @@ struct CaptureFrozenConfig {
     published_monotonic_ns: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureRecord {
     global_order: u32,
@@ -587,7 +587,7 @@ struct CaptureRecord {
     admitted: bool,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureResourceIsolation {
     namespace: String,
@@ -601,14 +601,14 @@ struct CaptureResourceIsolation {
     final_evidence_file: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureEnvironment {
     remained_fixed: bool,
     final_evidence_file: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureOpeningGate {
     resolved_before_first_warmup: bool,
@@ -625,7 +625,7 @@ struct CaptureOpeningGate {
     final_evidence_file: String,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CaptureAdmissionEvidence {
     schema_version: String,
@@ -694,7 +694,7 @@ struct PrefreezeOracle {
     plan: FrozenPlan,
 }
 
-#[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct PrimitiveCounter {
     #[serde(default)]
     sequence: Option<u64>,
@@ -817,14 +817,14 @@ struct ClockBracket {
     monotonic_after_ns: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PacketCountBreakdown {
     kind: String,
     count: u64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PacketClassification {
     allowed_ipv4_tcp_transport_packets: u64,
@@ -834,7 +834,7 @@ struct PacketClassification {
     rejected_by_reason: Vec<PacketCountBreakdown>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct AllowedPeer {
     role: String,
@@ -933,7 +933,7 @@ struct WarmupEvidence {
     admission_failures: Vec<String>,
 }
 
-#[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Sample {
     sequence: u64,
     monotonic_ns: u64,
@@ -2315,9 +2315,9 @@ fn publish_invocation_round(args: &PublishInvocationRoundArgs) -> Result<()> {
     validate_config(&config)?;
     validate_analytical_client_execution_identity(
         &config,
-        example_runner::setting("NODE_NAME").ok().as_deref(),
-        example_runner::setting("HOSTNAME").ok().as_deref(),
-        example_runner::setting("POD_UID").ok().as_deref(),
+        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
+        wasm_direct_example_base::setting("HOSTNAME").ok().as_deref(),
+        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
     )?;
     validate_live_counter_interface(&config.network)?;
     validate_measurement_round_ledger(
@@ -5862,9 +5862,9 @@ fn finalize_capture(args: &FinalizeCaptureArgs) -> Result<()> {
     validate_preregistration(&args.ledger_root, &config)?;
     validate_analytical_client_execution_identity(
         &config,
-        example_runner::setting("NODE_NAME").ok().as_deref(),
-        example_runner::setting("HOSTNAME").ok().as_deref(),
-        example_runner::setting("POD_UID").ok().as_deref(),
+        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
+        wasm_direct_example_base::setting("HOSTNAME").ok().as_deref(),
+        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
     )?;
     validate_live_counter_interface(&config.network)?;
     let _runner_lock = acquire_runner_lock(&args.evidence_dir)?;
@@ -6373,14 +6373,14 @@ fn publish_opening_gate(args: &PublishOpeningGateArgs) -> Result<()> {
     validate_opening_gate_template(&template)?;
     let output = opening_gate_output_path(&template, &args.evidence_dir)?;
     ensure_opening_output_absent(&output)?;
-    let pod_name = example_runner::setting("POD_NAME")
+    let pod_name = wasm_direct_example_base::setting("POD_NAME")
         .ok()
-        .or_else(|| example_runner::setting("HOSTNAME").ok());
+        .or_else(|| wasm_direct_example_base::setting("HOSTNAME").ok());
     validate_analytical_client_placement_identity(
         &template.placement,
-        example_runner::setting("NODE_NAME").ok().as_deref(),
+        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
         pod_name.as_deref(),
-        example_runner::setting("POD_UID").ok().as_deref(),
+        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
     )?;
     let observation = OpeningGateObservation {
         client_pod_ip: args.observed_client_pod_ip.clone(),
@@ -6407,9 +6407,9 @@ fn publish_opening_gate(args: &PublishOpeningGateArgs) -> Result<()> {
     probe_direct_endpoint(result_return, client_ip)?;
     validate_analytical_client_placement_identity(
         &template.placement,
-        example_runner::setting("NODE_NAME").ok().as_deref(),
+        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
         pod_name.as_deref(),
-        example_runner::setting("POD_UID").ok().as_deref(),
+        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
     )?;
     if current_interface_index("eth0")? != observation.counter_ifindex {
         bail!("counter interface identity changed during opening probes");
@@ -6432,16 +6432,16 @@ fn publish_frozen_config(
     prefreeze_oracle_path: &Path,
     evidence_dir: &Path,
 ) -> Result<()> {
-    let pod_name = example_runner::setting("POD_NAME")
+    let pod_name = wasm_direct_example_base::setting("POD_NAME")
         .ok()
-        .or_else(|| example_runner::setting("HOSTNAME").ok());
+        .or_else(|| wasm_direct_example_base::setting("HOSTNAME").ok());
     publish_frozen_config_with_identity(
         template_path,
         prefreeze_oracle_path,
         evidence_dir,
-        example_runner::setting("NODE_NAME").ok().as_deref(),
+        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
         pod_name.as_deref(),
-        example_runner::setting("POD_UID").ok().as_deref(),
+        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
     )
 }
 
@@ -6829,9 +6829,9 @@ fn run(args: RunArgs) -> Result<()> {
     validate_frozen_evidence_files(&config, &args.evidence_dir)?;
     validate_analytical_client_execution_identity(
         &config,
-        example_runner::setting("NODE_NAME").ok().as_deref(),
-        example_runner::setting("HOSTNAME").ok().as_deref(),
-        example_runner::setting("POD_UID").ok().as_deref(),
+        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
+        wasm_direct_example_base::setting("HOSTNAME").ok().as_deref(),
+        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
     )?;
     validate_live_counter_interface(&config.network)?;
     let round: InvocationRoundEvidence = read_json(&args.round_evidence)?;

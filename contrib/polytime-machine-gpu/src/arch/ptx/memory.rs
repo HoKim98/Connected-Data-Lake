@@ -4,7 +4,8 @@ use polyasm_format::register::Register;
 use polytime_core::Result;
 use wasm_direct_core::error::error;
 
-use super::{consts::REGISTER_BYTES, sink::Sink};
+use super::sink::Sink;
+use crate::consts::REGISTER_BYTES;
 
 pub(super) fn integer64<const STORE: bool>(
     sink: &mut Sink<'_>,

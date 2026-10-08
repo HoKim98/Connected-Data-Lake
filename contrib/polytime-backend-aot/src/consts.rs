@@ -80,11 +80,11 @@ pub const OBJECT_VERSION: u16 = 1;
 /// has to size before the first record is opened. Four thousand ninety-six
 /// stood here first and is described as far past what any guest in this tree
 /// carries, which the guests disprove: `demo-guest-epipe-fs` defines 4217
-/// records of the 4228 its image names, and `polyasm-bench-guest` defines 5582
-/// of 5588, so the old ceiling refused both before a single record is opened.
-/// This one is above every guest measured here by an order of magnitude while
-/// still being a ceiling, so a malformed image is refused and a real one is
-/// not.
+/// records of the 4228 its image names, and
+/// `wasm-direct-example-polyasm-bench-guest` defines 5582 of 5588, so the old
+/// ceiling stopped both before a single record is opened. This one is above
+/// every guest measured here by an order of magnitude while still being a
+/// ceiling, so a malformed image is stopped and a real one is not.
 pub const RECORD_CAPACITY: u32 = 65_536;
 
 /// Bytes of scratch one record's compilation is given.
@@ -96,7 +96,7 @@ pub const RECORD_SCRATCH: usize = 1_048_576;
 
 /// Virtual bytes the body of an uncompiled record occupies.
 ///
-/// Two, which is what the one instruction that refuses to be entered frames
+/// Two, which is what the one instruction that stops every entry frames
 /// to: an opcode tag and its terminator. A record left out of one pass still
 /// has to be a record, and this is how wide that stand-in is spelled.
 pub const STUB_ADVANCE: u16 = 2;

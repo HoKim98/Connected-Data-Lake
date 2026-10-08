@@ -4,15 +4,15 @@ Gateway는 정적 이식성 조건을 충족하는 힌트 콜리를 binding으�
 
 ## 정적 이식성 조건
 
-`contrib/polytime-machine-npu/src/compiler/source.rs::SourcePlan::admissions`가 콜리 폐포의 `ClosureIssue`를 기록하고 `hinted.rs::hinted_callees`가 issue 0개 콜리를 binding한다. `discover_for(image, Architecture)`가 힌트 대상 장치를 고른다.
+`contrib/polytime-machine-npu/src/compiler/source.rs::SourcePlan::admissions`가 콜리 폐포의 `ClosureIssue`를 기록하고 issue 0개 콜리가 binding된다. `discover_for(image, Architecture)`가 힌트 대상 장치를 고른다.
 
-| 항목 | 기록 사유 |
-|---|---|
-| `CallIndirect`, `FunctionAddress` | 장치 코드 공간 밖의 호출 대상 |
-| `CallIndirectHost`, `EpipeRunHost`, `RuntimeWork*`, `Packet*` | host 서비스 |
-| `Atomic*` | host 스레드와의 일관성 |
-| `DataAddress` | read-only 구간 밖의 relocation 주소 |
-| 폐포 안의 아키텍처 요청 | 중첩 offload |
+| 항목                                                          | 기록 사유                           |
+| ------------------------------------------------------------- | ----------------------------------- |
+| `CallIndirect`, `FunctionAddress`                             | 장치 코드 공간 밖의 호출 대상       |
+| `CallIndirectHost`, `EpipeRunHost`, `RuntimeWork*`, `Packet*` | host 서비스                         |
+| `Atomic*`                                                     | host 스레드와의 일관성              |
+| `DataAddress`                                                 | read-only 구간 밖의 relocation 주소 |
+| 폐포 안의 아키텍처 요청                                       | 중첩 offload                        |
 
 ## 관측과 포착 (`offload.rs::observe`)
 
@@ -28,19 +28,19 @@ Gateway는 정적 이식성 조건을 충족하는 힌트 콜리를 binding으�
 
 compile 전에 `offload.rs`가 stage plan마다 `replay::schedulable`을 부른다: 재생 plan의 모든 row를 unit program이 받아 static TUC command schedule 하나가 되는 plan만 compile되고, operator row 없이 store만 담은 plan(guest의 자료 구조 관리)과 나머지 plan은 같은 variant의 다른 plan과 함께 CPU 본문을 실행한다. 일치한 stage는 장치 호출 시간과 profile된 CPU 호출 시간을 log에 남기고 NPU에서 서빙한다. 서빙 단계의 call-site 진입은 서빙 stage가 없는 callee의 호출을 집합 조회 한 번으로 바로 CPU 본문에 넘긴다(`Deployed::served`, 적재 조건 뒤에 갱신).
 
-| Qwen2.5-0.5B-Instruct, prompt 1024, decode 16, 한 card(npu:0:0-3) | 결과 |
-|---|---|
-| decode forward(24 layer와 LM head, replay 1805행, 16630 command의 segmented text) | 적재 비교 relative L2 1.86e-2(한도 `sqrt(1805/128)/64` = 5.9e-2), 장치 호출 13.2 ms |
-| 1024-token prefill forward(replay 1829행, 230188 command) | 적재 비교 relative L2 3.44e-2, 장치 호출 353 ms; attention 곱(head마다 곱 하나, 128행 block마다 10 command 남짓)이 command의 71% |
-| 서빙(두 forward 모두 장치) | 요청 하나에 장치 호출 16번(prefill 1, decode 15), PE task 471 ms; 같은 guest의 CPU 본문 e2e 3120-3270 ms |
-| gateway / official | e2e 696 / 192 ms(3.62배, 95% CI 3.57-3.67), TTFT 382 / 22 ms(17.3배), ITL 20.9 / 11.3 ms(1.84배, 95% CI 1.81-1.88); token id official과 3/4 일치, logprob 차 최대 0.73 |
-| decode 호출 하나의 host 쪽 | 입력 4.4 ms(fresh 상주 없이 KV cache 19.8 MB 업로드), 출력 2.3 ms |
+| Qwen2.5-0.5B-Instruct, prompt 1024, decode 16, 한 card(npu:0:0-3)                 | 결과                                                                                                                                                                   |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| decode forward(24 layer와 LM head, replay 1805행, 16630 command의 segmented text) | 적재 비교 relative L2 1.86e-2(한도 `sqrt(1805/128)/64` = 5.9e-2), 장치 호출 13.2 ms                                                                                    |
+| 1024-token prefill forward(replay 1829행, 230188 command)                         | 적재 비교 relative L2 3.44e-2, 장치 호출 353 ms; attention 곱(head마다 곱 하나, 128행 block마다 10 command 남짓)이 command의 71%                                       |
+| 서빙(두 forward 모두 장치)                                                        | 요청 하나에 장치 호출 16번(prefill 1, decode 15), PE task 471 ms; 같은 guest의 CPU 본문 e2e 3120-3270 ms                                                               |
+| gateway / official                                                                | e2e 696 / 192 ms(3.62배, 95% CI 3.57-3.67), TTFT 382 / 22 ms(17.3배), ITL 20.9 / 11.3 ms(1.84배, 95% CI 1.81-1.88); token id official과 3/4 일치, logprob 차 최대 0.73 |
+| decode 호출 하나의 host 쪽                                                        | 입력 4.4 ms(fresh 상주 없이 KV cache 19.8 MB 업로드), 출력 2.3 ms                                                                                                      |
 
-| Llama-3.1-8B-Instruct BF16, prompt 128, decode 16, 한 card(gateway npu:0:0-3, official npu:0:0-7) | 결과 |
-|---|---|
-| decode forward(32 layer와 LM head)와 128-token prefill forward | 둘 다 TUC command schedule, prefill 적재 비교 relative L2 2.76e-2, 장치 호출 150 ms |
-| 서빙 | 요청 하나에 장치 호출 16번, PE task 939 ms(decode 52 ms 남짓); token id official과 4/4 일치, logprob 차 최대 0.080 |
-| gateway / official | e2e 2104 / 258 ms(8.16배, 95% CI 8.11-8.20), TTFT 219 / 24 ms, ITL 125.5 / 15.6 ms |
+| Llama-3.1-8B-Instruct BF16, prompt 128, decode 16, 한 card(gateway npu:0:0-3, official npu:0:0-7) | 결과                                                                                                               |
+| ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| decode forward(32 layer와 LM head)와 128-token prefill forward                                    | 둘 다 TUC command schedule, prefill 적재 비교 relative L2 2.76e-2, 장치 호출 150 ms                                |
+| 서빙                                                                                              | 요청 하나에 장치 호출 16번, PE task 939 ms(decode 52 ms 남짓); token id official과 4/4 일치, logprob 차 최대 0.080 |
+| gateway / official                                                                                | e2e 2104 / 258 ms(8.16배, 95% CI 8.11-8.20), TTFT 219 / 24 ms, ITL 125.5 / 15.6 ms                                 |
 
 official arm은 SDK 2026.3.0이 읽는 `Llama-3.1-8B-Instruct-v2026.3` artifact를 `--reference-model`로 받는다.
 

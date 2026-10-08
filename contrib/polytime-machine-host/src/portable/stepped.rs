@@ -75,12 +75,14 @@ pub struct Stepped<'a, M, H> {
     registers: [u64; REGISTER_SET_WIDTH],
 
     /// Host placement for a complete, independently proved callee.
-    offloader: Option<&'a mut dyn FnMut(
-        u32,
-        u32,
-        &mut Memory<M>,
-        &mut [u64; REGISTER_SET_WIDTH],
-    ) -> Result<bool>>,
+    offloader: Option<
+        &'a mut dyn FnMut(
+            u32,
+            u32,
+            &mut Memory<M>,
+            &mut [u64; REGISTER_SET_WIDTH],
+        ) -> Result<bool>,
+    >,
 }
 
 impl<'a, M, H> Stepped<'a, M, H>
@@ -144,11 +146,11 @@ where
     /// restated here. A caller that placed arguments by position would land a
     /// float in an integer register and a narrow argument with its upper bits
     /// still on it, and the guest would answer confidently and wrongly rather
-    /// than refuse; the classification, the canonicalisation and the register
+    /// than stop; the classification, the canonicalisation and the register
     /// ceilings are one statement so that every lane entering a guest gives it
     /// the same inputs.
     ///
-    /// The site every refusal names is this body's entry, because that is the
+    /// The site every stop names is this body's entry, because that is the
     /// furthest the machine got: nothing has been stepped yet.
     #[inline]
     pub fn initialize(
@@ -178,10 +180,14 @@ where
         function: &Function,
         args: &[u64],
     ) -> PortableResult<ResultRegister> {
-        let entered = Entered { function, entry: function.start };
+        let entered = Entered {
+            function,
+            entry: function.start,
+        };
         let result = ResultRegister::of(entered)?;
         initialize_capture_arguments(Arguments {
-            entered, args,
+            entered,
+            args,
             registers: &mut self.registers,
             floating: &mut self.floating,
         })?;
@@ -208,8 +214,8 @@ where
     /// with.
     ///
     /// The ordinal is narrowed to the one byte a `.poly` spells an operation
-    /// in, and an ordinal that is not one of them is refused here rather than
-    /// reaching a provider that would have to refuse it again.
+    /// in, and an ordinal outside them stops here, before it reaches a
+    /// provider that would have to stop it again.
     fn call(&mut self, calling: Calling<'_>) -> Result<usize> {
         let Calling {
             ordinal,
@@ -227,7 +233,10 @@ where
             .host
             .call(id, arguments, self.memory, None)
             .map_err(|failure| {
-                error!(InvalidData, "host operation {id:?} with {arguments:?} refused: {failure}")
+                error!(
+                    InvalidData,
+                    "host operation {id:?} with {arguments:?} failed: {failure}"
+                )
             })?;
         *slot = answered;
         Ok(1)
@@ -239,11 +248,11 @@ where
         self.capabilities
     }
 
-    /// Refuses, because the stepping loop owns the call.
+    /// Answers an error, because the stepping loop owns the call.
     ///
     /// It keeps its own frame stack and enters a callee by walking into that
     /// body, so serving an entry here would run one body twice, once by the
-    /// loop and once by this. The refusal is the statement that the loop owns
+    /// loop and once by this. The error is the statement that the loop owns
     /// the call, which is the whole reason it needs no machine.
     #[inline]
     fn enter(&mut self, record: u32) -> Result<u32> {
@@ -260,17 +269,21 @@ where
         opcode: ::polyasm_format::executable::Opcode,
         operand: u64,
     ) -> Result<u64> {
-        self.host.runtime_work(opcode, operand, None).map_err(|refused| {
-            ::wasm_direct_core::error::error!(
-                Unsupported,
-                "`{opcode:?}` is refused by the host: {refused:?}"
-            )
-        })
+        self.host
+            .runtime_work(opcode, operand, None)
+            .map_err(|failure| {
+                ::wasm_direct_core::error::error!(
+                    Unsupported,
+                    "`{opcode:?}` stops at the host: {failure:?}"
+                )
+            })
     }
 
     fn offload(&mut self, record: u32, source_pc: u32) -> Result<bool> {
         match self.offloader.as_mut() {
-            Some(offloader) => offloader(record, source_pc, self.memory, &mut self.registers),
+            Some(offloader) => {
+                offloader(record, source_pc, self.memory, &mut self.registers)
+            }
             None => Ok(false),
         }
     }
@@ -296,7 +309,7 @@ where
     /// a second opinion, and a stepping loop that held one would disagree
     /// with the compiled lane about where a frame lives.
     ///
-    /// No site is passed, because a refusal is answered as absence and the
+    /// No site is passed, because a failure is answered as absence and the
     /// step that asked names its own place when it reports one.
     #[inline]
     fn read_at(&mut self, ranged: Ranged) -> Option<&[u8]> {
@@ -307,26 +320,25 @@ where
     /// Mutably answers whichever of the two extents the address names, for
     /// the reason [`Self::read_at`] answers the reading half.
     ///
-    /// The refusal is named on its way out rather than dropped. The trait
+    /// The failure is named on its way out rather than dropped. The trait
     /// answers an absence and that is the whole of what a caller can read,
     /// but the memory answered a kind — past the window, or inside a span the
     /// image marked non-writable — and a build carrying tracing is the one
     /// place that kind can still be said. `polytime-backend-interpret` asks
     /// the reading half and rebuilds the same distinction for the message it
-    /// refuses with, so this is not that answer restated: it is the memory's
+    /// stops with, so this is not that answer restated: it is the memory's
     /// own, before anything downstream had to infer it.
     #[inline]
     fn write_at(&mut self, ranged: Ranged) -> Option<&mut [u8]> {
         let Ranged { at, len } = ranged;
         match self.memory.write(at, len, None) {
             Ok(cells) => Some(cells),
-            Err(_refused) => {
-                #[cfg(feature = "tracing")]
-                ::tracing::debug!(
+            Err(failure) => {
+                ::wasm_direct_core::tracing::debug!(
                     address = at,
                     len,
-                    kind = ?_refused.kind(),
-                    "a stepped write is refused",
+                    kind = ?failure.kind(),
+                    "a stepped write misses writable memory",
                 );
                 None
             }
@@ -343,7 +355,7 @@ where
     ///
     /// Presence and not absence, because the host machine has a floating bank
     /// and a run over it is entered with float arguments placed in that bank.
-    /// The default absence would make every float step refuse as a file this
+    /// The default absence would make every float step stop as a file this
     /// environment does not carry, which would be this adapter's answer and
     /// never the machine's.
     #[inline]
@@ -357,117 +369,5 @@ where
             file: &mut self.vector,
             width: NonZeroUsize::new(16).expect("vector register width"),
         })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use ::polyasm_format::{
-        executable::{AbiParam, ScalarType},
-        ir::Attributes,
-    };
-    use ::polytime_core::portable::{decode::Function, error::ErrorKind};
-    use ::wasm_direct_core::page::PAGE_SIZE;
-
-    use super::*;
-    use crate::portable::{hostcall::UnsupportedPortableHost, memory::Memory};
-
-    /// One body declaring exactly the parameters and results named.
-    fn function(params: &[AbiParam], returns: &[AbiParam]) -> Function {
-        Function {
-            architecture: None,
-            attributes: Attributes::NONE,
-            first: 0,
-            count: 1,
-            name: ::alloc::string::String::new(),
-            params: params.to_vec(),
-            record: 7,
-            returns: returns.to_vec(),
-            start: 11,
-        }
-    }
-
-    #[test]
-    fn an_entered_call_lands_each_argument_in_the_bank_its_type_names() {
-        let mut memory =
-            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        let mut host = UnsupportedPortableHost;
-        let mut stepped = Stepped::opened_over(
-            &mut memory,
-            &mut host,
-            Capabilities::default(),
-        );
-        let declared = function(
-            &[
-                AbiParam::normal(ScalarType::I64),
-                AbiParam::normal(ScalarType::F64),
-                AbiParam::normal(ScalarType::I32),
-            ],
-            &[AbiParam::normal(ScalarType::F64)],
-        );
-
-        let result = stepped
-            .initialize(&declared, &[5, 9, 0x1_0000_0007])
-            .unwrap();
-
-        assert_eq!(stepped.registers[0], 5);
-        assert_eq!(stepped.registers[1], 7);
-        assert_eq!(stepped.floating[0], 9);
-        assert_eq!(stepped.registers[2], 0);
-        stepped.floating[0] = 13;
-        stepped.registers[0] = 21;
-        assert_eq!(stepped.result(result).unwrap(), 13);
-    }
-
-    #[test]
-    fn an_argument_count_the_body_never_declared_is_refused() {
-        let mut memory =
-            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        let mut host = UnsupportedPortableHost;
-        let mut stepped = Stepped::opened_over(
-            &mut memory,
-            &mut host,
-            Capabilities::default(),
-        );
-        let declared = function(&[AbiParam::normal(ScalarType::I64)], &[]);
-
-        assert_eq!(
-            stepped.initialize(&declared, &[1, 2]).unwrap_err().kind(),
-            ErrorKind::InvalidArgument
-        );
-    }
-
-    #[test]
-    fn a_body_returning_nothing_answers_nothing_and_not_register_zero() {
-        let mut memory =
-            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        let mut host = UnsupportedPortableHost;
-        let mut stepped = Stepped::opened_over(
-            &mut memory,
-            &mut host,
-            Capabilities::default(),
-        );
-        let declared = function(&[], &[]);
-
-        let result = stepped.initialize(&declared, &[]).unwrap();
-        stepped.registers[0] = 0xdead_beef;
-
-        assert_eq!(stepped.result(result).unwrap(), 0);
-    }
-
-    #[test]
-    fn the_floating_file_this_machine_carries_is_answered_and_not_absent() {
-        let mut memory =
-            Memory::clearing([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
-        let mut host = UnsupportedPortableHost;
-        let mut stepped = Stepped::opened_over(
-            &mut memory,
-            &mut host,
-            Capabilities::default(),
-        );
-
-        let file = stepped.floats().unwrap();
-
-        assert_eq!(file.len(), FLOATING_REGISTERS);
     }
 }

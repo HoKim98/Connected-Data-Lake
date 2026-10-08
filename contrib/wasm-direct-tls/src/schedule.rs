@@ -2,6 +2,7 @@
 
 use alloc::{vec, vec::Vec};
 
+pub use crate::consts::schedule::{IV_LEN, SUM_LEN, ZERO};
 use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 use wasm_direct_core::{error::bail, result::Result};
@@ -22,14 +23,8 @@ fn sign(key: &Mac256, message: &[u8]) -> Sum {
     context.finalize().into_bytes().into()
 }
 
-/// The length of every secret the schedule derives.
-pub const SUM_LEN: usize = 32;
-
-/// The length of a record nonce.
-pub const IV_LEN: usize = 12;
-
 /// The negotiated TLS 1.3 record algorithm.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CipherSuite {
     Aes128Gcm,
     ChaCha20Poly1305,
@@ -41,7 +36,9 @@ impl CipherSuite {
         match value {
             0x1301 => Ok(Self::Aes128Gcm),
             0x1303 => Ok(Self::ChaCha20Poly1305),
-            _ => bail!(Unsupported, "the server chose cipher suite {value:#06x}"),
+            _ => {
+                bail!(Unsupported, "the server chose cipher suite {value:#06x}")
+            }
         }
     }
 
@@ -56,9 +53,6 @@ impl CipherSuite {
 
 /// A transcript sum or a derived secret.
 pub type Sum = [u8; SUM_LEN];
-
-/// The all zero secret the schedule starts from.
-pub const ZERO: Sum = [0; SUM_LEN];
 
 /// Sums a transcript.
 pub fn sum(data: &[u8]) -> Sum {
@@ -116,7 +110,11 @@ pub fn expand_label(
     output: &mut [u8],
 ) {
     let mut info = Vec::with_capacity(16 + label.len() + context.len());
-    info.extend_from_slice(&u16::try_from(output.len()).unwrap_or(u16::MAX).to_be_bytes());
+    info.extend_from_slice(
+        &u16::try_from(output.len())
+            .unwrap_or(u16::MAX)
+            .to_be_bytes(),
+    );
     info.push(u8::try_from(6 + label.len()).unwrap_or(u8::MAX));
     info.extend_from_slice(b"tls13 ");
     info.extend_from_slice(label.as_bytes());

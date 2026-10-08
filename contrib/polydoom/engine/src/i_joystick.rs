@@ -1,7 +1,6 @@
-use crate::m_config::bind_variable_int;
+pub use crate::consts::i_joystick::NUM_VIRTUAL_BUTTONS;
 use crate::m_config::MConfigState;
-
-pub const NUM_VIRTUAL_BUTTONS: usize = 10;
+use crate::m_config::bind_variable_int;
 
 pub struct IJoystickState {
     usejoystick: i32,

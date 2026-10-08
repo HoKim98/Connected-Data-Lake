@@ -1,26 +1,27 @@
-use crate::m_fixed::{Fixed, FRACUNIT};
+use crate::m_fixed::{FRACUNIT, Fixed};
 use crate::p_enemy::{
-    a_fire, a_tracer, baby_metal, boss_death, brain_awake, brain_die, brain_explode, brain_pain,
-    brain_scream, brain_spit, bruis_attack, bspi_attack, chase, close_shotgun2, cpos_attack,
-    cpos_refire, cyber_attack, explode, face_target, fall, fat_attack1, fat_attack2, fat_attack3,
-    fat_raise, fire_crackle, head_attack, hoof, keen_die, load_shotgun2, look, metal,
-    open_shotgun2, pain, pain_attack, pain_die, player_scream, pos_attack, sarg_attack, scream,
-    skel_fist, skel_missile, skel_whoosh, skull_attack, spawn_fly, spawn_sound, spid_refire,
-    spos_attack, start_fire, troop_attack, vile_attack, vile_chase, vile_start, vile_target,
-    xscream,
+    a_fire, a_tracer, baby_metal, boss_death, brain_awake, brain_die,
+    brain_explode, brain_pain, brain_scream, brain_spit, bruis_attack,
+    bspi_attack, chase, close_shotgun2, cpos_attack, cpos_refire, cyber_attack,
+    explode, face_target, fall, fat_attack1, fat_attack2, fat_attack3,
+    fat_raise, fire_crackle, head_attack, hoof, keen_die, load_shotgun2, look,
+    metal, open_shotgun2, pain, pain_attack, pain_die, player_scream,
+    pos_attack, sarg_attack, scream, skel_fist, skel_missile, skel_whoosh,
+    skull_attack, spawn_fly, spawn_sound, spid_refire, spos_attack, start_fire,
+    troop_attack, vile_attack, vile_chase, vile_start, vile_target, xscream,
 };
 use crate::p_mobj::MobjFlags;
 use crate::p_mobj::SpriteNum;
 use crate::p_mobj::StateNum;
 use crate::p_mobj::{MobjInfo, MobjType, State, StateAction};
 use crate::p_pspr::{
-    bfgsound, bfgspray, check_reload, fire_bfg, fire_cgun, fire_missile, fire_pistol, fire_plasma,
-    fire_shotgun, fire_shotgun2, gun_flash, light0, light1, light2, lower, punch, raise, re_fire,
-    saw, weapon_ready,
+    bfgsound, bfgspray, check_reload, fire_bfg, fire_cgun, fire_missile,
+    fire_pistol, fire_plasma, fire_shotgun, fire_shotgun2, gun_flash, light0,
+    light1, light2, lower, punch, raise, re_fire, saw, weapon_ready,
 };
 use crate::sounds::SfxName;
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StateId(pub u32);
 
 const fn state(
@@ -1014,8 +1015,8 @@ static STATES: [State; 967] = [
 ];
 
 impl MobjInfo {
-    /// A thing with no states, sounds or flags. The entries of the table below spell out only the
-    /// fields that differ from this.
+    /// A thing with no states, sounds or flags. The entries of the table below
+    /// spell out only the fields that differ from this.
     const DEFAULT: Self = Self {
         doomednum: -1,
         spawnstate: StateNum::Null,
@@ -1057,20 +1058,24 @@ impl Default for InfoState {
     fn default() -> Self {
         Self {
             sprnames: [
-                "TROO", "SHTG", "PUNG", "PISG", "PISF", "SHTF", "SHT2", "CHGG", "CHGF", "MISG",
-                "MISF", "SAWG", "PLSG", "PLSF", "BFGG", "BFGF", "BLUD", "PUFF", "BAL1", "BAL2",
-                "PLSS", "PLSE", "MISL", "BFS1", "BFE1", "BFE2", "TFOG", "IFOG", "PLAY", "POSS",
-                "SPOS", "VILE", "FIRE", "FATB", "FBXP", "SKEL", "MANF", "FATT", "CPOS", "SARG",
-                "HEAD", "BAL7", "BOSS", "BOS2", "SKUL", "SPID", "BSPI", "APLS", "APBX", "CYBR",
-                "PAIN", "SSWV", "KEEN", "BBRN", "BOSF", "ARM1", "ARM2", "BAR1", "BEXP", "FCAN",
-                "BON1", "BON2", "BKEY", "RKEY", "YKEY", "BSKU", "RSKU", "YSKU", "STIM", "MEDI",
-                "SOUL", "PINV", "PSTR", "PINS", "MEGA", "SUIT", "PMAP", "PVIS", "CLIP", "AMMO",
-                "ROCK", "BROK", "CELL", "CELP", "SHEL", "SBOX", "BPAK", "BFUG", "MGUN", "CSAW",
-                "LAUN", "PLAS", "SHOT", "SGN2", "COLU", "SMT2", "GOR1", "POL2", "POL5", "POL4",
-                "POL3", "POL1", "POL6", "GOR2", "GOR3", "GOR4", "GOR5", "SMIT", "COL1", "COL2",
-                "COL3", "COL4", "CAND", "CBRA", "COL6", "TRE1", "TRE2", "ELEC", "CEYE", "FSKU",
-                "COL5", "TBLU", "TGRN", "TRED", "SMBT", "SMGT", "SMRT", "HDB1", "HDB2", "HDB3",
-                "HDB4", "HDB5", "HDB6", "POB1", "POB2", "BRS1", "TLMP", "TLP2",
+                "TROO", "SHTG", "PUNG", "PISG", "PISF", "SHTF", "SHT2", "CHGG",
+                "CHGF", "MISG", "MISF", "SAWG", "PLSG", "PLSF", "BFGG", "BFGF",
+                "BLUD", "PUFF", "BAL1", "BAL2", "PLSS", "PLSE", "MISL", "BFS1",
+                "BFE1", "BFE2", "TFOG", "IFOG", "PLAY", "POSS", "SPOS", "VILE",
+                "FIRE", "FATB", "FBXP", "SKEL", "MANF", "FATT", "CPOS", "SARG",
+                "HEAD", "BAL7", "BOSS", "BOS2", "SKUL", "SPID", "BSPI", "APLS",
+                "APBX", "CYBR", "PAIN", "SSWV", "KEEN", "BBRN", "BOSF", "ARM1",
+                "ARM2", "BAR1", "BEXP", "FCAN", "BON1", "BON2", "BKEY", "RKEY",
+                "YKEY", "BSKU", "RSKU", "YSKU", "STIM", "MEDI", "SOUL", "PINV",
+                "PSTR", "PINS", "MEGA", "SUIT", "PMAP", "PVIS", "CLIP", "AMMO",
+                "ROCK", "BROK", "CELL", "CELP", "SHEL", "SBOX", "BPAK", "BFUG",
+                "MGUN", "CSAW", "LAUN", "PLAS", "SHOT", "SGN2", "COLU", "SMT2",
+                "GOR1", "POL2", "POL5", "POL4", "POL3", "POL1", "POL6", "GOR2",
+                "GOR3", "GOR4", "GOR5", "SMIT", "COL1", "COL2", "COL3", "COL4",
+                "CAND", "CBRA", "COL6", "TRE1", "TRE2", "ELEC", "CEYE", "FSKU",
+                "COL5", "TBLU", "TGRN", "TRED", "SMBT", "SMGT", "SMRT", "HDB1",
+                "HDB2", "HDB3", "HDB4", "HDB5", "HDB6", "POB1", "POB2", "BRS1",
+                "TLMP", "TLP2",
             ],
             states: STATES,
             mobjinfo: [
@@ -1112,7 +1117,9 @@ impl Default for InfoState {
                     speed: 8,
                     height: Fixed::from_int(56),
                     activesound: SfxName::Posact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::PossRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1132,7 +1139,9 @@ impl Default for InfoState {
                     speed: 8,
                     height: Fixed::from_int(56),
                     activesound: SfxName::Posact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::SposRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1152,7 +1161,9 @@ impl Default for InfoState {
                     height: Fixed::from_int(56),
                     mass: 500,
                     activesound: SfxName::Vilact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -1177,7 +1188,9 @@ impl Default for InfoState {
                     height: Fixed::from_int(56),
                     mass: 500,
                     activesound: SfxName::Skeact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::SkelRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1218,7 +1231,9 @@ impl Default for InfoState {
                     height: Fixed::from_int(64),
                     mass: 1000,
                     activesound: SfxName::Posact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::FattRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1253,7 +1268,9 @@ impl Default for InfoState {
                     speed: 8,
                     height: Fixed::from_int(56),
                     activesound: SfxName::Posact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::CposRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1274,7 +1291,9 @@ impl Default for InfoState {
                     speed: 8,
                     height: Fixed::from_int(56),
                     activesound: SfxName::Bgact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::TrooRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1296,7 +1315,9 @@ impl Default for InfoState {
                     height: Fixed::from_int(56),
                     mass: 400,
                     activesound: SfxName::Dmact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::SargRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1367,7 +1388,9 @@ impl Default for InfoState {
                     height: Fixed::from_int(64),
                     mass: 1000,
                     activesound: SfxName::Dmact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::BossRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1404,7 +1427,9 @@ impl Default for InfoState {
                     height: Fixed::from_int(64),
                     mass: 1000,
                     activesound: SfxName::Dmact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::Bos2Raise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1450,7 +1475,9 @@ impl Default for InfoState {
                     height: Fixed::from_int(100),
                     mass: 1000,
                     activesound: SfxName::Dmact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -1470,7 +1497,9 @@ impl Default for InfoState {
                     height: Fixed::from_int(64),
                     mass: 600,
                     activesound: SfxName::Bspact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::BspiRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1491,7 +1520,9 @@ impl Default for InfoState {
                     height: Fixed::from_int(110),
                     mass: 1000,
                     activesound: SfxName::Dmact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -1535,7 +1566,9 @@ impl Default for InfoState {
                     speed: 8,
                     height: Fixed::from_int(56),
                     activesound: SfxName::Posact,
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::COUNTKILL,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::COUNTKILL,
                     raisestate: StateNum::SswvRaise1,
                     ..MobjInfo::DEFAULT
                 },
@@ -1614,7 +1647,9 @@ impl Default for InfoState {
                     deathsound: SfxName::Barexp,
                     radius: Fixed::from_int(10),
                     height: Fixed::from_int(42),
-                    flags: MobjFlags::SOLID | MobjFlags::SHOOTABLE | MobjFlags::NOBLOOD,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SHOOTABLE
+                        | MobjFlags::NOBLOOD,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2109,7 +2144,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Bloodytwitch,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(68),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2117,7 +2154,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Meat2,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(84),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2125,7 +2164,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Meat3,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(84),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2133,7 +2174,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Meat4,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(68),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2141,7 +2184,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Meat5,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(52),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2283,7 +2328,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Hangnoguts,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(88),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2291,7 +2338,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Hangbnobrain,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(88),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2299,7 +2348,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Hangtlookdn,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(64),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2307,7 +2358,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Hangtskull,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(64),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2315,7 +2368,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Hangtlookup,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(64),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {
@@ -2323,7 +2378,9 @@ impl Default for InfoState {
                     spawnstate: StateNum::Hangtnobrain,
                     radius: Fixed::from_int(16),
                     height: Fixed::from_int(64),
-                    flags: MobjFlags::SOLID | MobjFlags::SPAWNCEILING | MobjFlags::NOGRAVITY,
+                    flags: MobjFlags::SOLID
+                        | MobjFlags::SPAWNCEILING
+                        | MobjFlags::NOGRAVITY,
                     ..MobjInfo::DEFAULT
                 },
                 MobjInfo {

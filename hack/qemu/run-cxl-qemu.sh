@@ -3,7 +3,7 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -e -o pipefail
 
 ###########################################################
@@ -30,9 +30,9 @@ GUEST_IMAGE_PATH="${GUEST_IMAGE_PATH:-${WORKDIR}/target/qemu/image}"
 # Each VM's *entire* system RAM is carved from this plane (so every guest RAM
 # byte physically lives in the CXL medium), while the third partition is exposed
 # to both guests as a CXL Type-3 volatile device and is the zero-copy channel.
-# This is the topology validated against qemu-system-x86_64 8.2.2 in which the
-# in-guest `cxl create-region` completes (an anonymous-RAM + whole-plane device
-# layout makes create-region hang under nested-virt KVM).
+# Under qemu-system-x86_64 8.2.2 the in-guest `cxl create-region` completes on
+# this topology, while an anonymous-RAM + whole-plane device layout hangs it
+# under nested-virt KVM.
 CXL_PLANE_NAME="${CXL_PLANE_NAME:-cxl_plane}"
 CXL_PLANE_PATH="${CXL_PLANE_PATH:-${WORKDIR}/target/qemu/cxl/${CXL_PLANE_NAME}.raw}"
 CXL_SHARED="${CXL_SHARED:-1G}"
@@ -81,7 +81,7 @@ case "${VM_INDEX}" in
 esac
 
 ###########################################################
-#   Validate inputs                                       #
+#   Check inputs                                          #
 ###########################################################
 
 # shellcheck disable=SC1091

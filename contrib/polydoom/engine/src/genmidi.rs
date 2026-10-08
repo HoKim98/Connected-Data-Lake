@@ -5,24 +5,14 @@
 //! followed by 47 percussion ones, keys 35..=81), then 175 32-byte names that
 //! are not needed for playback.
 
+pub use crate::consts::genmidi::{FLAG_FIXED, FLAG_TWO_VOICE, NUM_INSTRUMENTS};
+use crate::consts::genmidi::{
+    INSTRUMENT_LEN, PERCUSSION_BASE, PERCUSSION_KEYS, TAG, VOICE_LEN,
+};
 use crate::le::{le_i16, le_u16};
-pub const NUM_INSTRUMENTS: usize = 175;
-/// Index of the first percussion instrument; key 35 plays this one.
-const PERCUSSION_BASE: usize = 128;
-/// First and last General MIDI percussion key that has an instrument.
-const PERCUSSION_KEYS: core::ops::RangeInclusive<u8> = 35..=81;
-
-const TAG: &[u8; 8] = b"#OPL_II#";
-const INSTRUMENT_LEN: usize = 36;
-const VOICE_LEN: usize = 16;
-
-/// The instrument plays one fixed note whatever key is pressed.
-pub const FLAG_FIXED: u16 = 0x01;
-/// The instrument uses both of its voices.
-pub const FLAG_TWO_VOICE: u16 = 0x04;
 
 /// One operator's register values, in the units the OPL registers take.
-#[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Operator {
     /// Register 0x20: tremolo, vibrato, sustain, key-scale rate, multiplier.
     pub tremolo: u8,
@@ -38,7 +28,7 @@ pub struct Operator {
     pub level: u8,
 }
 
-#[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Voice {
     pub modulator: Operator,
     /// Register 0xC0: feedback and connection (bit 0: additive instead of FM).
@@ -48,10 +38,11 @@ pub struct Voice {
     pub base_note_offset: i16,
 }
 
-#[derive(Copy, Clone, Default, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Instrument {
     pub flags: u16,
-    /// 128 is no detune; only the second voice of a two-voice instrument uses it.
+    /// 128 is no detune; only the second voice of a two-voice instrument uses
+    /// it.
     pub fine_tuning: u8,
     pub fixed_note: u8,
     pub voices: [Voice; 2],
@@ -98,7 +89,10 @@ impl GenMidi {
                 flags: le_u16(b, 0),
                 fine_tuning: b[2],
                 fixed_note: b[3],
-                voices: [voice(&b[4..4 + VOICE_LEN]), voice(&b[4 + VOICE_LEN..])],
+                voices: [
+                    voice(&b[4..4 + VOICE_LEN]),
+                    voice(&b[4 + VOICE_LEN..]),
+                ],
             };
         }
         Some(Self { instruments })
@@ -112,7 +106,8 @@ impl GenMidi {
     /// The instrument for percussion `key`, or `None` outside keys 35..=81.
     pub fn percussion(&self, key: u8) -> Option<&Instrument> {
         PERCUSSION_KEYS.contains(&key).then(|| {
-            &self.instruments[PERCUSSION_BASE + usize::from(key - PERCUSSION_KEYS.start())]
+            &self.instruments
+                [PERCUSSION_BASE + usize::from(key - PERCUSSION_KEYS.start())]
         })
     }
 }

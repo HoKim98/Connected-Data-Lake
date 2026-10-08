@@ -13,9 +13,8 @@
 //!
 //! # What eBPF cannot be asked for
 //!
-//! Three refusals here are not gaps in this crate but properties of the
-//! target, and each is stated in [`Machine::capabilities`] before it is met
-//! in an emission.
+//! Three errors here are properties of the target, apart from this crate, and
+//! each is stated in [`Machine::capabilities`] before it is met in an emission.
 //!
 //! A comparison has no instruction: eBPF compares only in a branch, so a
 //! directive that wants a comparison in a register becomes a conditional
@@ -38,14 +37,14 @@ use ::polytime_core::{
     },
 };
 use ::wasm_direct_core::{
-    error::bail,
+    error::{bail, error},
     primitive::{Primitive, ShortPrimitive},
 };
 
 pub use crate::consts::{INSTRUCTION_BYTES, MAX_STACK_BYTES};
 use crate::{
     consts::{
-        FRAME_POINTER, NIBBLE, NO_FRAME_BYTES, REFUSED_STATUS,
+        ERROR_STATUS, FRAME_POINTER, NIBBLE, NO_FRAME_BYTES,
         UNRESOLVED_TRANSFER,
     },
     select::{self, Assembler, Bytes, Selected, Slots},
@@ -437,10 +436,10 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     /// appearing in [`BpfMachine::symbol_relocations`], after every record
     /// is closed and before the arena reaches a loader. A symbolic site
     /// still in the list at load time is the address of an object nobody
-    /// placed, and the program is refused rather than loaded with a zero
-    /// where a pointer belongs.
+    /// placed, and the program ends with an error rather than loaded with a
+    /// zero where a pointer belongs.
     ///
-    /// A refusal resolves nothing: capacity and every bound byte are judged
+    /// An error resolves nothing: capacity and every bound byte are judged
     /// before the first site moves.
     pub fn bind_data(&mut self, binding: DataBinding) -> Result<usize> {
         let mut bound = 0_usize;
@@ -561,11 +560,10 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     ///
     /// # What it does not do
     ///
-    /// Nothing is validated and nothing is relocated. A word that names no
-    /// instruction is a word the runtime reading the arena refuses when it
-    /// reaches it, which is where that refusal belongs: this is the arena's
-    /// door and not a verifier, and a check written here would be a second
-    /// statement of the decoding that the runtime already is.
+    /// Words go in as they are, unrelocated. A word that names no
+    /// instruction ends the run with an error when the runtime reading the
+    /// arena reaches it, which is where that error belongs: this is the
+    /// arena's door, and the runtime is the one statement of the decoding.
     ///
     /// The record reserves no frame. The words carry their own stack use in
     /// whatever they do to the frame pointer, and a frame this machine
@@ -652,7 +650,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             Slots::new(&mut self.code),
             written,
         );
-        assembler.register_assignment = crate::abi::REGISTERS;
+        assembler.register_assignment = crate::consts::GUEST_REGISTERS;
         assembler.frame_bytes = self.frame_bytes;
         let answer = body(&mut assembler);
         self.written = assembler.written().to_usize();
@@ -695,6 +693,108 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         self.fixup_count += 1;
         Ok(())
     }
+
+    /// Writes a direct call whose arguments travel through the native stack.
+    ///
+    /// Every argument is stored below the caller's frame before any of them
+    /// is loaded into `R1` upward, so an argument register that another
+    /// argument's destination names keeps its value. The callee's answer
+    /// moves from native `R0` into `X0` after the call. A call without
+    /// arguments touches no stack.
+    fn call_staged(
+        &mut self,
+        record: u32,
+        arguments: &[::polyasm_format::register::Register],
+    ) -> Result<()> {
+        use ::polyasm_format::register::Register;
+        let within = self.open.ok_or_else(|| {
+            error!(InvalidInput, "a call needs an open record")
+        })?;
+        let destinations =
+            [Register::R1, Register::R2, Register::R3, Register::R4];
+        let mut held = [Register::R0; 4];
+        for (slot, argument) in held.iter_mut().zip(arguments) {
+            *slot = crate::packet::held(crate::packet::Holding {
+                register: *argument,
+                registers: REGISTERS,
+            })?;
+        }
+        let count = arguments.len().min(held.len());
+        let staged: u32 = held.iter().zip(arguments).map(|_| 8).sum();
+        let stack_bytes = if staged == 0 {
+            0
+        } else {
+            self.frame_bytes
+                .checked_add(7)
+                .map(|bytes| bytes & !7)
+                .and_then(|bytes| bytes.checked_add(staged))
+                .filter(|bytes| *bytes <= self.options.stack_bytes.min(448))
+                .ok_or_else(|| {
+                    error!(
+                        Unsupported,
+                        "call arguments exceed the native stack frame"
+                    )
+                })?
+        };
+        let next =
+            self.written.checked_add(2 * count + 2).ok_or_else(|| {
+                error!(OutOfMemory, "call instruction count overflow")
+            })?;
+        let step = self
+            .steps
+            .checked_add(1)
+            .ok_or_else(|| error!(OutOfMemory, "call step count overflow"))?;
+        let at = u32::try_from(self.written + 2 * count)
+            .map_err(|_| error!(OutOfMemory, "call location exceeds u32"))?;
+        let relocation = self
+            .relocations
+            .get_mut(self.relocation_count)
+            .ok_or_else(|| {
+                error!(OutOfMemory, "the eBPF call relocation arena is full")
+            })?;
+        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
+            error!(OutOfMemory, "the eBPF call exceeds its instruction arena")
+        })?;
+        let mut below = stack_bytes;
+        for index in (0..count).rev() {
+            let offset =
+                i16::try_from(below).map(|bytes| -bytes).map_err(|_| {
+                    error!(Unsupported, "a call argument leaves the frame")
+                })?;
+            below -= 8;
+            room[index] = Insn {
+                opcode: 0x7b,
+                registers: Register::R10.number() | (held[index].number() << 4),
+                offset,
+                immediate: 0,
+            };
+            room[count + index] = Insn {
+                opcode: 0x79,
+                registers: destinations[index].number()
+                    | (Register::R10.number() << 4),
+                offset,
+                immediate: 0,
+            };
+        }
+        room[2 * count] = Insn {
+            opcode: 0x85,
+            registers: 0x10,
+            offset: 0,
+            immediate: 0,
+        };
+        room[2 * count + 1] = Insn {
+            opcode: 0xbf,
+            registers: Register::R1.number() | (Register::R0.number() << 4),
+            offset: 0,
+            immediate: 0,
+        };
+        *relocation = Relocation { at, record, within };
+        self.relocation_count += 1;
+        self.written = next;
+        self.steps = step;
+        self.frame_peak = self.frame_peak.max(stack_bytes);
+        Ok(())
+    }
 }
 
 impl<const REGISTERS: usize, const STEPS: usize> Environment
@@ -702,7 +802,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
 {
     /// Answers what eBPF genuinely cannot do, rather than what is convenient.
     ///
-    /// Six answers here are refusals and each is a property of the target.
+    /// Six answers here are errors and each is a property of the target.
     /// There is no vector unit and no floating step at all. There is no bulk
     /// memory instruction. There is no signed divide, so `integer_divide`
     /// answers `false` unless a caller has explicitly said its kernel carries
@@ -717,10 +817,10 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
     /// [`Arch::Bpf`]'s own answer and is why the two fields differ.
     ///
     /// The two verifier limits are stated here as well. A body past the
-    /// instruction budget and a body whose loops nothing bounded are both
-    /// refused by the loader, and a placement that could not read either would
+    /// instruction budget and a body whose loops nothing bounded both fail in
+    /// the loader, and a placement that could not read either would
     /// send them anyway, so both are answers this machine gives before a record
-    /// is walked rather than refusals it discovers after.
+    /// is walked rather than errors it discovers after.
     ///
     /// # What it requires of a plugin chain
     ///
@@ -731,7 +831,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
     /// emission can establish. `cost` and `fuel` are a caller's policy rather
     /// than this machine's correctness. `loops` is named because the kernel
     /// verifier takes a body only where every loop is shown to end, and
-    /// naming the plugin *is* the demand: a placement refuses a record whose
+    /// naming the plugin *is* the demand: a placement turns down a record whose
     /// loops the chain proved nothing about, and a machine that demanded a
     /// proof while naming nothing to produce it could never be satisfied.
     ///
@@ -754,7 +854,8 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
             arch: Arch::Bpf,
             requires: crate::consts::REQUIRES,
             held_registers: ::core::num::NonZeroU32::new(
-                REGISTERS.min(usize::from(FRAME_POINTER - 1)) as u32,
+                u32::try_from(REGISTERS.min(usize::from(FRAME_POINTER - 1)))
+                    .unwrap_or(u32::MAX),
             ),
             instructions,
             ordering: Ordering::Sequential,
@@ -791,7 +892,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
         &mut self.registers
     }
 
-    /// Refuses to run what it wrote.
+    /// Answers an error: the device runs what this machine writes.
     ///
     /// An eBPF program runs inside a kernel, reached by loading it and
     /// attaching it to a hook. That is a host service and not an emission, so
@@ -804,7 +905,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Environment
         )
     }
 
-    /// Refuses a host call, for the same reason it refuses to run.
+    /// Answers a host call with an error, as `enter` answers a run.
     #[inline]
     fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         bail!(
@@ -2073,7 +2174,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             OpCode::Xconst64(operands) => Selected {
                 operation: u32::from(Opcode::Xconst64.tag()),
                 registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
-                immediate: i64::from(operands.immediate),
+                immediate: operands.immediate,
                 auxiliary: 0,
                 target: None,
                 callee: None,
@@ -5439,7 +5540,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             OpCode::FConst64(operands) => Selected {
                 operation: u32::from(Opcode::FConst64.tag()),
                 registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
-                immediate: i64::from(operands.immediate),
+                immediate: operands.immediate,
                 auxiliary: 0,
                 target: None,
                 callee: None,
@@ -11097,7 +11198,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         if !packet_loads {
             let mut assembler =
                 Assembler::new(&self.options, REGISTERS, Bytes::new(into), 0);
-            assembler.register_assignment = crate::abi::REGISTERS;
+            assembler.register_assignment = crate::consts::GUEST_REGISTERS;
             for (index, emit) in emits.iter().enumerate() {
                 let distance = match emit.target {
                     Some(target) => Some(select::polyasm_distance(
@@ -11472,7 +11573,9 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         for (destination, instruction) in room
-            .chunks_exact_mut(INSTRUCTION_BYTES)
+            .as_chunks_mut::<INSTRUCTION_BYTES>()
+            .0
+            .iter_mut()
             .zip(machine.instructions())
         {
             destination.copy_from_slice(&instruction.bytes());
@@ -11653,69 +11756,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call<'_>,
     ) -> Result<()> {
-        use ::polyasm_format::register::Register;
-        let within = self.open.ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                InvalidInput,
-                "a call needs an open record"
-            )
-        })?;
-        let next = self.written.checked_add(2).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call instruction count overflow"
-            )
-        })?;
-        let step = self.steps.checked_add(1).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call step count overflow"
-            )
-        })?;
-        let at = u32::try_from(self.written + 0).map_err(|_| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call location exceeds u32"
-            )
-        })?;
-        let relocation = self
-            .relocations
-            .get_mut(self.relocation_count)
-            .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
-                    OutOfMemory,
-                    "the eBPF call relocation arena is full"
-                )
-            })?;
-        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "the eBPF call exceeds its instruction arena"
-            )
-        })?;
-        room.copy_from_slice(&[
-            Insn {
-                opcode: 0x85,
-                registers: 0x10,
-                offset: 0,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0xbf,
-                registers: Register::R1.number() | (Register::R0.number() << 4),
-                offset: 0,
-                immediate: 0,
-            },
-        ]);
-        *relocation = Relocation {
-            at,
-            record: operands.record,
-            within,
-        };
-        self.relocation_count += 1;
-        self.written = next;
-        self.steps = step;
-        Ok(())
+        self.call_staged(operands.record, &[])
     }
 
     #[inline]
@@ -11723,100 +11764,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call1<'_>,
     ) -> Result<()> {
-        use ::polyasm_format::register::Register;
-        let within = self.open.ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                InvalidInput,
-                "a call needs an open record"
-            )
-        })?;
-        let argument0 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument0.register,
-            registers: REGISTERS,
-        })?;
-        let stack_bytes = self
-            .frame_bytes
-            .checked_add(7)
-            .map(|bytes| bytes & !7)
-            .and_then(|bytes| bytes.checked_add(8))
-            .filter(|bytes| *bytes <= self.options.stack_bytes.min(448))
-            .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
-                    Unsupported,
-                    "call arguments exceed the native stack frame"
-                )
-            })?;
-        let argument0_offset = -((stack_bytes - 0) as i16);
-        let next = self.written.checked_add(4).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call instruction count overflow"
-            )
-        })?;
-        let step = self.steps.checked_add(1).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call step count overflow"
-            )
-        })?;
-        let at = u32::try_from(self.written + 2).map_err(|_| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call location exceeds u32"
-            )
-        })?;
-        let relocation = self
-            .relocations
-            .get_mut(self.relocation_count)
-            .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
-                    OutOfMemory,
-                    "the eBPF call relocation arena is full"
-                )
-            })?;
-        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "the eBPF call exceeds its instruction arena"
-            )
-        })?;
-        room.copy_from_slice(&[
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument0.number() << 4),
-                offset: argument0_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R1.number()
-                    | (Register::R10.number() << 4),
-                offset: argument0_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x85,
-                registers: 0x10,
-                offset: 0,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0xbf,
-                registers: Register::R1.number() | (Register::R0.number() << 4),
-                offset: 0,
-                immediate: 0,
-            },
-        ]);
-        *relocation = Relocation {
-            at,
-            record: operands.record,
-            within,
-        };
-        self.relocation_count += 1;
-        self.written = next;
-        self.steps = step;
-        self.frame_peak = self.frame_peak.max(stack_bytes);
-        Ok(())
+        self.call_staged(operands.record, &[operands.argument0.register])
     }
 
     #[inline]
@@ -11824,118 +11772,10 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call2<'_>,
     ) -> Result<()> {
-        use ::polyasm_format::register::Register;
-        let within = self.open.ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                InvalidInput,
-                "a call needs an open record"
-            )
-        })?;
-        let argument0 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument0.register,
-            registers: REGISTERS,
-        })?;
-        let argument1 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument1.register,
-            registers: REGISTERS,
-        })?;
-        let stack_bytes = self
-            .frame_bytes
-            .checked_add(7)
-            .map(|bytes| bytes & !7)
-            .and_then(|bytes| bytes.checked_add(16))
-            .filter(|bytes| *bytes <= self.options.stack_bytes.min(448))
-            .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
-                    Unsupported,
-                    "call arguments exceed the native stack frame"
-                )
-            })?;
-        let argument0_offset = -((stack_bytes - 8) as i16);
-        let argument1_offset = -((stack_bytes - 0) as i16);
-        let next = self.written.checked_add(6).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call instruction count overflow"
-            )
-        })?;
-        let step = self.steps.checked_add(1).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call step count overflow"
-            )
-        })?;
-        let at = u32::try_from(self.written + 4).map_err(|_| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call location exceeds u32"
-            )
-        })?;
-        let relocation = self
-            .relocations
-            .get_mut(self.relocation_count)
-            .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
-                    OutOfMemory,
-                    "the eBPF call relocation arena is full"
-                )
-            })?;
-        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "the eBPF call exceeds its instruction arena"
-            )
-        })?;
-        room.copy_from_slice(&[
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument0.number() << 4),
-                offset: argument0_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument1.number() << 4),
-                offset: argument1_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R1.number()
-                    | (Register::R10.number() << 4),
-                offset: argument0_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R2.number()
-                    | (Register::R10.number() << 4),
-                offset: argument1_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x85,
-                registers: 0x10,
-                offset: 0,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0xbf,
-                registers: Register::R1.number() | (Register::R0.number() << 4),
-                offset: 0,
-                immediate: 0,
-            },
-        ]);
-        *relocation = Relocation {
-            at,
-            record: operands.record,
-            within,
-        };
-        self.relocation_count += 1;
-        self.written = next;
-        self.steps = step;
-        self.frame_peak = self.frame_peak.max(stack_bytes);
-        Ok(())
+        self.call_staged(
+            operands.record,
+            &[operands.argument0.register, operands.argument1.register],
+        )
     }
 
     #[inline]
@@ -11943,136 +11783,14 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call3<'_>,
     ) -> Result<()> {
-        use ::polyasm_format::register::Register;
-        let within = self.open.ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                InvalidInput,
-                "a call needs an open record"
-            )
-        })?;
-        let argument0 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument0.register,
-            registers: REGISTERS,
-        })?;
-        let argument1 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument1.register,
-            registers: REGISTERS,
-        })?;
-        let argument2 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument2.register,
-            registers: REGISTERS,
-        })?;
-        let stack_bytes = self
-            .frame_bytes
-            .checked_add(7)
-            .map(|bytes| bytes & !7)
-            .and_then(|bytes| bytes.checked_add(24))
-            .filter(|bytes| *bytes <= self.options.stack_bytes.min(448))
-            .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
-                    Unsupported,
-                    "call arguments exceed the native stack frame"
-                )
-            })?;
-        let argument0_offset = -((stack_bytes - 16) as i16);
-        let argument1_offset = -((stack_bytes - 8) as i16);
-        let argument2_offset = -((stack_bytes - 0) as i16);
-        let next = self.written.checked_add(8).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call instruction count overflow"
-            )
-        })?;
-        let step = self.steps.checked_add(1).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call step count overflow"
-            )
-        })?;
-        let at = u32::try_from(self.written + 6).map_err(|_| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call location exceeds u32"
-            )
-        })?;
-        let relocation = self
-            .relocations
-            .get_mut(self.relocation_count)
-            .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
-                    OutOfMemory,
-                    "the eBPF call relocation arena is full"
-                )
-            })?;
-        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "the eBPF call exceeds its instruction arena"
-            )
-        })?;
-        room.copy_from_slice(&[
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument0.number() << 4),
-                offset: argument0_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument1.number() << 4),
-                offset: argument1_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument2.number() << 4),
-                offset: argument2_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R1.number()
-                    | (Register::R10.number() << 4),
-                offset: argument0_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R2.number()
-                    | (Register::R10.number() << 4),
-                offset: argument1_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R3.number()
-                    | (Register::R10.number() << 4),
-                offset: argument2_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x85,
-                registers: 0x10,
-                offset: 0,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0xbf,
-                registers: Register::R1.number() | (Register::R0.number() << 4),
-                offset: 0,
-                immediate: 0,
-            },
-        ]);
-        *relocation = Relocation {
-            at,
-            record: operands.record,
-            within,
-        };
-        self.relocation_count += 1;
-        self.written = next;
-        self.steps = step;
-        self.frame_peak = self.frame_peak.max(stack_bytes);
-        Ok(())
+        self.call_staged(
+            operands.record,
+            &[
+                operands.argument0.register,
+                operands.argument1.register,
+                operands.argument2.register,
+            ],
+        )
     }
 
     #[inline]
@@ -12080,154 +11798,15 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Call4<'_>,
     ) -> Result<()> {
-        use ::polyasm_format::register::Register;
-        let within = self.open.ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                InvalidInput,
-                "a call needs an open record"
-            )
-        })?;
-        let argument0 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument0.register,
-            registers: REGISTERS,
-        })?;
-        let argument1 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument1.register,
-            registers: REGISTERS,
-        })?;
-        let argument2 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument2.register,
-            registers: REGISTERS,
-        })?;
-        let argument3 = crate::packet::held(crate::packet::Holding {
-            register: operands.argument3.register,
-            registers: REGISTERS,
-        })?;
-        let stack_bytes = self
-            .frame_bytes
-            .checked_add(7)
-            .map(|bytes| bytes & !7)
-            .and_then(|bytes| bytes.checked_add(32))
-            .filter(|bytes| *bytes <= self.options.stack_bytes.min(448))
-            .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
-                    Unsupported,
-                    "call arguments exceed the native stack frame"
-                )
-            })?;
-        let argument0_offset = -((stack_bytes - 24) as i16);
-        let argument1_offset = -((stack_bytes - 16) as i16);
-        let argument2_offset = -((stack_bytes - 8) as i16);
-        let argument3_offset = -((stack_bytes - 0) as i16);
-        let next = self.written.checked_add(10).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call instruction count overflow"
-            )
-        })?;
-        let step = self.steps.checked_add(1).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call step count overflow"
-            )
-        })?;
-        let at = u32::try_from(self.written + 8).map_err(|_| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "call location exceeds u32"
-            )
-        })?;
-        let relocation = self
-            .relocations
-            .get_mut(self.relocation_count)
-            .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
-                    OutOfMemory,
-                    "the eBPF call relocation arena is full"
-                )
-            })?;
-        let room = self.code.get_mut(self.written..next).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                OutOfMemory,
-                "the eBPF call exceeds its instruction arena"
-            )
-        })?;
-        room.copy_from_slice(&[
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument0.number() << 4),
-                offset: argument0_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument1.number() << 4),
-                offset: argument1_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument2.number() << 4),
-                offset: argument2_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x7b,
-                registers: Register::R10.number() | (argument3.number() << 4),
-                offset: argument3_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R1.number()
-                    | (Register::R10.number() << 4),
-                offset: argument0_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R2.number()
-                    | (Register::R10.number() << 4),
-                offset: argument1_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R3.number()
-                    | (Register::R10.number() << 4),
-                offset: argument2_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x79,
-                registers: Register::R4.number()
-                    | (Register::R10.number() << 4),
-                offset: argument3_offset,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0x85,
-                registers: 0x10,
-                offset: 0,
-                immediate: 0,
-            },
-            Insn {
-                opcode: 0xbf,
-                registers: Register::R1.number() | (Register::R0.number() << 4),
-                offset: 0,
-                immediate: 0,
-            },
-        ]);
-        *relocation = Relocation {
-            at,
-            record: operands.record,
-            within,
-        };
-        self.relocation_count += 1;
-        self.written = next;
-        self.steps = step;
-        self.frame_peak = self.frame_peak.max(stack_bytes);
-        Ok(())
+        self.call_staged(
+            operands.record,
+            &[
+                operands.argument0.register,
+                operands.argument1.register,
+                operands.argument2.register,
+                operands.argument3.register,
+            ],
+        )
     }
 
     #[inline]
@@ -13555,7 +13134,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         let selected = Selected {
             operation: u32::from(Opcode::Xconst64.tag()),
             registers: [operands.into.register.number(), 0, 0, 0, 0, 0],
-            immediate: i64::from(operands.immediate),
+            immediate: operands.immediate,
             auxiliary: 0,
             target: None,
             callee: None,
@@ -17453,7 +17032,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         operands: &::polyasm_format::operands::carried::Trap<'_>,
     ) -> Result<()> {
         let _ = operands;
-        self.assemble(|assembler| assembler.trap(REFUSED_STATUS))?;
+        self.assemble(|assembler| assembler.trap(ERROR_STATUS))?;
         self.stepped()
     }
 
@@ -17520,7 +17099,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 "a linked-data address needs an open record"
             )
         })?;
-        let into = crate::abi::REGISTERS
+        let into = crate::consts::GUEST_REGISTERS
             .get(..REGISTERS)
             .and_then(|registers| {
                 registers.get(usize::from(operands.into.register.number()))
@@ -17570,8 +17149,8 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         // continuation empty. The address is not in the words at all because
         // the value the kernel patches in is a map-value pointer only the
         // loader owns; the byte it names travels in the relocation beside
-        // this arena, and a nonzero field here is what the loader's
-        // canonical-pair check refuses.
+        // this arena, and the loader's canonical-pair check fails a nonzero
+        // field here.
         room.copy_from_slice(&[
             Insn {
                 opcode: 0x18,
@@ -17632,7 +17211,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 "a sixteen-bit byte reversal needs an open record"
             )
         })?;
-        let into = crate::abi::REGISTERS
+        let into = crate::consts::GUEST_REGISTERS
             .get(..REGISTERS)
             .and_then(|registers| {
                 registers.get(usize::from(operands.into.register.number()))
@@ -17643,7 +17222,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                     "the byte reversal destination has no native register"
                 )
             })?;
-        let from = crate::abi::REGISTERS
+        let from = crate::consts::GUEST_REGISTERS
             .get(..REGISTERS)
             .and_then(|registers| {
                 registers.get(usize::from(operands.from.register.number()))
@@ -24561,7 +24140,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 "a data-object address needs an open record"
             )
         })?;
-        let into = crate::abi::REGISTERS
+        let into = crate::consts::GUEST_REGISTERS
             .get(..REGISTERS)
             .and_then(|registers| {
                 registers.get(usize::from(operands.into.register.number()))
@@ -24959,21 +24538,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0xbf,
                 registers: Register::R6.number() | (context.number() << 4),
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 48,
                 registers: 0,
@@ -24986,13 +24565,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -25059,13 +24638,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (offset.number() << 4),
@@ -25097,13 +24676,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -25173,21 +24752,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0xbf,
                 registers: Register::R6.number() | (context.number() << 4),
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 40,
                 registers: 0,
@@ -25200,13 +24779,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -25275,13 +24854,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (offset.number() << 4),
@@ -25313,13 +24892,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -25389,21 +24968,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0xbf,
                 registers: Register::R6.number() | (context.number() << 4),
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 32,
                 registers: 0,
@@ -25416,13 +24995,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -25491,13 +25070,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (offset.number() << 4),
@@ -25529,13 +25108,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -25603,21 +25182,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0xbf,
                 registers: Register::R6.number() | (context.number() << 4),
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 48,
                 registers: 0,
@@ -25630,13 +25209,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -25703,13 +25282,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (offset.number() << 4),
@@ -25741,13 +25320,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -25817,21 +25396,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0xbf,
                 registers: Register::R6.number() | (context.number() << 4),
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 40,
                 registers: 0,
@@ -25844,13 +25423,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -25919,13 +25498,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (offset.number() << 4),
@@ -25957,13 +25536,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -26033,21 +25612,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0xbf,
                 registers: Register::R6.number() | (context.number() << 4),
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 32,
                 registers: 0,
@@ -26060,13 +25639,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -26135,13 +25714,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (offset.number() << 4),
@@ -26173,13 +25752,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -26249,21 +25828,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0xbf,
                 registers: Register::R6.number() | (context.number() << 4),
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 48,
                 registers: 0,
@@ -26276,13 +25855,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -26351,13 +25930,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (offset.number() << 4),
@@ -26389,13 +25968,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -26463,21 +26042,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0xbf,
                 registers: Register::R6.number() | (context.number() << 4),
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 40,
                 registers: 0,
@@ -26490,13 +26069,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -26563,13 +26142,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (offset.number() << 4),
@@ -26601,13 +26180,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -26675,21 +26254,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0xbf,
                 registers: Register::R6.number() | (context.number() << 4),
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 32,
                 registers: 0,
@@ -26702,13 +26281,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -26775,13 +26354,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             )
         })?;
         room.copy_from_slice(&[
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
             Insn {
                 opcode: 0x7b,
                 registers: Register::R10.number() | (offset.number() << 4),
@@ -26813,13 +26392,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                 offset: 0,
                 immediate: 0,
             },
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
-            crate::packet::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
+            crate::consts::EMPTY_SLOT,
         ]);
         *record = Some(crate::packet::Record {
             first,
@@ -26943,7 +26522,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             register: operands.end.register,
             registers: REGISTERS,
         })?;
-        let scratch = crate::abi::REGISTERS
+        let scratch = crate::consts::GUEST_REGISTERS
             .get(REGISTERS)
             .copied()
             .filter(|register| *register < Register::R10)
@@ -26964,7 +26543,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         let first = self.written;
         let next =
             first
-                .checked_add(crate::packet::RANGE_SLOTS)
+                .checked_add(crate::consts::RANGE_SLOTS)
                 .ok_or_else(|| {
                     ::wasm_direct_core::error::error!(
                         OutOfMemory,
@@ -27107,7 +26686,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
                     .map(|site| site.at),
             )
         {
-            let slot = addresses.get_mut(at as usize).ok_or_else(|| {
+            let slot = addresses.get_mut(at.to_usize()).ok_or_else(|| {
                 ::wasm_direct_core::error::error!(
                     InvalidData,
                     "a data address leaves its instruction arena"
@@ -27120,8 +26699,8 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
             .chain(&self.private_restores[..self.written])
             .any(Option::is_some);
         for previous in &self.opened[..self.opened_count] {
-            let first = previous.first as usize;
-            let end = first + previous.count as usize;
+            let first = previous.first.to_usize();
+            let end = first + previous.count.to_usize();
             if !self.private_spills[first..end]
                 .iter()
                 .chain(&self.private_restores[first..end])
@@ -27240,8 +26819,8 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
 
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        let Trapped { refusal, .. } = trapped;
-        self.assemble(|assembler| assembler.trap(refusal.code()))?;
+        let Trapped { reason, .. } = trapped;
+        self.assemble(|assembler| assembler.trap(reason.code()))?;
         self.stepped()
     }
 }

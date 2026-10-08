@@ -1,80 +1,145 @@
 //! Select nested BF16 matrix-vector loops for tensor instruction emission.
 
-use polyasm_format::{executable::{Opcode, OperandLayout, ScalarType}, ir::Site, operands::OpCode};
-use polytime::RuntimeImage;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use polyasm_format::{
     access::{AddressFamily, Direction, Span},
     bank::{Bank, banks},
     register::Register,
     written::{Written, written},
 };
+use polyasm_format::{
+    executable::{Opcode, OperandLayout, ScalarType},
+    ir::Site,
+    operands::OpCode,
+};
+use polytime::RuntimeImage;
 use polytime_core::portable::decode::Instruction;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::compiler::native_matrix::{MatrixArguments, MatrixOutput};
+use crate::consts::compiler::matrix_idiom::{
+    EVEN_BIT, FLOAT_BITS, HIGH_HALF, MATRIX_VECTOR, ROUND_OFFSET, ROUNDED,
+};
 
 /// Follow integer parameter subdivisions used by portable tensor loops.
 /// A dimension divided by a constant power of two supplies a smaller
 /// contraction geometry alongside its public tensor dimension.
-pub fn subdivided_widths(image: &RuntimeImage, widths: &[u64],
-    reachable: &[u32]) -> Vec<u64> {
+pub fn subdivided_widths(
+    image: &RuntimeImage,
+    widths: &[u64],
+    reachable: &[u32],
+) -> Vec<u64> {
     let program = image.program();
     let mut shifts = BTreeSet::new();
     for record in program.records() {
-        if !reachable.contains(&record) { continue; }
-        let Some(function) = program.function_by_record(record) else { continue };
+        if !reachable.contains(&record) {
+            continue;
+        }
+        let Some(function) = program.function_by_record(record) else {
+            continue;
+        };
         let mut origins = [None; Register::WIDTH];
         for (slot, parameter) in function.params.iter().enumerate() {
-            if parameter.ty == ScalarType::I64 { origins[slot] = Some(0_u32); }
+            if parameter.ty == ScalarType::I64 {
+                origins[slot] = Some(0_u32);
+            }
         }
         for index in 0..function.count {
-            let Some(step) = program.at(function.first + index) else { continue };
-            let Written::One(_) = written(step.opcode) else { continue };
-            if banks(step.opcode).slots()[0] != Some(Bank::Integer) { continue; }
-            let Some(destination) = step.regs[0] else { continue };
-            let source = step.regs.get(1).copied().flatten()
+            let Some(step) = program.at(function.first + index) else {
+                continue;
+            };
+            let Written::One(_) = written(step.opcode) else {
+                continue;
+            };
+            if banks(step.opcode).slots()[0] != Some(Bank::Integer) {
+                continue;
+            }
+            let Some(destination) = step.regs[0] else {
+                continue;
+            };
+            let source = step
+                .regs
+                .get(1)
+                .copied()
+                .flatten()
                 .and_then(|source| origins[usize::from(source.number())]);
             let origin = match step.opcode {
                 Opcode::Xmov => source,
-                Opcode::Xshr64UU6 => source.and_then(|shift| shift.checked_add(step.aux))
-                    .filter(|&shift| shift < 64).inspect(|&shift| {
-                        if shift > 0 { shifts.insert(shift); }
+                Opcode::Xshr64UU6 => source
+                    .and_then(|shift| shift.checked_add(step.aux))
+                    .filter(|&shift| shift < 64)
+                    .inspect(|&shift| {
+                        if shift > 0 {
+                            shifts.insert(shift);
+                        }
                     }),
                 _ => None,
             };
             origins[usize::from(destination.number())] = origin;
         }
     }
-    widths.iter().copied().chain(widths.iter().flat_map(|&width|
-        shifts.iter().map(move |&shift| width >> shift)))
+    widths
+        .iter()
+        .copied()
+        .chain(
+            widths.iter().flat_map(|&width| {
+                shifts.iter().map(move |&shift| width >> shift)
+            }),
+        )
         .filter(|&width| width > 0)
-        .collect::<BTreeSet<_>>().into_iter().collect()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
-#[derive(Clone, Copy, Debug)]
-pub struct MatrixVectorMatch {
+#[derive(Copy, Clone, Debug)]
+pub(crate) struct MatrixVectorMatch {
     pub record: u32,
     pub arguments: MatrixArguments,
     pub output: MatrixOutput,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum Capture {
-    Input, Weights, Bias, Output, Rows, Columns,
-    RowCounter, RowIndex, ColumnIndex, Temporary, InputTemporary,
-    Accumulator, Product, InputFloat, BiasFloat,
+    Input,
+    Weights,
+    Bias,
+    Output,
+    Rows,
+    Columns,
+    RowCounter,
+    RowIndex,
+    ColumnIndex,
+    Temporary,
+    InputTemporary,
+    Accumulator,
+    Product,
+    InputFloat,
+    BiasFloat,
 }
 
 impl Capture {
     const COUNT: usize = 15;
 
     fn float(self) -> bool {
-        matches!(self, Self::Accumulator | Self::Product | Self::InputFloat | Self::BiasFloat)
+        matches!(
+            self,
+            Self::Accumulator
+                | Self::Product
+                | Self::InputFloat
+                | Self::BiasFloat
+        )
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Label { RowLoop, RowStart, ColumnLoop, BiasLoad, OutputStore, DotLoop }
+#[derive(Copy, Clone, PartialEq, Eq)]
+enum Label {
+    RowLoop,
+    RowStart,
+    ColumnLoop,
+    BiasLoad,
+    OutputStore,
+    DotLoop,
+}
 
 struct Pattern {
     opcode: Opcode,
@@ -85,69 +150,31 @@ struct Pattern {
 }
 
 impl Pattern {
-    const fn immediate(mut self, value: i64) -> Self { self.immediate = Some(value); self }
-    const fn label(mut self, value: Label) -> Self { self.label = Some(value); self }
-    const fn target(mut self, value: Label) -> Self { self.target = Some(value); self }
+    const fn immediate(mut self, value: i64) -> Self {
+        self.immediate = Some(value);
+        self
+    }
+
+    const fn label(mut self, value: Label) -> Self {
+        self.label = Some(value);
+        self
+    }
+
+    const fn target(mut self, value: Label) -> Self {
+        self.target = Some(value);
+        self
+    }
 }
 
 const fn p(opcode: Opcode, registers: &'static [Capture]) -> Pattern {
-    Pattern { opcode, registers, immediate: None, label: None, target: None }
+    Pattern {
+        opcode,
+        registers,
+        immediate: None,
+        label: None,
+        target: None,
+    }
 }
-
-/// Capture variables describe dataflow and retain their register identities
-/// across the loop backedges, optional bias diamond, and BF16 rounding sequence.
-const MATRIX_VECTOR: &[Pattern] = {
-    use Capture::*;
-    use Label::*;
-    use Opcode::*;
-    &[
-        p(Xzero, &[RowCounter]),
-        p(BrIfXult64, &[RowCounter, Rows]).label(RowLoop).target(RowStart),
-        p(Ret, &[]),
-        p(FConst32, &[Accumulator]).immediate(0).label(RowStart),
-        p(Xzero, &[ColumnIndex]),
-        p(Xmov, &[RowIndex, RowCounter]),
-        p(BrIfXult64, &[ColumnIndex, Columns]).label(ColumnLoop).target(DotLoop),
-        p(BrIfXneq64I8, &[Bias]).immediate(0).target(BiasLoad),
-        p(FConst32, &[BiasFloat]).immediate(0),
-        p(Jump, &[]).target(OutputStore),
-        p(Xadd64, &[ColumnIndex, RowIndex, RowIndex]).label(BiasLoad),
-        p(Xadd64, &[ColumnIndex, Bias, ColumnIndex]),
-        p(XLoad16LeU32O64, &[ColumnIndex, ColumnIndex]).immediate(0),
-        p(Zext16, &[ColumnIndex, ColumnIndex]),
-        p(Xshl32U6, &[ColumnIndex, ColumnIndex]).immediate(16),
-        p(BitcastFloatFromInt32, &[BiasFloat, ColumnIndex]),
-        p(Fadd32, &[Product, Accumulator, BiasFloat]).label(OutputStore),
-        p(BitcastIntFromFloat32, &[ColumnIndex, Product]),
-        p(Xshr32UU6, &[Temporary, ColumnIndex]).immediate(16),
-        p(Xband32S8, &[Temporary, Temporary]).immediate(1),
-        p(Xadd32U32, &[Temporary, Temporary]).immediate(0x7fff),
-        p(Xadd32, &[ColumnIndex, ColumnIndex, Temporary]),
-        p(Xshr32UU6, &[ColumnIndex, ColumnIndex]).immediate(16),
-        p(Xadd64, &[RowIndex, RowIndex, RowIndex]),
-        p(Xadd64, &[RowIndex, Output, RowIndex]),
-        p(XStore16LeO64, &[ColumnIndex, RowIndex]).immediate(0),
-        p(Xadd64U8, &[RowCounter, RowCounter]).immediate(1),
-        p(Jump, &[]).target(RowLoop),
-        p(Xmadd64, &[Temporary, RowIndex, Columns, ColumnIndex]).label(DotLoop),
-        p(Xshl64U6, &[Temporary, Temporary]).immediate(1),
-        p(Xadd64, &[Temporary, Weights, Temporary]),
-        p(XLoad16LeU32O64, &[Temporary, Temporary]).immediate(0),
-        p(Xadd64, &[InputTemporary, ColumnIndex, ColumnIndex]),
-        p(Xadd64, &[InputTemporary, Input, InputTemporary]),
-        p(XLoad16LeU32O64, &[InputTemporary, InputTemporary]).immediate(0),
-        p(Zext16, &[Temporary, Temporary]),
-        p(Xshl32U6, &[Temporary, Temporary]).immediate(16),
-        p(BitcastFloatFromInt32, &[Product, Temporary]),
-        p(Zext16, &[Temporary, InputTemporary]),
-        p(Xshl32U6, &[Temporary, Temporary]).immediate(16),
-        p(BitcastFloatFromInt32, &[InputFloat, Temporary]),
-        p(Fmul32, &[Product, Product, InputFloat]),
-        p(Fadd32, &[Accumulator, Accumulator, Product]),
-        p(Xadd64U8, &[ColumnIndex, ColumnIndex]).immediate(1),
-        p(Jump, &[]).target(ColumnLoop),
-    ]
-};
 
 fn immediate(op: OpCode<'_>) -> Option<i64> {
     match op {
@@ -168,67 +195,115 @@ fn immediate(op: OpCode<'_>) -> Option<i64> {
 fn select(image: &RuntimeImage, record: u32) -> Option<MatrixVectorMatch> {
     let program = image.program();
     let function = program.function_by_record(record)?;
-    if function.count as usize != MATRIX_VECTOR.len() || function.params.len() != 6
+    if function.count as usize != MATRIX_VECTOR.len()
+        || function.params.len() != 6
         || !function.returns.is_empty()
-        || function.params.iter().any(|argument| argument.ty != ScalarType::I64)
-    { return None; }
+        || function
+            .params
+            .iter()
+            .any(|argument| argument.ty != ScalarType::I64)
+    {
+        return None;
+    }
     let mut captured = [None; Capture::COUNT];
     for (index, pattern) in MATRIX_VECTOR.iter().enumerate() {
         let step = program.at(function.first + index as u32)?;
-        let operands = polyasm_format::ir::Program::at(program, Site { record, index: index as u32 })?;
-        if step.opcode != pattern.opcode || immediate(operands) != pattern.immediate { return None; }
+        let operands = polyasm_format::ir::Program::at(
+            program,
+            Site {
+                record,
+                index: index as u32,
+            },
+        )?;
+        if step.opcode != pattern.opcode
+            || immediate(operands) != pattern.immediate
+        {
+            return None;
+        }
         let registers = step.regs.iter().flatten().collect::<Vec<_>>();
-        if registers.len() != pattern.registers.len() { return None; }
+        if registers.len() != pattern.registers.len() {
+            return None;
+        }
         for (actual, &capture) in registers.iter().zip(pattern.registers) {
             let register = actual.number();
             let slot = &mut captured[capture as usize];
             match *slot {
                 Some(previous) if previous != register => return None,
-                Some(_) => {},
+                Some(_) => {}
                 None => *slot = Some(register),
             }
         }
-        let target = pattern.target.and_then(|label| MATRIX_VECTOR.iter()
-            .position(|instruction| instruction.label == Some(label)))
+        let target = pattern
+            .target
+            .and_then(|label| {
+                MATRIX_VECTOR
+                    .iter()
+                    .position(|instruction| instruction.label == Some(label))
+            })
             .map(|index| function.first + index as u32);
-        if step.target_index != target { return None; }
+        if step.target_index != target {
+            return None;
+        }
     }
-    let captures = [Capture::Input, Capture::Weights, Capture::Bias, Capture::Output,
-        Capture::Rows, Capture::Columns, Capture::RowCounter, Capture::RowIndex,
-        Capture::ColumnIndex, Capture::Temporary, Capture::InputTemporary,
-        Capture::Accumulator, Capture::Product, Capture::InputFloat, Capture::BiasFloat];
+    let captures = [
+        Capture::Input,
+        Capture::Weights,
+        Capture::Bias,
+        Capture::Output,
+        Capture::Rows,
+        Capture::Columns,
+        Capture::RowCounter,
+        Capture::RowIndex,
+        Capture::ColumnIndex,
+        Capture::Temporary,
+        Capture::InputTemporary,
+        Capture::Accumulator,
+        Capture::Product,
+        Capture::InputFloat,
+        Capture::BiasFloat,
+    ];
     for (index, &capture) in captures.iter().enumerate() {
         for &other in &captures[index + 1..] {
-            if capture.float() == other.float() && captured[capture as usize] == captured[other as usize] {
+            if capture.float() == other.float()
+                && captured[capture as usize] == captured[other as usize]
+            {
                 return None;
             }
         }
     }
-    let argument = |capture: Capture| captured[capture as usize]
-        .filter(|&slot| usize::from(slot) < function.params.len()).map(u32::from);
-    Some(MatrixVectorMatch { record, output: MatrixOutput::Bf16, arguments: MatrixArguments {
-        input: argument(Capture::Input)?, weights: argument(Capture::Weights)?,
-        bias: argument(Capture::Bias)?, output: argument(Capture::Output)?,
-        rows: argument(Capture::Rows)?, columns: argument(Capture::Columns)?,
-    } })
+    let argument = |capture: Capture| {
+        captured[capture as usize]
+            .filter(|&slot| usize::from(slot) < function.params.len())
+            .map(u32::from)
+    };
+    Some(MatrixVectorMatch {
+        record,
+        output: MatrixOutput::Bf16,
+        arguments: MatrixArguments {
+            input: argument(Capture::Input)?,
+            weights: argument(Capture::Weights)?,
+            bias: argument(Capture::Bias)?,
+            output: argument(Capture::Output)?,
+            rows: argument(Capture::Rows)?,
+            columns: argument(Capture::Columns)?,
+        },
+    })
 }
 
 /// Return callable tensor-instruction selections from the executable operands.
 pub fn find_matrix_vectors(image: &RuntimeImage) -> Vec<MatrixVectorMatch> {
-    image.program().records().filter_map(|record| {
-        select(image, record).or_else(|| select_flow(image, record))
-    }).collect()
+    image
+        .program()
+        .records()
+        .filter_map(|record| {
+            select(image, record).or_else(|| select_flow(image, record))
+        })
+        .collect()
 }
-
-const FLOAT_BITS: u8 = 1;
-const HIGH_HALF: u8 = 2;
-const EVEN_BIT: u8 = 4;
-const ROUND_OFFSET: u8 = 8;
-const ROUNDED: u8 = 16;
 
 /// Tensor operands and BF16 conversion stages carried through register moves,
 /// private frame slots, loop backedges and unswitched control-flow joins.
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Default, PartialEq, Eq)]
 struct FlowValue {
     present: bool,
     constant: Option<i64>,
@@ -244,15 +319,25 @@ struct FlowValue {
 
 impl FlowValue {
     fn constant(value: i64) -> Self {
-        Self { present: true, constant: Some(value), ..Self::default() }
+        Self {
+            present: true,
+            constant: Some(value),
+            ..Self::default()
+        }
     }
 
     fn join(self, other: Self) -> Self {
-        if !self.present { return other; }
-        if !other.present { return self; }
+        if !self.present {
+            return other;
+        }
+        if !other.present {
+            return self;
+        }
         Self {
             present: true,
-            constant: self.constant.filter(|value| Some(*value) == other.constant),
+            constant: self
+                .constant
+                .filter(|value| Some(*value) == other.constant),
             frame: self.frame.filter(|value| Some(*value) == other.frame),
             arguments: self.arguments | other.arguments,
             stride: self.stride | other.stride,
@@ -265,16 +350,21 @@ impl FlowValue {
     }
 
     fn offset(mut self, displacement: i64) -> Self {
-        self.constant = self.constant.map(|value| value.wrapping_add(displacement));
+        self.constant =
+            self.constant.map(|value| value.wrapping_add(displacement));
         self.frame = self.frame.map(|value| value.wrapping_add(displacement));
         self
     }
 
     fn add(self, other: Self) -> Self {
         let mut result = self.join(other);
-        result.constant = self.constant.zip(other.constant)
+        result.constant = self
+            .constant
+            .zip(other.constant)
             .map(|(a, b)| a.wrapping_add(b));
-        result.frame = self.frame.zip(other.constant)
+        result.frame = self
+            .frame
+            .zip(other.constant)
             .or_else(|| other.frame.zip(self.constant))
             .map(|(a, b)| a.wrapping_add(b));
         result
@@ -294,20 +384,32 @@ impl FlowState {
         let mut state = Self {
             integer: [FlowValue::default(); Register::WIDTH],
             float: [FlowValue::default(); Register::WIDTH],
-            frame: BTreeMap::new(), spills: BTreeMap::new(),
+            frame: BTreeMap::new(),
+            spills: BTreeMap::new(),
         };
-        for (index, value) in state.integer.iter_mut().take(arguments).enumerate() {
-            *value = FlowValue { present: true, arguments: 1 << index,
-                ..FlowValue::default() };
+        for (index, value) in
+            state.integer.iter_mut().take(arguments).enumerate()
+        {
+            *value = FlowValue {
+                present: true,
+                arguments: 1 << index,
+                ..FlowValue::default()
+            };
         }
-        let stack = polytime_core::portable::abi::STACK_POINTER.number() as usize;
-        state.integer[stack] = FlowValue { present: true, frame: Some(0),
-            ..FlowValue::default() };
+        let stack =
+            polytime_core::portable::abi::STACK_POINTER.number() as usize;
+        state.integer[stack] = FlowValue {
+            present: true,
+            frame: Some(0),
+            ..FlowValue::default()
+        };
         state
     }
 
     fn operand(&self, step: &Instruction, index: usize) -> FlowValue {
-        let Some(register) = step.regs[index] else { return FlowValue::default(); };
+        let Some(register) = step.regs[index] else {
+            return FlowValue::default();
+        };
         let register = register.number() as usize;
         match banks(step.opcode).slots()[index] {
             Some(Bank::Float) => self.float[register],
@@ -316,7 +418,9 @@ impl FlowState {
     }
 
     fn write(&mut self, step: &Instruction, value: FlowValue) {
-        let Some(register) = step.regs[0] else { return; };
+        let Some(register) = step.regs[0] else {
+            return;
+        };
         match banks(step.opcode).slots()[0] {
             Some(Bank::Float) => self.float[register.number() as usize] = value,
             _ => self.integer[register.number() as usize] = value,
@@ -325,14 +429,20 @@ impl FlowState {
 
     fn merge(&mut self, incoming: &Self) -> bool {
         let mut changed = false;
-        for (held, incoming) in self.integer.iter_mut().zip(incoming.integer)
-            .chain(self.float.iter_mut().zip(incoming.float)) {
+        for (held, incoming) in self
+            .integer
+            .iter_mut()
+            .zip(incoming.integer)
+            .chain(self.float.iter_mut().zip(incoming.float))
+        {
             let merged = held.join(incoming);
             changed |= *held != merged;
             *held = merged;
         }
-        for (target, source) in [(&mut self.frame, &incoming.frame),
-            (&mut self.spills, &incoming.spills)] {
+        for (target, source) in [
+            (&mut self.frame, &incoming.frame),
+            (&mut self.spills, &incoming.spills),
+        ] {
             for (&slot, &value) in source {
                 let held = target.entry(slot).or_default();
                 let merged = held.join(value);
@@ -358,11 +468,17 @@ fn single_argument(mask: u8) -> Option<u32> {
     (mask.count_ones() == 1).then(|| mask.trailing_zeros())
 }
 
-fn flow_step(state: &mut FlowState, step: &Instruction, tensors: &mut TensorFlow) -> Option<()> {
+fn flow_step(
+    state: &mut FlowState,
+    step: &Instruction,
+    tensors: &mut TensorFlow,
+) -> Option<()> {
     use Opcode::*;
     let number = match step.opcode.operand_layout() {
-        OperandLayout::PackedU6 | OperandLayout::TwoRegistersU32
-        | OperandLayout::AccumulateU32 | OperandLayout::RegisterU32 => i64::from(step.aux),
+        OperandLayout::PackedU6
+        | OperandLayout::TwoRegistersU32
+        | OperandLayout::AccumulateU32
+        | OperandLayout::RegisterU32 => i64::from(step.aux),
         _ => step.immediate,
     };
     let a = state.operand(step, 1);
@@ -373,37 +489,60 @@ fn flow_step(state: &mut FlowState, step: &Instruction, tensors: &mut TensorFlow
             AddressFamily::Offset => a,
             AddressFamily::Indexed => {
                 let mut index = b;
-                index.constant = b.constant.map(|value| value.wrapping_shl(step.aux));
+                index.constant =
+                    b.constant.map(|value| value.wrapping_shl(step.aux));
                 index.frame = None;
                 a.add(index)
             }
             _ => return None,
-        }.offset(step.immediate);
+        }
+        .offset(step.immediate);
         if let Some(slot) = address.frame {
             match access.direction {
-                Direction::Read => state.write(step, state.frame.get(&slot).copied().unwrap_or_default()),
-                Direction::Write => { state.frame.insert(slot, state.operand(step, 0)); },
+                Direction::Read => state.write(
+                    step,
+                    state.frame.get(&slot).copied().unwrap_or_default(),
+                ),
+                Direction::Write => {
+                    state.frame.insert(slot, state.operand(step, 0));
+                }
                 Direction::ReadModifyWrite => return None,
             }
         } else {
             let float_output = access.width == Span::Four
                 && access.direction == Direction::Write
                 && banks(step.opcode).slots()[0] == Some(Bank::Float);
-            if access.width != Span::Two && !float_output { return None; }
+            if access.width != Span::Two && !float_output {
+                return None;
+            }
             let base = address.arguments & !address.stride;
             match access.direction {
                 Direction::Read => {
                     tensors.reads |= base;
-                    for (argument, stride) in tensors.strides.iter_mut().enumerate() {
-                        if base & (1 << argument) != 0 { *stride |= address.stride; }
+                    for (argument, stride) in
+                        tensors.strides.iter_mut().enumerate()
+                    {
+                        if base & (1 << argument) != 0 {
+                            *stride |= address.stride;
+                        }
                     }
-                    state.write(step, FlowValue { present: true, loaded: base,
-                        ..FlowValue::default() });
+                    state.write(
+                        step,
+                        FlowValue {
+                            present: true,
+                            loaded: base,
+                            ..FlowValue::default()
+                        },
+                    );
                 }
                 Direction::Write => {
                     tensors.writes |= base;
-                    if float_output { tensors.float_outputs |= base; }
-                    for (argument, output) in tensors.outputs.iter_mut().enumerate() {
+                    if float_output {
+                        tensors.float_outputs |= base;
+                    }
+                    for (argument, output) in
+                        tensors.outputs.iter_mut().enumerate()
+                    {
                         if base & (1 << argument) != 0 {
                             *output = output.join(state.operand(step, 0));
                         }
@@ -422,22 +561,44 @@ fn flow_step(state: &mut FlowState, step: &Instruction, tensors: &mut TensorFlow
             return Some(());
         }
         XSpill64 => {
-            state.spills.insert(i64::from(step.aux), state.operand(step, 0));
+            state
+                .spills
+                .insert(i64::from(step.aux), state.operand(step, 0));
             return Some(());
         }
-        XRestore64 => state.spills.get(&i64::from(step.aux)).copied().unwrap_or_default(),
+        XRestore64 => state
+            .spills
+            .get(&i64::from(step.aux))
+            .copied()
+            .unwrap_or_default(),
         Xzero => FlowValue::constant(0),
         Xone => FlowValue::constant(1),
-        Xconst8 | Xconst16 | Xconst32 | Xconst64 | FConst32 | FConst64 => FlowValue::constant(number),
-        Xmov | Fmov | Zext16 | Zext32 | BitcastFloatFromInt64 | BitcastIntFromFloat64 => a,
-        BitcastFloatFromInt32 => FlowValue { floats: a.expanded, ..a },
-        BitcastIntFromFloat32 => FlowValue { rounding: FLOAT_BITS, ..a },
+        Xconst8 | Xconst16 | Xconst32 | Xconst64 | FConst32 | FConst64 => {
+            FlowValue::constant(number)
+        }
+        Xmov
+        | Fmov
+        | Zext16
+        | Zext32
+        | BitcastFloatFromInt64
+        | BitcastIntFromFloat64 => a,
+        BitcastFloatFromInt32 => FlowValue {
+            floats: a.expanded,
+            ..a
+        },
+        BitcastIntFromFloat32 => FlowValue {
+            rounding: FLOAT_BITS,
+            ..a
+        },
         Fmul32 => {
             let mut product = a.join(b);
             for left in 0..6 {
                 for right in left + 1..6 {
-                    if (a.floats & (1 << left) != 0 && b.floats & (1 << right) != 0)
-                        || (b.floats & (1 << left) != 0 && a.floats & (1 << right) != 0) {
+                    if (a.floats & (1 << left) != 0
+                        && b.floats & (1 << right) != 0)
+                        || (b.floats & (1 << left) != 0
+                            && a.floats & (1 << right) != 0)
+                    {
                         product.products |= 1 << (left * 6 + right);
                     }
                 }
@@ -449,12 +610,16 @@ fn flow_step(state: &mut FlowState, step: &Instruction, tensors: &mut TensorFlow
         Xadd32 | Xadd64 => a.add(b),
         Xadd32U8 | Xadd32U32 | Xadd64U8 | Xadd64U32 => {
             let mut sum = a.offset(number);
-            if number == 0x7fff { sum.rounding |= ROUND_OFFSET; }
+            if number == 0x7fff {
+                sum.rounding |= ROUND_OFFSET;
+            }
             sum
         }
         Xacc32U32 | Xacc64U32 => {
             let mut sum = state.operand(step, 0).offset(number);
-            if number == 0x7fff { sum.rounding |= ROUND_OFFSET; }
+            if number == 0x7fff {
+                sum.rounding |= ROUND_OFFSET;
+            }
             sum
         }
         XaddBrIfXneq32I32 | XaddBrIfXneq64I32 => {
@@ -464,8 +629,10 @@ fn flow_step(state: &mut FlowState, step: &Instruction, tensors: &mut TensorFlow
         }
         Xsub32 | Xsub64 => {
             let mut value = a.join(b);
-            value.constant = a.constant.zip(b.constant).map(|(a, b)| a.wrapping_sub(b));
-            value.frame = a.frame.zip(b.constant).map(|(a, b)| a.wrapping_sub(b));
+            value.constant =
+                a.constant.zip(b.constant).map(|(a, b)| a.wrapping_sub(b));
+            value.frame =
+                a.frame.zip(b.constant).map(|(a, b)| a.wrapping_sub(b));
             value
         }
         Xsub32U8 | Xsub32U32 | Xsub64U8 | Xsub64U32 => a.offset(-number),
@@ -473,29 +640,45 @@ fn flow_step(state: &mut FlowState, step: &Instruction, tensors: &mut TensorFlow
             let mut product = a.join(b);
             product.stride |= a.arguments | b.arguments;
             product.frame = None;
-            product.constant = a.constant.zip(b.constant).map(|(a, b)| a.wrapping_mul(b));
-            if matches!(step.opcode, Xmadd32 | Xmadd64) { product.add(c) } else { product }
+            product.constant =
+                a.constant.zip(b.constant).map(|(a, b)| a.wrapping_mul(b));
+            if matches!(step.opcode, Xmadd32 | Xmadd64) {
+                product.add(c)
+            } else {
+                product
+            }
         }
         Xshl32U6 | Xshl64U6 => {
             let mut shifted = a;
-            shifted.constant = a.constant.map(|value| value.wrapping_shl(number as u32));
-            if number == 16 { shifted.expanded |= a.loaded; }
+            shifted.constant =
+                a.constant.map(|value| value.wrapping_shl(number as u32));
+            if number == 16 {
+                shifted.expanded |= a.loaded;
+            }
             shifted
         }
         Xshr32UU6 | Xshr64UU6 => {
             let mut shifted = a;
-            shifted.constant = a.constant.map(|value| ((value as u64) >> number) as i64);
+            shifted.constant =
+                a.constant.map(|value| ((value as u64) >> number) as i64);
             if number == 16 {
-                if a.rounding & FLOAT_BITS != 0 { shifted.rounding |= HIGH_HALF; }
+                if a.rounding & FLOAT_BITS != 0 {
+                    shifted.rounding |= HIGH_HALF;
+                }
                 if a.rounding & (FLOAT_BITS | EVEN_BIT | ROUND_OFFSET)
-                    == FLOAT_BITS | EVEN_BIT | ROUND_OFFSET { shifted.rounding |= ROUNDED; }
+                    == FLOAT_BITS | EVEN_BIT | ROUND_OFFSET
+                {
+                    shifted.rounding |= ROUNDED;
+                }
             }
             shifted
         }
         Xband32S8 | Xband32S32 | Xband64S8 | Xband64S32 => {
             let mut masked = a;
             masked.constant = a.constant.map(|value| value & number);
-            if number == 1 && a.rounding & HIGH_HALF != 0 { masked.rounding |= EVEN_BIT; }
+            if number == 1 && a.rounding & HIGH_HALF != 0 {
+                masked.rounding |= EVEN_BIT;
+            }
             masked
         }
         Xand32U32 | Xand64U32 => {
@@ -509,16 +692,26 @@ fn flow_step(state: &mut FlowState, step: &Instruction, tensors: &mut TensorFlow
         Xlowbits32U6 | Xlowbits64U6 => a,
         MemorySet => {
             let address = state.operand(step, 0);
-            if state.operand(step, 1).constant != Some(0) { return None; }
+            if state.operand(step, 1).constant != Some(0) {
+                return None;
+            }
             tensors.writes |= address.arguments;
             return Some(());
         }
         _ => match written(step.opcode) {
             Written::Nothing => {
-                for index in 0..step.regs.len() { tensors.bounds |= state.operand(step, index).arguments; }
+                for index in 0..step.regs.len() {
+                    tensors.bounds |= state.operand(step, index).arguments;
+                }
                 return Some(());
             }
-            Written::One(_) if banks(step.opcode).slots().iter().flatten().all(|bank| *bank == Bank::Integer) => {
+            Written::One(_)
+                if banks(step.opcode)
+                    .slots()
+                    .iter()
+                    .flatten()
+                    .all(|bank| *bank == Bank::Integer) =>
+            {
                 let mut value = a.join(b).join(c);
                 value.constant = None;
                 value.frame = None;
@@ -527,7 +720,9 @@ fn flow_step(state: &mut FlowState, step: &Instruction, tensors: &mut TensorFlow
             _ => return None,
         },
     };
-    if matches!(step.opcode, Xadd32) && (a.constant == Some(0x7fff) || b.constant == Some(0x7fff)) {
+    if matches!(step.opcode, Xadd32)
+        && (a.constant == Some(0x7fff) || b.constant == Some(0x7fff))
+    {
         value.rounding |= ROUND_OFFSET;
     }
     state.write(step, value);
@@ -539,9 +734,16 @@ fn flow_step(state: &mut FlowState, step: &Instruction, tensors: &mut TensorFlow
 fn select_flow(image: &RuntimeImage, record: u32) -> Option<MatrixVectorMatch> {
     let program = image.program();
     let function = program.function_by_record(record)?;
-    if function.params.len() != 6 || !function.returns.is_empty()
-        || function.params.iter().any(|argument| argument.ty != ScalarType::I64)
-        || function.count == 0 { return None; }
+    if function.params.len() != 6
+        || !function.returns.is_empty()
+        || function
+            .params
+            .iter()
+            .any(|argument| argument.ty != ScalarType::I64)
+        || function.count == 0
+    {
+        return None;
+    }
     let mut incoming = vec![None; function.count as usize];
     incoming[0] = Some(FlowState::entry(function.params.len()));
     let mut pending = VecDeque::from([0_usize]);
@@ -556,36 +758,73 @@ fn select_flow(image: &RuntimeImage, record: u32) -> Option<MatrixVectorMatch> {
         let mut successors = [None, None];
         if step.opcode != Opcode::Ret {
             successors[0] = step.target_index;
-            if step.opcode != Opcode::Jump { successors[1] = step.next_index; }
+            if step.opcode != Opcode::Jump {
+                successors[1] = step.next_index;
+            }
         }
         for successor in successors.into_iter().flatten() {
             let local = successor.checked_sub(function.first)? as usize;
             let slot = incoming.get_mut(local)?;
             let changed = match slot {
                 Some(held) => held.merge(&state),
-                None => { *slot = Some(state.clone()); true },
+                None => {
+                    *slot = Some(state.clone());
+                    true
+                }
             };
-            if changed && !queued[local] { queued[local] = true; pending.push_back(local); }
+            if changed && !queued[local] {
+                queued[local] = true;
+                pending.push_back(local);
+            }
         }
     }
     let output = single_argument(tensors.writes)?;
     let value = tensors.outputs[output as usize];
-    let format = if tensors.float_outputs == (1 << output) { MatrixOutput::F32 }
-        else if value.rounding & ROUNDED != 0 { MatrixOutput::Bf16 }
-        else { return None; };
+    let format = if tensors.float_outputs == (1 << output) {
+        MatrixOutput::F32
+    } else if value.rounding & ROUNDED != 0 {
+        MatrixOutput::Bf16
+    } else {
+        return None;
+    };
     for weights in 0..6_u32 {
-        let Some(columns) = single_argument(tensors.strides[weights as usize]) else { continue; };
+        let Some(columns) = single_argument(tensors.strides[weights as usize])
+        else {
+            continue;
+        };
         for input in 0..6_u32 {
-            if input == weights { continue; }
+            if input == weights {
+                continue;
+            }
             let pair = input.min(weights) * 6 + input.max(weights);
-            if value.products & (1 << pair) == 0 { continue; }
-            let bias = single_argument(tensors.reads & !(1 << input | 1 << weights))?;
-            let occupied = (1 << input) | (1 << weights) | (1 << bias) | (1 << output) | (1 << columns);
+            if value.products & (1 << pair) == 0 {
+                continue;
+            }
+            let bias =
+                single_argument(tensors.reads & !(1 << input | 1 << weights))?;
+            let occupied = (1 << input)
+                | (1 << weights)
+                | (1 << bias)
+                | (1 << output)
+                | (1 << columns);
             let rows = single_argument(tensors.bounds & !occupied)?;
-            if (occupied | (1 << rows)).count_ones() != function.params.len() as u32 { continue; }
-            return Some(MatrixVectorMatch { record, output: format, arguments: MatrixArguments {
-                input, weights, bias, output, rows, columns,
-            } });
+            if (occupied | (1 << rows)).count_ones()
+                != function.params.len() as u32
+            {
+                continue;
+            }
+            return Some(MatrixVectorMatch {
+                record,
+                output: format,
+                arguments: MatrixArguments {
+                    input,
+                    weights,
+                    bias,
+                    output,
+                    rows,
+                    columns,
+                },
+            });
         }
     }
     None

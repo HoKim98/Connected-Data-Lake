@@ -17,10 +17,7 @@ use core::time::Duration;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{builtins, path::PathBuf};
 
-use crate::sysfs;
-
-/// `process::status` answers this while the process runs.
-const RUNNING: i32 = -1;
+use crate::{consts::tool::RUNNING, sysfs};
 
 /// The directories a tool name resolves in, first match first.
 pub fn default_dirs() -> Vec<String> {
@@ -60,7 +57,7 @@ impl Job {
 }
 
 /// The finished run of one tool.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct Exit {
     pub program: String,
     pub args: Vec<String>,
@@ -124,12 +121,20 @@ impl Tools {
 
     /// Runs one tool to its end.
     pub async fn run(&self, job: Job, deadline: Duration) -> Exit {
-        self.run_all(vec![job], 1, deadline).await.pop().unwrap_or_default()
+        self.run_all(vec![job], 1, deadline)
+            .await
+            .pop()
+            .unwrap_or_default()
     }
 
     /// Runs every job, at most `concurrency` at a time, each within its
     /// deadline; the exits come back in the order of the jobs.
-    pub async fn run_all(&self, jobs: Vec<Job>, concurrency: usize, deadline: Duration) -> Vec<Exit> {
+    pub async fn run_all(
+        &self,
+        jobs: Vec<Job>,
+        concurrency: usize,
+        deadline: Duration,
+    ) -> Vec<Exit> {
         self.scratch_dir().await;
         let limit = u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX);
         let poll = Duration::from_millis(self.poll_ms.max(1));
@@ -140,17 +145,24 @@ impl Tools {
         let mut tag = 0u32;
         let mut random = [0u8; 4];
         let _ = builtins::clock::fill_random(&mut random).await;
-        let stem = format!("{:02x}{:02x}{:02x}{:02x}", random[0], random[1], random[2], random[3]);
+        let stem = format!(
+            "{:02x}{:02x}{:02x}{:02x}",
+            random[0], random[1], random[2], random[3]
+        );
         while next < jobs.len() || !running.is_empty() {
             while next < jobs.len() && running.len() < concurrency.max(1) {
                 let job = &jobs[next];
-                let args: Vec<&str> = job.args.iter().map(String::as_str).collect();
+                let args: Vec<&str> =
+                    job.args.iter().map(String::as_str).collect();
                 let Some(program) = self.resolve(&job.tool).await else {
                     exits[next] = Some(Exit {
                         program: job.tool.clone(),
                         args: job.args.clone(),
                         code: -3,
-                        stderr: format!("tool {} resolves in none of {:?}", job.tool, self.dirs),
+                        stderr: format!(
+                            "tool {} resolves in none of {:?}",
+                            job.tool, self.dirs
+                        ),
                         ..Exit::default()
                     });
                     next += 1;
@@ -158,11 +170,19 @@ impl Tools {
                 };
                 tag += 1;
                 let name = program.rsplit('/').next().unwrap_or("tool");
-                let stdout = format!("{}/{name}-{stem}-{tag}.out", self.scratch);
-                let stderr = format!("{}/{name}-{stem}-{tag}.err", self.scratch);
+                let stdout =
+                    format!("{}/{name}-{stem}-{tag}.out", self.scratch);
+                let stderr =
+                    format!("{}/{name}-{stem}-{tag}.err", self.scratch);
                 let start = now_ms().await;
-                match builtins::process::spawn(&program, &args, "/", &stdout, &stderr).await {
-                    Ok(handle) => running.push((next, handle, stdout, stderr, start)),
+                match builtins::process::spawn(
+                    &program, &args, "/", &stdout, &stderr,
+                )
+                .await
+                {
+                    Ok(handle) => {
+                        running.push((next, handle, stdout, stderr, start))
+                    }
                     Err(error) => {
                         exits[next] = Some(Exit {
                             program,
@@ -179,10 +199,14 @@ impl Tools {
             let mut finished = false;
             while index < running.len() {
                 let (job, handle, _, _, start) = running[index];
-                let mut code = builtins::process::status(handle).await.unwrap_or(-2);
-                if code == RUNNING && now_ms().await.saturating_sub(start) >= limit {
+                let mut code =
+                    builtins::process::status(handle).await.unwrap_or(-2);
+                if code == RUNNING
+                    && now_ms().await.saturating_sub(start) >= limit
+                {
                     let _ = builtins::process::terminate(handle).await;
-                    code = builtins::process::status(handle).await.unwrap_or(-2);
+                    code =
+                        builtins::process::status(handle).await.unwrap_or(-2);
                     if code == RUNNING {
                         code = -2;
                     }
@@ -217,7 +241,15 @@ impl Tools {
 }
 
 /// Runs one job and answers its standard output, or its reason.
-pub async fn output(tools: &Tools, job: Job, deadline: Duration) -> core::result::Result<String, String> {
+pub async fn output(
+    tools: &Tools,
+    job: Job,
+    deadline: Duration,
+) -> core::result::Result<String, String> {
     let exit = tools.run(job, deadline).await;
-    if exit.ok() { Ok(exit.stdout) } else { Err(exit.reason()) }
+    if exit.ok() {
+        Ok(exit.stdout)
+    } else {
+        Err(exit.reason())
+    }
 }

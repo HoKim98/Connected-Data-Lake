@@ -11,39 +11,17 @@ use dynstat::TrialTimer;
 use jiff::Timestamp;
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
-    error::bail,
+    error::{ErrorKind, bail},
     primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
 use wasm_direct_http::{HttpMethod, Url};
 use wasm_direct_s3v4::{Signer, payload_hash};
 
-/// The trailing bytes one chunk of any chunked encoding ends with.
-const TRAILING: &[u8; 2] = b"\r\n";
-
-/// The chunk extension every streaming payload chunk carries.
-const CHUNK_SIGNATURE: &str = ";chunk-signature=";
-
-/// The number of hexadecimal digits one `HMAC-SHA256` signature is written
-/// with: two per digest byte.
-const SIGNATURE_LENGTH: usize = 2 * ::core::mem::size_of::<[u8; 32]>();
-
-/// The bytes one streaming payload chunk adds around its own data: the
-/// signature extension, the two `CRLF`s, and never the length itself.
-const CHUNK_OVERHEAD: usize =
-    CHUNK_SIGNATURE.len() + SIGNATURE_LENGTH + 2 * TRAILING.len();
-
-/// The maximum number of headers one response may carry.
-const MAX_HEADERS: usize = 64;
-
-/// The number of bytes one header-section read asks for.
-const READ_SIZE: u64 = 1 << 16;
-
-/// The `x-amz-content-sha256` value selecting a streaming signed payload.
-///
-/// The unchanged `services/s3` object routes accept no other payload
-/// declaration on a write, so an object write carrying a body defaults to it.
-const STREAMING_PAYLOAD: &str = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD";
+use crate::consts::bench_http::{
+    CHUNK_OVERHEAD, CHUNK_SIGNATURE, MAX_HEADERS, READ_SIZE, STREAMING_PAYLOAD,
+    TRAILING,
+};
 
 /// Decodes one complete chunked body, if the buffer already holds it.
 ///
@@ -372,8 +350,7 @@ impl Connection {
                     match self.fill(READ_SIZE, deadline) {
                         Ok(()) => (),
                         Err(error)
-                            if *error.kind()
-                                == ::wasm_direct_core::error::ErrorKind::UnexpectedEof =>
+                            if *error.kind() == ErrorKind::UnexpectedEof =>
                         {
                             break;
                         }
@@ -426,8 +403,7 @@ impl Expectation {
         if let Some(expected) = self.status
             && status != expected
         {
-            #[cfg(feature = "tracing")]
-            tracing::error!(
+            ::wasm_direct_core::tracing::error!(
                 "bench-http: expected status {expected} but got {status}",
             );
             bail!(InvalidData, "unexpected HTTP status: {status}")
@@ -439,8 +415,7 @@ impl Expectation {
                 .iter()
                 .zip(expected)
                 .position(|(actual, expected)| actual != expected);
-            #[cfg(feature = "tracing")]
-            tracing::error!(
+            ::wasm_direct_core::tracing::error!(
                 "bench-http: expected {expected} response bytes but got \
                  {body}, first differing at {offset:?}",
                 expected = expected.len(),
@@ -715,8 +690,7 @@ impl Builder {
             .collect::<Vec<_>>()
             .join(",");
         elapsed.sort_unstable();
-        #[cfg(feature = "tracing")]
-        tracing::info!(
+        ::wasm_direct_core::tracing::info!(
             "method={method} path={path} body_bytes={body_bytes} \
              body_chunk_bytes={body_chunk_bytes} \
              chunk_header_byte_delay_ms={delay} warmup={warmup} \

@@ -23,9 +23,9 @@
 //!
 //! # Why the check is at the push and not only at the encoder
 //!
-//! [`Body::push`] refuses an operand shape the ISA has no room for at the
+//! [`Body::push`] stops at an operand shape the ISA has no room for at the
 //! point the instruction is selected, naming the opcode. That is what makes
-//! a wrong operand layout findable: the encoder would refuse the same body
+//! a wrong operand layout findable: the encoder would stop the same body
 //! later, but by then the selection that chose it is gone. It has caught two
 //! encoding bugs that reading could not.
 //!
@@ -54,7 +54,10 @@ use ::polytime_core::{
     environment::{Calling, Environment},
     machine::{Called, Emitter, Finishing, Labeled, Selecting, Trapped},
 };
-use ::wasm_direct_core::{error::bail, primitive::Primitive};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::Primitive,
+};
 
 use crate::{
     consts::{DISPLACEMENT_BYTES, RECORD_NAME_BYTES, REGISTER_LIMIT},
@@ -164,7 +167,7 @@ pub struct Body {
     operand_offset: u16,
     pending: Vec<Pending>,
     call_requests: Vec<(usize, Request)>,
-    registers: [u64; REGISTER_LIMIT as usize],
+    registers: [u64; REGISTER_LIMIT],
     sites: Vec<Site>,
 }
 
@@ -178,7 +181,7 @@ impl Body {
             operand_offset,
             pending: Vec::new(),
             call_requests: Vec::new(),
-            registers: [0; REGISTER_LIMIT as usize],
+            registers: [0; REGISTER_LIMIT],
             sites: Vec::new(),
         }
     }
@@ -202,16 +205,29 @@ impl Body {
         }
     }
 
+    /// Queues one row whose operand bytes are `runs` laid end to end, and
+    /// whose transfers are `patches`.
+    #[inline]
+    fn queue(&mut self, opcode: Opcode, runs: &[&[u8]], patches: Vec<Patch>) {
+        self.pending.push(Pending {
+            opcode,
+            operands: runs.concat(),
+            patches,
+            retracted: false,
+        });
+    }
+
+    /// Answers the label a transfer to directed step `target` names.
     #[inline]
     fn target_label(&mut self, target: u32) -> Result<usize> {
         let label = usize::try_from(target).map_err(|_| {
-            ::wasm_direct_core::error::error!(
+            error!(
                 InvalidInput,
                 "a target does not fit this body's label table"
             )
         })?;
         let length = label.checked_add(1).ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
+            error!(
                 InvalidInput,
                 "a target does not fit this body's label table"
             )
@@ -277,10 +293,10 @@ impl Body {
 
     /// Writes one already-pushed row's four-byte word again.
     ///
-    /// Refuses a position no row stands at, and refuses a row whose operands
-    /// are not one four-byte word: a rewrite that changed an operand length
-    /// would move every row after it, and every distance already measured
-    /// against them.
+    /// Stops with an error at a position no row stands at, and stops at a row
+    /// whose operands are not one four-byte word: a rewrite that changed an
+    /// operand length would move every row after it, and every distance
+    /// already measured against them.
     pub fn rewrite_frame_word(&mut self, row: FrameWord) -> Result<()> {
         let FrameWord { at, carried } = row;
         let Some(pending) = self.pending.get_mut(at) else {
@@ -300,9 +316,9 @@ impl Body {
 
     /// Takes one already-pushed row back.
     ///
-    /// Refuses a position no row stands at. A row already taken back is taken
-    /// back again without complaint, because the question the caller asked is
-    /// whether the row is gone and it is.
+    /// Stops with an error at a position no row stands at. A row already taken
+    /// back is taken back again without complaint, because the question the
+    /// caller asked is whether the row is gone and it is.
     pub fn retract(&mut self, row: Retracted) -> Result<()> {
         let Retracted { at } = row;
         let Some(pending) = self.pending.get_mut(at) else {
@@ -491,7 +507,7 @@ macro_rules! operator_rows {
                 operands.extend_from_slice(&0_i32.to_le_bytes());
                 self.pending.push(Pending {
                     opcode: Opcode::$row,
-                    operands: operands,
+                    operands,
                     patches: Vec::new(),
                     retracted: false,
                 });
@@ -516,7 +532,9 @@ macro_rules! operator_rows {
 impl Emitter for Body {
     type Emit = Selected;
 
-    const REGISTERS: usize = REGISTER_LIMIT as usize;
+    const REGISTERS: usize = REGISTER_LIMIT;
+
+    ::polyasm_format::operator_table!(operator_rows);
 
     #[inline]
     fn emit_Nop(
@@ -524,12 +542,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Nop<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Nop { .. } = row;
-        self.pending.push(Pending {
-            opcode: Opcode::Nop,
-            operands: Vec::new(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Nop, &[], Vec::new());
         Ok(())
     }
 
@@ -539,12 +552,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Ret<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Ret { .. } = row;
-        self.pending.push(Pending {
-            opcode: Opcode::Ret,
-            operands: Vec::new(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Ret, &[], Vec::new());
         Ok(())
     }
 
@@ -554,12 +562,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Call<'_>,
     ) -> Result<()> {
         let instruction = self.pending.len();
-        self.pending.push(Pending {
-            opcode: Opcode::Call,
-            operands: 0_i32.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Call, &[&0_i32.to_le_bytes()], Vec::new());
         let mut name = [0; RECORD_NAME_BYTES];
         let name = crate::image::record_name(row.record, &mut name)?;
         self.sites.push(Site {
@@ -580,15 +583,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Call1<'_>,
     ) -> Result<()> {
         let instruction = self.pending.len();
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.argument0.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Call1,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Call1,
+            &[&[row.argument0.register.number()], &0_i32.to_le_bytes()],
+            Vec::new(),
+        );
         let mut name = [0; RECORD_NAME_BYTES];
         let name = crate::image::record_name(row.record, &mut name)?;
         self.sites.push(Site {
@@ -603,24 +602,23 @@ impl Emitter for Body {
         Ok(())
     }
 
-
-    ::polyasm_format::operator_table!(operator_rows);
     #[inline]
     fn emit_Call2(
         &mut self,
         row: &::polyasm_format::operands::carried::Call2<'_>,
     ) -> Result<()> {
         let instruction = self.pending.len();
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.argument0.register.number());
-        operands.push(row.argument1.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Call2,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Call2,
+            &[
+                &[
+                    row.argument0.register.number(),
+                    row.argument1.register.number(),
+                ],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         let mut name = [0; RECORD_NAME_BYTES];
         let name = crate::image::record_name(row.record, &mut name)?;
         self.sites.push(Site {
@@ -641,17 +639,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Call3<'_>,
     ) -> Result<()> {
         let instruction = self.pending.len();
-        let mut operands = Vec::with_capacity(7);
-        operands.push(row.argument0.register.number());
-        operands.push(row.argument1.register.number());
-        operands.push(row.argument2.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Call3,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Call3,
+            &[
+                &[
+                    row.argument0.register.number(),
+                    row.argument1.register.number(),
+                    row.argument2.register.number(),
+                ],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         let mut name = [0; RECORD_NAME_BYTES];
         let name = crate::image::record_name(row.record, &mut name)?;
         self.sites.push(Site {
@@ -672,18 +671,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Call4<'_>,
     ) -> Result<()> {
         let instruction = self.pending.len();
-        let mut operands = Vec::with_capacity(8);
-        operands.push(row.argument0.register.number());
-        operands.push(row.argument1.register.number());
-        operands.push(row.argument2.register.number());
-        operands.push(row.argument3.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Call4,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Call4,
+            &[
+                &[
+                    row.argument0.register.number(),
+                    row.argument1.register.number(),
+                    row.argument2.register.number(),
+                    row.argument3.register.number(),
+                ],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         let mut name = [0; RECORD_NAME_BYTES];
         let name = crate::image::record_name(row.record, &mut name)?;
         self.sites.push(Site {
@@ -704,14 +704,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::CallIndirect<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::CallIndirect { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.target.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::CallIndirect,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::CallIndirect,
+            &[&[row.target.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -721,16 +718,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Jump<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        self.pending.push(Pending {
-            opcode: Opcode::Jump,
-            operands: 0_i32.to_le_bytes().into(),
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::Jump,
+            &[&0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 0,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -740,19 +736,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIf<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.condition.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIf,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIf,
+            &[&[row.condition.register.number()], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 1,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -762,19 +754,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfNot<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.condition.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfNot,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfNot,
+            &[&[row.condition.register.number()], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 1,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -784,20 +772,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXeq32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXeq32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXeq32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -807,20 +793,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXneq32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXneq32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXneq32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -830,20 +814,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslt32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslt32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -853,20 +835,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslteq32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslteq32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslteq32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -876,20 +856,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXult32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXult32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXult32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -899,20 +877,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXulteq32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXulteq32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXulteq32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -922,20 +898,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXeq64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXeq64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXeq64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -945,20 +919,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXneq64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXneq64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXneq64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -968,20 +940,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslt64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslt64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslt64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -991,20 +961,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslteq64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslteq64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslteq64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1014,20 +982,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXult64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXult64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXult64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1037,20 +1003,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXulteq64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXulteq64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXulteq64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1060,20 +1024,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXeq32I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXeq32I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXeq32I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1083,20 +1042,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXeq32I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXeq32I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXeq32I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1106,20 +1064,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXneq32I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXneq32I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXneq32I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1129,20 +1082,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXneq32I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXneq32I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXneq32I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1152,20 +1104,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslt32I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslt32I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslt32I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1175,20 +1122,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslt32I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslt32I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslt32I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1198,20 +1144,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgt32I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgt32I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgt32I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1221,20 +1162,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgt32I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgt32I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgt32I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1244,20 +1184,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslteq32I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslteq32I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslteq32I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1267,20 +1202,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslteq32I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslteq32I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslteq32I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1290,20 +1224,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgteq32I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgteq32I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgteq32I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1313,20 +1242,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgteq32I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgteq32I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgteq32I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1336,20 +1264,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXult32U8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXult32U8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXult32U8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1359,20 +1282,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXult32U32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXult32U32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXult32U32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1382,20 +1304,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXulteq32U8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXulteq32U8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXulteq32U8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1405,20 +1322,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXulteq32U32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXulteq32U32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXulteq32U32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1428,20 +1344,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugt32U8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugt32U8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugt32U8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1451,20 +1362,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugt32U32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugt32U32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugt32U32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1474,20 +1384,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugteq32U8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugteq32U8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugteq32U8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1497,20 +1402,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugteq32U32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugteq32U32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugteq32U32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1520,20 +1424,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXeq64I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXeq64I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXeq64I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1543,20 +1442,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXeq64I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXeq64I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXeq64I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1566,20 +1464,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXneq64I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXneq64I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXneq64I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1589,20 +1482,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXneq64I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXneq64I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXneq64I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1612,20 +1504,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslt64I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslt64I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslt64I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1635,20 +1522,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslt64I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslt64I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslt64I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1658,20 +1544,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgt64I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgt64I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgt64I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1681,20 +1562,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgt64I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgt64I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgt64I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1704,20 +1584,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslteq64I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslteq64I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslteq64I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1727,20 +1602,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXslteq64I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXslteq64I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXslteq64I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1750,20 +1624,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgteq64I8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgteq64I8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgteq64I8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1773,20 +1642,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgteq64I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgteq64I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgteq64I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1796,20 +1664,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXult64U8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXult64U8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXult64U8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1819,20 +1682,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXult64U32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXult64U32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXult64U32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1842,20 +1704,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXulteq64U8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXulteq64U8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXulteq64U8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1865,20 +1722,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXulteq64U32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXulteq64U32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXulteq64U32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1888,20 +1744,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugt64U8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugt64U8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugt64U8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1911,20 +1762,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugt64U32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugt64U32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugt64U32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1934,20 +1784,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugteq64U8<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs);
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugteq64U8,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugteq64U8,
+            &[&[row.lhs.register.number(), row.rhs], &0_i32.to_le_bytes()],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1957,20 +1802,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugteq64U32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugteq64U32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugteq64U32,
+            &[
+                &[row.lhs.register.number()],
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 5,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -1980,16 +1824,10 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrTable32<'_>,
     ) -> Result<()> {
         let count = u32::try_from(row.arms.len()).map_err(|_| {
-            ::wasm_direct_core::error::error!(
-                InvalidInput,
-                "a jump table carries too many arms"
-            )
+            error!(InvalidInput, "a jump table carries too many arms")
         })?;
         row.arms.first().ok_or_else(|| {
-            ::wasm_direct_core::error::error!(
-                InvalidInput,
-                "a jump table carries no arm"
-            )
+            error!(InvalidInput, "a jump table carries no arm")
         })?;
         let header = 1_usize + size_of::<u32>();
         let mut operands =
@@ -2005,10 +1843,7 @@ impl Emitter for Body {
             .enumerate()
             .map(|(index, target)| {
                 let target = target.as_ref().ok_or_else(|| {
-                    ::wasm_direct_core::error::error!(
-                        InvalidInput,
-                        "a jump table carries an absent arm"
-                    )
+                    error!(InvalidInput, "a jump table carries an absent arm")
                 })?;
                 let at = header
                     .saturating_add(DISPLACEMENT_BYTES.saturating_mul(index));
@@ -2034,15 +1869,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xmov<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xmov { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xmov,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xmov,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2052,14 +1883,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xzero<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xzero { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xzero,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xzero, &[&[row.into.register.number()]], Vec::new());
         Ok(())
     }
 
@@ -2069,14 +1893,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xone<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xone { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xone,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xone, &[&[row.into.register.number()]], Vec::new());
         Ok(())
     }
 
@@ -2086,15 +1903,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xconst8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xconst8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xconst8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xconst8,
+            &[&[row.into.register.number()], &row.immediate.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2104,15 +1917,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xconst16<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xconst16 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xconst16,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xconst16,
+            &[&[row.into.register.number()], &row.immediate.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2122,15 +1931,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xconst32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xconst32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xconst32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xconst32,
+            &[&[row.into.register.number()], &row.immediate.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2140,15 +1945,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xconst64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xconst64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xconst64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xconst64,
+            &[&[row.into.register.number()], &row.immediate.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2163,12 +1964,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xadd32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xadd32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2178,21 +1974,20 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.landing)?;
-        let mut operands = Vec::with_capacity(13);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.by.to_le_bytes());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XaddBrIfXneq32I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::XaddBrIfXneq32I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.by.to_le_bytes(),
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 9,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -2202,21 +1997,20 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.landing)?;
-        let mut operands = Vec::with_capacity(13);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.by.to_le_bytes());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XaddBrIfXneq64I32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::XaddBrIfXneq64I32,
+            &[
+                &[row.lhs.register.number()],
+                &row.by.to_le_bytes(),
+                &row.rhs.to_le_bytes(),
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 9,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -2225,15 +2019,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xacc32U32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xacc32U32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xacc32U32,
+            &[&[row.lhs.register.number()], &row.rhs.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2242,15 +2032,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xacc64U32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xacc64U32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xacc64U32,
+            &[&[row.lhs.register.number()], &row.rhs.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2259,15 +2045,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xand32U32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xand32U32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xand32U32,
+            &[&[row.lhs.register.number()], &row.rhs.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2276,15 +2058,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Xand64U32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.lhs.register.number());
-        operands.extend_from_slice(&row.rhs.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xand64U32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xand64U32,
+            &[&[row.lhs.register.number()], &row.rhs.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2294,16 +2072,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xadd32U8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xadd32U8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xadd32U8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xadd32U8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2313,16 +2089,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xadd32U32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xadd32U32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xadd32U32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xadd32U32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2337,12 +2111,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xadd64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xadd64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2352,16 +2121,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xadd64U8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xadd64U8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xadd64U8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xadd64U8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2371,16 +2138,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xadd64U32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xadd64U32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xadd64U32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xadd64U32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2390,17 +2155,16 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xmadd32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xmadd32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.push(row.addend.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xmadd32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xmadd32,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+                row.addend.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2410,17 +2174,16 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xmadd64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xmadd64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.push(row.addend.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xmadd64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xmadd64,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+                row.addend.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2435,12 +2198,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xsub32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xsub32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2450,16 +2208,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xsub32U8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xsub32U8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xsub32U8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xsub32U8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2469,16 +2225,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xsub32U32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xsub32U32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xsub32U32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xsub32U32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2493,12 +2247,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xsub64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xsub64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2508,16 +2257,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xsub64U8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xsub64U8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xsub64U8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xsub64U8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2527,16 +2274,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xsub64U32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xsub64U32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xsub64U32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xsub64U32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2551,12 +2296,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XMul32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XMul32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2566,16 +2306,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xmul32S8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xmul32S8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xmul32S8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xmul32S8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2585,16 +2323,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xmul32S32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xmul32S32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xmul32S32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xmul32S32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2609,12 +2345,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XMul64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XMul64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2624,16 +2355,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xmul64S8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xmul64S8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xmul64S8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xmul64S8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2643,16 +2372,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xmul64S32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xmul64S32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xmul64S32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xmul64S32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2662,15 +2389,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xctz32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xctz32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xctz32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xctz32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2680,15 +2403,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xctz64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xctz64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xctz64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xctz64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2698,15 +2417,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xclz32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xclz32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xclz32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xclz32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2716,15 +2431,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xclz64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xclz64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xclz64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xclz64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2734,15 +2445,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xpopcnt32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xpopcnt32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xpopcnt32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xpopcnt32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2752,15 +2459,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xpopcnt64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xpopcnt64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xpopcnt64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xpopcnt64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -2775,12 +2478,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xrotl32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xrotl32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2795,12 +2493,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xrotl64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xrotl64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2815,12 +2508,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xrotr32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xrotr32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2835,12 +2523,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xrotr64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xrotr64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2855,12 +2538,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshl32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshl32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2875,12 +2553,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshr32S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshr32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2895,12 +2568,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshr32U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshr32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2915,12 +2583,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshl64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshl64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2935,12 +2598,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshr64S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshr64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2955,12 +2613,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshr64U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshr64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2975,12 +2628,7 @@ impl Emitter for Body {
         let packed = into
             | (from << PACKED_REGISTER_BITS)
             | (by << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xlowbits32U6,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xlowbits32U6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -2995,12 +2643,7 @@ impl Emitter for Body {
         let packed = into
             | (from << PACKED_REGISTER_BITS)
             | (by << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xlowbits64U6,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xlowbits64U6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3015,12 +2658,7 @@ impl Emitter for Body {
         let packed = into
             | (from << PACKED_REGISTER_BITS)
             | (by << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshl32U6,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshl32U6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3035,12 +2673,7 @@ impl Emitter for Body {
         let packed = into
             | (from << PACKED_REGISTER_BITS)
             | (by << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshr32SU6,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshr32SU6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3055,12 +2688,7 @@ impl Emitter for Body {
         let packed = into
             | (from << PACKED_REGISTER_BITS)
             | (by << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshr32UU6,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshr32UU6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3075,12 +2703,7 @@ impl Emitter for Body {
         let packed = into
             | (from << PACKED_REGISTER_BITS)
             | (by << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshl64U6,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshl64U6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3095,12 +2718,7 @@ impl Emitter for Body {
         let packed = into
             | (from << PACKED_REGISTER_BITS)
             | (by << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshr64SU6,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshr64SU6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3115,12 +2733,7 @@ impl Emitter for Body {
         let packed = into
             | (from << PACKED_REGISTER_BITS)
             | (by << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xshr64UU6,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xshr64UU6, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3130,15 +2743,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xneg32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xneg32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xneg32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xneg32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3148,15 +2757,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xneg64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xneg64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xneg64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xneg64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3171,12 +2776,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xeq64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xeq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3191,12 +2791,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xneq64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xneq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3211,12 +2806,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xslt64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xslt64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3231,12 +2821,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xslteq64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xslteq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3251,12 +2836,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xult64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xult64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3271,12 +2851,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xulteq64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xulteq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3291,12 +2866,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xeq32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xeq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3311,12 +2881,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xneq32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xneq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3331,12 +2896,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xslt32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xslt32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3351,12 +2911,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xslteq32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xslteq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3371,12 +2926,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xsgt32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xsgt32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3391,12 +2941,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xsgteq32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xsgteq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3411,12 +2956,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xugt32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xugt32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3431,12 +2971,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xugteq32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xugteq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3451,12 +2986,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xsgt64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xsgt64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3471,12 +3001,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xsgteq64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xsgteq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3491,12 +3016,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xugt64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xugt64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3511,12 +3031,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xugteq64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xugteq64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3526,20 +3041,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgt32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgt32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -3549,20 +3062,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgteq32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgteq32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -3572,20 +3083,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugt32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugt32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -3595,20 +3104,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugteq32,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugteq32,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -3618,20 +3125,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgt64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgt64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -3641,20 +3146,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXsgteq64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXsgteq64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -3664,20 +3167,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugt64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugt64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -3687,20 +3188,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
     ) -> Result<()> {
         let label = self.target_label(row.target)?;
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&0_i32.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::BrIfXugteq64,
-            operands: operands,
-            patches: Vec::from([Patch {
+        self.queue(
+            Opcode::BrIfXugteq64,
+            &[
+                &[row.lhs.register.number(), row.rhs.register.number()],
+                &0_i32.to_le_bytes(),
+            ],
+            Vec::from([Patch {
                 at: 2,
                 origin: 0,
                 label,
             }]),
-            retracted: false,
-        });
+        );
         Ok(())
     }
 
@@ -3715,12 +3214,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xult32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xult32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3735,12 +3229,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xulteq32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xulteq32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -3750,16 +3239,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8U32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8U32O32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8U32O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8U32O32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3769,16 +3256,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8S32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8S32O32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8S32O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8S32O32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3788,16 +3273,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeU32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeU32O32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeU32O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeU32O32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3807,16 +3290,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeS32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeS32O32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeS32O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeS32O32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3826,16 +3307,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeO32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeO32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3845,16 +3324,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad64LeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad64LeO32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad64LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad64LeO32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3863,16 +3340,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore8O32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore8O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore8O32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3881,16 +3357,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore16LeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore16LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore16LeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3899,16 +3374,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore32LeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore32LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore32LeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3917,16 +3391,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore64LeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore64LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore64LeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3936,16 +3409,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8U32Z<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8U32Z { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8U32Z,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8U32Z,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3955,16 +3426,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8S32Z<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8S32Z { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8S32Z,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8S32Z,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3974,16 +3443,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeU32Z<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeU32Z { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeU32Z,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeU32Z,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -3993,16 +3460,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeS32Z<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeS32Z { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeS32Z,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeS32Z,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4012,16 +3477,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4031,16 +3494,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad64LeZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad64LeZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad64LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad64LeZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4049,16 +3510,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore8Z<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore8Z,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore8Z,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4067,16 +3527,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore16LeZ<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore16LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore16LeZ,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4085,16 +3544,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore32LeZ<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore32LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore32LeZ,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4103,16 +3561,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore64LeZ<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore64LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore64LeZ,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4132,15 +3589,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8U32G32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8U32G32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4160,15 +3613,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8S32G32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8S32G32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4188,15 +3637,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeU32G32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeU32G32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4216,15 +3661,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeS32G32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeS32G32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4244,15 +3685,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeG32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4272,15 +3709,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad64LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad64LeG32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4300,15 +3733,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore8G32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore8G32,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4328,15 +3757,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore16LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore16LeG32,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4356,15 +3781,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore32LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore32LeG32,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4384,15 +3805,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore64LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore64LeG32,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4412,15 +3829,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8U32G32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8U32G32Bne,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4440,15 +3853,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8S32G32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8S32G32Bne,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4468,15 +3877,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeU32G32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeU32G32Bne,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4496,15 +3901,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeS32G32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeS32G32Bne,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4524,15 +3925,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeG32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeG32Bne,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4552,15 +3949,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad64LeG32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad64LeG32Bne,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4580,15 +3973,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore8G32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore8G32Bne,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4608,15 +3997,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore16LeG32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore16LeG32Bne,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4636,15 +4021,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore32LeG32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore32LeG32Bne,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4664,15 +4045,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore64LeG32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore64LeG32Bne,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4682,12 +4059,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PushFrame<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::PushFrame { .. } = row;
-        self.pending.push(Pending {
-            opcode: Opcode::PushFrame,
-            operands: Vec::new(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::PushFrame, &[], Vec::new());
         Ok(())
     }
 
@@ -4697,12 +4069,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PopFrame<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::PopFrame { .. } = row;
-        self.pending.push(Pending {
-            opcode: Opcode::PopFrame,
-            operands: Vec::new(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::PopFrame, &[], Vec::new());
         Ok(())
     }
 
@@ -4720,12 +4087,7 @@ impl Emitter for Body {
                 "a frame row carries an extent or preserved set wider than its word"
             )
         };
-        self.pending.push(Pending {
-            opcode: Opcode::PushFrameSave,
-            operands: word.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::PushFrameSave, &[&word.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -4743,12 +4105,7 @@ impl Emitter for Body {
                 "a frame row carries an extent or preserved set wider than its word"
             )
         };
-        self.pending.push(Pending {
-            opcode: Opcode::PopFrameRestore,
-            operands: word.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::PopFrameRestore, &[&word.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -4758,14 +4115,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::StackAlloc32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::StackAlloc32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.extend_from_slice(&row.word.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::StackAlloc32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::StackAlloc32,
+            &[&row.word.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4775,14 +4129,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::StackFree32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::StackFree32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.extend_from_slice(&row.word.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::StackFree32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::StackFree32, &[&row.word.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -4792,15 +4139,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Zext8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Zext8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Zext8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Zext8,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4810,15 +4153,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Zext16<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Zext16 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Zext16,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Zext16,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4828,15 +4167,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Zext32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Zext32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Zext32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Zext32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4846,15 +4181,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Sext8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Sext8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Sext8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Sext8,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4864,15 +4195,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Sext16<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Sext16 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Sext16,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Sext16,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4882,15 +4209,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Sext32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Sext32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Sext32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Sext32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4900,15 +4223,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XAbs32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XAbs32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XAbs32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XAbs32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4918,15 +4237,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XAbs64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XAbs64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XAbs64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XAbs64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -4941,12 +4256,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XDiv32S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XDiv32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -4961,12 +4271,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XDiv64S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XDiv64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -4981,12 +4286,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XDiv32U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XDiv32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5001,12 +4301,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XDiv64U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XDiv64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5021,12 +4316,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XRem32S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XRem32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5041,12 +4331,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XRem64S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XRem64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5061,12 +4346,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XRem32U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XRem32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5081,12 +4361,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XRem64U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XRem64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5101,12 +4376,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XBand32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XBand32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5116,16 +4386,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xband32S8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xband32S8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xband32S8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xband32S8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5135,16 +4403,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xband32S32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xband32S32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xband32S32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xband32S32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5159,12 +4425,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XBand64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XBand64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5174,16 +4435,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xband64S8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xband64S8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xband64S8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xband64S8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5193,16 +4452,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xband64S32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xband64S32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xband64S32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xband64S32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5217,12 +4474,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XBor32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XBor32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5232,16 +4484,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbor32S8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbor32S8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbor32S8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbor32S8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5251,16 +4501,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbor32S32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbor32S32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbor32S32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbor32S32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5275,12 +4523,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XBor64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XBor64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5290,16 +4533,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbor64S8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbor64S8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbor64S8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbor64S8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5309,16 +4550,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbor64S32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbor64S32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbor64S32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbor64S32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5333,12 +4572,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XBxor32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XBxor32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5348,16 +4582,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbxor32S8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbxor32S8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbxor32S8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbxor32S8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5367,16 +4599,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbxor32S32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbxor32S32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbxor32S32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbxor32S32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5391,12 +4621,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XBxor64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XBxor64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5406,16 +4631,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbxor64S8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbxor64S8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbxor64S8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbxor64S8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5425,16 +4648,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbxor64S32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbxor64S32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbxor64S32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbxor64S32,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5444,15 +4665,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XBnot32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XBnot32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XBnot32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XBnot32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5462,15 +4679,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XBnot64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XBnot64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XBnot64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XBnot64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5485,12 +4698,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xmin32U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xmin32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5505,12 +4713,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xmin32S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xmin32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5525,12 +4728,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xmax32U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xmax32U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5545,12 +4743,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xmax32S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xmax32S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5565,12 +4758,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xmin64U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xmin64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5585,12 +4773,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xmin64S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xmin64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5605,12 +4788,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xmax64U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xmax64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5625,12 +4803,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xmax64S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Xmax64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5640,17 +4813,16 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XSelect32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XSelect32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.condition.register.number());
-        operands.push(row.if_true.register.number());
-        operands.push(row.if_false.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XSelect32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XSelect32,
+            &[&[
+                row.into.register.number(),
+                row.condition.register.number(),
+                row.if_true.register.number(),
+                row.if_false.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5660,17 +4832,16 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XSelect64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XSelect64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.condition.register.number());
-        operands.push(row.if_true.register.number());
-        operands.push(row.if_false.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XSelect64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XSelect64,
+            &[&[
+                row.into.register.number(),
+                row.condition.register.number(),
+                row.if_true.register.number(),
+                row.if_false.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5680,12 +4851,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Trap<'_>,
     ) -> Result<()> {
         let _ = row.site;
-        self.pending.push(Pending {
-            opcode: Opcode::Trap,
-            operands: Vec::new(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Trap, &[], Vec::new());
         Ok(())
     }
 
@@ -5698,20 +4864,16 @@ impl Emitter for Body {
         let instruction = self.pending.len();
         let descriptor = ::polyasm_format::syscall::by_id(row.syscall)
             .ok_or_else(|| {
-                ::wasm_direct_core::error::error!(
+                error!(
                     InvalidInput,
-                    "syscall {} is not registered",
-                    row.syscall
+                    "syscall {} is not registered", row.syscall
                 )
             })?;
-        let mut operands = Vec::new();
-        operands.extend_from_slice(&row.syscall.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::CallIndirectHost,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::CallIndirectHost,
+            &[&row.syscall.to_le_bytes()],
+            Vec::new(),
+        );
         self.sites.push(Site {
             instruction,
             kind: RelocationKind::HostCall8,
@@ -5730,15 +4892,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xpcadd<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xpcadd { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Xpcadd,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xpcadd,
+            &[&[row.into.register.number()], &row.address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5748,14 +4906,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XmovFp<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XmovFp { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XmovFp,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XmovFp,
+            &[&[row.into.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5765,14 +4920,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XmovLr<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XmovLr { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XmovLr,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XmovLr,
+            &[&[row.into.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5781,15 +4933,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Bswap16<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Bswap16,
-            operands: ::alloc::vec![
-                row.into.register.number(),
-                row.from.register.number(),
-            ],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Bswap16,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5799,15 +4947,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Bswap32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Bswap32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Bswap32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Bswap32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5817,15 +4961,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Bswap64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Bswap64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Bswap64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Bswap64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5840,12 +4980,11 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xadd32UoverflowTrap,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xadd32UoverflowTrap,
+            &[&packed.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5860,12 +4999,11 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Xadd64UoverflowTrap,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xadd64UoverflowTrap,
+            &[&packed.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5880,12 +5018,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XMulHi64S,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XMulHi64S, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5900,12 +5033,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::XMulHi64U,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::XMulHi64U, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -5915,15 +5043,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbmask32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbmask32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbmask32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbmask32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5933,15 +5057,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xbmask64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xbmask64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xbmask64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xbmask64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5951,16 +5071,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16BeU32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16BeU32O32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16BeU32O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16BeU32O32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5970,16 +5088,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16BeS32O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16BeS32O32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16BeS32O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16BeS32O32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -5989,16 +5105,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32BeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32BeO32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32BeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32BeO32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6008,16 +5122,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad64BeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad64BeO32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad64BeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad64BeO32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6026,16 +5138,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore16BeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore16BeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore16BeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6044,16 +5155,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore32BeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore32BeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore32BeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6062,16 +5172,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore64BeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore64BeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore64BeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6081,16 +5190,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fload32BeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fload32BeO32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload32BeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload32BeO32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6100,16 +5207,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fload64BeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fload64BeO32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload64BeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload64BeO32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6118,16 +5223,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore32BeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore32BeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore32BeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6136,16 +5240,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore64BeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore64BeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore64BeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6155,16 +5258,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fload32LeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fload32LeO32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload32LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload32LeO32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6174,16 +5275,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fload64LeO32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fload64LeO32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload64LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload64LeO32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6192,16 +5291,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore32LeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore32LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore32LeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6210,16 +5308,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore64LeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore64LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore64LeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6229,16 +5326,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fload32LeO64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload32LeO64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload32LeO64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6248,16 +5343,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fload64LeO64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload64LeO64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload64LeO64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6266,16 +5359,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore32LeO64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore32LeO64,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6284,16 +5376,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore64LeO64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore64LeO64,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6303,16 +5394,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fload32LeZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload32LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload32LeZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6322,16 +5411,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fload64LeZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fload64LeZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload64LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload64LeZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6340,16 +5427,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore32LeZ<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore32LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore32LeZ,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6358,16 +5444,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fstore64LeZ<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore64LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore64LeZ,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6387,15 +5472,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload32LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload32LeG32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6415,15 +5496,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Fload64LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fload64LeG32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6443,15 +5520,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore32LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore32LeG32,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6471,15 +5544,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fstore64LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fstore64LeG32,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6489,16 +5558,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VLoad128O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VLoad128O32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VLoad128O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VLoad128O32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6507,16 +5574,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Vstore128LeO32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Vstore128LeO32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Vstore128LeO32,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6526,16 +5592,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VLoad128Z<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VLoad128Z { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VLoad128Z,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VLoad128Z,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6544,16 +5608,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Vstore128LeZ<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Vstore128LeZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Vstore128LeZ,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6573,15 +5636,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VLoad128G32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VLoad128G32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6601,15 +5660,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Vstore128LeG32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Vstore128LeG32,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6619,15 +5674,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fmov<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fmov { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fmov,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fmov,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6637,15 +5688,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Vmov<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Vmov { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Vmov,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Vmov,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6655,15 +5702,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BitcastIntFromFloat32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::BitcastIntFromFloat32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::BitcastIntFromFloat32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::BitcastIntFromFloat32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6673,15 +5716,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BitcastIntFromFloat64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::BitcastIntFromFloat64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::BitcastIntFromFloat64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::BitcastIntFromFloat64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6691,15 +5730,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BitcastFloatFromInt32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::BitcastFloatFromInt32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::BitcastFloatFromInt32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::BitcastFloatFromInt32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6709,15 +5744,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::BitcastFloatFromInt64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::BitcastFloatFromInt64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::BitcastFloatFromInt64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::BitcastFloatFromInt64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6727,15 +5758,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::FConst32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::FConst32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.value.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::FConst32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::FConst32,
+            &[&[row.into.register.number()], &row.value.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6745,15 +5772,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::FConst64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::FConst64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::FConst64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::FConst64,
+            &[&[row.into.register.number()], &row.immediate.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6763,16 +5786,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Feq32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Feq32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Feq32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Feq32,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6782,16 +5804,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fneq32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fneq32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fneq32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fneq32,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6801,16 +5822,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Flt32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Flt32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Flt32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Flt32,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6820,16 +5840,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Flteq32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Flteq32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Flteq32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Flteq32,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6839,16 +5858,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Feq64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Feq64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Feq64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Feq64,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6858,16 +5876,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fneq64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fneq64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fneq64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fneq64,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6877,16 +5894,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Flt64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Flt64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Flt64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Flt64,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6896,16 +5912,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Flteq64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Flteq64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Flteq64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Flteq64,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6915,17 +5930,16 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::FSelect32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::FSelect32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.condition.register.number());
-        operands.push(row.if_true.register.number());
-        operands.push(row.if_false.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::FSelect32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::FSelect32,
+            &[&[
+                row.into.register.number(),
+                row.condition.register.number(),
+                row.if_true.register.number(),
+                row.if_false.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6935,17 +5949,16 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::FSelect64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::FSelect64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.condition.register.number());
-        operands.push(row.if_true.register.number());
-        operands.push(row.if_false.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::FSelect64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::FSelect64,
+            &[&[
+                row.into.register.number(),
+                row.condition.register.number(),
+                row.if_true.register.number(),
+                row.if_false.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6955,15 +5968,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F32FromF64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F32FromF64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F32FromF64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F32FromF64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6973,15 +5982,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F64FromF32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F64FromF32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F64FromF32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F64FromF32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -6991,15 +5996,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F32FromX32S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F32FromX32S { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F32FromX32S,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F32FromX32S,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7009,15 +6010,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F32FromX32U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F32FromX32U { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F32FromX32U,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F32FromX32U,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7027,15 +6024,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F32FromX64S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F32FromX64S { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F32FromX64S,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F32FromX64S,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7045,15 +6038,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F32FromX64U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F32FromX64U { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F32FromX64U,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F32FromX64U,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7063,15 +6052,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F64FromX32S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F64FromX32S { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F64FromX32S,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F64FromX32S,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7081,15 +6066,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F64FromX32U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F64FromX32U { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F64FromX32U,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F64FromX32U,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7099,15 +6080,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F64FromX64S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F64FromX64S { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F64FromX64S,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F64FromX64S,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7117,15 +6094,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::F64FromX64U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::F64FromX64U { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::F64FromX64U,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F64FromX64U,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7135,15 +6108,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X32FromF32S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X32FromF32S { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X32FromF32S,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X32FromF32S,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7153,15 +6122,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X32FromF32U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X32FromF32U { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X32FromF32U,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X32FromF32U,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7171,15 +6136,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X32FromF64S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X32FromF64S { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X32FromF64S,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X32FromF64S,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7189,15 +6150,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X32FromF64U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X32FromF64U { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X32FromF64U,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X32FromF64U,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7207,15 +6164,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X64FromF32S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X64FromF32S { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X64FromF32S,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X64FromF32S,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7225,15 +6178,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X64FromF32U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X64FromF32U { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X64FromF32U,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X64FromF32U,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7243,15 +6192,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X64FromF64S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X64FromF64S { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X64FromF64S,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X64FromF64S,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7261,15 +6206,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X64FromF64U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X64FromF64U { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X64FromF64U,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X64FromF64U,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7279,15 +6220,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X32FromF32SSat<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X32FromF32SSat { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X32FromF32SSat,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X32FromF32SSat,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7297,15 +6234,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X32FromF32USat<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X32FromF32USat { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X32FromF32USat,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X32FromF32USat,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7315,15 +6248,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X32FromF64SSat<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X32FromF64SSat { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X32FromF64SSat,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X32FromF64SSat,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7333,15 +6262,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X32FromF64USat<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X32FromF64USat { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X32FromF64USat,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X32FromF64USat,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7351,15 +6276,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X64FromF32SSat<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X64FromF32SSat { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X64FromF32SSat,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X64FromF32SSat,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7369,15 +6290,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X64FromF32USat<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X64FromF32USat { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X64FromF32USat,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X64FromF32USat,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7387,15 +6304,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X64FromF64SSat<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X64FromF64SSat { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X64FromF64SSat,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X64FromF64SSat,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7405,15 +6318,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::X64FromF64USat<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::X64FromF64USat { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::X64FromF64USat,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::X64FromF64USat,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7428,12 +6337,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::FCopySign32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::FCopySign32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -7448,12 +6352,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::FCopySign64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::FCopySign64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -7468,12 +6367,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fadd32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fadd32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -7488,12 +6382,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fsub32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fsub32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -7508,12 +6397,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fmul32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fmul32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -7528,12 +6412,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fdiv32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fdiv32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -7548,12 +6427,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fmaximum32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fmaximum32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -7568,12 +6442,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fminimum32,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fminimum32, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -7583,15 +6452,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Ftrunc32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Ftrunc32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Ftrunc32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Ftrunc32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7601,15 +6466,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Ffloor32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Ffloor32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Ffloor32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Ffloor32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7619,15 +6480,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fceil32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fceil32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fceil32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fceil32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7637,15 +6494,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fnearest32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fnearest32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fnearest32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fnearest32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7655,15 +6508,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fsqrt32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fsqrt32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fsqrt32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fsqrt32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7672,12 +6521,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fexp32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fexp32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fexp32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7686,12 +6534,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fexp64<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fexp64,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fexp64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7700,12 +6547,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Flog32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Flog32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Flog32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7714,12 +6560,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Flog64<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Flog64,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Flog64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7728,12 +6573,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fsin32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fsin32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fsin32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7742,12 +6586,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fsin64<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fsin64,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fsin64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7756,12 +6599,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fcos32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fcos32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fcos32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7770,12 +6612,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fcos64<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fcos64,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fcos64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7784,12 +6625,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Ftanh32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Ftanh32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Ftanh32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7798,12 +6638,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Ftanh64<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Ftanh64,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Ftanh64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7812,12 +6651,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Ferf32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Ferf32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Ferf32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7826,12 +6664,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Ferf64<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Ferf64,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Ferf64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7840,12 +6677,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fround32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fround32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fround32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7854,12 +6690,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fround64<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fround64,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fround64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7868,12 +6703,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fpow32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fpow32,
-            operands: ::alloc::vec![row.into.register.number(), row.lhs.register.number(), row.rhs.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fpow32,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7882,12 +6720,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Fpow64<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Fpow64,
-            operands: ::alloc::vec![row.into.register.number(), row.lhs.register.number(), row.rhs.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fpow64,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7896,12 +6737,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::F32FromF16<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::F32FromF16,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F32FromF16,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7910,12 +6750,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::F32FromBf16<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::F32FromBf16,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F32FromBf16,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7924,12 +6763,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::F32FromF8E4m3<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::F32FromF8E4m3,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F32FromF8E4m3,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7938,12 +6776,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::F32FromF8E5m2<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::F32FromF8E5m2,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F32FromF8E5m2,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7952,12 +6789,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::F16FromF32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::F16FromF32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F16FromF32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7966,12 +6802,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::Bf16FromF32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::Bf16FromF32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Bf16FromF32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7980,12 +6815,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::F8E4m3FromF32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::F8E4m3FromF32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F8E4m3FromF32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -7994,12 +6828,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::F8E5m2FromF32<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::F8E5m2FromF32,
-            operands: ::alloc::vec![row.into.register.number(), row.from.register.number()],
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::F8E5m2FromF32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8009,15 +6842,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fneg32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fneg32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fneg32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fneg32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8027,15 +6856,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fabs32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fabs32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fabs32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fabs32,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8050,12 +6875,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fadd64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fadd64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -8070,12 +6890,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fsub64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fsub64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -8090,12 +6905,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fmul64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fmul64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -8110,12 +6920,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fdiv64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fdiv64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -8130,12 +6935,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fmaximum64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fmaximum64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -8150,12 +6950,7 @@ impl Emitter for Body {
         let packed = into
             | (lhs << PACKED_REGISTER_BITS)
             | (rhs << (PACKED_REGISTER_BITS * 2));
-        self.pending.push(Pending {
-            opcode: Opcode::Fminimum64,
-            operands: packed.to_le_bytes().into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Fminimum64, &[&packed.to_le_bytes()], Vec::new());
         Ok(())
     }
 
@@ -8165,15 +6960,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Ftrunc64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Ftrunc64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Ftrunc64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Ftrunc64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8183,15 +6974,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Ffloor64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Ffloor64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Ffloor64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Ffloor64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8201,15 +6988,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fceil64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fceil64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fceil64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fceil64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8219,15 +7002,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fnearest64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fnearest64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fnearest64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fnearest64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8237,15 +7016,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fsqrt64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fsqrt64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fsqrt64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fsqrt64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8255,15 +7030,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fneg64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fneg64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fneg64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fneg64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8273,15 +7044,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Fabs64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Fabs64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Fabs64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Fabs64,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8291,15 +7058,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Vconst128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Vconst128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.value.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::Vconst128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Vconst128,
+            &[&[row.into.register.number()], &row.value.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8309,16 +7072,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VLoad8x8SZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VLoad8x8SZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VLoad8x8SZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VLoad8x8SZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8328,16 +7089,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VLoad8x8UZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VLoad8x8UZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VLoad8x8UZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VLoad8x8UZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8347,16 +7106,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VLoad16x4LeSZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VLoad16x4LeSZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VLoad16x4LeSZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VLoad16x4LeSZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8366,16 +7123,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VLoad16x4LeUZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VLoad16x4LeUZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VLoad16x4LeUZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VLoad16x4LeUZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8385,16 +7140,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VLoad32x2LeSZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VLoad32x2LeSZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VLoad32x2LeSZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VLoad32x2LeSZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8404,16 +7157,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VLoad32x2LeUZ<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VLoad32x2LeUZ { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VLoad32x2LeUZ,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VLoad32x2LeUZ,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8423,16 +7174,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XExtractV8x16<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XExtractV8x16 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XExtractV8x16,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XExtractV8x16,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8442,16 +7191,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XExtractV16x8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XExtractV16x8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XExtractV16x8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XExtractV16x8,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8461,16 +7208,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XExtractV32x4<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XExtractV32x4 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XExtractV32x4,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XExtractV32x4,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8480,16 +7225,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XExtractV64x2<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XExtractV64x2 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XExtractV64x2,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XExtractV64x2,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8499,16 +7242,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::FExtractV32x4<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::FExtractV32x4 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::FExtractV32x4,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::FExtractV32x4,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8518,16 +7259,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::FExtractV64x2<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::FExtractV64x2 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.extend_from_slice(&row.immediate.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::FExtractV64x2,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::FExtractV64x2,
+            &[
+                &[row.into.register.number(), row.from.register.number()],
+                &row.immediate.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8537,17 +7276,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VInsertX8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VInsertX8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.push(row.lane_source.register.number());
-        operands.extend_from_slice(&row.lane.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VInsertX8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VInsertX8,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.from.register.number(),
+                    row.lane_source.register.number(),
+                ],
+                &row.lane.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8557,17 +7297,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VInsertX16<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VInsertX16 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.push(row.lane_source.register.number());
-        operands.extend_from_slice(&row.lane.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VInsertX16,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VInsertX16,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.from.register.number(),
+                    row.lane_source.register.number(),
+                ],
+                &row.lane.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8577,17 +7318,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VInsertX32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VInsertX32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.push(row.lane_source.register.number());
-        operands.extend_from_slice(&row.lane.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VInsertX32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VInsertX32,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.from.register.number(),
+                    row.lane_source.register.number(),
+                ],
+                &row.lane.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8597,17 +7339,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VInsertX64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VInsertX64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.push(row.lane_source.register.number());
-        operands.extend_from_slice(&row.lane.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VInsertX64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VInsertX64,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.from.register.number(),
+                    row.lane_source.register.number(),
+                ],
+                &row.lane.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8617,17 +7360,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VInsertF32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VInsertF32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.push(row.lane_source.register.number());
-        operands.extend_from_slice(&row.lane.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VInsertF32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VInsertF32,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.from.register.number(),
+                    row.lane_source.register.number(),
+                ],
+                &row.lane.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8637,17 +7381,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VInsertF64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VInsertF64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        operands.push(row.lane_source.register.number());
-        operands.extend_from_slice(&row.lane.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VInsertF64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VInsertF64,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.from.register.number(),
+                    row.lane_source.register.number(),
+                ],
+                &row.lane.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8657,17 +7402,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VShuffle<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VShuffle { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&row.mask.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VShuffle,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VShuffle,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.lhs.register.number(),
+                    row.rhs.register.number(),
+                ],
+                &row.mask.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8677,19 +7423,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xadd128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xadd128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into_low.register.number());
-        operands.push(row.into_high.register.number());
-        operands.push(row.lhs_low.register.number());
-        operands.push(row.lhs_high.register.number());
-        operands.push(row.rhs_low.register.number());
-        operands.push(row.rhs_high.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xadd128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xadd128,
+            &[&[
+                row.into_low.register.number(),
+                row.into_high.register.number(),
+                row.lhs_low.register.number(),
+                row.lhs_high.register.number(),
+                row.rhs_low.register.number(),
+                row.rhs_high.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8699,19 +7444,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xsub128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xsub128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into_low.register.number());
-        operands.push(row.into_high.register.number());
-        operands.push(row.lhs_low.register.number());
-        operands.push(row.lhs_high.register.number());
-        operands.push(row.rhs_low.register.number());
-        operands.push(row.rhs_high.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xsub128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xsub128,
+            &[&[
+                row.into_low.register.number(),
+                row.into_high.register.number(),
+                row.lhs_low.register.number(),
+                row.lhs_high.register.number(),
+                row.rhs_low.register.number(),
+                row.rhs_high.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8721,17 +7465,16 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xwidemul64S<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xwidemul64S { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into_low.register.number());
-        operands.push(row.into_high.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xwidemul64S,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xwidemul64S,
+            &[&[
+                row.into_low.register.number(),
+                row.into_high.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8741,17 +7484,16 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::Xwidemul64U<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::Xwidemul64U { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into_low.register.number());
-        operands.push(row.into_high.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::Xwidemul64U,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::Xwidemul64U,
+            &[&[
+                row.into_low.register.number(),
+                row.into_high.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8761,16 +7503,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicLoadI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicLoadI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicLoadI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicLoadI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8780,16 +7520,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicLoadI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicLoadI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicLoadI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicLoadI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8799,16 +7537,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicLoadI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicLoadI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicLoadI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicLoadI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8818,16 +7554,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicLoadI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicLoadI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicLoadI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicLoadI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8837,16 +7571,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicLoadI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicLoadI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicLoadI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicLoadI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8856,16 +7588,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicLoadI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicLoadI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicLoadI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicLoadI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8875,16 +7605,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicLoadI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicLoadI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicLoadI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicLoadI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8894,16 +7622,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicStoreI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicStoreI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicStoreI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicStoreI8,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8913,16 +7640,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicStoreI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicStoreI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicStoreI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicStoreI16Little,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8932,16 +7658,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicStoreI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicStoreI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicStoreI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicStoreI16Big,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8951,16 +7676,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicStoreI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicStoreI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicStoreI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicStoreI32Little,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8970,16 +7694,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicStoreI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicStoreI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicStoreI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicStoreI32Big,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -8989,16 +7712,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicStoreI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicStoreI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicStoreI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicStoreI64Little,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9008,16 +7730,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicStoreI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicStoreI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicStoreI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicStoreI64Big,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9027,17 +7748,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicCompareAndSwapI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicCompareAndSwapI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicCompareAndSwapI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicCompareAndSwapI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9050,17 +7769,15 @@ impl Emitter for Body {
         let ::polyasm_format::operands::AtomicCompareAndSwapI16Little {
             ..
         } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicCompareAndSwapI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicCompareAndSwapI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9072,17 +7789,15 @@ impl Emitter for Body {
         >,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicCompareAndSwapI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicCompareAndSwapI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicCompareAndSwapI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9095,17 +7810,15 @@ impl Emitter for Body {
         let ::polyasm_format::operands::AtomicCompareAndSwapI32Little {
             ..
         } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicCompareAndSwapI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicCompareAndSwapI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9117,17 +7830,15 @@ impl Emitter for Body {
         >,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicCompareAndSwapI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicCompareAndSwapI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicCompareAndSwapI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9140,17 +7851,15 @@ impl Emitter for Body {
         let ::polyasm_format::operands::AtomicCompareAndSwapI64Little {
             ..
         } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicCompareAndSwapI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicCompareAndSwapI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9162,17 +7871,15 @@ impl Emitter for Body {
         >,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicCompareAndSwapI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicCompareAndSwapI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicCompareAndSwapI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9182,17 +7889,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAddI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAddI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAddI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAddI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9202,17 +7907,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAddI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAddI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAddI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAddI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9222,17 +7925,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAddI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAddI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAddI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAddI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9242,17 +7943,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAddI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAddI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAddI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAddI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9262,17 +7961,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAddI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAddI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAddI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAddI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9282,17 +7979,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAddI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAddI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAddI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAddI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9302,17 +7997,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAddI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAddI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAddI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAddI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9322,17 +8015,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSubI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSubI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSubI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSubI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9342,17 +8033,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSubI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSubI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSubI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSubI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9362,17 +8051,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSubI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSubI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSubI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSubI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9382,17 +8069,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSubI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSubI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSubI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSubI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9402,17 +8087,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSubI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSubI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSubI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSubI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9422,17 +8105,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSubI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSubI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSubI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSubI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9442,17 +8123,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSubI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSubI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSubI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSubI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9462,17 +8141,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAndI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAndI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAndI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAndI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9482,17 +8159,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAndI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAndI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAndI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAndI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9502,17 +8177,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAndI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAndI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAndI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAndI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9522,17 +8195,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAndI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAndI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAndI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAndI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9542,17 +8213,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAndI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAndI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAndI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAndI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9562,17 +8231,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAndI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAndI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAndI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAndI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9582,17 +8249,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicAndI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicAndI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicAndI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicAndI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9602,17 +8267,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicNandI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicNandI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicNandI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicNandI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9622,17 +8285,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicNandI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicNandI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicNandI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicNandI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9642,17 +8303,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicNandI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicNandI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicNandI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicNandI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9662,17 +8321,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicNandI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicNandI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicNandI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicNandI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9682,17 +8339,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicNandI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicNandI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicNandI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicNandI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9702,17 +8357,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicNandI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicNandI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicNandI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicNandI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9722,17 +8375,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicNandI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicNandI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicNandI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicNandI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9742,17 +8393,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicOrI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicOrI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicOrI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicOrI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9762,17 +8411,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicOrI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicOrI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicOrI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicOrI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9782,17 +8429,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicOrI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicOrI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicOrI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicOrI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9802,17 +8447,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicOrI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicOrI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicOrI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicOrI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9822,17 +8465,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicOrI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicOrI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicOrI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicOrI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9842,17 +8483,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicOrI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicOrI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicOrI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicOrI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9862,17 +8501,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicOrI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicOrI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicOrI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicOrI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9882,17 +8519,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicXorI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicXorI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicXorI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicXorI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9902,17 +8537,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicXorI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicXorI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicXorI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicXorI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9922,17 +8555,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicXorI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicXorI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicXorI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicXorI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9942,17 +8573,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicXorI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicXorI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicXorI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicXorI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9962,17 +8591,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicXorI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicXorI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicXorI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicXorI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -9982,17 +8609,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicXorI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicXorI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicXorI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicXorI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10002,17 +8627,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicXorI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicXorI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicXorI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicXorI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10022,17 +8645,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicExchangeI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicExchangeI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicExchangeI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicExchangeI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10042,17 +8663,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicExchangeI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicExchangeI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicExchangeI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicExchangeI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10062,17 +8681,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicExchangeI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicExchangeI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicExchangeI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicExchangeI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10082,17 +8699,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicExchangeI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicExchangeI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicExchangeI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicExchangeI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10102,17 +8717,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicExchangeI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicExchangeI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicExchangeI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicExchangeI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10122,17 +8735,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicExchangeI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicExchangeI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicExchangeI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicExchangeI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10142,17 +8753,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicExchangeI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicExchangeI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicExchangeI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicExchangeI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10162,17 +8771,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMinI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMinI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMinI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMinI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10182,17 +8789,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMinI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMinI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMinI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMinI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10202,17 +8807,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMinI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMinI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMinI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMinI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10222,17 +8825,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMinI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMinI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMinI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMinI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10242,17 +8843,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMinI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMinI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMinI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMinI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10262,17 +8861,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMinI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMinI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMinI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMinI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10282,17 +8879,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMinI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMinI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMinI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMinI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10302,17 +8897,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMaxI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMaxI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMaxI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMaxI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10322,17 +8915,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMaxI16Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMaxI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMaxI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMaxI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10342,17 +8933,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMaxI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMaxI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMaxI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMaxI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10362,17 +8951,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMaxI32Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMaxI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMaxI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMaxI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10382,17 +8969,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMaxI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMaxI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMaxI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMaxI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10402,17 +8987,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMaxI64Little<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMaxI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMaxI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMaxI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10422,17 +9005,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicSignedMaxI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicSignedMaxI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicSignedMaxI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicSignedMaxI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10442,17 +9023,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicUnsignedMinI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMinI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMinI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMinI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10464,17 +9043,15 @@ impl Emitter for Body {
         >,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMinI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMinI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMinI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10484,17 +9061,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMinI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMinI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMinI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10506,17 +9081,15 @@ impl Emitter for Body {
         >,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMinI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMinI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMinI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10526,17 +9099,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMinI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMinI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMinI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10548,17 +9119,15 @@ impl Emitter for Body {
         >,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMinI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMinI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMinI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10568,17 +9137,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMinI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMinI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMinI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10588,17 +9155,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMaxI8 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMaxI8,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMaxI8,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10610,17 +9175,15 @@ impl Emitter for Body {
         >,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMaxI16Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMaxI16Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMaxI16Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10630,17 +9193,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMaxI16Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMaxI16Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMaxI16Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10652,17 +9213,15 @@ impl Emitter for Body {
         >,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMaxI32Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMaxI32Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMaxI32Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10672,17 +9231,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMaxI32Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMaxI32Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMaxI32Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10694,17 +9251,15 @@ impl Emitter for Body {
         >,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMaxI64Little { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMaxI64Little,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMaxI64Little,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10714,17 +9269,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Big<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicUnsignedMaxI64Big { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.operand.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicUnsignedMaxI64Big,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::AtomicUnsignedMaxI64Big,
+            &[
+                &[row.into.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.operand.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10734,12 +9287,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::AtomicFence<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::AtomicFence { .. } = row;
-        self.pending.push(Pending {
-            opcode: Opcode::AtomicFence,
-            operands: Vec::new(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::AtomicFence, &[], Vec::new());
         Ok(())
     }
 
@@ -10749,15 +9297,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorSplat8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorSplat8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorSplat8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorSplat8X128,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10767,16 +9311,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorLoadX128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorLoadX128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorLoadX128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorLoadX128,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10785,16 +9327,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::VectorStoreX128<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorStoreX128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorStoreX128,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10804,16 +9345,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorCompareEq8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorCompareEq8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorCompareEq8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorCompareEq8X128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10823,16 +9363,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorAndX128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorAndX128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorAndX128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorAndX128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10842,16 +9381,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorOrX128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorOrX128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorOrX128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorOrX128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10861,15 +9399,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorBitmask8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorBitmask8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorBitmask8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorBitmask8X128,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10879,16 +9413,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorSwizzle8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorSwizzle8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorSwizzle8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorSwizzle8X128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10898,16 +9431,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorShiftLeft8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorShiftLeft8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShiftLeft8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShiftLeft8X128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10920,16 +9452,15 @@ impl Emitter for Body {
         let ::polyasm_format::operands::VectorShiftRightUnsigned8X128 {
             ..
         } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShiftRightUnsigned8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShiftRightUnsigned8X128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10942,16 +9473,15 @@ impl Emitter for Body {
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorShiftRightSigned8X128 { .. } =
             row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShiftRightSigned8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShiftRightSigned8X128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10961,17 +9491,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorShuffle8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorShuffle8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&row.mask.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShuffle8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShuffle8X128,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.lhs.register.number(),
+                    row.rhs.register.number(),
+                ],
+                &row.mask.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -10981,16 +9512,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorCompareSlt8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorCompareSlt8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorCompareSlt8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorCompareSlt8X128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11000,16 +9530,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorCompareSlteq8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorCompareSlteq8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorCompareSlteq8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorCompareSlteq8X128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11019,16 +9548,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorCompareUlt8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorCompareUlt8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorCompareUlt8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorCompareUlt8X128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11038,16 +9566,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorCompareUlteq8X128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorCompareUlteq8X128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorCompareUlteq8X128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorCompareUlteq8X128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11057,15 +9584,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorSplat8X256<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorSplat8X256 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorSplat8X256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorSplat8X256,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11075,16 +9598,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorLoadX256<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorLoadX256 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorLoadX256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorLoadX256,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11093,16 +9614,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::VectorStoreX256<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorStoreX256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorStoreX256,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11112,16 +9632,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorCompareEq8X256<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorCompareEq8X256 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorCompareEq8X256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorCompareEq8X256,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11131,16 +9650,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorAndX256<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorAndX256 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorAndX256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorAndX256,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11150,16 +9668,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorOrX256<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorOrX256 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorOrX256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorOrX256,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11169,15 +9686,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorBitmask8X256<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorBitmask8X256 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorBitmask8X256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorBitmask8X256,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11187,16 +9700,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorSwizzle8X256<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorSwizzle8X256 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorSwizzle8X256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorSwizzle8X256,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11206,16 +9718,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorShiftLeft8X256<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorShiftLeft8X256 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShiftLeft8X256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShiftLeft8X256,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11228,16 +9739,15 @@ impl Emitter for Body {
         let ::polyasm_format::operands::VectorShiftRightUnsigned8X256 {
             ..
         } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShiftRightUnsigned8X256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShiftRightUnsigned8X256,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11250,16 +9760,15 @@ impl Emitter for Body {
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorShiftRightSigned8X256 { .. } =
             row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShiftRightSigned8X256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShiftRightSigned8X256,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11269,17 +9778,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorShuffle8X256<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorShuffle8X256 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&row.mask.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShuffle8X256,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShuffle8X256,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.lhs.register.number(),
+                    row.rhs.register.number(),
+                ],
+                &row.mask.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11289,15 +9799,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorSplat8X512<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorSplat8X512 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorSplat8X512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorSplat8X512,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11307,16 +9813,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorLoadX512<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorLoadX512 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorLoadX512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorLoadX512,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11325,16 +9829,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::VectorStoreX512<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorStoreX512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorStoreX512,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11344,16 +9847,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorCompareEq8X512<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorCompareEq8X512 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorCompareEq8X512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorCompareEq8X512,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11363,16 +9865,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorAndX512<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorAndX512 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorAndX512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorAndX512,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11382,16 +9883,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorOrX512<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorOrX512 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorOrX512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorOrX512,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11401,15 +9901,11 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorBitmask8X512<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorBitmask8X512 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.from.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorBitmask8X512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorBitmask8X512,
+            &[&[row.into.register.number(), row.from.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11419,16 +9915,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorSwizzle8X512<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorSwizzle8X512 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorSwizzle8X512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorSwizzle8X512,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11438,16 +9933,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorShiftLeft8X512<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorShiftLeft8X512 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShiftLeft8X512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShiftLeft8X512,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11460,16 +9954,15 @@ impl Emitter for Body {
         let ::polyasm_format::operands::VectorShiftRightUnsigned8X512 {
             ..
         } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShiftRightUnsigned8X512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShiftRightUnsigned8X512,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11482,16 +9975,15 @@ impl Emitter for Body {
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorShiftRightSigned8X512 { .. } =
             row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShiftRightSigned8X512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShiftRightSigned8X512,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11501,17 +9993,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorShuffle8X512 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.extend_from_slice(&row.mask.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorShuffle8X512,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorShuffle8X512,
+            &[
+                &[
+                    row.into.register.number(),
+                    row.lhs.register.number(),
+                    row.rhs.register.number(),
+                ],
+                &row.mask.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11521,16 +10014,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8U32O64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8U32O64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8U32O64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11540,16 +10031,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8S32O64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8S32O64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8S32O64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8S32O64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11559,16 +10048,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeU32O64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeU32O64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeU32O64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeU32O64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11578,16 +10065,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeS32O64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeS32O64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeS32O64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeS32O64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11597,16 +10082,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeO64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeO64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeO64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeO64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11616,16 +10099,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad64LeO64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad64LeO64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad64LeO64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad64LeO64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11634,16 +10115,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore8O64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore8O64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore8O64,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11652,16 +10132,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore16LeO64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore16LeO64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore16LeO64,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11670,16 +10149,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore32LeO64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore32LeO64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore32LeO64,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11688,16 +10166,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore64LeO64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(6);
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore64LeO64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore64LeO64,
+            &[
+                &[row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11717,15 +10194,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8U32G64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8U32G64,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11745,15 +10218,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8S32G64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8S32G64,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11773,15 +10242,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeU32G64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeU32G64,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11801,15 +10266,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeS32G64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeS32G64,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11829,15 +10290,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeG64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeG64,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11857,15 +10314,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad64LeG64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad64LeG64,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11885,15 +10338,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore8G64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore8G64,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11913,15 +10362,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore16LeG64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore16LeG64,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11941,15 +10386,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore32LeG64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore32LeG64,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11969,15 +10410,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.extend_from_slice(&address.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore64LeG64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore64LeG64,
+            &[&address.to_le_bytes(), &[row.value.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -11987,16 +10424,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeS64O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeS64O32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeS64O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeS64O32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12006,16 +10441,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeS64Z<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeS64Z { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeS64Z,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeS64Z,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12035,15 +10468,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeS64G32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeS64G32,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12063,15 +10492,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeS64G32Bne,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeS64G32Bne,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12081,16 +10506,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeS64O64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeS64O64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeS64O64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeS64O64,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12110,15 +10533,11 @@ impl Emitter for Body {
         .into_word(displacement) else {
             bail!(InvalidInput, "a guarded address exceeds its word")
         };
-        let mut operands = Vec::with_capacity(5);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&address.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeS64G64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeS64G64,
+            &[&[row.value.register.number()], &address.to_le_bytes()],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12128,16 +10547,14 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32BeS64O32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32BeS64O32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32BeS64O32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32BeS64O32,
+            &[
+                &[row.value.register.number(), row.base.register.number()],
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12147,16 +10564,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::VectorXorX128<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::VectorXorX128 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.into.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::VectorXorX128,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::VectorXorX128,
+            &[&[
+                row.into.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12166,18 +10582,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8U32X32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8U32X32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8U32X32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8U32X32,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12187,18 +10604,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8S32X32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8S32X32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8S32X32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8S32X32,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12208,18 +10626,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeU32X32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeU32X32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeU32X32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeU32X32,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12229,18 +10648,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeS32X32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeS32X32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeS32X32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeS32X32,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12250,18 +10670,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeX32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeX32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeX32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeX32,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12271,18 +10692,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad64LeX32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad64LeX32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad64LeX32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad64LeX32,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12292,18 +10714,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeS64X32<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeS64X32 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeS64X32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeS64X32,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12312,18 +10735,19 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore8X32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(8);
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.push(row.scale);
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore8X32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore8X32,
+            &[
+                &[
+                    row.base.register.number(),
+                    row.index.register.number(),
+                    row.scale,
+                ],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12332,18 +10756,19 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore16LeX32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(8);
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.push(row.scale);
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore16LeX32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore16LeX32,
+            &[
+                &[
+                    row.base.register.number(),
+                    row.index.register.number(),
+                    row.scale,
+                ],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12352,18 +10777,19 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore32LeX32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(8);
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.push(row.scale);
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore32LeX32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore32LeX32,
+            &[
+                &[
+                    row.base.register.number(),
+                    row.index.register.number(),
+                    row.scale,
+                ],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12372,18 +10798,19 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore64LeX32<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(8);
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.push(row.scale);
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore64LeX32,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore64LeX32,
+            &[
+                &[
+                    row.base.register.number(),
+                    row.index.register.number(),
+                    row.scale,
+                ],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12393,18 +10820,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8U32X64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8U32X64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8U32X64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8U32X64,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12414,18 +10842,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad8S32X64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad8S32X64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad8S32X64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad8S32X64,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12435,18 +10864,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeU32X64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeU32X64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeU32X64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeU32X64,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12456,18 +10886,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad16LeS32X64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad16LeS32X64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad16LeS32X64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad16LeS32X64,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12477,18 +10908,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeX64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeX64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeX64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeX64,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12498,18 +10930,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad64LeX64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad64LeX64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad64LeX64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad64LeX64,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12519,18 +10952,19 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::XLoad32LeS64X64<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::XLoad32LeS64X64 { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.value.register.number());
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.extend_from_slice(&row.scale.to_le_bytes());
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XLoad32LeS64X64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XLoad32LeS64X64,
+            &[
+                &[
+                    row.value.register.number(),
+                    row.base.register.number(),
+                    row.index.register.number(),
+                ],
+                &row.scale.to_le_bytes(),
+                &row.displacement.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12539,18 +10973,19 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore8X64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(8);
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.push(row.scale);
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore8X64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore8X64,
+            &[
+                &[
+                    row.base.register.number(),
+                    row.index.register.number(),
+                    row.scale,
+                ],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12559,18 +10994,19 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore16LeX64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(8);
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.push(row.scale);
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore16LeX64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore16LeX64,
+            &[
+                &[
+                    row.base.register.number(),
+                    row.index.register.number(),
+                    row.scale,
+                ],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12579,18 +11015,19 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore32LeX64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(8);
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.push(row.scale);
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore32LeX64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore32LeX64,
+            &[
+                &[
+                    row.base.register.number(),
+                    row.index.register.number(),
+                    row.scale,
+                ],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12599,18 +11036,19 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XStore64LeX64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(8);
-        operands.push(row.base.register.number());
-        operands.push(row.index.register.number());
-        operands.push(row.scale);
-        operands.extend_from_slice(&row.displacement.to_le_bytes());
-        operands.push(row.value.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::XStore64LeX64,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XStore64LeX64,
+            &[
+                &[
+                    row.base.register.number(),
+                    row.index.register.number(),
+                    row.scale,
+                ],
+                &row.displacement.to_le_bytes(),
+                &[row.value.register.number()],
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12619,15 +11057,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XSpill64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(3);
-        operands.push(row.value.register.number());
-        operands.extend_from_slice(&row.slot.index.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XSpill64,
-            operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XSpill64,
+            &[
+                &[row.value.register.number()],
+                &row.slot.index.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12636,15 +11073,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::XRestore64<'_>,
     ) -> Result<()> {
-        let mut operands = Vec::with_capacity(3);
-        operands.push(row.answer.register.number());
-        operands.extend_from_slice(&row.slot.index.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::XRestore64,
-            operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::XRestore64,
+            &[
+                &[row.answer.register.number()],
+                &row.slot.index.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12654,16 +11090,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::MemoryCopy<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::MemoryCopy { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.destination.register.number());
-        operands.push(row.source.register.number());
-        operands.push(row.count.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::MemoryCopy,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::MemoryCopy,
+            &[&[
+                row.destination.register.number(),
+                row.source.register.number(),
+                row.count.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12673,16 +11108,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::MemoryMove<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::MemoryMove { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.destination.register.number());
-        operands.push(row.source.register.number());
-        operands.push(row.count.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::MemoryMove,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::MemoryMove,
+            &[&[
+                row.destination.register.number(),
+                row.source.register.number(),
+                row.count.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12692,16 +11126,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::MemorySet<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::MemorySet { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.destination.register.number());
-        operands.push(row.fill.register.number());
-        operands.push(row.count.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::MemorySet,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::MemorySet,
+            &[&[
+                row.destination.register.number(),
+                row.fill.register.number(),
+                row.count.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12711,17 +11144,16 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::MemoryCompare<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::MemoryCompare { .. } = row;
-        let mut operands = Vec::new();
-        operands.push(row.answer.register.number());
-        operands.push(row.lhs.register.number());
-        operands.push(row.rhs.register.number());
-        operands.push(row.count.register.number());
-        self.pending.push(Pending {
-            opcode: Opcode::MemoryCompare,
-            operands: operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::MemoryCompare,
+            &[&[
+                row.answer.register.number(),
+                row.lhs.register.number(),
+                row.rhs.register.number(),
+                row.count.register.number(),
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12730,16 +11162,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::MemoryCopy8<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::MemoryCopy8,
-            operands: [
+        self.queue(
+            Opcode::MemoryCopy8,
+            &[&[
                 row.destination.register.number(),
                 row.source.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12748,16 +11178,14 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::MemoryCopy64<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::MemoryCopy64,
-            operands: [
+        self.queue(
+            Opcode::MemoryCopy64,
+            &[&[
                 row.destination.register.number(),
                 row.source.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12767,16 +11195,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::DataAddress<'_>,
     ) -> Result<()> {
         let instruction = self.pending.len();
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.target_index.to_le_bytes());
-        operands.extend_from_slice(&row.target_offset.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::DataAddress,
-            operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::DataAddress,
+            &[
+                &[row.into.register.number()],
+                &row.target_index.to_le_bytes(),
+                &row.target_offset.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         self.sites.push(Site {
             instruction,
             kind: RelocationKind::Absolute32,
@@ -12795,16 +11222,15 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::FunctionAddress<'_>,
     ) -> Result<()> {
         let instruction = self.pending.len();
-        let mut operands = Vec::with_capacity(9);
-        operands.push(row.into.register.number());
-        operands.extend_from_slice(&row.target_index.to_le_bytes());
-        operands.extend_from_slice(&row.target_offset.to_le_bytes());
-        self.pending.push(Pending {
-            opcode: Opcode::FunctionAddress,
-            operands,
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::FunctionAddress,
+            &[
+                &[row.into.register.number()],
+                &row.target_index.to_le_bytes(),
+                &row.target_offset.to_le_bytes(),
+            ],
+            Vec::new(),
+        );
         self.sites.push(Site {
             instruction,
             kind: RelocationKind::Absolute32,
@@ -12822,18 +11248,16 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::EpipeRunHost,
-            operands: [
+        self.queue(
+            Opcode::EpipeRunHost,
+            &[&[
                 row.answer.register.number(),
                 row.return_slot.register.number(),
                 row.command_pointer.register.number(),
                 row.command_length.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12842,12 +11266,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::RuntimeWorkRead,
-            operands: [row.answer.register.number()].into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::RuntimeWorkRead,
+            &[&[row.answer.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12856,12 +11279,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::RuntimeWorkAbort,
-            operands: [row.target.register.number()].into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::RuntimeWorkAbort,
+            &[&[row.target.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12870,12 +11292,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::RuntimeWorkWake,
-            operands: [row.target.register.number()].into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::RuntimeWorkWake,
+            &[&[row.target.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12885,12 +11306,7 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<'_>,
     ) -> Result<()> {
         let ::polyasm_format::operands::RuntimeWorkWakeCurrent { .. } = row;
-        self.pending.push(Pending {
-            opcode: Opcode::RuntimeWorkWakeCurrent,
-            operands: Vec::new(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::RuntimeWorkWakeCurrent, &[], Vec::new());
         Ok(())
     }
 
@@ -12900,20 +11316,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketDataLoad8Abs,
-            operands: [
+        self.queue(
+            Opcode::PacketDataLoad8Abs,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 least,
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12923,20 +11337,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketDataLoad16BeAbs,
-            operands: [
+        self.queue(
+            Opcode::PacketDataLoad16BeAbs,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 least,
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12946,20 +11358,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketDataLoad32BeAbs,
-            operands: [
+        self.queue(
+            Opcode::PacketDataLoad32BeAbs,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 least,
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12968,17 +11378,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketDataLoad8Ind,
-            operands: [
+        self.queue(
+            Opcode::PacketDataLoad8Ind,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 row.offset.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -12987,17 +11395,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketDataLoad16BeInd,
-            operands: [
+        self.queue(
+            Opcode::PacketDataLoad16BeInd,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 row.offset.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13006,17 +11412,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketDataLoad32BeInd,
-            operands: [
+        self.queue(
+            Opcode::PacketDataLoad32BeInd,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 row.offset.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13026,20 +11430,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketMacLoad8Abs,
-            operands: [
+        self.queue(
+            Opcode::PacketMacLoad8Abs,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 least,
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13049,20 +11451,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketMacLoad16BeAbs,
-            operands: [
+        self.queue(
+            Opcode::PacketMacLoad16BeAbs,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 least,
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13072,20 +11472,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketMacLoad32BeAbs,
-            operands: [
+        self.queue(
+            Opcode::PacketMacLoad32BeAbs,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 least,
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13094,17 +11492,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketMacLoad8Ind,
-            operands: [
+        self.queue(
+            Opcode::PacketMacLoad8Ind,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 row.offset.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13113,17 +11509,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketMacLoad16BeInd,
-            operands: [
+        self.queue(
+            Opcode::PacketMacLoad16BeInd,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 row.offset.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13132,17 +11526,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketMacLoad32BeInd,
-            operands: [
+        self.queue(
+            Opcode::PacketMacLoad32BeInd,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 row.offset.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13152,20 +11544,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketNetworkLoad8Abs,
-            operands: [
+        self.queue(
+            Opcode::PacketNetworkLoad8Abs,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 least,
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13175,20 +11565,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketNetworkLoad16BeAbs,
-            operands: [
+        self.queue(
+            Opcode::PacketNetworkLoad16BeAbs,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 least,
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13198,20 +11586,18 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketNetworkLoad32BeAbs,
-            operands: [
+        self.queue(
+            Opcode::PacketNetworkLoad32BeAbs,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 least,
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13220,17 +11606,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketNetworkLoad8Ind,
-            operands: [
+        self.queue(
+            Opcode::PacketNetworkLoad8Ind,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 row.offset.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13239,17 +11623,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketNetworkLoad16BeInd,
-            operands: [
+        self.queue(
+            Opcode::PacketNetworkLoad16BeInd,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 row.offset.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13258,17 +11640,15 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketNetworkLoad32BeInd,
-            operands: [
+        self.queue(
+            Opcode::PacketNetworkLoad32BeInd,
+            &[&[
                 row.answer.register.number(),
                 row.context.register.number(),
                 row.offset.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13277,16 +11657,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataStart<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketDataStart,
-            operands: [
-                row.answer.register.number(),
-                row.context.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::PacketDataStart,
+            &[&[row.answer.register.number(), row.context.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13295,16 +11670,11 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
     ) -> Result<()> {
-        self.pending.push(Pending {
-            opcode: Opcode::PacketDataEnd,
-            operands: [
-                row.answer.register.number(),
-                row.context.register.number(),
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(
+            Opcode::PacketDataEnd,
+            &[&[row.answer.register.number(), row.context.register.number()]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13314,9 +11684,9 @@ impl Emitter for Body {
         row: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()> {
         let [least, low, high, most] = row.length.to_le_bytes();
-        self.pending.push(Pending {
-            opcode: Opcode::PacketDataRange,
-            operands: [
+        self.queue(
+            Opcode::PacketDataRange,
+            &[&[
                 row.answer.register.number(),
                 row.start.register.number(),
                 row.end.register.number(),
@@ -13324,11 +11694,9 @@ impl Emitter for Body {
                 low,
                 high,
                 most,
-            ]
-            .into(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+            ]],
+            Vec::new(),
+        );
         Ok(())
     }
 
@@ -13337,7 +11705,7 @@ impl Emitter for Body {
         &self,
         selecting: Selecting<'_, '_, Self::Emit>,
     ) -> Result<usize> {
-        <PolyasmMachine<{ REGISTER_LIMIT as usize }, 0, 0> as Emitter>::select(
+        <PolyasmMachine<{ REGISTER_LIMIT }, 0, 0> as Emitter>::select(
             &PolyasmMachine::default(),
             selecting,
         )
@@ -13345,7 +11713,7 @@ impl Emitter for Body {
 
     #[inline]
     fn finish(&self, finishing: Finishing<'_, Self::Emit>) -> Result<usize> {
-        <PolyasmMachine<{ REGISTER_LIMIT as usize }, 0, 0> as Emitter>::finish(
+        <PolyasmMachine<{ REGISTER_LIMIT }, 0, 0> as Emitter>::finish(
             &PolyasmMachine::default(),
             finishing,
         )
@@ -13365,10 +11733,7 @@ impl Emitter for Body {
                     .checked_add(usize::from(self.operand_offset))
                     .and_then(|written| written.checked_add(row.operands.len()))
                     .ok_or_else(|| {
-                        ::wasm_direct_core::error::error!(
-                            InvalidInput,
-                            "a body code size overflows"
-                        )
+                        error!(InvalidInput, "a body code size overflows")
                     })
             },
         )
@@ -13394,12 +11759,7 @@ impl Emitter for Body {
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
         let _ = trapped;
-        self.pending.push(Pending {
-            opcode: Opcode::Trap,
-            operands: Vec::new(),
-            patches: Vec::new(),
-            retracted: false,
-        });
+        self.queue(Opcode::Trap, &[], Vec::new());
         Ok(())
     }
 }

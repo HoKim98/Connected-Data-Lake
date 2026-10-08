@@ -3,18 +3,17 @@
 //! Both lanes enter a guest through this one module. A lane that reimplemented
 //! argument placement would give the same guest different inputs than the other
 //! lane for the same call (a float argument landing in an integer register
-//! produces a confident wrong answer, and never a refusal), so the
+//! produces a confident wrong answer, and never a stop), so the
 //! classification, the canonicalization and the register ceilings live here and
 //! are shared rather than restated.
 
+use ::polyasm_format::executable::{
+    AbiParam, Purpose as AbiPurpose, ScalarType as AbiType,
+};
 pub use ::polyasm_format::executable::{
     FLOAT_ARGUMENT_REGISTERS, FLOATING_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
     INTEGER_REGISTERS, REGISTER_SET_WIDTH, STACK_POINTER,
     VECTOR_ARGUMENT_REGISTERS,
-};
-use ::polyasm_format::register::Register;
-use polyasm_format::executable::{
-    AbiParam, Purpose as AbiPurpose, ScalarType as AbiType,
 };
 
 use crate::portable::{
@@ -27,7 +26,7 @@ use crate::portable::{
 ///
 /// The two stood as a `function: &Function` at one end of a parameter list and
 /// an `entry: u32` at the other, with three register banks between them, and
-/// every refusal in this module rebuilt the same [`Site`] out of them by hand.
+/// every stop in this module rebuilt the same [`Site`] out of them by hand.
 /// Bound into one value the pair travels together, the site is formed once,
 /// and a caller cannot hand over an entry belonging to some other body.
 #[derive(Copy, Clone, Debug)]
@@ -40,7 +39,7 @@ pub struct Entered<'a> {
 }
 
 impl Entered<'_> {
-    /// The place a refusal about this call belongs to.
+    /// The place a stop about this call belongs to.
     #[inline]
     const fn site(&self) -> Site {
         Site {
@@ -134,7 +133,7 @@ impl ResultRegister {
 
     /// Reads this result out of the register file the call left behind.
     ///
-    /// A `Result` even though [`ResultRegister::of`] refuses every
+    /// A `Result` even though [`ResultRegister::of`] stops every
     /// width that has no register to be read from: the bank arrives as a
     /// const-generic array whose length this function does not fix, so a
     /// caller with no result register at all is a case the signature has to
@@ -162,7 +161,10 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
 
 /// Offline constructor entry admits one leading hidden structure-return
 /// pointer. Ordinary work entries retain their normal-scalar ABI.
-pub fn initialize_capture_arguments<const INTEGER: usize, const FLOAT: usize>(
+pub fn initialize_capture_arguments<
+    const INTEGER: usize,
+    const FLOAT: usize,
+>(
     arguments: Arguments<'_, INTEGER, FLOAT>,
 ) -> Result<()> {
     initialize_arguments_kind(arguments, true)
@@ -188,9 +190,11 @@ fn initialize_arguments_kind<const INTEGER: usize, const FLOAT: usize>(
     }
     let mut next_float = 0;
     let mut next_integer = 0;
-    for (position, (&value, &param)) in args.iter()
-        .zip(&entered.function.params).enumerate() {
-        let hidden_result = capture_sret && position == 0
+    for (position, (&value, &param)) in
+        args.iter().zip(&entered.function.params).enumerate()
+    {
+        let hidden_result = capture_sret
+            && position == 0
             && param.purpose == AbiPurpose::StructReturn
             && matches!(param.ty, AbiType::I32 | AbiType::I64);
         if !normal_scalar(param) && !hidden_result {
@@ -233,7 +237,7 @@ fn initialize_arguments_kind<const INTEGER: usize, const FLOAT: usize>(
 ///
 /// Answers nothing for the 128-bit widths, which name no single register and so
 /// have no canonical form here. That is absence, because
-/// every caller refuses those widths for a reason of its own (an
+/// every caller stops those widths for a reason of its own (an
 /// unsupported signature, an invalid module), and each is better placed than
 /// this function to say which.
 #[inline]
@@ -244,29 +248,4 @@ pub fn canonical_argument(argument: Argument) -> Option<u64> {
 #[inline]
 pub fn normal_scalar(param: AbiParam) -> bool {
     param.purpose == AbiPurpose::Normal && param.struct_size.is_none()
-}
-
-/// Answers the integer register one scalar argument position arrives in.
-///
-/// [`initialize_arguments`] fills the integer file from its first register
-/// upwards, one register to a scalar argument, so an argument's position *is*
-/// the register it lands in. This reads that rule rather than restating a
-/// numbering of its own: a caller that wants to name where an argument sits
-/// asks here, and the two cannot part.
-///
-/// The answer is a [`Register`] and not a wire byte. A `u8` here named two
-/// hundred and fifty-six values where the format declares thirty-two, so a
-/// position past the end of the argument registers and a register the format
-/// names were the same type and only this function's own test told them
-/// apart.
-///
-/// `None` where the position reaches past [`INTEGER_ARGUMENT_REGISTERS`],
-/// which is an argument the register file does not carry at all and never a
-/// register number wrapped back into range.
-#[inline]
-pub fn integer_argument_register(position: usize) -> Option<Register> {
-    if position >= INTEGER_ARGUMENT_REGISTERS {
-        return None;
-    }
-    u8::try_from(position).ok().and_then(Register::named)
 }

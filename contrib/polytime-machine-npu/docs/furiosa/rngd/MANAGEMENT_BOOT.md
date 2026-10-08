@@ -2,13 +2,13 @@
 
 `runtime/driver.rs::upload_bootstrap`은 `management_atu::prepare`, raw ioctl 준비, `sfr::group_controls`와 관리 명령 101 SPM 적재를 연결한다. `start_pe` node open이 CQ 등록과 core release를 잇는다.
 
-| 경계 | 요청 형상 | 처리·출력 |
-|---|---|---|
-| PE 자원 준비 | ioctl4 `{packed_ids=0xc0000000|mask,size=32,user=&reserved[8]}` | `native_boot::prepare`: `hold`, NEC·PEC 32bit 제어, core `+4` clear, `reserved` 반환 |
-| 64bit 제어 word | mask, reserved[8], DMA bank·offset·bit | `sfr::group_controls` → image `CONFIG` → PE EL3 `publish_controls` |
-| raw image 기록 | ioctl4 `{packed_ids=0x80000000|(1<<pe),size=image_len,user=image}` | `pe.rs::stage_raw → native_boot::stage`: raw 상태와 HBM image 슬롯 |
-| PE SPM 적재 | PE, bound image | `PeWindow::place_image`: SPM record mapping에 명령 101 u32 store |
-| PE group 실행 | fused mask 대표 node open | `pe.rs::start`: CQ 등록 명령1, `native_boot::start`: core release·PEC 완료 설정 |
+| 경계            | 요청 형상                                                           | 처리·출력                                                                            |
+| --------------- | ------------------------------------------------------------------- | ------------------------------------------------------------------------------------ |
+| PE 자원 준비    | ioctl4 `{packed_ids=0xc0000000\|mask,size=32,user=&reserved[8]}`    | `native_boot::prepare`: `hold`, NEC·PEC 32bit 제어, core `+4` clear, `reserved` 반환 |
+| 64bit 제어 word | mask, reserved[8], DMA bank·offset·bit                              | `sfr::group_controls` → image `CONFIG` → PE EL3 `publish_controls`                   |
+| raw image 기록  | ioctl4 `{packed_ids=0x80000000\|(1<<pe),size=image_len,user=image}` | `pe.rs::stage_raw → native_boot::stage`: raw 상태와 HBM image 슬롯                   |
+| PE SPM 적재     | PE, bound image                                                     | `PeWindow::place_image`: SPM record mapping에 명령 101 u32 store                     |
+| PE group 실행   | fused mask 대표 node open                                           | `pe.rs::start`: CQ 등록 명령1, `native_boot::start`: core release·PEC 완료 설정      |
 
 `native_boot::layout`은 관리 명령 113의 release bytes로 Image 구조를 선택한다. `control`은 Image의 silicon·PE state·reserved·NEC·PEC·core pointer를 읽고, 명령 120은 PE clock word를 준다. Image A의 명령 100/101 handler `Image+0x361d28/+0x361cf8`은 각각 `LDR W/STR W`다. NEC `+0x10/+0x14`는 clock/reset, `+0x2000..+0x2408`은 idle handshake, PEC `+0xc00..+0xc08/+0xd20..+0xd28`은 clock/reset·상태를 제어한다.
 

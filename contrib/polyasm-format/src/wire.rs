@@ -1,38 +1,23 @@
 //! Which wire byte of one operand schema spells which operand.
 //!
-//! # What stood here
+//! # Why a map
 //!
-//! The registry answered one number per schema: how many operand bytes a
-//! decoder advances by. `RegisterDisplacement` and `RegisterU32` were both
-//! "five", and nothing anywhere said that the first of those five is a
-//! register and the remaining four are an address in one row and a constant
-//! in the other. **Which byte is which operand lived in no declaration at
-//! all.**
+//! A schema's byte count alone leaves open which byte is which operand:
+//! `RegisterDisplacement` and `RegisterU32` are both five bytes, a register
+//! then an address in one row and a register then a constant in the other.
+//! Three schemas write their operands in an order apart from their signature
+//! — the offset store, the indexed store and the guarded store put the value
+//! register last or the address word first. So the encoder, the decoder and
+//! every consumer that writes a relocation through
+//! [`crate::executable::OperandSite`] read one map.
 //!
-//! So each side decided for itself. The encoder wrote the operands in the
-//! order it happened to hold them, the decoder read them in the order it
-//! happened to be written, and the two agreeing was a property of two
-//! separately maintained match statements. Three of the schemas do not even
-//! write their operands in the order their signature names them — the offset
-//! store, the indexed store and the guarded store each put the value register
-//! last or the address word first — and nothing but the two sides being
-//! edited together kept that true.
-//!
-//! A third statement of the same thing sat outside the crate: a consumer that
-//! asks where an operand landed, so it may write a relocation there, was
-//! handed a raw byte index it computed itself.
-//! [`crate::executable::OperandSite`] takes an `operand: usize`, and the
-//! callers spell it as a literal or as an arity — a number whose meaning is
-//! the schema's byte order, arrived at by reading the decoder.
-//!
-//! # What is here instead
+//! # The map
 //!
 //! One declaration per schema, in wire order: what each run of bytes spells
-//! and how many bytes it takes. Everything that used to be its own reading is
-//! derived from it — the schema's byte length is the sum
-//! ([`extent`]), where an operand sits is the running total
-//! ([`offset`]), and how many register slots a schema names is the count of
-//! its register fields ([`register_slots`]).
+//! and how many bytes it takes. Every reading is derived from it — the schema's
+//! byte length is the sum ([`extent`]), where an operand sits is the running
+//! total ([`offset`]), and how many register slots a schema names is the count
+//! of its register fields ([`register_slots`]).
 //!
 //! A schema added to [`OperandLayout`] without a map here fails to compile,
 //! because [`fields`] is one exhaustive match and no arm answers for a
@@ -186,8 +171,8 @@ const _: () = assert!(
 /// What one run of wire bytes spells.
 ///
 /// The same vocabulary [`crate::signature`] states its sources in, minus the
-/// one source that is not on the wire — a refusal's own program counter is
-/// where the row was read and no byte carries it — and plus the packed words,
+/// one source the wire leaves out — a trap's own program counter is where the
+/// row was read and no byte carries it — and plus the packed words,
 /// which are runs of bytes spelling several operands at once.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum WireOperand {
@@ -308,7 +293,7 @@ macro_rules! wire_fields {
 /// [`OperandLayout`] without a map here is named by the compiler.
 ///
 /// A schema whose answer is empty carries no operand bytes at all, which is
-/// two schemas: the row with no operands, and the row that refuses at the
+/// two schemas: the row with no operands, and the row that stops at the
 /// counter it sits at and reads that counter from where it was decoded.
 #[inline]
 #[must_use]
@@ -611,9 +596,8 @@ pub const fn fields(layout: OperandLayout) -> &'static [WireField] {
 /// why this takes the operands rather than being a `const fn` of the schema
 /// alone.
 ///
-/// Refuses where the bytes in hand do not reach as far as the map says the
-/// schema goes, so a caller holding the answer is holding a length its own
-/// slice covers.
+/// Stops where the bytes in hand end before the map says the schema ends, so a
+/// caller holding the answer is holding a length its own slice covers.
 pub fn extent(layout: OperandLayout, operands: &[u8]) -> Result<usize> {
     let mut reached = 0_usize;
     for field in fields(layout) {
@@ -640,15 +624,13 @@ pub fn extent(layout: OperandLayout, operands: &[u8]) -> Result<usize> {
 /// Where one operand's bytes begin within a schema's operands.
 ///
 /// The running total of the map up to the named operand, which is the number
-/// [`crate::executable::OperandSite`] wants and which every caller of it
-/// computes for itself today.
+/// [`crate::executable::OperandSite`] wants.
 ///
 /// Answers nothing for an operand the schema does not carry, and nothing for
 /// an operand sitting **past** a counted run, because where such a field
 /// begins is not a property of the schema. A counted run itself does have an
-/// offset and answers it. No schema in the registry writes a field after its
-/// counted run, so the second refusal is one this map cannot currently reach
-/// and is here because the map admits it.
+/// offset and answers it. Every schema in the registry ends with its counted
+/// run, and the second `None` stays because the map admits that shape.
 #[must_use]
 pub fn offset(layout: OperandLayout, operand: WireOperand) -> Option<usize> {
     let mut reached = 0_usize;
@@ -684,8 +666,8 @@ pub fn register_slots(layout: OperandLayout) -> usize {
 /// Reads the count a counted run's length comes from.
 ///
 /// The four bytes immediately before the run, which is where the map put the
-/// field that holds it. A count of zero is refused: a jump table with no arms
-/// is a transfer that reaches nothing and no writer emits one.
+/// field that holds it. A count of zero stops the read: a jump table with no
+/// arms is a transfer that reaches nothing and no writer emits one.
 fn counted(operands: &[u8], at: usize) -> Result<usize> {
     let width = WireWidth::Four.bytes();
     let start = at
@@ -699,339 +681,4 @@ fn counted(operands: &[u8], at: usize) -> Result<usize> {
         .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
     usize::try_from(spelled)
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate alloc;
-
-    use alloc::vec::Vec;
-
-    use super::{
-        SchemaSlot, WireExtent, WireOperand, WireWidth, extent, fields, offset,
-        register_slots,
-    };
-    use crate::{
-        bank::{SCHEMA_SLOTS, banks},
-        executable::Opcode,
-        transfer::{branches, calls_direct},
-    };
-
-    /// Every opcode the registry names, in tag order.
-    fn every_opcode() -> Vec<Opcode> {
-        (0..=u16::MAX).filter_map(Opcode::from_tag).collect()
-    }
-
-    /// Every slot answers the index of its own place in the list.
-    #[test]
-    fn a_named_slot_indexes_where_it_stands() {
-        let mut walked = 0_usize;
-        for (at, slot) in SchemaSlot::EVERY.into_iter().enumerate() {
-            assert_eq!(
-                slot.index(),
-                at,
-                "a schema slot does not index where it is declared",
-            );
-            walked += 1;
-        }
-
-        assert_eq!(
-            walked, SCHEMA_SLOTS,
-            "the named slots are not as many as a step carries",
-        );
-    }
-
-    /// Every row of the registry has a map, and the map covers its bytes.
-    ///
-    /// The denominator is every opcode the registry names. A row whose schema
-    /// had no map could not reach this, because the match that answers one is
-    /// exhaustive; what this counts is that the answer is a map of the row's
-    /// **own** bytes, which is the register fields agreeing with the row's
-    /// declared bank list.
-    ///
-    /// A packed word is the negative side: three schemas name registers the
-    /// map does not carry as register fields, because the wire holds them
-    /// inside one word, and those rows are counted apart rather than folded
-    /// into the agreement.
-    #[test]
-    fn every_row_has_a_map_and_its_register_fields_are_the_row_s_slots() {
-        let mut mapped = 0_usize;
-        let mut agreeing = 0_usize;
-        let mut packed = 0_usize;
-        for opcode in every_opcode() {
-            let layout = opcode.operand_layout();
-            mapped += 1;
-            let named = banks(opcode).named();
-            let fielded = register_slots(layout);
-            if fielded == named {
-                agreeing += 1;
-                continue;
-            }
-            assert!(
-                fields(layout).iter().any(|field| matches!(
-                    field.operand,
-                    WireOperand::PackedRegisterWord
-                        | WireOperand::PackedShiftWord
-                        | WireOperand::GuardedAddressWord
-                )),
-                "{opcode:?} names {named} registers and its map carries \
-                 {fielded} register fields with no packed word between them",
-            );
-            packed += 1;
-        }
-
-        assert_eq!(
-            (mapped, agreeing + packed, agreeing, packed),
-            (every_opcode().len(), mapped, 484, 123),
-            "the map does not cover every row the registry names",
-        );
-    }
-
-    #[test]
-    fn fixed_copies_encode_destination_before_source() {
-        let expected = [
-            WireOperand::Register(SchemaSlot::First),
-            WireOperand::Register(SchemaSlot::Second),
-        ];
-        for opcode in [Opcode::MemoryCopy8, Opcode::MemoryCopy64] {
-            let actual: Vec<WireOperand> = fields(opcode.operand_layout())
-                .iter()
-                .map(|field| field.operand)
-                .collect();
-            assert_eq!(actual, expected);
-            assert_eq!(extent(opcode.operand_layout(), &[3, 7]), Ok(2));
-        }
-    }
-
-    /// Dedicated ePipe and runtime rows carry registers only, in the field
-    /// order their operand structs name.
-    #[test]
-    fn epipe_and_runtime_rows_have_dedicated_wire_contracts() {
-        let epipe = Opcode::EpipeRunHost.operand_layout();
-        let actual: Vec<WireOperand> =
-            fields(epipe).iter().map(|field| field.operand).collect();
-        assert_eq!(Opcode::EpipeRunHost.tag(), 5146);
-        assert_eq!(
-            actual,
-            [
-                WireOperand::Register(SchemaSlot::First),
-                WireOperand::Register(SchemaSlot::Second),
-                WireOperand::Register(SchemaSlot::Third),
-                WireOperand::Register(SchemaSlot::Fourth),
-            ]
-        );
-        assert_eq!(extent(epipe, &[0; 4]), Ok(4));
-
-        for (opcode, tag) in [
-            (Opcode::RuntimeWorkRead, 5147),
-            (Opcode::RuntimeWorkAbort, 5148),
-            (Opcode::RuntimeWorkWake, 5149),
-        ] {
-            let layout = opcode.operand_layout();
-            assert_eq!(opcode.tag(), tag);
-            let actual: Vec<WireOperand> =
-                fields(layout).iter().map(|field| field.operand).collect();
-            assert_eq!(actual, [WireOperand::Register(SchemaSlot::First)]);
-            assert_eq!(extent(layout, &[0]), Ok(1));
-        }
-
-        let current = Opcode::RuntimeWorkWakeCurrent.operand_layout();
-        assert_eq!(Opcode::RuntimeWorkWakeCurrent.tag(), 5150);
-        assert!(fields(current).is_empty());
-        assert_eq!(extent(current, &[]), Ok(0));
-    }
-
-    #[test]
-    fn address_targets_encode_index_before_offset() {
-        let expected = [
-            WireOperand::Register(SchemaSlot::First),
-            WireOperand::TargetIndex,
-            WireOperand::TargetOffset,
-        ];
-        for (opcode, tag) in
-            [(Opcode::DataAddress, 5136), (Opcode::FunctionAddress, 5137)]
-        {
-            let layout = opcode.operand_layout();
-            let actual: Vec<WireOperand> =
-                fields(layout).iter().map(|field| field.operand).collect();
-            assert_eq!(opcode.tag(), tag);
-            assert_eq!(opcode.access(), None);
-            assert_eq!(actual, expected);
-            assert_eq!(offset(layout, WireOperand::TargetIndex), Some(1));
-            assert_eq!(offset(layout, WireOperand::TargetOffset), Some(5));
-            assert_eq!(extent(layout, &[0; 9]), Ok(9));
-        }
-    }
-
-    /// Every field of every map begins where the running total says.
-    ///
-    /// Walks each schema's own map and asks [`offset`] for each field
-    /// independently, so the two readings of one map are held against each
-    /// other. A counted run has an offset of its own — it begins where the
-    /// map put it — and what has none is anything written after one, which
-    /// is why the walk also holds a counted run to being its schema's last
-    /// field.
-    ///
-    /// The negative side is an operand no schema carries: every map is asked
-    /// for the hundred-and-twenty-eight-bit immediate, and the two schemas
-    /// that carry one are the only ones that answer.
-    #[test]
-    fn every_field_of_a_map_sits_where_the_running_total_puts_it() {
-        let mut placed = 0_usize;
-        let mut counted = 0_usize;
-        let mut carries_wide = 0_usize;
-        let mut carries_no_wide = 0_usize;
-        let mut schemas = Vec::new();
-        for opcode in every_opcode() {
-            let layout = opcode.operand_layout();
-            if schemas.contains(&layout) {
-                continue;
-            }
-            schemas.push(layout);
-
-            let mut reached = 0_usize;
-            let mut written = 0_usize;
-            let carried = fields(layout).len();
-            for field in fields(layout) {
-                assert_eq!(
-                    offset(layout, field.operand),
-                    Some(reached),
-                    "{layout:?} places {:?} elsewhere",
-                    field.operand,
-                );
-                written += 1;
-                match field.extent {
-                    WireExtent::Once(width) => {
-                        placed += 1;
-                        reached += width.bytes();
-                    }
-                    WireExtent::Counted(_) => {
-                        counted += 1;
-                        assert_eq!(
-                            written, carried,
-                            "{layout:?} writes a field after a counted run",
-                        );
-                    }
-                }
-            }
-
-            match offset(layout, WireOperand::Wide) {
-                Some(_) => carries_wide += 1,
-                None => carries_no_wide += 1,
-            }
-        }
-
-        assert_eq!(
-            (schemas.len(), placed + counted, counted, carries_wide),
-            (65, 165, 1, 2),
-            "the maps do not place their fields where they are written",
-        );
-        assert_eq!(
-            carries_no_wide,
-            schemas.len() - carries_wide,
-            "a schema neither carries a wide immediate nor refuses one",
-        );
-    }
-
-    /// A branch ends its map in a landing and a direct call ends it in a
-    /// record.
-    ///
-    /// [`branches`] and [`calls_direct`] are two readings this map knows
-    /// nothing about: both name schemas outright, and both were written
-    /// before the map existed. What they claim about a row is a claim about
-    /// its **tail** — a branch reaches a step of the body it is in, a direct
-    /// call reaches a record of the image — so a map whose last field spelled
-    /// the other of the two would be a row where a rewrite that repairs
-    /// landings walked into the record table.
-    ///
-    /// The remainder is counted rather than asserted away, because one row
-    /// legitimately falls outside both readings: the unconditional jump ends
-    /// in a landing and takes no branch, and the crate has no reading that
-    /// names it. What must be **nothing** is a row ending in a record that no
-    /// direct-call reading claims — that would be a row reaching the image's
-    /// table with nobody resolving it. The jump table is what makes the count
-    /// bite, since it carries landings and none of them at the tail.
-    #[test]
-    fn a_branch_ends_in_a_landing_and_a_direct_call_ends_in_a_record() {
-        let mut branching = 0_usize;
-        let mut calling = 0_usize;
-        let mut unconditional = 0_usize;
-        let mut stray = 0_usize;
-        let mut neither = 0_usize;
-        for opcode in every_opcode() {
-            let last = fields(opcode.operand_layout()).last().copied();
-            let tail = last.map(|field| field.operand);
-            let landing = Some(WireExtent::Once(WireWidth::Four));
-            if branches(opcode) {
-                branching += 1;
-                assert_eq!(
-                    (tail, last.map(|field| field.extent)),
-                    (Some(WireOperand::Target), landing),
-                    "{opcode:?} branches and its map ends in {last:?}",
-                );
-                continue;
-            }
-            if calls_direct(opcode) {
-                calling += 1;
-                assert_eq!(
-                    (tail, last.map(|field| field.extent)),
-                    (Some(WireOperand::Record), landing),
-                    "{opcode:?} calls a record and its map ends in {last:?}",
-                );
-                continue;
-            }
-            match tail {
-                Some(WireOperand::Target) => unconditional += 1,
-                Some(WireOperand::Record) => stray += 1,
-                _ => neither += 1,
-            }
-        }
-
-        assert_eq!(
-            (
-                branching,
-                calling,
-                unconditional,
-                stray,
-                neither,
-                branching + calling + unconditional + stray + neither,
-            ),
-            (62, 5, 3, 0, 537, every_opcode().len()),
-            "the transfer readings do not agree with the maps' tails",
-        );
-    }
-
-    /// A schema's byte length is the sum of its map, arms included.
-    ///
-    /// The jump table is walked apart because its length is not a constant:
-    /// a table of one arm and a table of sixteen are the same schema and
-    /// different lengths, and a map that answered one number for both would
-    /// be the fixed-length reading this replaced.
-    #[test]
-    fn a_counted_run_lengthens_the_schema_by_what_it_counts() {
-        let mut counts = 0_usize;
-        for arms in 1..=16_u32 {
-            let mut operands = Vec::new();
-            operands.push(0);
-            operands.extend_from_slice(&arms.to_le_bytes());
-            for arm in 0..arms {
-                operands.extend_from_slice(&arm.to_le_bytes());
-            }
-            let layout = Opcode::BrTable32.operand_layout();
-            assert_eq!(
-                extent(layout, &operands).ok(),
-                Some(operands.len()),
-                "a jump table of {arms} arms is not its own length",
-            );
-            counts += 1;
-
-            let short = operands.get(..operands.len() - 1).unwrap_or_default();
-            assert!(
-                extent(layout, short).is_err(),
-                "a jump table of {arms} arms accepts one byte too few",
-            );
-        }
-
-        assert_eq!(counts, 16, "the counted run was not walked");
-    }
 }

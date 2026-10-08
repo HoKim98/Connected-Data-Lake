@@ -1,6 +1,5 @@
 use std::{
-    io::{self, Write},
-    slice,
+    io, slice,
     sync::{LazyLock, Mutex},
 };
 
@@ -55,18 +54,10 @@ struct Args {
     whisper_model_path: String,
 }
 
+#[derive(Default)]
 pub(super) struct Plugin {
     store: <Args as Parser>::Store,
     svc: Mutex<Option<AutomaticSpeechRecognition>>,
-}
-
-impl Default for Plugin {
-    fn default() -> Self {
-        Self {
-            store: Default::default(),
-            svc: Default::default(),
-        }
-    }
 }
 
 /// This trait registers our type with the GObject object system and
@@ -94,8 +85,7 @@ impl ObjectImpl for Plugin {
         value: &glib::Value,
         pspec: &glib::ParamSpec,
     ) {
-        self.store
-            .set_property(&*super::CAT, self, id, value, pspec)
+        self.store.set_property(&super::CAT, self, id, value, pspec)
     }
 
     #[inline]
@@ -122,17 +112,21 @@ impl ElementImpl for Plugin {
     fn pad_templates() -> &'static [PadTemplate] {
         #[inline]
         fn sink() -> PadTemplate {
-            // let formats = [::gst_audio::AUDIO_FORMAT_S16,
-            // ::gst_audio::AUDIO_FORMAT_F32];
             let formats = [::gst_audio::AUDIO_FORMAT_F32];
             let caps = AudioCapsBuilder::new()
-                .channels(super::metadata::CHANNEL as _)
+                .channels(
+                    i32::try_from(super::metadata::CHANNEL)
+                        .expect("the channel count fits a GStreamer field"),
+                )
                 .format_list(formats)
                 .layout_list([
                     AudioLayout::Interleaved,
                     AudioLayout::NonInterleaved,
                 ])
-                .rate(super::metadata::SAMPLE_RATE as _)
+                .rate(
+                    i32::try_from(super::metadata::SAMPLE_RATE)
+                        .expect("the sample rate fits a GStreamer field"),
+                )
                 .build();
 
             PadTemplate::new(
@@ -160,7 +154,7 @@ impl ElementImpl for Plugin {
 
         static ONCE: LazyLock<Vec<PadTemplate>> =
             LazyLock::new(|| vec![sink(), src()]);
-        &*ONCE
+        &ONCE
     }
 }
 
@@ -182,7 +176,7 @@ impl BaseTransformImpl for Plugin {
             min_segment_ms,
             translate,
             whisper_model_path,
-        } = (&*guard).clone();
+        } = (*guard).clone();
 
         // Validate the properties
         let device = device.parse().map_err(|_| {
@@ -267,12 +261,7 @@ impl BaseTransformImpl for Plugin {
         let min = {
             let mut state = self.svc.lock().ok()?;
             let state = state.as_mut()?;
-            let chunk_size = state.options().chunk_size();
-
-            #[cfg(target_pointer_width = "64")]
-            {
-                chunk_size as usize
-            }
+            usize::try_from(state.options().chunk_size()).ok()?
         };
         Some(size.max(min))
     }

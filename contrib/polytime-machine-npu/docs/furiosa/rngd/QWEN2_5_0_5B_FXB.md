@@ -8,13 +8,13 @@ EDF 프레임과 CBOR 필드는 [FXB 형식](FXB_FORMAT.md)에 둔다.
 
 디렉터리 `/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct`
 
-| 파일 | 크기(B) | 내용 |
-|---|---|---|
-| `artifact.json` | 1195226 | `version={major:3,minor:0}`, stage/task, 텐서 결선, 포트, bucket |
-| `binary_bundle.zip` | 10844556 | STORE, 루트에 `<data_blob>.edf` 23 개 |
-| `params-Qwen2.5-0.5B-Instruct-qwen2-24L-W16A16KV16-…/model.safetensors` | | bf16 가중치 (`lm_head.weight` 가 임베딩 겸용) |
-| `LICENSE` | 11343 | Apache License 2.0 전문 |
-| `README.md` | 3803 | front matter `license: apache-2.0`, `base_model: Qwen/Qwen2.5-0.5B-Instruct` |
+| 파일                                                                    | 크기(B)  | 내용                                                                         |
+| ----------------------------------------------------------------------- | -------- | ---------------------------------------------------------------------------- |
+| `artifact.json`                                                         | 1195226  | `version={major:3,minor:0}`, stage/task, 텐서 결선, 포트, bucket             |
+| `binary_bundle.zip`                                                     | 10844556 | STORE, 루트에 `<data_blob>.edf` 23 개                                        |
+| `params-Qwen2.5-0.5B-Instruct-qwen2-24L-W16A16KV16-…/model.safetensors` |          | bf16 가중치 (`lm_head.weight` 가 임베딩 겸용)                                |
+| `LICENSE`                                                               | 11343    | Apache License 2.0 전문                                                      |
+| `README.md`                                                             | 3803     | front matter `license: apache-2.0`, `base_model: Qwen/Qwen2.5-0.5B-Instruct` |
 
 디렉터리의 `LICENSE`는 Apache-2.0 전문이고 README의 `license` 값은 `apache-2.0`이다.
 배포 메타데이터는 이 모델 묶음의 라이선스로 Apache-2.0을 표시한다. PE 객체를 포함한
@@ -29,12 +29,12 @@ artifact의 `parallel_config.tensor_parallel_size=4`는 PE 단위 분할이고 E
 
 ## 2. stage 49 개
 
-| stage | kind | 역할 | 가중치 (param 이름) |
-|---|---|---|---|
-| 0 | tokenwise | first_tokenwise | `lm_head.weight`(embedding_table), L0 `input_layernorm`, L0 `q_proj.{weight,bias}`, L0 `k_proj.weight`, L0 `v_proj.weight`, L0 `rotary_emb.cos_sin_cache` |
-| 2k−1 (k=1..24) | attention | full_attention | `kv_caches[k−1, 0/1]`, block mapping, mask |
-| 2k (k=1..23) | tokenwise | mid_tokenwise | L(k−1) `o_proj`, `post_attention_layernorm`, `mlp.{gate,up,down}_proj`; Lk `input_layernorm`, `{q,k,v}_proj.{weight,bias}`; L0 `rotary_emb.cos_sin_cache` |
-| 48 | tokenwise | last_tokenwise_with_lm_head | L23 `o_proj`, `post_attention_layernorm`, `mlp.*`; `model.norm.weight`; `lm_head.weight` |
+| stage          | kind      | 역할                        | 가중치 (param 이름)                                                                                                                                       |
+| -------------- | --------- | --------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0              | tokenwise | first_tokenwise             | `lm_head.weight`(embedding_table), L0 `input_layernorm`, L0 `q_proj.{weight,bias}`, L0 `k_proj.weight`, L0 `v_proj.weight`, L0 `rotary_emb.cos_sin_cache` |
+| 2k−1 (k=1..24) | attention | full_attention              | `kv_caches[k−1, 0/1]`, block mapping, mask                                                                                                                |
+| 2k (k=1..23)   | tokenwise | mid_tokenwise               | L(k−1) `o_proj`, `post_attention_layernorm`, `mlp.{gate,up,down}_proj`; Lk `input_layernorm`, `{q,k,v}_proj.{weight,bias}`; L0 `rotary_emb.cos_sin_cache` |
+| 48             | tokenwise | last_tokenwise_with_lm_head | L23 `o_proj`, `post_attention_layernorm`, `mlp.*`; `model.norm.weight`; `lm_head.weight`                                                                  |
 
 stage 결선: first → (Q, K, V, hidden) → attention → weighted_v → mid(weighted_v, hidden) →
 (Q, K, V, hidden) → … → last → logits. mid 23 stage 는 bucket 마다 EDF 하나를, attention 24 stage 도
@@ -55,31 +55,31 @@ wblock = `weight_block.block.size`(–는 null), sram = `sram_stack_size`,
 dstack = `dram_stack_blocks[0]` 크기. 모든 EDF는 CBOR 끝에 0 16바이트가 있으며
 `dram_stack_blocks[1]`은 `NpuDramShared` 0바이트다. EDF 이름은 ZIP 루트의 확장자 앞 부분이다.
 
-| 역할 | bucket | EDF 이름 | 크기 | 이미지 | actual | wblock | sram | dstack |
-|---|---|---|---:|---:|---:|---:|---:|---:|
-| first | T128 | 7482236ed330efa3c9df12377cc7f3a5 | 193502 | 51712 | 51664 | 131072 | 1846272 | 262144 |
-| first | T1024 | 74faff9a3ffe41dfef6e7869e325e54e | 328236 | 55296 | 55152 | 262144 | 3683328 | 4096 |
-| first | T2048 | 1788d70e9ec30ed707a56b22414203a3 | 392204 | 53760 | 53728 | 327680 | 6455296 | 8192 |
-| first | T3072 | 095a04785fa1906dede7c68a1a19e00e | 394081 | 55552 | 55344 | 327680 | 6455296 | 12288 |
-| first | T4096 | 78ff81542048312dfc02b5c0295a6ce9 | 393825 | 55296 | 55232 | 327680 | 7438336 | 16384 |
-| mid | T128 | b0377e65585f5c0f9658b0978b5ddf50 | 168660 | 87040 | 86992 | 65536 | 9371648 | 1294336 |
-| mid | T1024 | 405bae1f8ff16bec9373736c12ac3249 | 182388 | 100608 | 100416 | 65536 | 10813440 | 10485760 |
-| mid | T2048 | f1d129249c7b86d6eb37f8a01d5b4d2e | 194098 | 112384 | 112336 | 65536 | 10944512 | 19922944 |
-| mid | T3072 | 8d347af8ec6a8959233017aba8a56f4b | 187931 | 106240 | 106096 | 65536 | 16089088 | 29884416 |
-| mid | T4096 | 1ff0f0fa434a1c0375b335a55651a262 | 189478 | 107776 | 107568 | 65536 | 10878976 | 16384 |
-| attn | b1 a1024 kv0 | d881ed2c7a76f4ec72ec0074ddfc2c9c | 60369 | 52480 | 52304 | – | 29523968 | 8192 |
-| attn | b1 a2048 kv0 | 5dfc4d0212bbca1fe1011b46b51f0e40 | 76968 | 69120 | 68992 | – | 16973824 | 3670016 |
-| attn | b1 a3072 kv0 | 97f7fe237f95648cda2f0f16f81054a2 | 158359 | 141056 | 140832 | 8192 | 22380544 | 265027584 |
-| attn | b1 a4096 kv0 | 3269ec15c4d004a5b97aa8b9e1fdf39c | 177652 | 160256 | 160176 | 8192 | 15138816 | 32768 |
-| attn | b128 a1024 kv1023 | 3476f596a0b1cfa91c102191cb3356d4 | 710977 | 109312 | 109200 | 591872 | 16875520 | 1052672 |
-| attn | b128 a2048 kv2047 | 021575aaa395894a2068c93100ad8c28 | 1294230 | 168192 | 168112 | 1116160 | 16908288 | 2101248 |
-| attn | b128 a3072 kv3071 | 336acb386b76bf345e4adf3a413e4830 | 2388629 | 214016 | 213904 | 2164736 | 12779520 | 3149824 |
-| attn | b128 a4096 kv4095 | 18a5f8d36af74e7cfdae162c3d85657e | 2429594 | 254976 | 254896 | 2164736 | 16941056 | 4198400 |
-| last | T128 | 3aa4aab44071be8cb22388260eee3ea3 | 83942 | 75264 | 75232 | – | 14942208 | 1294336 |
-| last | T1024 | f12a75c41950c066db4a04cfc79150d1 | 185476 | 110848 | 110688 | 65536 | 17203200 | 10477568 |
-| last | T2048 | 66f131ae7ac95ef0d69d2b77debb3e0f | 253967 | 178688 | 178608 | 65536 | 17301504 | 19922944 |
-| last | T3072 | adac0d1b949b62e95264bb64c113b605 | 239784 | 164352 | 164272 | 65536 | 17235968 | 284426240 |
-| last | T4096 | db5195c87f9acae82776d0bcb38d47cc | 156780 | 137728 | 137568 | 8192 | 17072128 | 11010048 |
+| 역할  | bucket            | EDF 이름                         | 크기    | 이미지 | actual | wblock  | sram     | dstack    |
+| ----- | ----------------- | -------------------------------- | ------: | -----: | -----: | ------: | -------: | --------: |
+| first | T128              | 7482236ed330efa3c9df12377cc7f3a5 | 193502  | 51712  | 51664  | 131072  | 1846272  | 262144    |
+| first | T1024             | 74faff9a3ffe41dfef6e7869e325e54e | 328236  | 55296  | 55152  | 262144  | 3683328  | 4096      |
+| first | T2048             | 1788d70e9ec30ed707a56b22414203a3 | 392204  | 53760  | 53728  | 327680  | 6455296  | 8192      |
+| first | T3072             | 095a04785fa1906dede7c68a1a19e00e | 394081  | 55552  | 55344  | 327680  | 6455296  | 12288     |
+| first | T4096             | 78ff81542048312dfc02b5c0295a6ce9 | 393825  | 55296  | 55232  | 327680  | 7438336  | 16384     |
+| mid   | T128              | b0377e65585f5c0f9658b0978b5ddf50 | 168660  | 87040  | 86992  | 65536   | 9371648  | 1294336   |
+| mid   | T1024             | 405bae1f8ff16bec9373736c12ac3249 | 182388  | 100608 | 100416 | 65536   | 10813440 | 10485760  |
+| mid   | T2048             | f1d129249c7b86d6eb37f8a01d5b4d2e | 194098  | 112384 | 112336 | 65536   | 10944512 | 19922944  |
+| mid   | T3072             | 8d347af8ec6a8959233017aba8a56f4b | 187931  | 106240 | 106096 | 65536   | 16089088 | 29884416  |
+| mid   | T4096             | 1ff0f0fa434a1c0375b335a55651a262 | 189478  | 107776 | 107568 | 65536   | 10878976 | 16384     |
+| attn  | b1 a1024 kv0      | d881ed2c7a76f4ec72ec0074ddfc2c9c | 60369   | 52480  | 52304  | –       | 29523968 | 8192      |
+| attn  | b1 a2048 kv0      | 5dfc4d0212bbca1fe1011b46b51f0e40 | 76968   | 69120  | 68992  | –       | 16973824 | 3670016   |
+| attn  | b1 a3072 kv0      | 97f7fe237f95648cda2f0f16f81054a2 | 158359  | 141056 | 140832 | 8192    | 22380544 | 265027584 |
+| attn  | b1 a4096 kv0      | 3269ec15c4d004a5b97aa8b9e1fdf39c | 177652  | 160256 | 160176 | 8192    | 15138816 | 32768     |
+| attn  | b128 a1024 kv1023 | 3476f596a0b1cfa91c102191cb3356d4 | 710977  | 109312 | 109200 | 591872  | 16875520 | 1052672   |
+| attn  | b128 a2048 kv2047 | 021575aaa395894a2068c93100ad8c28 | 1294230 | 168192 | 168112 | 1116160 | 16908288 | 2101248   |
+| attn  | b128 a3072 kv3071 | 336acb386b76bf345e4adf3a413e4830 | 2388629 | 214016 | 213904 | 2164736 | 12779520 | 3149824   |
+| attn  | b128 a4096 kv4095 | 18a5f8d36af74e7cfdae162c3d85657e | 2429594 | 254976 | 254896 | 2164736 | 16941056 | 4198400   |
+| last  | T128              | 3aa4aab44071be8cb22388260eee3ea3 | 83942   | 75264  | 75232  | –       | 14942208 | 1294336   |
+| last  | T1024             | f12a75c41950c066db4a04cfc79150d1 | 185476  | 110848 | 110688 | 65536   | 17203200 | 10477568  |
+| last  | T2048             | 66f131ae7ac95ef0d69d2b77debb3e0f | 253967  | 178688 | 178608 | 65536   | 17301504 | 19922944  |
+| last  | T3072             | adac0d1b949b62e95264bb64c113b605 | 239784  | 164352 | 164272 | 65536   | 17235968 | 284426240 |
+| last  | T4096             | db5195c87f9acae82776d0bcb38d47cc | 156780  | 137728 | 137568 | 8192    | 17072128 | 11010048  |
 
 ## 5. 역할별 입출력 placeholder
 

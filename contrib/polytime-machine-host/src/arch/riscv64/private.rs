@@ -10,7 +10,7 @@ impl super::Emitter<'_> {
         if bytes == 0 {
             return Ok(());
         }
-        let half = (bytes / 2) as i32;
+        let half = i32::from(bytes / 2);
         let wrapper = self.assembler.written;
         self.assembler.addi(IntegerImmediate {
             destination: Register::Sp,
@@ -46,7 +46,7 @@ impl super::Emitter<'_> {
             self.assembler.sd(IntegerStore {
                 source: Register::Zero,
                 base: Register::S11,
-                offset: offset as i32,
+                offset: i32::from(offset),
             })?;
         }
         let entered = self.assembler.pending_jump(Link::Yes)?;

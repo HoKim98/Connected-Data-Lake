@@ -17,32 +17,32 @@
 //! sign extension that is two shifts, a wide constant that is two slots) is
 //! chosen once.
 //!
-//! # It is the target whose refusals matter most
+//! # It is the target whose errors matter most
 //!
-//! Every other machine in this tree can spell most of what a directive asks
-//! for. eBPF cannot, and the refusals are not gaps in this crate:
+//! Every other machine in this tree spells most of what a directive asks
+//! for. eBPF spells less, and the errors belong to the target:
 //!
 //! * There is no vector unit and no floating step.
 //! * There is no bulk copy, fill or compare.
 //! * There is no signed divide below the newer instruction set.
 //! * There is no indirect call that returns.
-//! * There is no trap; a refusal is a status and an exit.
+//! * There is no trap; an error is a status and an exit.
 //! * There is no stack pointer a program may move: the frame is a fixed five
 //!   hundred and twelve bytes.
 //! * There is no linear window at all. Everything outside the frame needs a
 //!   pointer the kernel verifier proved, and that proof is not something the
 //!   trait can carry or this machine can make.
 //!
-//! One refusal is this crate's and is a property of a road rather than of the
+//! One error is this crate's and is a property of a road rather than of the
 //! target. eBPF spells a call into another body of the same program as a
 //! displacement from the calling instruction to the callee's first slot, and
 //! where that slot lies is a fact about every record. The directive family
 //! writes the call and records a [`Relocation`] naming the record, so a link
 //! step fills the displacement in; a selection is handed one record's steps
 //! and `finish` answers a byte count, so it has neither the fact nor anywhere
-//! to defer it, and it refuses. [`select::unresolved`] answers the ordinal
-//! the refusal names, because an error here is a category and carries no
-//! text a caller could read the record out of.
+//! to defer it, and it stops with an error. [`select::unresolved`] answers
+//! the ordinal the error names, because an error here is a category and carries
+//! no text a caller could read the record out of.
 //!
 //! One more is a demand and not an absence, and it is stated in
 //! [`Capabilities`]: the loader takes a body only where every loop is shown
@@ -70,17 +70,16 @@
 //! `std` paths. Nothing outside [`options`] touches it.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
-//! Anything said is said through `tracing`, behind the `tracing` and
-//! `tracing-debug` features. Nothing here prints.
+//! Every span and event goes through [`::wasm_direct_core::tracing`], which
+//! the `tracing` feature switches on.
 
 #![feature(const_trait_impl)]
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate std;
 
-mod abi;
 pub mod consts;
-mod global;
 mod packet;
 mod spill;
 

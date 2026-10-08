@@ -4,20 +4,20 @@ The licensed GPT sampler is `edfs/random_sample_samplerN.edf` in `/mnt/build/mod
 
 ## Public tensor and argument table
 
-| Ordinal | Input or output | Dtype and logical dimensions |
-|---:|---|---|
-|0|logits|Bfloat16 `[4096,201088]`|
-|1|logit_indices|RawInt32 `[N]`|
-|2|noise|Float32 `[N]`|
-|3|penalty|Bfloat16 `[N,201088]`|
-|4|structured_mask|Bool `[N,201088]`|
-|5|apply_min_length|RawInt32 `[N]`|
-|6|temperature|Float32 `[N]`|
-|7|top_k|RawInt32 `[N]`|
-|8|top_p|Float32 `[N]`|
-|9|min_p|Float32 `[N]`|
-|10|result|RawInt32 `[N]`|
-|11|log_probs|Float32 `[N,201088]`|
+| Ordinal | Input or output  | Dtype and logical dimensions |
+| ------: | ---------------- | ---------------------------- |
+| 0       | logits           | Bfloat16 `[4096,201088]`     |
+| 1       | logit_indices    | RawInt32 `[N]`               |
+| 2       | noise            | Float32 `[N]`                |
+| 3       | penalty          | Bfloat16 `[N,201088]`        |
+| 4       | structured_mask  | Bool `[N,201088]`            |
+| 5       | apply_min_length | RawInt32 `[N]`               |
+| 6       | temperature      | Float32 `[N]`                |
+| 7       | top_k            | RawInt32 `[N]`               |
+| 8       | top_p            | Float32 `[N]`                |
+| 9       | min_p            | Float32 `[N]`                |
+| 10      | result           | RawInt32 `[N]`               |
+| 11      | log_probs        | Float32 `[N,201088]`         |
 
 The private argv table places weight at byte `+0`, reserved at `+8`, two DRAM stacks at `+16/+24`, input i at `+32+8i` and output o at `+112+8o`. Sampler4 chip0/cluster0 PE entry `0xa054→0x4db4` retains argv in X20/X19. PE PC `0x5088,0x51c8,0x539c,0x5764,0x5c48,0x5ccc,0x5d10` loads index, mask, penalty, logits, minimum-length, temperature and top-k pointers respectively. PC `0xc8cc` loads log_probs at `argv+120`; PC `0xd038` loads token result at `argv+112`.
 
@@ -33,15 +33,15 @@ Sampler4's per-chip I/O allocation sizes are `[419430400,16,4,409600,204800,4,4,
 
 The object expands BF16 logits and BF16 penalty, applies the Bool mask and minimum-length rule, and divides scores by the effective temperature. Public temperature input6 resides at argv+80; the PE uses FP32 scalar `0x2edbe6ff` as its positive floor. The comparison's typed Greater predicate and Logic selector preserve a temperature above that floor and select the floor for the other branch. [SAMPLER_THRESHOLDS.md](SAMPLER_THRESHOLDS.md) gives its branch bit fields. BF16 score encoding feeds the ordered-key top-k selection.
 
-| Profile | PE Main | Physical arithmetic and storage |
-|---:|---:|---|
-| 342/344/346 | `0x21b50` | FP32 maximum, score-minus-maximum, Exp and normalization; VRU cast `0x16`, Commit0, 16/16 B BF16 probability |
-| 350 | `0x22078` | BF16 probability expansion into FP32 32/32 B cells |
-| 352 | `0x221d8` | FloatMax with `Reduce=0xc8440125`, seed `−inf` |
-| 356/358/360/362 | `0x22700/0x22c28/0x215a8/0x11ce0` | min-p maximum product, strict less comparison and conditional `−inf` |
-| 368/370/372 | `0x23678/0x23ba0/0x240c8` | filtered-score FloatMax, ExpSum and FP32 softmax |
-| 374 | `0x245f0` | FPU `0xf0000108` natural Log, FP32 commit |
-| 414/416/420/422/424 | `0x261d8/0x26700/0x22c28/0x26c28/0x27150` | CDF maximum, noise product, prefix comparison, sentinel replacement and minimum-index IntMin |
+| Profile             | PE Main                                   | Physical arithmetic and storage                                                                              |
+| ------------------: | ----------------------------------------: | ------------------------------------------------------------------------------------------------------------ |
+| 342/344/346         | `0x21b50`                                 | FP32 maximum, score-minus-maximum, Exp and normalization; VRU cast `0x16`, Commit0, 16/16 B BF16 probability |
+| 350                 | `0x22078`                                 | BF16 probability expansion into FP32 32/32 B cells                                                           |
+| 352                 | `0x221d8`                                 | FloatMax with `Reduce=0xc8440125`, seed `−inf`                                                               |
+| 356/358/360/362     | `0x22700/0x22c28/0x215a8/0x11ce0`         | min-p maximum product, strict less comparison and conditional `−inf`                                         |
+| 368/370/372         | `0x23678/0x23ba0/0x240c8`                 | filtered-score FloatMax, ExpSum and FP32 softmax                                                             |
+| 374                 | `0x245f0`                                 | FPU `0xf0000108` natural Log, FP32 commit                                                                    |
+| 414/416/420/422/424 | `0x261d8/0x26700/0x22c28/0x26c28/0x27150` | CDF maximum, noise product, prefix comparison, sentinel replacement and minimum-index IntMin                 |
 
 Main `+0x338/+0x340/+0x360/+0x378/+0x3b0` hold FP route, FMA, FPU, Exp and Reduce. Main `+0x1c2` selects VRU Bfloat16 cast mode six with count one. The PE's FP32→BF16 converter matches native routine `0x82e2ca0..0x82e2d38`: finite normals round to nearest with ties to even, FP32 subnormals become signed zero, NaNs become `0x7fc0`, finite overflow saturates at `0x7f7f/0xff7f`, and input infinities remain infinities. `0x21b50` commits the cast stream as BF16; `0x22078` expands that stored value for the min-p maximum.
 
@@ -51,15 +51,15 @@ The CDF reduction `0x261d8` uses FloatMax, two `−inf` seeds, temporal limit800
 
 The PE profile tensor sequence gives the public data path explicitly:
 
-| Profile | Tensor path | Main image / operation |
-|---:|---|---|
-| 346 | 1114/1308/1309→782 | `0x21b50`, FP32 score softmax and BF16 probability store |
-| 350 | 782→1153 | `0x22078`, BF16 expansion with 32/32B commit |
-| 352/356 | 1153→913; 595/596/1321→597 | `0x221d8` probability max; `0x22700` min-p MulF |
-| 358/360/362 | 1153/1046/1485→1047→1306→725 | threshold subtraction, Less branch and `−inf` score selection |
-| 368/370/372/374 | 413→1310→1311→838→468 | filtered FP32 max, ExpSum, divide and natural Log |
-| 378/404/408 | 1165→1171; 1165/1168/1169→1166; 1166/1302→1177 | 800-cell group sum, local prefix and group-offset Add |
-| 414/416/420/422/424 | 969→970→650→1104→1035→772 | CDF max, noise scale, strict comparison, sentinel and IntMin |
+| Profile             | Tensor path                                    | Main image / operation                                        |
+| ------------------: | ---------------------------------------------- | ------------------------------------------------------------- |
+| 346                 | 1114/1308/1309→782                             | `0x21b50`, FP32 score softmax and BF16 probability store      |
+| 350                 | 782→1153                                       | `0x22078`, BF16 expansion with 32/32B commit                  |
+| 352/356             | 1153→913; 595/596/1321→597                     | `0x221d8` probability max; `0x22700` min-p MulF               |
+| 358/360/362         | 1153/1046/1485→1047→1306→725                   | threshold subtraction, Less branch and `−inf` score selection |
+| 368/370/372/374     | 413→1310→1311→838→468                          | filtered FP32 max, ExpSum, divide and natural Log             |
+| 378/404/408         | 1165→1171; 1165/1168/1169→1166; 1166/1302→1177 | 800-cell group sum, local prefix and group-offset Add         |
+| 414/416/420/422/424 | 969→970→650→1104→1035→772                      | CDF max, noise scale, strict comparison, sentinel and IntMin  |
 
 Public min-p input9 maps argv+104→`E600`→`E700`. Public noise input2 maps argv+48→`E800`→`E300`; top-p input8 maps argv+96→`EA00`. Main `0x22700` fetches paired `E700` and `E400` with signed strides `[32,−768]`: E400 holds the maximum of BF16-stored probabilities expanded to FP32. Main `0x26700` fetches paired `E300` and `E400` with strides `[32,+256]`: E400 holds the FP32 CDF maximum. These two pairings connect public threshold/noise scalars to the same producer-consumer layout.
 

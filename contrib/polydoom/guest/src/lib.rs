@@ -6,28 +6,28 @@
 //!   [`polydoom_render`] take a [`Mailbox`] pointer and touch memory alone: the
 //!   IWAD comes from the mailbox `wad_ptr`/`wad_len`, keys from its input ring,
 //!   the clock from its `clock_ms`, and frames and console text go back into
-//!   it. Every backend (this CPU work, an emulated PE, a real RNGD PE) calls
-//!   the same bodies; the CPU work calls each one through
+//!   it. Every backend (this CPU work, the native bench, an offloaded call on
+//!   an RNGD PE) calls the same bodies; the CPU work calls each one through
 //!   `polyasm::property::marker::<Accelerator, arch::Npu, _>`, which marks it
 //!   for NPU placement. The bodies and the mailbox live in `polydoom-pure`,
 //!   which the native tools share.
 //! - The async work [`play`] owns the I/O. It runs in the run directory `RUN`:
 //!   it reads `RUN/polydoom.args`, loads the WADs, places them and the
 //!   arguments in a mailbox, boots, and then loops: wall clock and `RUN/input`
-//!   into the mailbox, one frame, `RUN/frame` and console text out of the
-//!   mailbox, files DOOM wrote into `RUN`, and a sleep to the next 1/35 s
-//!   boundary (a `-timedemo` run skips the sleep). The loop ends at the quit
-//!   prompt, at `-polydoom-tics N` and at the end of a timedemo. With
+//!   into the mailbox, one frame, `RUN/frame` out of the mailbox and its
+//!   console text to stdout, files DOOM wrote into `RUN`, and a sleep to the
+//!   next 1/35 s boundary (a `-timedemo` run skips the sleep). The loop ends at
+//!   the quit prompt, at `-polydoom-tics N` and at the end of a timedemo. With
 //!   `-polydoom-split` it calls the two halves in place of the whole frame.
-//! - When `-display HOST:N` in `RUN/polydoom.args` names an X server, [`play`] draws
-//!   into an X11 window through `wasm-direct-x11` ([`screen`]) and reads the
-//!   keys and the mouse from it: `wasm-direct run` alone is the whole game, and
-//!   an `ssh -Y` login shows it on the player's PC. `-polydoom-files` keeps the
-//!   file protocol for polydoom-viewer and headless runs.
-//! - `-polydoom-watch DIR` turns [`play`] into a terminal for another backend:
-//!   it draws the frames polydoom-rngd (emulated or real RNGD PE) writes to
-//!   `DIR/frame` and feeds the window's keys and mouse into the `DIR/input`
-//!   ring that backend reads.
+//! - When `-display HOST:N` in `RUN/polydoom.args` names an X server, [`play`]
+//!   draws into an X11 window through `wasm-direct-x11` ([`screen`]) and reads
+//!   the keys and the mouse from it: `wasm-direct run` alone is the whole game,
+//!   and an `ssh -Y` login shows it on the player's PC. `-polydoom-files` keeps
+//!   the file protocol for polydoom-viewer and headless runs.
+//! - `-polydoom-watch DIR` turns [`play`] into a terminal for another run of
+//!   the guest: it draws the frames that run writes to `DIR/frame` with
+//!   `-polydoom-files` and feeds the window's keys and mouse into the
+//!   `DIR/input` ring that run reads.
 //!
 //! The engine derives from Doom2Rust (GPL-2.0); see `../engine/README.md`.
 
@@ -36,6 +36,9 @@
 #![no_std]
 
 extern crate alloc;
+
+// Constants
+mod consts;
 
 // The host-free layer: mailbox, file protocol, engine seams, entry bodies
 pub use polydoom_pure::{args, mailbox, memfs, platform, protocol};
@@ -63,12 +66,14 @@ use wasm_direct_core::{
         Primitive, ShortPrimitive, SignedPrimitive, SplitPrimitive,
         U64Primitive, UnsignedPrimitive,
     },
-    print,
+    print::STDOUT,
     result::Result,
+    tracing::{error, info, warn},
 };
 
 use self::{
     args::{DEFAULT_ARGS, Launch},
+    consts::{SAVE_DIR, SAVE_SLOTS, TIC_MS, WATCH_POLL_MS},
     mailbox::{
         INPUT_MOUSE, INPUT_SLOTS, Mailbox, STATUS_BOOT_FAILURE, STATUS_QUIT,
         STATUS_RUNNING, STATUS_TIC_LIMIT,
@@ -77,23 +82,13 @@ use self::{
     platform::GuestPlatform,
     protocol::{
         ARGS_FILE, FRAME_BYTES, FRAME_END, FRAME_FILE, FRAME_FILE_BYTES,
-        FRAME_GAMETIC, FRAME_SEQ, INPUT_BYTES, INPUT_FILE,
+        FRAME_GAMETIC, FRAME_SEQ, INPUT_BYTES, INPUT_FILE, INPUT_RELEASE,
     },
 };
 
 /// An open run file held as a raw descriptor: every path closes it with
 /// `close().await` through the host call.
 type RawFile = File<RawFd>;
-
-/// The engine's savegame directory in `RUN` (`<configdir>/.savegame/`,
-/// configdir `.`).
-const SAVE_DIR: &str = ".savegame/";
-
-/// The savegame slots of the load and save menus.
-const SAVE_SLOTS: u32 = 8;
-
-/// The longest pause between two frames, one tic.
-const TIC_MS: i64 = 29;
 
 /// Boots DOOM over the mailbox ([`polydoom_pure::boot`]): the IWAD at
 /// `wad_ptr`/`wad_len` and the arguments at `args_ptr`/`args_len`, then the
@@ -246,17 +241,18 @@ async fn wall_ms() -> Result<i64> {
     Ok(wall_ns().await? / 1_000_000)
 }
 
-/// Prints the console text the guest appended and resets the console.
+/// Writes the console text the guest appended to stdout and resets the
+/// console.
 async fn drain_console(mailbox: &mut Mailbox) {
     if mailbox.console_len == 0 {
         return;
     }
-    let text = String::from_utf8_lossy(mailbox.console_text()).into_owned();
+    let _ = STDOUT.write(mailbox.console_text()).await;
     mailbox.console_len = 0;
-    print::print!("{text}");
 }
 
-/// Prints every console byte, including text still waiting in the platform.
+/// Writes every console byte to stdout, including text still waiting in the
+/// platform.
 async fn drain_all_console(mailbox: &mut Mailbox) {
     loop {
         drain_console(mailbox).await;
@@ -294,10 +290,10 @@ async fn flush_files(mailbox: &mut Mailbox) -> Result<()> {
 }
 
 /// `-polydoom-watch DIR`: the work runs no DOOM of its own. It presents the
-/// frames another backend publishes in `DIR/frame` (polydoom-rngd on a real
-/// or emulated RNGD PE, or a `-polydoom-files` CPU run) in its X11 window and
+/// frames another run publishes in `DIR/frame` (a `-polydoom-files` run of
+/// the guest, on the CPU or with its entries offloaded) in its X11 window and
 /// appends the window's keys and mouse to the `DIR/input` ring, which that
-/// backend copies into its mailbox before every frame. A frame counts when
+/// run copies into its mailbox before every frame. A frame counts when
 /// its `seq` word reads the same before and after the body. The watch ends
 /// when the window closes or when the backend's end word (`DIR/frame` bytes
 /// `65032..65036`) turns nonzero, after one more read presents the final
@@ -310,23 +306,16 @@ async fn watch(
     let (frame, input) = match open_watch_files(dir).await {
         Ok(files) => files,
         Err(error) => {
-            print::println!(
-                "polydoom: watch files in {} stay closed ({})",
-                dir,
-                error
-            );
+            error!("polydoom: watch files in {dir} stay closed ({error})");
             session
                 .close(wall_ms().await.unwrap_or(origin) - origin)
                 .await;
             return Err(error);
         }
     };
-    print::println!(
-        "polydoom: watch {}/{} into the X11 window, keys to {}/{}",
-        dir,
-        FRAME_FILE,
-        dir,
-        INPUT_FILE
+    info!(
+        "polydoom: watch {dir}/{FRAME_FILE} into the X11 window, keys to \
+         {dir}/{INPUT_FILE}"
     );
     let mut shown = WatchShown::default();
     let result =
@@ -336,11 +325,9 @@ async fn watch(
     session
         .close(wall_ms().await.unwrap_or(origin) - origin)
         .await;
-    print::println!(
+    info!(
         "polydoom: watch presented {} frames, last seq {} gametic {}",
-        shown.frames,
-        shown.last_seq,
-        shown.gametic
+        shown.frames, shown.last_seq, shown.gametic
     );
     result
 }
@@ -349,8 +336,7 @@ async fn watch(
 /// io-uring eDMA passes open flags to the kernel together with `O_CREAT`
 /// alone (a plain open reads only), so the input ring opens with
 /// `read_write().create()`, which keeps the ring words the backend wrote.
-/// Every ring producer creates `DIR/input` under the calling account's uid
-/// (play-npu.sh, and `reset_run_dir` of run-polydoom-rngd-vm.sh for `serve`).
+/// Every ring producer creates `DIR/input` under the calling account's uid.
 async fn open_watch_files(dir: &str) -> Result<(RawFile, RawFile)> {
     let frame_path = PathBuf::try_from(format!("{dir}/{FRAME_FILE}").as_str())?;
     let input_path = PathBuf::try_from(format!("{dir}/{INPUT_FILE}").as_str())?;
@@ -375,6 +361,9 @@ struct WatchShown {
     gametic: u32,
 }
 
+/// The watch loop: presents each new `DIR/frame` image and passes the
+/// window's input words through the release gate into `DIR/input`, until the
+/// window closes or the watched run's end word turns nonzero.
 async fn watch_loop(
     session: &mut screen::Screen,
     frame: &RawFile,
@@ -435,29 +424,25 @@ async fn watch_loop(
         match session.step(&mut mailbox, fresh, now).await {
             Ok(true) => {}
             Ok(false) => {
-                print::println!(
+                info!(
                     "polydoom: watch window closed at seq {} gametic {}",
-                    shown.last_seq,
-                    shown.gametic
+                    shown.last_seq, shown.gametic
                 );
                 return Ok(());
             }
             Err(error) => {
-                print::println!(
-                    "polydoom: X11 connection ended at seq {} ({})",
-                    shown.last_seq,
-                    error
+                warn!(
+                    "polydoom: X11 connection ended at seq {} ({error})",
+                    shown.last_seq
                 );
                 return Ok(());
             }
         }
         if let Some(word) = ended {
-            print::println!(
-                "polydoom: watch source ended (end word {:#x}) at seq {} \
+            info!(
+                "polydoom: watch source ended (end word {word:#x}) at seq {} \
                  gametic {}",
-                word,
-                shown.last_seq,
-                shown.gametic
+                shown.last_seq, shown.gametic
             );
             return Ok(());
         }
@@ -478,7 +463,7 @@ async fn watch_loop(
             input.write_to(4, &bytes[at + 4..at + INPUT_BYTES]).await?;
             input.write_to(0, &bytes[at..at + 4]).await?;
         }
-        builtins::time::sleep(Duration::from_millis(8)).await?;
+        builtins::time::sleep(Duration::from_millis(WATCH_POLL_MS)).await?;
     }
 }
 
@@ -539,7 +524,7 @@ impl WatchGate {
                     self.buttons_at = seq;
                 }
                 self.buttons = buttons;
-            } else if word & 0x8000 != 0 {
+            } else if word & INPUT_RELEASE != 0 {
                 if !settled(self.pressed_at[usize::from(word.low_half())]) {
                     return;
                 }
@@ -574,6 +559,9 @@ async fn open_run_files() -> Result<(Option<RawFile>, Option<RawFile>)> {
     }
 }
 
+/// The work `polydoom/play`: reads `RUN/polydoom.args`, loads the WADs and
+/// the savegames, opens the X11 window or the file protocol, and runs DOOM
+/// (or a `-polydoom-watch` terminal) until the run ends.
 #[export(namespace = "polydoom", name = "play")]
 pub async fn play() -> Result<()> {
     let origin = wall_ms().await?;
@@ -584,7 +572,7 @@ pub async fn play() -> Result<()> {
         Err(_) => String::from(DEFAULT_ARGS),
     };
     let launch = Launch::parse(&text);
-    print::println!("polydoom: args [{}]", text.trim());
+    info!("polydoom: args [{}]", text.trim());
 
     // The IWAD for the mailbox; PWADs and demo files staged for boot. The
     // run ends here, before any window opens, when the IWAD stays unread.
@@ -599,11 +587,7 @@ pub async fn play() -> Result<()> {
     for (index, name) in preload.iter().enumerate() {
         match fs::read(&PathBuf::try_from(name.as_str())?).await {
             Ok(data) => {
-                print::println!(
-                    "polydoom: loaded {} ({} bytes)",
-                    name,
-                    data.len()
-                );
+                info!("polydoom: loaded {name} ({} bytes)", data.len());
                 if index == 0 {
                     wad = data;
                 } else {
@@ -611,14 +595,13 @@ pub async fn play() -> Result<()> {
                 }
             }
             Err(error) if index == 0 => {
-                print::println!(
-                    "polydoom: IWAD {} failed to load ({}), the run ends",
-                    name,
-                    error
+                error!(
+                    "polydoom: IWAD {name} failed to load ({error}), the run \
+                     ends"
                 );
                 return Err(error);
             }
-            Err(_) => print::println!("polydoom: {} stays unloaded", name),
+            Err(_) => warn!("polydoom: {name} stays unloaded"),
         }
     }
     // Savegames of earlier runs in RUN, under the names the engine reads.
@@ -627,11 +610,7 @@ pub async fn play() -> Result<()> {
             let name = format!("{SAVE_DIR}doomsav{slot}.dsg");
             let path = PathBuf::try_from(name.as_str())?;
             if let Ok(data) = fs::read(&path).await {
-                print::println!(
-                    "polydoom: loaded {} ({} bytes)",
-                    name,
-                    data.len()
-                );
+                info!("polydoom: loaded {name} ({} bytes)", data.len());
                 memfs::stage(&name, data);
             }
         }
@@ -645,16 +624,16 @@ pub async fn play() -> Result<()> {
         match screen::Screen::open(&x11_options).await {
             Ok(session) => session,
             Err(error) => {
-                print::println!("polydoom: {}", error);
+                error!("polydoom: {error}");
                 bail!(InvalidData);
             }
         }
     };
     if let Some(dir) = x11_options.watch.clone() {
         let Some(session) = screen.take() else {
-            print::println!(
+            error!(
                 "polydoom: -polydoom-watch draws into an X11 window: log in \
-with ssh -Y -C and pass -display HOST:N"
+                 with ssh -Y -C and pass -display HOST:N"
             );
             bail!(InvalidData);
         };
@@ -663,19 +642,14 @@ with ssh -Y -C and pass -display HOST:N"
 
     // Run directory files of the file protocol.
     let (input, frame_file) = if screen.is_none() {
-        print::println!(
-            "polydoom: file protocol, frames in RUN/{} and keys from RUN/{}",
-            FRAME_FILE,
-            INPUT_FILE
+        info!(
+            "polydoom: file protocol, frames in RUN/{FRAME_FILE} and keys \
+             from RUN/{INPUT_FILE}"
         );
         match open_run_files().await {
             Ok(files) => files,
             Err(error) => {
-                print::println!(
-                    "polydoom: RUN/{} stays closed ({})",
-                    FRAME_FILE,
-                    error
-                );
+                error!("polydoom: RUN/{FRAME_FILE} stays closed ({error})");
                 return Err(error);
             }
         }
@@ -709,13 +683,9 @@ with ssh -Y -C and pass -display HOST:N"
     }
     let frames = result?;
     if windowed {
-        print::println!("polydoom: {} frames drawn, X11 window closed", frames);
+        info!("polydoom: {frames} frames drawn, X11 window closed");
     } else {
-        print::println!(
-            "polydoom: {} frames written to RUN/{}",
-            frames,
-            FRAME_FILE
-        );
+        info!("polydoom: {frames} frames written to RUN/{FRAME_FILE}");
     }
     drop(wad);
     drop(args);
@@ -754,11 +724,7 @@ async fn run(
     let boot = boot_marked(mailbox_ptr);
     drain_all_console(&mut mailbox).await;
     if boot != 0 {
-        print::println!(
-            "polydoom: boot failed ({}), status {}",
-            boot,
-            mailbox.status
-        );
+        error!("polydoom: boot failed ({boot}), status {}", mailbox.status);
         bail!(InvalidData);
     }
 
@@ -829,17 +795,13 @@ async fn run(
             match session.step(&mut mailbox, fresh, now).await {
                 Ok(true) => {}
                 Ok(false) => {
-                    print::println!(
-                        "polydoom: window closed at gametic {}",
-                        gametic
-                    );
+                    info!("polydoom: window closed at gametic {gametic}");
                     break;
                 }
                 Err(error) => {
-                    print::println!(
-                        "polydoom: X11 connection ended at gametic {} ({})",
-                        gametic,
-                        error
+                    warn!(
+                        "polydoom: X11 connection ended at gametic {gametic} \
+                         ({error})"
                     );
                     break;
                 }
@@ -849,7 +811,7 @@ async fn run(
         match status {
             STATUS_RUNNING => {}
             STATUS_QUIT => {
-                print::println!("polydoom: quit at gametic {}", gametic);
+                info!("polydoom: quit at gametic {gametic}");
                 break;
             }
             STATUS_TIC_LIMIT => {
@@ -858,11 +820,10 @@ async fn run(
                     let now = wall_ms().await?;
                     let seconds =
                         (now - first_seq_ms).max(1).to_f64_rounded() / 1000.0;
-                    print::println!(
-                        "polydoom: tic limit at gametic {}, {} frames, {:.2} \
-frames/s, {:.2} gametics/s, {:.2} s total",
-                        gametic,
-                        seq,
+                    info!(
+                        "polydoom: tic limit at gametic {gametic}, {seq} \
+                         frames, {:.2} frames/s, {:.2} gametics/s, {:.2} s \
+                         total",
                         f64::from(seq.saturating_sub(1)) / seconds,
                         f64::from(gametic - first_gametic) / seconds,
                         (now - origin).to_f64_rounded() / 1000.0
@@ -871,7 +832,7 @@ frames/s, {:.2} gametics/s, {:.2} s total",
                 break;
             }
             other => {
-                print::println!("polydoom: frame status {}", other);
+                warn!("polydoom: frame status {other}");
                 break;
             }
         }

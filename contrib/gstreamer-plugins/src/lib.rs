@@ -1,30 +1,27 @@
+//! GStreamer elements over the wasm-direct runtimes.
+
 mod asrfilter;
+mod consts;
 mod parser;
-// mod worker;
 
 use gst::glib;
 
-/// Plugin entry point that should register all elements provided by this
-/// plugin, and everything else that this plugin might provide (e.g. typefinders
-/// or device providers).
+/// Registers every element this plugin provides.
 #[inline]
 fn plugin_init(plugin: &::gst::Plugin) -> Result<(), glib::BoolError> {
     self::asrfilter::register(plugin)
 }
 
-// Static plugin metadata that is directly stored in the plugin shared object
-// and read by GStreamer upon loading.
-// Plugin name, plugin description, plugin entry point function, version number
-// of this plugin, license of the plugin, source package name, binary package
-// name, origin where it comes from and the date/time of release.
+// The static plugin metadata GStreamer reads from the shared object on load:
+// name, description, entry point, version, license, source package, binary
+// package and origin.
 ::gst::plugin_define!(
     wasmdirect,
     env!("CARGO_PKG_DESCRIPTION"),
     plugin_init,
-    concat!(env!("CARGO_PKG_VERSION"), "-", env!("COMMIT_ID")),
-    env!("CARGO_PKG_LICENSE"), // License
+    env!("CARGO_PKG_VERSION"),
+    env!("CARGO_PKG_LICENSE"),
     env!("CARGO_PKG_NAME"),
     env!("CARGO_PKG_NAME"),
-    env!("CARGO_PKG_REPOSITORY"),
-    env!("BUILD_REL_DATE")
+    env!("CARGO_PKG_REPOSITORY")
 );

@@ -50,7 +50,7 @@ pub use ::polyasm_format::access::{
 ///
 /// Every family is named and the permitted ones are named **positively**.
 /// This stood as `!matches!(family, Guarded)`, which is a permit written as a
-/// refusal of one name: a family added to the registry joins the permitted
+/// stop of one name: a family added to the registry joins the permitted
 /// set by saying nothing, and this pass would fold cells through an address
 /// it has never been told how to form. Named the other way round, a new
 /// family is a compile error and stays outside until somebody puts it in.
@@ -250,11 +250,10 @@ pub struct Passing<'a> {
 /// register, so a body that reads neither and enters nothing cannot observe
 /// the slack it reserved. Four instructions then stand for an effect on a
 /// stack no instruction of the body names.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "elide_frames",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn elide_frames(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -448,11 +447,10 @@ struct BodyAt<'a> {
 /// entry, because this walk rewrites the arena as it goes: a step reached
 /// later follows a chain an earlier rewrite shortens, and a window
 /// taken at entry would freeze the arena and thread fewer transfers.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "thread_jumps",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn thread_jumps(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -561,11 +559,10 @@ pub fn thread_jumps(named: Passing<'_>) {
 }
 
 /// Drops every step nothing in its own body can reach.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "drop_unreachable",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn drop_unreachable(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -691,11 +688,10 @@ fn inverted(head: &Step) -> Option<Rewritten> {
 /// A loop written as a guard at the top and a jump at the bottom pays both on
 /// every turn. The same loop pays one branch a turn when the bottom carries
 /// the test, and the guard at the top stops being part of a turn at all.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "rotate_loops",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn rotate_loops(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -807,7 +803,7 @@ struct Carried {
 ///
 /// Neither reading holds *inside* a turn, where a restore would put an entry
 /// value back on top of the value the turn is carrying, so a candidate whose
-/// definition and copy straddle either one is refused separately.
+/// definition and copy straddle either one is stopped separately.
 const fn frames(opcode: Opcode) -> bool {
     matches!(opcode, Opcode::PushFrameSave | Opcode::PopFrameRestore)
 }
@@ -860,7 +856,7 @@ fn names_integer(step: &Step, register: Register) -> bool {
 /// A float destination answers nothing rather than the number it carries. The
 /// two files are separate, so a step writing `F7` leaves `X7` alone, and a
 /// search for the definitions of an integer register that counted it would
-/// find two definitions where there is one and refuse a rewrite that is safe.
+/// find two definitions where there is one and stop a rewrite that is safe.
 fn writes_integer(step: &Step) -> Option<Register> {
     self::names_written(step)
         .filter(|filed| matches!(filed.bank, Bank::Integer))
@@ -883,7 +879,7 @@ fn writes_integer(step: &Step) -> Option<Register> {
 /// one of those is a load out of a register somebody else's code has since
 /// written.
 ///
-/// The vector file is refused here and not left to the machine. A forwarded
+/// The vector file is stopped here and not left to the machine. A forwarded
 /// cell is a value a host register already holds, and a vector value is wider
 /// than one — the same reason [`vector_access`] stands apart from [`access`]
 /// rather than inside it. A machine handed this bank would be told one
@@ -944,7 +940,7 @@ pub fn writes_cell(step: &Step) -> Option<Forwarded> {
 /// reading would answer *the file stood still* for a call, for a wide
 /// multiply and for a frame directive alike — three rows that write cells
 /// [`writes_cell`] declines to name and one that writes none at all — so a
-/// reader asking whether the file stood still would take a refusal to name
+/// reader asking whether the file stood still would take a stop to name
 /// for a promise.
 ///
 /// [`::polyasm_format::written::writes_a_register`] is the one-bit reading of
@@ -981,7 +977,7 @@ pub fn writes_no_cell(step: &Step) -> bool {
 /// unconditionally would never forward a value into the store that consumes
 /// it. A row that writes a pair, a frame directive and a call are read the
 /// same way, and reading a destination as though it were also a source
-/// refuses a rewrite that was safe rather than permitting one that is not.
+/// stops a rewrite that was safe rather than permitting one that is not.
 ///
 /// The bank is compared beside the number at every slot, for the reason
 /// [`names_integer`] compares it: a search over numbers alone finds a float
@@ -1020,7 +1016,7 @@ pub fn reads_cell(step: &Step, cell: Forwarded) -> bool {
 /// reads targets alone cannot see where such a body lands.
 ///
 /// A step whose write this pass cannot name — every call and every atomic —
-/// refuses **the turns it stands in or behind**, and not the body. It reaches
+/// stops **the turns it stands in or behind**, and not the body. It reaches
 /// registers that no operand of it names, so a rename it could see would move
 /// a value out from under it; but the rename only ever touches
 /// `defined..=copy`, and every position of that range is at or after the
@@ -1041,7 +1037,7 @@ pub fn reads_cell(step: &Step, cell: Forwarded) -> bool {
 /// memory there, and a rename of one register cell into another says nothing
 /// about memory; a frame directive writes the one cell
 /// [`::polyasm_format::frame::frames_cell`] names and no operand of it. So
-/// the step this refuses a turn over is the step that writes **registers**
+/// the step this stops a turn over is the step that writes **registers**
 /// this pass cannot enumerate — a wide result's pair and a call's clobber
 /// set — and those are two arms of the format's own answer, not a list.
 /// [`frames`] is still asked where a save or a restore straddles a candidate,
@@ -1066,11 +1062,10 @@ pub fn reads_cell(step: &Step, cell: Forwarded) -> bool {
 ///
 /// One copy per body per sweep, because a rename invalidates the reads the
 /// remaining candidates of that body were proved against.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "coalesce_carried_copies",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn coalesce_carried_copies(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -1089,10 +1084,9 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
             .iter()
             .any(|step| step.live && step.opcode == Opcode::BrTable32);
         if tabled {
-            #[cfg(feature = "tracing")]
-            ::tracing::debug!(
+            ::wasm_direct_core::tracing::debug!(
                 record = body.record,
-                "carried copy refused: the body lands through a table this \
+                "carried copy stopped: the body lands through a table this \
                  pass cannot read",
             );
             continue;
@@ -1143,12 +1137,11 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
             }
             if let Some(at) = unnameable {
                 if at >= header {
-                    #[cfg(feature = "tracing")]
-                    ::tracing::debug!(
+                    ::wasm_direct_core::tracing::debug!(
                         record = body.record,
                         at,
                         header,
-                        "carried copy refused: a step whose write this pass \
+                        "carried copy stopped: a step whose write this pass \
                          cannot name stands inside the turn",
                     );
                     continue;
@@ -1162,11 +1155,10 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                         && other.target.is_some_and(|to| to.to_usize() < header)
                 });
                 if re_entered {
-                    #[cfg(feature = "tracing")]
-                    ::tracing::debug!(
+                    ::wasm_direct_core::tracing::debug!(
                         record = body.record,
                         header,
-                        "carried copy refused: the turn reaches back over \
+                        "carried copy stopped: the turn reaches back over \
                          the step whose write this pass cannot name",
                     );
                     continue;
@@ -1188,8 +1180,7 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                 defined = Some(at);
             }
             let Some(defined) = defined.filter(|_| !again) else {
-                #[cfg(feature = "tracing")]
-                ::tracing::debug!(
+                ::wasm_direct_core::tracing::debug!(
                     record = body.record,
                     again,
                     within = range
@@ -1205,16 +1196,15 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                                 && writes_integer(other) == Some(from)
                         })
                         .count(),
-                    "carried copy refused: the source is written by other \
+                    "carried copy stopped: the source is written by other \
                      than one live step",
                 );
                 continue;
             };
             if defined < header || defined >= copy {
-                #[cfg(feature = "tracing")]
-                ::tracing::debug!(
+                ::wasm_direct_core::tracing::debug!(
                     record = body.record,
-                    "carried copy refused: the definition stands outside \
+                    "carried copy stopped: the definition stands outside \
                      the turn",
                 );
                 continue;
@@ -1231,10 +1221,9 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                     },
                 );
             if seeds_elsewhere {
-                #[cfg(feature = "tracing")]
-                ::tracing::debug!(
+                ::wasm_direct_core::tracing::debug!(
                     record = body.record,
-                    "carried copy refused: the definition reads the register \
+                    "carried copy stopped: the definition reads the register \
                      it writes",
                 );
                 continue;
@@ -1283,15 +1272,14 @@ pub fn coalesce_carried_copies(named: Passing<'_>) {
                 && entered.is_none()
                 && leaves.is_none();
             if !confined {
-                #[cfg(feature = "tracing")]
-                ::tracing::debug!(
+                ::wasm_direct_core::tracing::debug!(
                     record = body.record,
                     escapes,
                     survives,
                     shadowed,
                     entered,
                     leaves,
-                    "carried copy refused: the turn is not confined",
+                    "carried copy stopped: the turn is not confined",
                 );
                 continue;
             }
@@ -1411,10 +1399,10 @@ fn argued(register: Register) -> bool {
 /// second list here would be the format's number written twice.
 ///
 /// **This is what lets a walk answer about an argument register at all.**
-/// Refusing those registers outright is the other way to be safe about them,
+/// Stopping those registers outright is the other way to be safe about them,
 /// and it costs every one of the low registers a frontend hands out as
 /// working storage: the reach a call has and the reach a return has are two
-/// places, and naming those two places is narrower than refusing a register
+/// places, and naming those two places is narrower than stopping a register
 /// everywhere it stands.
 fn abi() -> u32 {
     Register::EVERY
@@ -1522,7 +1510,7 @@ struct Touched {
 /// reads, and the definition it would have kept is dropped only where the
 /// walk over-stated them, while an unread restore under-states kills and
 /// keeps every definition alive across it. Such a row is a malformed program
-/// [`crate::walk::framed`] refuses before anything is written.
+/// [`crate::walk::framed`] stops before anything is written.
 fn preserved(step: &Step) -> Touched {
     let Ok(Some(moves)) = crate::walk::framed(step) else {
         return Touched::default();
@@ -1621,7 +1609,7 @@ impl Walked {
     /// body ends, and what a caller reads there is the second reach no
     /// operand names. [`abi`] answers it, so an argument register carrying a
     /// value out of the body is live at the exit and a walk may be asked
-    /// about that register instead of refusing it wherever it stands.
+    /// about that register instead of stopping it wherever it stands.
     ///
     /// The mask is added wherever a step has no live step behind it inside
     /// the body, and not only where it has no landing either. A body whose
@@ -1707,16 +1695,16 @@ fn leaves(step: &Step) -> bool {
 /// **It answers nothing for everything it cannot see.** A jump table's arms
 /// live outside [`Step::target`]; a transfer whose target the decoder did not
 /// resolve names no step; a target landing outside the body is a path out of
-/// the walk. Each of those refuses the whole body rather than resting on a
+/// the walk. Each of those stops the whole body rather than resting on a
 /// walk that stopped early, and a walk that has not settled within
-/// [`LIVENESS_ROUNDS`] refuses for the same reason: the answer grows from
+/// [`LIVENESS_ROUNDS`] stops for the same reason: the answer grows from
 /// empty, so an unsettled walk under-states liveness, and under-stated
 /// liveness is the one direction that drops a value something still reads.
 ///
 /// A call reads what no operand of it names, and so does the body's exit.
 /// Both reaches are stated inside the walk rather than guarded around it:
 /// [`touched`] gives a call the whole of [`abi`] as reads, and [`Walked`]
-/// gives the step reaching nothing the same mask as its live-out. Refusing
+/// gives the step reaching nothing the same mask as its live-out. Stopping
 /// every argument register instead was the other way to be safe, and it cost
 /// every low register a frontend hands out as working storage — which is
 /// where the copies a shaping pass exists to remove actually stand.
@@ -1727,7 +1715,7 @@ fn leaves(step: &Step) -> bool {
 /// one of the four layouts that function names; asked the narrow way, that
 /// row's taken edge is a path this walk never follows, and a path not
 /// followed is liveness under-stated. A jump goes to its target and nowhere
-/// else, a call comes back, a table reaches arms this cannot see and refuses
+/// else, a call comes back, a table reaches arms this cannot see and stops
 /// the body, a return and a trap reach nothing at all — which is [`leaves`]'s
 /// answer and not [`Step::transfers`]'s — and everything else reaches the
 /// step behind it. A step with nothing behind it inside its own body reaches
@@ -1826,7 +1814,7 @@ fn walked(bodies: &Bodies, body: &Body) -> Option<Walked> {
 ///
 /// It is not [`coalesce_carried_copies`]. That one closes a *turn*: it needs
 /// a back edge, it renames every naming of the register between the
-/// definition and the copy, and it refuses a body holding any step whose
+/// definition and the copy, and it stops a body holding any step whose
 /// write it cannot name — which is every body that calls anything, and the
 /// bodies that call are where the allocation scenarios spend their time. This
 /// one reads two adjacent steps, rewrites one destination slot, and needs
@@ -1858,11 +1846,10 @@ fn walked(bodies: &Bodies, body: &Body) -> Option<Walked> {
 /// Accepted copies of one body are kept apart by index: a copy whose
 /// definition is the copy a previous rewrite has already dropped would be
 /// proved against a step that is no longer there.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "coalesce_defined_copies",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn coalesce_defined_copies(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -1995,12 +1982,12 @@ pub fn coalesce_defined_copies(named: Passing<'_>) {
 /// * the register is dead across the two reaches no operand names as well as
 ///   the ones operands do, which [`touched`] and [`Walked::after`] answer by
 ///   giving a call and the body's exit the whole of [`abi`] — an argument
-///   register is asked about here rather than refused, because refusing it gave
+///   register is asked about here rather than stopped, because stopping it gave
 ///   up every low register a frontend hands out as working storage;
-/// * the row refuses on nothing, which [`::polyasm_format::fault`] states: a
-///   division by zero and an overflow-trapping add are refusals a guest can
-///   observe, and a refusal dropped because its *answer* was unread is a
-///   program that stops stopping;
+/// * the row stops on nothing, which [`::polyasm_format::fault`] states: a
+///   division by zero and an overflow-trapping add are stops a guest can
+///   observe, and a stop dropped because its *answer* was unread is a program
+///   that stops stopping;
 /// * the row touches no memory at all — not the families [`access`] admits but
 ///   every one the registry declares — because a load is a read of the guest's
 ///   own address space and a store is a write to it, and neither is answered
@@ -2008,11 +1995,10 @@ pub fn coalesce_defined_copies(named: Passing<'_>) {
 /// * the step transfers nowhere, so dropping it cannot drop an edge;
 /// * and the register is dead on every path out of the step, which [`escaping`]
 ///   answers by walking the body's transfers backwards.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "drop_dead_definitions",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn drop_dead_definitions(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -2073,7 +2059,7 @@ pub fn drop_dead_definitions(named: Passing<'_>) {
 ///
 /// Nothing for a step that does anything else. The four questions are asked
 /// of the registry and never of a list here: what the row writes, what it
-/// refuses on, what memory it reaches and where it goes. A row added to any
+/// stops on, what memory it reaches and where it goes. A row added to any
 /// of those families is answered by the registry the day it lands, which is
 /// the difference between a guard and a list somebody wrote once.
 fn spare(step: &Step) -> Option<Register> {
@@ -2115,11 +2101,10 @@ fn spare(step: &Step) -> Option<Register> {
 /// The jump may not be landed on. A jump something else reaches is a
 /// destination as well as a transfer, and dropping it would send whatever
 /// reached it to the step behind instead.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "fold_branch_over_jump",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn fold_branch_over_jump(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -2245,11 +2230,10 @@ struct Branched {
 /// there ran the pair from its first row, and the fused row is that pair; the
 /// arena's own [`Bodies::live_within`] moves such a landing onto the row that
 /// replaced it.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "fuse_branched_comparisons",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn fuse_branched_comparisons(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -2541,7 +2525,7 @@ impl Cell {
 /// value forwarded was a pointer, what comes out is a store through a base
 /// holding nothing.
 ///
-/// That is not a refusal and no census can see it: the record links, the walk
+/// That is not a stop and no census can see it: the record links, the walk
 /// runs, and one store lands at the displacement alone. Both frontends stood
 /// on it, because the table is downstream of either lowering and neither one
 /// can see it — a frontend that never handed a live base away still had the
@@ -2566,15 +2550,14 @@ impl Cell {
 /// `regex-stage-2` both stopped on it: a discriminant read that way stood at
 /// the *address* of the element rather than its value, `0x00098130` where
 /// `0x00000001` was owed, and a switch over it left by the arm that panics.
-/// With the cell refused both exports walk, and the load is emitted.
+/// With the cell stopped both exports walk, and the load is emitted.
 ///
 /// Only the integer file is asked about, because a float destination is not a
 /// register any address is formed from and cannot be the base of anything.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "forward_memory",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn forward_memory(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -2828,11 +2811,10 @@ fn push_cell(named: Pushing<'_>) {
 }
 
 /// Drops every move that names its own destination, and every no-operation.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "drop_identity_moves",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn drop_identity_moves(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -2856,11 +2838,10 @@ pub fn drop_identity_moves(named: Passing<'_>) {
 }
 
 /// Runs every pass the options turned on, as many times as they asked.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "run_passes",
-    level = tracing::Level::INFO,
-    skip(named),
-))]
+    level = Level::INFO,
+)]
 pub fn run(named: Passing<'_>) {
     let Passing {
         bodies,
@@ -2868,7 +2849,7 @@ pub fn run(named: Passing<'_>) {
         metrics,
     } = named;
     // SAFETY: every body and every step in this arena entered through
-    // `Bodies::push_body` or `Bodies::push_step`, both of which refuse once
+    // `Bodies::push_body` or `Bodies::push_step`, both of which stop once
     // the count would leave the `u32` numbering, so both lengths fit.
     unsafe {
         metrics.records = u32::from_usize_unchecked(bodies.bodies().len());

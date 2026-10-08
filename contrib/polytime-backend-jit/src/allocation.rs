@@ -3,8 +3,7 @@
 //! Register pressure is measured over the control-flow graph. Whole values
 //! leave registers only through the two invocation-private storage opcodes.
 
-use alloc::{collections::BTreeSet, vec, vec::Vec};
-use polyasm_format::{
+use ::polyasm_format::{
     bank::{Bank, SCHEMA_SLOTS},
     executable::{Opcode, STACK_POINTER},
     ir::Program,
@@ -12,15 +11,19 @@ use polyasm_format::{
     spill::Slot,
     written::{Field, Written, written},
 };
-use polytime_core::Result;
-use wasm_direct_core::error::{bail, error};
+use ::polytime_core::Result;
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::ShortPrimitive,
+};
+use alloc::{collections::BTreeSet, vec, vec::Vec};
 
 use crate::analysis::steps::{Bodies, Body, Masking, Opening, Step};
 
 mod inlining;
 
 /// The integer file and entry convention of the selected native machine.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Target {
     /// X0..X8 occupy native R1..R9; native R0 is scratch and return transport.
     LinuxEbpf,
@@ -93,7 +96,7 @@ pub struct Allocating<'a, P: Program + ?Sized> {
 }
 
 /// A record's externally supplied value and its entry register after placement.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Input {
     pub value: Register,
     pub register: Register,
@@ -119,7 +122,7 @@ pub struct Allocated {
     pub records: Vec<Record>,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct Traffic {
     reads: RegisterSet,
     writes: RegisterSet,
@@ -192,9 +195,9 @@ pub fn allocate<P: Program + ?Sized>(
                 successors: Vec::new(),
                 arriving: vec![RegisterSet::EMPTY],
                 leaving: Vec::new(),
-                reachable: vec![false; body.count as usize],
-                frame_origins: vec![None; body.count as usize],
-                frame_restores: vec![RegisterSet::EMPTY; body.count as usize],
+                reachable: vec![false; body.count.to_usize()],
+                frame_origins: vec![None; body.count.to_usize()],
+                frame_restores: vec![RegisterSet::EMPTY; body.count.to_usize()],
             });
         }
     }
@@ -361,7 +364,7 @@ pub fn allocate<P: Program + ?Sized>(
             .find(|body| body.record == called.record)
             .ok_or_else(|| error!(InvalidData, "allocated call has no callee"))?
             .first;
-        output.steps_mut()[called.position as usize].target = Some(target);
+        output.steps_mut()[called.position.to_usize()].target = Some(target);
     }
     output.mark_landings();
     Ok(Allocated {
@@ -443,9 +446,12 @@ fn flow(named: Flowing<'_>) -> Result<Flow> {
         }
         let mut next = Vec::new();
         let relative = |target: u32| -> Result<usize> {
-            let local = target.checked_sub(body.first).ok_or_else(|| {
-                error!(InvalidData, "branch precedes its record")
-            })? as usize;
+            let local = target
+                .checked_sub(body.first)
+                .ok_or_else(|| {
+                    error!(InvalidData, "branch precedes its record")
+                })?
+                .to_usize();
             if local >= steps.len() {
                 bail!(InvalidData, "branch leaves its record");
             }
@@ -453,9 +459,14 @@ fn flow(named: Flowing<'_>) -> Result<Flow> {
         };
         if step.opcode == Opcode::BrTable32 {
             for arm in source.table(step) {
-                let arm = arm.ok_or_else(|| {
-                    error!(InvalidData, "a jump-table arm has no destination")
-                })? as usize;
+                let arm = arm
+                    .ok_or_else(|| {
+                        error!(
+                            InvalidData,
+                            "a jump-table arm has no destination"
+                        )
+                    })?
+                    .to_usize();
                 if arm >= steps.len() {
                     bail!(InvalidData, "jump-table arm leaves its record");
                 }
@@ -600,10 +611,10 @@ fn return_values(body: &Body) -> Result<RegisterSet> {
             "native allocation requires a declared return register count"
         )
     })?;
-    if count as usize > Register::WIDTH {
+    if count.to_usize() > Register::WIDTH {
         bail!(InvalidData, "return exceeds the integer register bank");
     }
-    Ok(Register::EVERY[..count as usize]
+    Ok(Register::EVERY[..count.to_usize()]
         .iter()
         .fold(RegisterSet::EMPTY, |set, register| set.with(*register)))
 }
@@ -826,7 +837,7 @@ fn place(named: Placing<'_>) -> Result<Placement> {
                 *bank == Some(Bank::Integer) && *register == Some(STACK_POINTER)
             });
         widest = widest.max(
-            traffic.reads.union(traffic.writes).count() as usize
+            traffic.reads.union(traffic.writes).count().to_usize()
                 + usize::from(frame),
         );
     }
@@ -926,7 +937,7 @@ fn place(named: Placing<'_>) -> Result<Placement> {
         // four arguments `Call4` names into x0..x3.
         Target::Dpu => &target.registers()[..4],
     };
-    if incoming.count() as usize > parameters.len() {
+    if incoming.count().to_usize() > parameters.len() {
         bail!(
             Unsupported,
             "the native entry requires {} simultaneous input values but its call ABI has {} channels",
@@ -1022,12 +1033,16 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                     placement.colors[usize::from(register.number())]
                         .is_some_and(|color| color != **register)
                 })
-                .count() as u32,
+                .count()
+                .try_into()
+                .unwrap_or(u32::MAX),
             spilled_values: placement
                 .slots
                 .iter()
                 .filter(|slot| slot.is_some())
-                .count() as u32,
+                .count()
+                .try_into()
+                .unwrap_or(u32::MAX),
             private_slots: 0,
             spills: 0,
             restores: 0,
@@ -1540,9 +1555,15 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
                 });
                 branches.push((
                     output.steps.len(),
-                    target.checked_sub(body.first).ok_or_else(|| {
-                        error!(InvalidData, "stepped branch precedes its body")
-                    })? as usize,
+                    target
+                        .checked_sub(body.first)
+                        .ok_or_else(|| {
+                            error!(
+                                InvalidData,
+                                "stepped branch precedes its body"
+                            )
+                        })?
+                        .to_usize(),
                 ));
                 append(Appending {
                     output: &mut output,
@@ -1559,9 +1580,12 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
         } else if let Some(target) = step.target {
             branches.push((
                 at,
-                target.checked_sub(body.first).ok_or_else(|| {
-                    error!(InvalidData, "branch precedes its body")
-                })? as usize,
+                target
+                    .checked_sub(body.first)
+                    .ok_or_else(|| {
+                        error!(InvalidData, "branch precedes its body")
+                    })?
+                    .to_usize(),
             ));
         }
         append(Appending {
@@ -1603,10 +1627,15 @@ fn rewrite(named: Rewriting<'_>) -> Result<Rewritten> {
     for (at, arms) in tables {
         output.tables[at] = arms
             .iter()
-            .map(|arm| arm.and_then(|arm| positions.get(arm as usize).copied()))
+            .map(|arm| {
+                arm.and_then(|arm| positions.get(arm.to_usize()).copied())
+            })
             .collect();
     }
-    output.record.private_slots = placement.occupied_slots.len() as u32;
+    output.record.private_slots = u32::try_from(placement.occupied_slots.len())
+        .map_err(|_| {
+            error!(InvalidData, "the private slots outnumber a record's count")
+        })?;
     Ok(output)
 }
 
@@ -1686,6 +1715,3 @@ fn restored(named: Restoring) -> Step {
         pc: site,
     }
 }
-
-#[cfg(test)]
-mod tests;

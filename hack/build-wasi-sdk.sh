@@ -3,7 +3,7 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -e -o pipefail
 
 ###########################################################
@@ -28,5 +28,4 @@ cmake -G Ninja -S './3rd/wasi-sdk' \
     -D'CMAKE_C_COMPILER_WORKS=ON' \
     -D'CMAKE_CXX_COMPILER_WORKS=ON'
 
-# TODO: To be implemented!
 cmake --build 'build/wasi-sdk/sysroot' --target install

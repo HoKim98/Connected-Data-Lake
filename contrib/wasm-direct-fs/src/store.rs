@@ -23,6 +23,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::store::WRITER_PART;
 use crate::{Filesystem, Stat, rows::Values};
 
 /// A blocking handle on one root.
@@ -50,8 +51,14 @@ pub fn attached_or_default() -> Option<&'static Store> {
     if let Some(store) = attached() {
         return Some(store);
     }
-    let home = |name: &str| std::env::var_os(name).filter(|value| !value.is_empty()).map(std::path::PathBuf::from);
-    let root = home("XDG_CACHE_HOME").or_else(|| home("HOME").map(|home| home.join(".cache")))?.join("wasm-direct-fs");
+    let home = |name: &str| {
+        std::env::var_os(name)
+            .filter(|value| !value.is_empty())
+            .map(std::path::PathBuf::from)
+    };
+    let root = home("XDG_CACHE_HOME")
+        .or_else(|| home("HOME").map(|home| home.join(".cache")))?
+        .join("wasm-direct-fs");
     std::fs::create_dir_all(&root).ok()?;
     Some(attach(root.to_str()?))
 }
@@ -65,24 +72,29 @@ pub struct Writer {
     answer: Option<thread::JoinHandle<Result<String>>>,
 }
 
-/// Bytes a [`Writer`] hands over at once.
-const WRITER_PART: usize = 1 << 20;
-
 impl Writer {
     fn hand_over(&mut self) -> std::io::Result<()> {
         if self.held.is_empty() {
             return Ok(());
         }
-        let part = core::mem::replace(&mut self.held, Vec::with_capacity(WRITER_PART));
-        self.parts.as_ref().ok_or(std::io::ErrorKind::BrokenPipe)?.send(part).map_err(|_| std::io::ErrorKind::BrokenPipe.into())
+        let part =
+            core::mem::replace(&mut self.held, Vec::with_capacity(WRITER_PART));
+        self.parts
+            .as_ref()
+            .ok_or(std::io::ErrorKind::BrokenPipe)?
+            .send(part)
+            .map_err(|_| std::io::ErrorKind::BrokenPipe.into())
     }
 
     /// Publishes the file and answers the object key of its contents.
     pub fn finish(mut self) -> Result<String> {
-        self.hand_over().map_err(|_| Error::from(ErrorKind::BrokenPipe))?;
+        self.hand_over()
+            .map_err(|_| Error::from(ErrorKind::BrokenPipe))?;
         self.parts = None;
         let answer = self.answer.take().ok_or(ErrorKind::BrokenPipe)?;
-        answer.join().map_err(|_| Error::from(ErrorKind::BrokenPipe))?
+        answer
+            .join()
+            .map_err(|_| Error::from(ErrorKind::BrokenPipe))?
     }
 }
 
@@ -101,7 +113,11 @@ impl std::io::Write for Writer {
 }
 
 /// The object key a write answered in its row, or the standing row's.
-async fn written(fs: Filesystem, name: &str, row: serde_json::Value) -> Result<String> {
+async fn written(
+    fs: Filesystem,
+    name: &str,
+    row: serde_json::Value,
+) -> Result<String> {
     match row.get("object").and_then(serde_json::Value::as_str) {
         Some(key) => Ok(String::from(key)),
         None => Ok(fs.stat(name).await?.object),
@@ -111,7 +127,9 @@ async fn written(fs: Filesystem, name: &str, row: serde_json::Value) -> Result<S
 impl Store {
     /// Opens a store on `root`.
     pub fn open(root: &str) -> Self {
-        Self { fs: Filesystem::new(String::from(root).leak()) }
+        Self {
+            fs: Filesystem::new(String::from(root).leak()),
+        }
     }
 
     /// The filesystem this store commands.
@@ -145,7 +163,8 @@ impl Store {
             .name(String::from("wasm-direct-fs-writer"))
             .spawn(move || {
                 wasm_direct_core::try_block_on(async move {
-                    let expected = fs.stat(&name).await.ok().map(|stat| stat.object);
+                    let expected =
+                        fs.stat(&name).await.ok().map(|stat| stat.object);
                     let mut fill = |buffer: &mut Vec<u8>| match arrive.recv() {
                         Ok(part) => {
                             buffer.extend_from_slice(&part);
@@ -153,12 +172,18 @@ impl Store {
                         }
                         Err(_) => true,
                     };
-                    let row = fs.write_parts_if(&name, expected.as_deref(), &mut fill).await?;
+                    let row = fs
+                        .write_parts_if(&name, expected.as_deref(), &mut fill)
+                        .await?;
                     written(fs, &name, row).await
                 })
             })
             .map_err(|_| Error::from(ErrorKind::OutOfMemory))?;
-        Ok(Writer { parts: Some(parts), held: Vec::with_capacity(WRITER_PART), answer: Some(answer) })
+        Ok(Writer {
+            parts: Some(parts),
+            held: Vec::with_capacity(WRITER_PART),
+            answer: Some(answer),
+        })
     }
 
     /// The entries of a directory: each name, and whether it is a directory.
@@ -172,7 +197,13 @@ impl Store {
                 .filter_map(|entry| {
                     let name = entry.get("name")?.as_str()?;
                     let leaf = name.rsplit('/').next().unwrap_or(name);
-                    Some((String::from(leaf), entry.get("directory").and_then(serde_json::Value::as_bool) == Some(true)))
+                    Some((
+                        String::from(leaf),
+                        entry
+                            .get("directory")
+                            .and_then(serde_json::Value::as_bool)
+                            == Some(true),
+                    ))
                 })
                 .collect())
         })
@@ -185,17 +216,30 @@ impl Store {
     }
 
     /// Reads up to `length` bytes of a file from `offset`.
-    pub fn read_range(&self, name: &str, offset: u64, length: u64) -> Result<Vec<u8>> {
+    pub fn read_range(
+        &self,
+        name: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>> {
         let name = String::from(name);
-        self.run(move |fs| async move { fs.read_range(&name, offset, length).await })
+        self.run(
+            move |fs| async move { fs.read_range(&name, offset, length).await },
+        )
     }
 
     /// Reads up to `length` bytes of the object `key` from `offset`.
-    pub fn read_object(&self, key: &str, offset: u64, length: u64) -> Result<Vec<u8>> {
+    pub fn read_object(
+        &self,
+        key: &str,
+        offset: u64,
+        length: u64,
+    ) -> Result<Vec<u8>> {
         let key = String::from(key);
         self.run(move |fs| async move {
             let mut buffer = Vec::new();
-            fs.read_object_into(&key, offset, length, &mut buffer).await?;
+            fs.read_object_into(&key, offset, length, &mut buffer)
+                .await?;
             Ok(buffer)
         })
     }
@@ -215,15 +259,29 @@ impl Store {
     /// Replaces a file and answers the object key of its contents.
     pub fn write(&self, name: &str, bytes: Vec<u8>) -> Result<String> {
         let name = String::from(name);
-        self.run(move |fs| async move { written(fs, &name, fs.write(&name, &bytes).await?).await })
+        self.run(move |fs| async move {
+            written(fs, &name, fs.write(&name, &bytes).await?).await
+        })
     }
 
     /// Replaces a file while its row names `expected` (`None`: an absent
     /// name) and answers the object key of its contents.
-    pub fn write_if(&self, name: &str, bytes: Vec<u8>, expected: Option<&str>) -> Result<String> {
+    pub fn write_if(
+        &self,
+        name: &str,
+        bytes: Vec<u8>,
+        expected: Option<&str>,
+    ) -> Result<String> {
         let name = String::from(name);
         let expected = expected.map(String::from);
-        self.run(move |fs| async move { written(fs, &name, fs.write_if(&name, &bytes, expected.as_deref()).await?).await })
+        self.run(move |fs| async move {
+            written(
+                fs,
+                &name,
+                fs.write_if(&name, &bytes, expected.as_deref()).await?,
+            )
+            .await
+        })
     }
 
     /// Removes a file or a directory.
@@ -233,10 +291,17 @@ impl Store {
     }
 
     /// Publishes one row file under `area` and answers its name.
-    pub fn publish_rows(&self, area: &str, columns: Vec<(String, Values)>) -> Result<String> {
+    pub fn publish_rows(
+        &self,
+        area: &str,
+        columns: Vec<(String, Values)>,
+    ) -> Result<String> {
         let area = String::from(area);
         self.run(move |fs| async move {
-            let named: Vec<(&str, Values)> = columns.iter().map(|(name, values)| (name.as_str(), values.clone())).collect();
+            let named: Vec<(&str, Values)> = columns
+                .iter()
+                .map(|(name, values)| (name.as_str(), values.clone()))
+                .collect();
             let published = fs.publish_rows(&area, &named).await;
             let _ = fs.flush().await;
             published

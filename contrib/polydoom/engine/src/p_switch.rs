@@ -11,29 +11,28 @@ use crate::r_data::RDataState;
 
 use crate::line_effects::use_rule;
 use crate::p_setup::LineId;
-use crate::p_setup::SectorId;
 use crate::p_spec::Button;
 
+pub use crate::consts::p_switch::{
+    BUTTONTIME, EMPTY_BUTTON, MAXBUTTONS, MAXSWITCHES,
+};
 use crate::r_data::texture_num_for_name;
-use crate::s_sound::s_start_sound;
 use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum BWhere {
     Top,
     Middle,
     Bottom,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct SwitchList {
     pub name1: FixedCStr<9>,
     pub name2: FixedCStr<9>,
     pub episode: i16,
 }
-pub const MAXSWITCHES: usize = 50;
-pub const MAXBUTTONS: usize = 16;
-pub const BUTTONTIME: i32 = 35;
 pub static ALPH_SWITCH_LIST: [SwitchList; 41] = [
     SwitchList {
         name1: FixedCStr(*b"SW1BRCOM\0"),
@@ -241,13 +240,6 @@ pub static ALPH_SWITCH_LIST: [SwitchList; 41] = [
         episode: 0,
     },
 ];
-pub const EMPTY_BUTTON: Button = Button {
-    line: LineId(0),
-    position: BWhere::Top,
-    btexture: 0,
-    btimer: 0,
-    soundorg: SectorId(0),
-};
 
 pub struct PSwitchState {
     pub switchlist: [i32; 100],
@@ -271,7 +263,9 @@ pub fn init_switch_list(
     r_data: &RDataState,
 ) {
     let mut episode: i32 = 1;
-    if doomstat.gamemode == GameMode::Registered || doomstat.gamemode == GameMode::Retail {
+    if doomstat.gamemode == GameMode::Registered
+        || doomstat.gamemode == GameMode::Retail
+    {
         episode = 2;
     } else if doomstat.gamemode == GameMode::Commercial {
         episode = 3;
@@ -284,9 +278,11 @@ pub fn init_switch_list(
             break;
         }
         if i32::from(entry.episode) <= episode {
-            p_switch.switchlist[index.idx()] = texture_num_for_name(r_data, &entry.name1.as_str());
+            p_switch.switchlist[index.idx()] =
+                texture_num_for_name(r_data, &entry.name1.as_str());
             index += 1;
-            p_switch.switchlist[index.idx()] = texture_num_for_name(r_data, &entry.name2.as_str());
+            p_switch.switchlist[index.idx()] =
+                texture_num_for_name(r_data, &entry.name2.as_str());
             index += 1;
         }
     }
@@ -300,7 +296,9 @@ pub fn start_button(
     time: i32,
 ) {
     for i in 0..MAXBUTTONS {
-        if p_switch.buttonlist[i].btimer != 0 && p_switch.buttonlist[i].line == line {
+        if p_switch.buttonlist[i].btimer != 0
+            && p_switch.buttonlist[i].line == line
+        {
             return;
         }
     }
@@ -316,14 +314,21 @@ pub fn start_button(
     }
     error("P_StartButton: no button slots left!");
 }
-pub fn change_switch_texture(state: &mut GameState, line: LineId, use_again: bool) {
+pub fn change_switch_texture(
+    state: &mut GameState,
+    line: LineId,
+    use_again: bool,
+) {
     if !use_again {
         state.world.p_setup.line_mut(line).special = 0;
     }
     let sidenum0 = state.world.p_setup.line(line).front_side().0;
-    let tex_top: i32 = i32::from(state.world.p_setup.sides[sidenum0 as usize].toptexture);
-    let tex_mid: i32 = i32::from(state.world.p_setup.sides[sidenum0 as usize].midtexture);
-    let tex_bot: i32 = i32::from(state.world.p_setup.sides[sidenum0 as usize].bottomtexture);
+    let tex_top: i32 =
+        i32::from(state.world.p_setup.sides[sidenum0 as usize].toptexture);
+    let tex_mid: i32 =
+        i32::from(state.world.p_setup.sides[sidenum0 as usize].midtexture);
+    let tex_bot: i32 =
+        i32::from(state.world.p_setup.sides[sidenum0 as usize].bottomtexture);
     let sound = if i32::from(state.world.p_setup.line(line).special) == 11 {
         SfxName::Swtchx
     } else {
@@ -333,7 +338,9 @@ pub fn change_switch_texture(state: &mut GameState, line: LineId, use_again: boo
         if state.world.p_switch.switchlist[i.idx()] == tex_top {
             s_start_sound(
                 state,
-                SoundOrigin::Sector(state.world.p_switch.buttonlist[0].soundorg),
+                SoundOrigin::Sector(
+                    state.world.p_switch.buttonlist[0].soundorg,
+                ),
                 sound,
             );
             state.world.p_setup.sides[sidenum0 as usize].toptexture =
@@ -353,7 +360,9 @@ pub fn change_switch_texture(state: &mut GameState, line: LineId, use_again: boo
         } else if state.world.p_switch.switchlist[i.idx()] == tex_mid {
             s_start_sound(
                 state,
-                SoundOrigin::Sector(state.world.p_switch.buttonlist[0].soundorg),
+                SoundOrigin::Sector(
+                    state.world.p_switch.buttonlist[0].soundorg,
+                ),
                 sound,
             );
             state.world.p_setup.sides[sidenum0 as usize].midtexture =
@@ -373,7 +382,9 @@ pub fn change_switch_texture(state: &mut GameState, line: LineId, use_again: boo
         } else if state.world.p_switch.switchlist[i.idx()] == tex_bot {
             s_start_sound(
                 state,
-                SoundOrigin::Sector(state.world.p_switch.buttonlist[0].soundorg),
+                SoundOrigin::Sector(
+                    state.world.p_switch.buttonlist[0].soundorg,
+                ),
                 sound,
             );
             state.world.p_setup.sides[sidenum0 as usize].bottomtexture =
@@ -393,7 +404,12 @@ pub fn change_switch_texture(state: &mut GameState, line: LineId, use_again: boo
         }
     }
 }
-pub fn use_special_line(state: &mut GameState, thing: MobjId, line: LineId, side: i32) -> bool {
+pub fn use_special_line(
+    state: &mut GameState,
+    thing: MobjId,
+    line: LineId,
+    side: i32,
+) -> bool {
     let linev = state.world.p_setup.line(line);
     if side != 0 && i32::from(linev.special) != 124 {
         return false;

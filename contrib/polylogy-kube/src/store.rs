@@ -4,8 +4,8 @@
 //!   read lock).
 //! - `snapshot.json` holds `{"seq": S, "objects": {key: object}}`.
 //! - `journal.jsonl` starts with `{"base": S}` and holds one event per line,
-//!   `{"seq": N, "type": "ADDED" | "MODIFIED" | "DELETED", "key": K,
-//!   "object": O}`. Loading replays every line above the snapshot's `seq`.
+//!   `{"seq": N, "type": "ADDED" | "MODIFIED" | "DELETED", "key": K, "object":
+//!   O}`. Loading replays every line above the snapshot's `seq`.
 //!
 //! Every write takes the next sequence number, which is also the object's
 //! `metadata.resourceVersion`; a list answers the store's sequence as its
@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// The kind of one change.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Change {
     Added,
     Modified,
@@ -116,7 +116,9 @@ impl Store {
                 .and_then(|seq| u64::try_from(seq).ok())
                 .unwrap_or(0);
             self.seq = self.base;
-            if let Some(Value::Object(objects)) = json::at(&snapshot, &["objects"]) {
+            if let Some(Value::Object(objects)) =
+                json::at(&snapshot, &["objects"])
+            {
                 for (key, object) in objects {
                     self.objects.insert(key.clone(), object.clone());
                 }
@@ -131,7 +133,8 @@ impl Store {
                 let Ok(record) = serde_json::from_slice::<Value>(line) else {
                     continue;
                 };
-                let Some(seq) = record.get("seq").and_then(Value::as_u64) else {
+                let Some(seq) = record.get("seq").and_then(Value::as_u64)
+                else {
                     continue;
                 };
                 self.journal_records += 1;
@@ -174,7 +177,12 @@ impl Store {
     }
 
     /// One object by storage name, namespace and name.
-    pub fn find(&self, storage: &str, namespace: &str, name: &str) -> Option<&Value> {
+    pub fn find(
+        &self,
+        storage: &str,
+        namespace: &str,
+        name: &str,
+    ) -> Option<&Value> {
         self.objects.get(&key(storage, namespace, name))
     }
 
@@ -192,7 +200,9 @@ impl Store {
 
     /// The objects of one storage name, cloned.
     pub fn all(&self, storage: &str, namespace: Option<&str>) -> Vec<Value> {
-        self.range(storage, namespace).map(|(_, object)| object.clone()).collect()
+        self.range(storage, namespace)
+            .map(|(_, object)| object.clone())
+            .collect()
     }
 
     /// Every key.
@@ -206,14 +216,20 @@ impl Store {
     pub fn put(&mut self, key: &str, mut object: Value) -> Value {
         let previous = self.objects.get(key);
         if let Some(previous) = previous {
-            let version = json::text(previous, &["metadata", "resourceVersion"]).to_owned();
+            let version =
+                json::text(previous, &["metadata", "resourceVersion"])
+                    .to_owned();
             json::object_mut(&mut object, &["metadata"])
                 .insert("resourceVersion".to_string(), Value::String(version));
             if *previous == object {
                 return object;
             }
         }
-        let change = if previous.is_some() { Change::Modified } else { Change::Added };
+        let change = if previous.is_some() {
+            Change::Modified
+        } else {
+            Change::Added
+        };
         self.seq += 1;
         json::object_mut(&mut object, &["metadata"]).insert(
             "resourceVersion".to_string(),
@@ -266,7 +282,10 @@ impl Store {
             return Ok(());
         }
         let journal = self.journal_path();
-        if io::read_head(&journal, 1).await?.is_none_or(|head| head.is_empty()) {
+        if io::read_head(&journal, 1)
+            .await?
+            .is_none_or(|head| head.is_empty())
+        {
             let mut header = json::bytes(&json!({ "base": self.base }));
             header.push(b'\n');
             header.append(&mut self.pending);
@@ -276,7 +295,9 @@ impl Store {
         self.journal_records += self.pending_records;
         self.pending.clear();
         self.pending_records = 0;
-        if self.journal_records > self.compact_records || self.journal_bytes > self.compact_bytes {
+        if self.journal_records > self.compact_records
+            || self.journal_bytes > self.compact_bytes
+        {
             self.compact().await?;
         }
         Ok(())
@@ -303,7 +324,8 @@ impl Store {
         let mut kept_bytes: u64 = 0;
         let mut keep = lines.len();
         while keep > 0 && lines.len() - keep < self.keep_records {
-            let size = u64::try_from(lines[keep - 1].len() + 1).unwrap_or(u64::MAX);
+            let size =
+                u64::try_from(lines[keep - 1].len() + 1).unwrap_or(u64::MAX);
             if kept_bytes.saturating_add(size) > budget {
                 break;
             }

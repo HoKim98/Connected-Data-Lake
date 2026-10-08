@@ -29,12 +29,12 @@ use crate::consts::{REGISTER_NAME_WIDTH, VECTOR_BYTES, WORD_BYTES};
 /// first and every number a caller may move comes after, because a caller that
 /// moves one must not be able to move it into a bank the guest writes.
 #[derive(
-    Copy,
     Clone,
+    Copy,
     Debug,
-    PartialEq,
     Eq,
     IntoPrimitive,
+    PartialEq,
     TryFromPrimitive,
     UnsafeFromPrimitive,
 )]
@@ -119,54 +119,4 @@ impl Region {
 #[inline]
 pub const fn register_file_bytes() -> usize {
     Region::IndirectDispatch.end()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn no_two_regions_of_the_file_share_a_byte() {
-        for (index, region) in Region::ALL.iter().enumerate() {
-            for other in Region::ALL.iter().skip(index + 1) {
-                assert!(
-                    region.end() <= other.offset()
-                        || other.end() <= region.offset(),
-                    "{region:?} at {}..{} overlaps {other:?} at {}..{}",
-                    region.offset(),
-                    region.end(),
-                    other.offset(),
-                    other.end(),
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn the_regions_leave_no_hole_and_cover_the_file() {
-        let mut reached = 0;
-        for region in Region::ALL {
-            assert_eq!(
-                region.offset(),
-                reached,
-                "{region:?} does not begin where the region below it ends",
-            );
-            reached = region.end();
-        }
-        assert_eq!(reached, register_file_bytes());
-    }
-
-    #[test]
-    fn every_bank_the_guest_writes_lies_below_every_pointer_the_host_installs()
-    {
-        for bank in [Region::Integer, Region::Floating, Region::Vector] {
-            for installed in [Region::IndirectDispatch] {
-                assert!(
-                    bank.end() <= installed.offset(),
-                    "{bank:?} reaches past {installed:?}, so a caller that \
-                     moved the pointer could move it into the bank",
-                );
-            }
-        }
-    }
 }

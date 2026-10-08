@@ -6,11 +6,11 @@
 
 Mailbox pointer는 Image B(`management-2026.2.2-arm64-image.bin`) `+0x834260`, Image A(`management-arm64-image.bin`) `+0x833260`이다. 관리 명령 128이 kind4 control(`≥0x62000`B)과 kind5 data(`≥0x1000`B) region을 준다.
 
-| control offset | 메모리 형식 |
-|---|---|
-| `0/4`, `8/12` | SQ head/tail u32, CQ head/tail u32; index mask `1023` |
-| `0x1000` | SQE `{opcode:u32=12,command_bytes:u32,text:[u8;256]}` |
-| `0x61008` | CQE signed status |
+| control offset | 메모리 형식                                           |
+| -------------- | ----------------------------------------------------- |
+| `0/4`, `8/12`  | SQ head/tail u32, CQ head/tail u32; index mask `1023` |
+| `0x1000`       | SQE `{opcode:u32=12,command_bytes:u32,text:[u8;256]}` |
+| `0x61008`      | CQE signed status                                     |
 
 SQ tail은 `(tail+1)&1023`, kind5 data는 magic `0xf2542022`, `+4` byte 수, `+320` UTF-8 본문이다.
 
@@ -26,31 +26,31 @@ invoke packet의 function은 `8`, parameter count는 `4`, 각 32B VALUE paramete
 
 OP-TEE `secure_atu.ta`(`management-2026.2.2-optee.bin`, load base `0xc000000000`)의 invoke entry `0xc00001ed08`은 cmd id(jump table `0xc00007fbf0`)로 OATU·IATU·PE-ATU register를 운용한다. `secure_atu_init`은 secure MMIO를 iatu `0x80000000`(64K), oatu `0x80010000`(64K), pe_atu `0x80040000`(512K, PE마다 `pe<<16` block), cc `0x180000`(4K), gic `0x3fe00000`(1M)로 맵한다. Register helper는 `(value, offset)` 순서이고, PE-ATU helper `0xc00001ea3c`는 offset에 `pe<<16`을 더한다. PE-ATU entry helper `0xc00001ea44(pe,i,target,size)`는 `0x2000+16i`에 target lo/hi, size lo/hi를 쓴다.
 
-| cmd | 함수 | parameter와 효과 |
-|---|---|---|
-| 0/1, 2/3, 4/5 | iatu, oatu, pe_atu write/read | `{offset, value}` |
-| 6 | pe_atu_default_setting | combined cluster binning의 set cluster마다 PE `p`: `0x3008=0`, `0x1200=0`, `0x1100=p+9`, `0x1104=1`, entry 0..15 = `{(p+8)<<29, 512 MiB}` |
-| 7 | HBM window | `{pe, base, size}`: `0x1008` base lo, `0x100c` `(base>>32)-0xc0`, `0x1010/0x1014` size; done byte `0xc0000a5eea+pe`=1 |
-| 8 | pe_atu_init | `{pe,fusion,virtual_id,multi}`: `0x20/0x24/0x38=1`; done byte가 0이면 HBM window `(multi?lowbit:pe)*0x17c000000+0xc020000000`, size `(multi?popcount:1)*0x17c000000`; done byte=0; entry i=`{0x40_0000_0000+i<<32, 4 GiB}`(i<16), entry virtual_id=`{0x1_0000_0000, 4 GiB}`; `0x3008=0x3ffff`; `0x0=1` |
-| 9 | PE ATU 해제 | `0x0=0`, `0x3008=0`, `0x38`, `0x24`, `0x20=0` |
-| 10 | run 상태 | `0x30`=enable, enable이면 `0x34=0x1ffff` |
-| 13 | oatu_pe_conf | OATU `0x3000+16i`(i<8): PE host window(lo, hi, `+0xc`) |
-| 14 | oatu_soc_conf | OATU `0x2000+16i`(i<32): SoC lookup |
-| 15 | oatu_p2p_conf | OATU `0x1000+16i`(i<16): peer PCI address lo/hi, `+8`=2(translated 0) |
-| 16 | oatu_default_slave_set | default slave reg `(vf+0x100)<<3` |
+| cmd           | 함수                          | parameter와 효과                                                                                                                                                                                                                                                                                       |
+| ------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 0/1, 2/3, 4/5 | iatu, oatu, pe_atu write/read | `{offset, value}`                                                                                                                                                                                                                                                                                      |
+| 6             | pe_atu_default_setting        | combined cluster binning의 set cluster마다 PE `p`: `0x3008=0`, `0x1200=0`, `0x1100=p+9`, `0x1104=1`, entry 0..15 = `{(p+8)<<29, 512 MiB}`                                                                                                                                                              |
+| 7             | HBM window                    | `{pe, base, size}`: `0x1008` base lo, `0x100c` `(base>>32)-0xc0`, `0x1010/0x1014` size; done byte `0xc0000a5eea+pe`=1                                                                                                                                                                                  |
+| 8             | pe_atu_init                   | `{pe,fusion,virtual_id,multi}`: `0x20/0x24/0x38=1`; done byte가 0이면 HBM window `(multi?lowbit:pe)*0x17c000000+0xc020000000`, size `(multi?popcount:1)*0x17c000000`; done byte=0; entry i=`{0x40_0000_0000+i<<32, 4 GiB}`(i<16), entry virtual_id=`{0x1_0000_0000, 4 GiB}`; `0x3008=0x3ffff`; `0x0=1` |
+| 9             | PE ATU 해제                   | `0x0=0`, `0x3008=0`, `0x38`, `0x24`, `0x20=0`                                                                                                                                                                                                                                                          |
+| 10            | run 상태                      | `0x30`=enable, enable이면 `0x34=0x1ffff`                                                                                                                                                                                                                                                               |
+| 13            | oatu_pe_conf                  | OATU `0x3000+16i`(i<8): PE host window(lo, hi, `+0xc`)                                                                                                                                                                                                                                                 |
+| 14            | oatu_soc_conf                 | OATU `0x2000+16i`(i<32): SoC lookup                                                                                                                                                                                                                                                                    |
+| 15            | oatu_p2p_conf                 | OATU `0x1000+16i`(i<16): peer PCI address lo/hi, `+8`=2(translated 0)                                                                                                                                                                                                                                  |
+| 16            | oatu_default_slave_set        | default slave reg `(vf+0x100)<<3`                                                                                                                                                                                                                                                                      |
 
 PE 주소 창 i(`0x80_0000_0000+i<<32`, i<16)는 PE-ATU entry i로 번역된다. Entry virtual_id는 local PE 공간 `0x1_0000_0000+pe<<29`을, 나머지 entry는 SoC 주소 `0x40_0000_0000+i<<32`를 거쳐 OATU p2p entry i(peer BAR)를 가리킨다. self/peer PE slice window 주소식은 [TUC_DMA.md](TUC_DMA.md)에 있다.
 
 관리 kernel `doorbell_req_work`(`0x360de4`, jump table `0x514c78`)는 host admin ID를 이 명령에 잇는다.
 
-| admin ID | 관리 kernel 함수 | PTA |
-|---|---|---|
-| 0 | `renegade_pe_atu_set_hbm(mask,base,size)` | 7 |
-| 1 | `renegade_oatu_pe_conf(pe, IOVA lo, hi, fn)`: 자체 module의 PE CQ 등록 | 13 |
-| 2 | `renegade_oatu_soc_conf` | 14 |
-| 3, 5 | `renegade_oatu_p2p_conf`; ID 5 `{vid,nnpu,translated,BAR2,BAR4}`는 entry vid=BAR2, entry `nnpu+each*vid..`(each=`(16-nnpu)/nnpu`)=BAR4 4 GiB 조각 | 15 |
-| 6 | `renegade_oatu_default_slave_set` | 16 |
-| 102, 103 | `renegade_npu_init(mask,vid,size,addr)`, `renegade_npu_deinit(mask)` | 8, 9 |
+| admin ID | 관리 kernel 함수                                                                                                                                  | PTA  |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| 0        | `renegade_pe_atu_set_hbm(mask,base,size)`                                                                                                         | 7    |
+| 1        | `renegade_oatu_pe_conf(pe, IOVA lo, hi, fn)`: 자체 module의 PE CQ 등록                                                                            | 13   |
+| 2        | `renegade_oatu_soc_conf`                                                                                                                          | 14   |
+| 3, 5     | `renegade_oatu_p2p_conf`; ID 5 `{vid,nnpu,translated,BAR2,BAR4}`는 entry vid=BAR2, entry `nnpu+each*vid..`(each=`(16-nnpu)/nnpu`)=BAR4 4 GiB 조각 | 15   |
+| 6        | `renegade_oatu_default_slave_set`                                                                                                                 | 16   |
+| 102, 103 | `renegade_npu_init(mask,vid,size,addr)`, `renegade_npu_deinit(mask)`                                                                              | 8, 9 |
 
 관리 kernel은 PE마다 owner word(`0x838178+pe*0x30+12`, 빈 PE는 `-1`)를 둔다. 102가 owner를 기록하고 103이 `-1`로 되돌린다. `renegade_pe_atu_set_hbm`(`0x35d084`, admin 0)은 mask의 PE마다 `renegade_npu_is_pe_in_use`(`0x36ff60`)를 호출해 owner가 남은 PE에서 `-16`을 반환하고, 공식 module은 이를 `pe atu command failed. -16`으로 기록한다. 103 없이 끝난 VM의 owner는 PCI function reset 뒤에도 남는다. 자체 module의 `peer.rs::program_atu`와 `pe.rs` NPU_INIT은 `-16`에 mask의 103 한 번과 재시도로 owner를 회수한다. host가 5 s 상한에서 `-110`으로 끝낸 102도 firmware 안에서 끝까지 진행해 owner를 남긴다. owner word는 관리 명령 100으로 읽고(`sfr.rs` `state` field), 공식 module의 관리 ioctl `0xc0f84e02`로 보낸 103이 남은 group을 해제한다(`examples/furiosa-npu-driver-rngd/runner/src/experiment.rs::release_owners`). 관리 Linux의 `/sys/kernel/debug/renegade/npu/show_npu_status`는 PE마다 occupied·npu_pe_ids·주파수를 관리 kernel log에 쓴다.
 

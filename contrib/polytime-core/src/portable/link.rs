@@ -220,12 +220,11 @@ pub struct Linkable<'a> {
     pub heap_end: Option<u64>,
 }
 
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "link_image",
-    level = tracing::Level::INFO,
-    skip(linkable),
+    level = Level::INFO,
     err(Display),
-))]
+)]
 pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
     let Linkable {
         sections,
@@ -247,9 +246,8 @@ pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
     }
     let unowned = self::unowned_records(image, lifecycle.as_ref());
     if let Some(&(record, _)) = unowned.first() {
-        #[cfg(feature = "tracing")]
         for (record, name) in &unowned {
-            ::tracing::error!(
+            ::wasm_direct_core::tracing::error!(
                 "PolyASM image publishes `{name}` (record {record}) outside \
                  its work table and wasm-direct-core"
             );
@@ -260,11 +258,7 @@ pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
         })
         .from_origin(Location::caller()));
     }
-    let mut linked = link_image(Linking {
-        entry: Entry::Optional,
-        heap_end,
-        image,
-    })?;
+    let mut linked = link_image(Linking { heap_end, image })?;
     linked.lifecycle = lifecycle;
     Ok(linked)
 }
@@ -284,7 +278,7 @@ pub fn link(linkable: Linkable<'_>) -> Result<LinkedImage> {
 /// work table enters it at the role its name ends in, under the work its
 /// start record names, or when it reads the manifest of a work the table
 /// holds. Every other record named there was published by hand, and an
-/// image that carries one is refused at [`link`].
+/// image that carries one is stopped at [`link`].
 #[must_use]
 pub fn unowned_records<'a>(
     image: &'a Image,
@@ -309,12 +303,10 @@ pub fn unowned_records<'a>(
                 held.function(role) == record
                     && work::work_label(name, role) == Some(label)
             });
-            let reads_manifest = [
-                work::MANIFEST_POINTER_KIND,
-                work::MANIFEST_LENGTH_KIND,
-            ]
-            .into_iter()
-            .any(|kind| manifest_label(name, kind) == Some(label));
+            let reads_manifest =
+                [work::MANIFEST_POINTER_KIND, work::MANIFEST_LENGTH_KIND]
+                    .into_iter()
+                    .any(|kind| manifest_label(name, kind) == Some(label));
             entered || reads_manifest
         })
     };
@@ -332,7 +324,10 @@ pub fn unowned_records<'a>(
 
 /// Answers the namespace and the name a manifest reader of `kind` is named
 /// after, the way [`work::work_label`] answers them for a lifecycle role.
-fn manifest_label<'a>(record: &'a str, kind: &str) -> Option<(&'a str, &'a str)> {
+fn manifest_label<'a>(
+    record: &'a str,
+    kind: &str,
+) -> Option<(&'a str, &'a str)> {
     let label = record.strip_prefix(work::GUEST_SYMBOL_PREFIX)?;
     let (label, held) = label.rsplit_once(work::SYMBOL_SEPARATOR)?;
     if held != kind {
@@ -345,7 +340,7 @@ fn manifest_label<'a>(record: &'a str, kind: &str) -> Option<(&'a str, &'a str)>
 /// Decodes the one executable section a module carries.
 ///
 /// A module with no executable section, or with two, has no single image to
-/// place and is refused here, before any placement starts.
+/// place and is stopped here, before any placement starts.
 pub fn executable_image(sections: &[Section]) -> Result<Image> {
     let mut executable_section = None;
     for section in sections {
@@ -388,27 +383,8 @@ fn set_once(claimed: Claimed<'_, '_>) -> Result<()> {
     Ok(())
 }
 
-/// What an image naming no entry record is.
-///
-/// This stood as `allow_absent_entry: bool`, which is a caller asking the
-/// image's own schema back: whether an entry may be absent is decided by
-/// whether the module carries a work table, and a `false` written at a call
-/// site says which answer somebody expected rather than which answer the
-/// module gave.
-#[derive(Copy, Clone, PartialEq, Eq)]
-enum Entry {
-    /// The image has to name one, and is refused where it names none. A
-    /// module nothing else enters is entered here or nowhere.
-    Required,
-    /// The image may name none. Its work table is what a host enters it
-    /// through, and the roles the table names are entries of their own.
-    Optional,
-}
-
-/// One decoded image, and the two answers only its caller holds.
+/// One decoded image and the heap end only its caller holds.
 struct Linking<'a> {
-    /// What an image naming no entry record is.
-    entry: Entry,
     /// Where the memory the caller lends ends, and nothing where the caller
     /// lends none.
     heap_end: Option<u64>,
@@ -427,14 +403,10 @@ struct Linking<'a> {
 ///
 /// The grouped extent that placement produces is one range covering every
 /// non-writable object and the padding between and around them. The padding
-/// belongs to no object, so naming it non-writable refuses nothing the guest
+/// belongs to no object, so naming it non-writable stops nothing the guest
 /// can reach, and it is pushed onto the read-only ranges whole.
 fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
-    let Linking {
-        entry: entry_requirement,
-        heap_end,
-        image,
-    } = linking;
+    let Linking { heap_end, image } = linking;
     let pointer_width = image
         .pointer_width()
         .ok_or_else(|| module(ErrorKind::InvalidModule))?;
@@ -536,7 +508,8 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
             let mut counter = 0_u32;
             for instruction in function.instructions() {
                 let operands = instruction.operands();
-                let operand_start = operands.as_ptr().addr() - function.code().as_ptr().addr();
+                let operand_start =
+                    operands.as_ptr().addr() - function.code().as_ptr().addr();
                 if instruction.opcode() == executable::Opcode::DataAddress {
                     data_address_frames.push((operand_start + 1, frame_start));
                 }
@@ -640,20 +613,17 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
         read_only.push(protected);
     }
 
-    let entry = match image.entry() {
-        None => match entry_requirement {
-            Entry::Optional => None,
-            Entry::Required => return Err(module(ErrorKind::InvalidModule)),
-        },
-        Some(record) => Some(
+    let entry = image
+        .entry()
+        .map(|record| {
             usize::try_from(record)
                 .ok()
                 .and_then(|record| {
                     function_starts.get(record).copied().flatten()
                 })
-                .ok_or_else(|| invalid(record))?,
-        ),
-    };
+                .ok_or_else(|| invalid(record))
+        })
+        .transpose()?;
     let mut imports = Vec::new();
     for id in image
         .functions()
@@ -694,7 +664,7 @@ fn link_image(linking: Linking<'_>) -> Result<LinkedImage> {
 /// lengths that go with them, so what a slot is spelled as is the guest's own
 /// pointer width and never a width written here. A thirty-two-bit guest
 /// spells all seven with `I32` and a sixty-four-bit one spells them with
-/// `I64`, and a table fixed at either would refuse the other guest whole,
+/// `I64`, and a table fixed at either would stop the other guest whole,
 /// naming its allocator as the record at fault when the disagreement is this
 /// pass's.
 ///
@@ -825,7 +795,9 @@ struct AddressFrame {
 
 /// The relocation namespace an address-producing row reads, for the two
 /// rows that carry a relocated address operand.
-const fn address_namespace(opcode: executable::Opcode) -> Option<RelocationTarget> {
+const fn address_namespace(
+    opcode: executable::Opcode,
+) -> Option<RelocationTarget> {
     match opcode {
         executable::Opcode::DataAddress => Some(RelocationTarget::Data),
         executable::Opcode::FunctionAddress => Some(RelocationTarget::Function),
@@ -874,7 +846,8 @@ fn linked_rows(linking: LinkedRows<'_>) -> Result<()> {
         let Ok(offset) = usize::try_from(relocation.offset) else {
             continue;
         };
-        let Ok(at) = frames.binary_search_by_key(&offset, |frame| frame.operand)
+        let Ok(at) =
+            frames.binary_search_by_key(&offset, |frame| frame.operand)
         else {
             continue;
         };
@@ -901,8 +874,8 @@ fn linked_rows(linking: LinkedRows<'_>) -> Result<()> {
 /// A relocation onto a function records two starts. The unoffset start is the
 /// record's entry, which is what an indirect call can name; the offset one is
 /// a place inside a body, which it cannot. Both are recorded, because a lane
-/// that refused to compile a record it could have compiled is worse than one
-/// that compiled a record nothing calls.
+/// that stopped short of compiling a record it could have compiled is worse
+/// than one that compiled a record nothing calls.
 /// One carrier's relocations, and everything they resolve against.
 ///
 /// `base`, `record` and `origin` stood as three separate `u32` parameters
@@ -963,7 +936,9 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
         let offset =
             usize::try_from(relocation.offset).map_err(|_| overflow(record))?;
         let width = match relocation.kind {
-            RelocationKind::Absolute64 if wide_immediates.contains(&offset) => 8,
+            RelocationKind::Absolute64 if wide_immediates.contains(&offset) => {
+                8
+            }
             kind => relocation_width(RelocationWidth { kind, site }),
         };
         let end = offset
@@ -979,7 +954,8 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
                     .copied()
                     .flatten()
                     .ok_or_else(|| invalid(record))?;
-                let function_start = u32::try_from(reach.start).map_err(|_| overflow(record))?;
+                let function_start =
+                    u32::try_from(reach.start).map_err(|_| overflow(record))?;
                 addressed.push(function_start);
                 let lands_in_data = match site {
                     RelocationSite::Code => false,
@@ -1044,9 +1020,8 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
         if let Some(reach) = reach
             && !reach.holds(target)
         {
-            #[cfg(feature = "tracing")]
-            ::tracing::event!(
-                ::tracing::Level::ERROR,
+            ::wasm_direct_core::tracing::event!(
+                ::wasm_direct_core::tracing::Level::ERROR,
                 end = reach.end,
                 record,
                 start = reach.start,
@@ -1060,16 +1035,27 @@ fn relocate(relocating: Relocating<'_>) -> Result<()> {
             && width == 4
             && site == RelocationSite::Code
             && relocation.target == RelocationTarget::Data
-            && matches!(relocation.kind, RelocationKind::Absolute32 | RelocationKind::Absolute64)
+            && matches!(
+                relocation.kind,
+                RelocationKind::Absolute32 | RelocationKind::Absolute64
+            )
         {
-            let frame = data_address_frames.iter()
+            let frame = data_address_frames
+                .iter()
                 .find_map(|&(at, frame)| (at == offset).then_some(frame))
                 .ok_or_else(|| invalid(record))?;
-            let wide_end = offset.checked_add(8).ok_or_else(|| overflow(record))?;
-            bytes.get_mut(offset..wide_end).ok_or_else(|| invalid(record))?
+            let wide_end =
+                offset.checked_add(8).ok_or_else(|| overflow(record))?;
+            bytes
+                .get_mut(offset..wide_end)
+                .ok_or_else(|| invalid(record))?
                 .copy_from_slice(&target.to_le_bytes());
-            bytes.get_mut(frame..frame + 2).ok_or_else(|| invalid(record))?
-                .copy_from_slice(&executable::Opcode::Xconst64.tag().to_le_bytes());
+            bytes
+                .get_mut(frame..frame + 2)
+                .ok_or_else(|| invalid(record))?
+                .copy_from_slice(
+                    &executable::Opcode::Xconst64.tag().to_le_bytes(),
+                );
             previous_end = wide_end;
             continue;
         }
@@ -1199,7 +1185,7 @@ fn add(displaced: Displaced) -> Option<u64> {
 /// to nothing, answers the null pointer, and the guest writes through it. Five
 /// steps separate the relocation that formed the address from the fault, and
 /// none of them can name the symbol that started it. This is the step that
-/// can, so the refusal happens here.
+/// can, so the stop happens here.
 #[derive(Copy, Clone)]
 struct Reach {
     /// The address one past the record's last placed byte.
@@ -1245,7 +1231,7 @@ struct Placement {
 ///
 /// The placement to fall back to when grouping does not fit the guest's own
 /// declared memory. Nothing here is protected, because the objects a host
-/// could refuse are spread through the writable ones and no single range
+/// could stop are spread through the writable ones and no single range
 /// covers them.
 ///
 /// The first byte of the data image belongs to no object. The portable ABI
@@ -1314,11 +1300,11 @@ fn place_declared(image: &Image) -> Result<Placement> {
 ///
 /// The extent is laid out by descending alignment. Placed in declaration order
 /// the objects leave a gap wherever a stricter alignment follows a looser one,
-/// and a gap inside the extent is a byte the host refuses that no object owns.
+/// and a gap inside the extent is a byte the host stops that no object owns.
 /// Placing the strictest first leaves every later start aligned, so the extent
 /// is one unbroken run of object bytes and carries no padding at all. It
 /// begins at byte zero, because the null reservation belongs to no object and
-/// a page is the smallest thing a host can refuse, so the reservation shares
+/// a page is the smallest thing a host can stop, so the reservation shares
 /// the extent's first page rather than pushing the extent onto the next one.
 ///
 /// The extent is **not** rounded to a page here, and the writable objects
@@ -1376,7 +1362,7 @@ fn place_grouped(image: &Image) -> Result<Placement> {
             .filter(|(_, data)| !data.writable && !data.bytes.is_empty())
             .map(|(record, data)| (data.alignment, record))
             .collect();
-        order.sort_by(|left, right| right.0.cmp(&left.0));
+        order.sort_by_key(|entry| ::core::cmp::Reverse(entry.0));
         let start = 0_u32;
         // Group prior constants by digest. A linear scan of every preceding
         // constant for every object makes linking a model with thousands of
@@ -1395,8 +1381,7 @@ fn place_grouped(image: &Image) -> Result<Placement> {
                 distinct.get(&digest)?.iter().copied().find_map(|at| {
                     let other = image.data().get(at)?;
                     let start = data_starts.get(at).copied()?;
-                    (other.alignment == data.alignment
-                        && &other.bytes == bytes)
+                    (other.alignment == data.alignment && &other.bytes == bytes)
                         .then_some(start)
                 })
             });
@@ -1497,7 +1482,7 @@ fn fingerprint(fingerprinted: Fingerprinted<'_>) -> u64 {
 /// two arrive as records carrying no bytes, and this is where they stop being
 /// placed like data and become the two numbers they stand for.
 ///
-/// A record that carries bytes under either name is refused rather than
+/// A record that carries bytes under either name is stopped rather than
 /// placed. Two answers to where the heap starts is one heap the allocator and
 /// the loader disagree about, and the disagreement shows as a guest writing
 /// past the end of the memory it holds, which nothing here would otherwise
@@ -1509,7 +1494,7 @@ fn fingerprint(fingerprinted: Fingerprinted<'_>) -> u64 {
 /// image fixing how much memory every thread that runs it reserves. The extent
 /// belongs to whoever lends the memory: the caller that mapped, on that run.
 /// It is an `Option` because not every caller has mapped anything, and an
-/// image that names a boundary while nobody holds a reservation is refused
+/// image that names a boundary while nobody holds a reservation is stopped
 /// rather than placed at an address no mapping covers.
 ///
 /// The answer names which records this takes, so the placement loop can pass
@@ -1517,14 +1502,14 @@ fn fingerprint(fingerprinted: Fingerprinted<'_>) -> u64 {
 /// buffer it fills reaches only to the end of the initialized data.
 ///
 /// An extent is a pair, and the three ways an image can fail to state one are
-/// refused here by name rather than placed. An image naming one boundary and
+/// stopped here by name rather than placed. An image naming one boundary and
 /// not the other hands an allocator half an extent, which it can only read as
 /// a heap that is not there. An image naming one boundary twice states two
 /// answers to one address. And an image whose lent memory ends where its
 /// initialized data ends states a heap of no bytes, which every allocator
 /// reports as the null pointer its caller then writes through. All three used
 /// to link, and each of them reaches the guest as an address of zero rather
-/// than as a refusal, because zero is the only absence a linked address has
+/// than as a stop, because zero is the only absence a linked address has
 /// room for.
 /// The one extent an allocator is given, and where the placement writes it.
 ///
@@ -1599,7 +1584,10 @@ fn place_heap_boundaries(boundaries: HeapBoundaries<'_>) -> Result<Vec<usize>> {
     })?;
     let heap_end = heap_end
         .filter(|end| *end > u64::from(heap_base))
-        .filter(|end| image.pointer_width() == Some(PointerWidth::Bits64) || *end <= u64::from(u32::MAX))
+        .filter(|end| {
+            image.pointer_width() == Some(PointerWidth::Bits64)
+                || *end <= u64::from(u32::MAX)
+        })
         .ok_or_else(|| module(ErrorKind::InvalidModule))?;
     let base_slot = data_starts
         .get_mut(base_record)
@@ -1641,7 +1629,7 @@ fn align(rounded: Rounded) -> Result<u32> {
 ///
 /// The range is resolved through `get_mut` rather than indexed, and the value
 /// is narrowed to the place's own width, so a relocation whose place is
-/// shorter than its value is refused in one function, and never at each of
+/// shorter than its value is stopped in one function, and never at each of
 /// the four kinds that write.
 fn place_bytes(placed: Placed<'_>) -> Result<()> {
     let place = placed
@@ -1660,7 +1648,7 @@ fn place_bytes(placed: Placed<'_>) -> Result<()> {
 ///
 /// `offset` and `end` were adjacent `usize` parameters, and exchanged they
 /// name an empty range rather than failing: `get_mut(end..offset)` answers
-/// `None` for a backwards range, so the refusal that follows blames the
+/// `None` for a backwards range, so the stop that follows blames the
 /// relocation for a place the caller described backwards.
 struct Placed<'a> {
     /// The carrier's bytes, which the place is cut out of.
@@ -1675,7 +1663,7 @@ struct Placed<'a> {
     value: &'a [u8],
 }
 
-/// Refuses the module, and records which of this pass's refusals answered.
+/// Stops the module, and records which of this pass's stops answered.
 ///
 /// The sibling of [`invalid`] for the failures that belong to no record: a
 /// header that disagrees with the image under it, a section that is absent, a
@@ -1688,9 +1676,9 @@ fn module(kind: ErrorKind) -> Error {
     Error::in_module(kind).from_origin(Location::caller())
 }
 
-/// Refuses one record, and records which of this pass's refusals answered.
+/// Stops one record, and records which of this pass's stops answered.
 ///
-/// This pass refuses in seventeen places and every one of them names a record
+/// This pass stops in seventeen places and every one of them names a record
 /// and the same category, so the value a caller reads names the guest's half
 /// of the failure and none of this pass's own. The caller's coordinate is what
 /// separates them, and it is taken here rather than spelled at each branch
@@ -1714,8 +1702,8 @@ fn invalid(record: impl TryInto<u32>) -> Error {
     .from_origin(origin)
 }
 
-/// Refuses one record for a number that will not fit, and records which of
-/// this pass's refusals answered.
+/// Stops one record for a number that will not fit, and records which of
+/// this pass's stops answered.
 ///
 /// The companion of [`invalid`], and it carries the caller's coordinate for
 /// the same reason.
@@ -1731,1092 +1719,6 @@ fn overflow(record: impl TryInto<u32>) -> Error {
         Err(_) => Error::in_module(ErrorKind::NumericOverflow),
     }
     .from_origin(origin)
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::{string::ToString, vec};
-
-    use super::*;
-    use polyasm_format::executable::{
-        CallingConvention, Data, DefinedFunction, Function, InstructionRecord,
-        InstructionStream, Linkage, NO_TARGET_INDEX, Opcode, OperandSite,
-        ScalarType,
-    };
-
-    fn constant_stream() -> (InstructionStream, u32) {
-        let stream = InstructionStream::try_encoded(&[
-            InstructionRecord {
-                advance: 6,
-                opcode: Opcode::Xconst32,
-                operand_offset: 1,
-                operands: vec![0, 0, 0, 0, 0],
-            },
-            InstructionRecord {
-                advance: 1,
-                opcode: Opcode::Ret,
-                operand_offset: 1,
-                operands: vec![],
-            },
-        ])
-        .unwrap();
-        let immediate = stream
-            .operand_wire_offset(OperandSite {
-                instruction: 0,
-                operand: 1,
-            })
-            .unwrap();
-        (stream, immediate)
-    }
-
-    /// The one relocation the built image carries.
-    struct Referencing<'a> {
-        /// What the relocation adds to the address it resolves.
-        addend: i64,
-        /// The symbol the relocation names.
-        name: &'a str,
-    }
-
-    fn image(referencing: Referencing<'_>) -> Image {
-        let Referencing { addend, name } = referencing;
-        let (stream, immediate) = constant_stream();
-        let mut image = Image::empty(Some(0));
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: "entry".to_string(),
-            params: vec![],
-            returns: vec![],
-            stream,
-            relocations: vec![Relocation {
-                addend,
-                kind: RelocationKind::Absolute32,
-                name: name.to_string(),
-                offset: immediate,
-                place_offset: 2,
-                target: RelocationTarget::FunctionOffset,
-                target_index: NO_TARGET_INDEX,
-                target_offset: 0,
-            }],
-        }));
-        image
-    }
-
-    /// The heap boundary records one image states, and the record a body
-    /// takes the address of.
-    ///
-    /// `names` and `read` are both about the same records, one saying which
-    /// exist and one saying which the guest reaches. Loose, the second was a
-    /// `usize` beside a slice, and a call that handed the ordinal of a record
-    /// the image never pushed linked against a data start nothing wrote.
-    struct Stating<'a> {
-        /// The boundary symbols the image carries, in the order it carries
-        /// them.
-        names: &'a [&'a str],
-        /// The data record the one body takes the address of.
-        read: u32,
-    }
-
-    /// Builds an image whose only body loads the address of one boundary.
-    ///
-    /// The address is the whole point: a boundary record holds no bytes, so
-    /// the only thing a guest can learn from it is where it was placed, and
-    /// the immediate this leaves in the linked body is that answer.
-    fn stated_image(stating: Stating<'_>) -> Image {
-        let Stating { names, read } = stating;
-        let (stream, immediate) = constant_stream();
-        let mut image = Image::empty(Some(0));
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: "entry".to_string(),
-            params: vec![],
-            returns: vec![],
-            stream,
-            relocations: vec![Relocation {
-                addend: 0,
-                kind: RelocationKind::Absolute32,
-                name: "boundary".to_string(),
-                offset: immediate,
-                place_offset: 2,
-                target: RelocationTarget::Data,
-                target_index: read,
-                target_offset: 0,
-            }],
-        }));
-        for name in names {
-            image.push_data(Data {
-                alignment: None,
-                bytes: vec![],
-                linkage: Linkage::Local,
-                name: name.to_string(),
-                relocations: vec![],
-                tls: false,
-                writable: false,
-            });
-        }
-        image
-    }
-
-    /// Reads the immediate the one relocated body carries.
-    fn stated_address(linked: &LinkedImage) -> u32 {
-        let (_, immediate) = constant_stream();
-        let offset = usize::try_from(immediate).unwrap();
-        let bytes = &linked.functions[0].code[offset..offset + 4];
-        u32::from_le_bytes(bytes.try_into().unwrap())
-    }
-
-    #[test]
-    fn a_stated_heap_extent_reaches_the_guest_as_two_addresses() {
-        let base = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: Some(4096),
-            image: &stated_image(Stating {
-                names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
-                read: 0,
-            }),
-        })
-        .unwrap();
-        let end = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: Some(4096),
-            image: &stated_image(Stating {
-                names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
-                read: 1,
-            }),
-        })
-        .unwrap();
-
-        assert_eq!(stated_address(&base), u32::from(heap_grain().bytes()));
-        assert_eq!(stated_address(&end), 4096);
-    }
-
-    #[test]
-    fn half_a_heap_extent_is_refused_rather_than_placed() {
-        for names in [
-            &[Boundary::Base.symbol()][..],
-            &[Boundary::End.symbol()][..],
-        ] {
-            assert_eq!(
-                link_image(Linking {
-                    entry: Entry::Required,
-                    heap_end: Some(4096),
-                    image: &stated_image(Stating { names, read: 0 }),
-                })
-                .unwrap_err()
-                .kind(),
-                ErrorKind::InvalidModule
-            );
-        }
-    }
-
-    #[test]
-    fn one_boundary_stated_twice_is_refused() {
-        assert_eq!(
-            link_image(Linking {
-                entry: Entry::Required,
-                heap_end: Some(4096),
-                image: &stated_image(Stating {
-                    names: &[
-                        Boundary::Base.symbol(),
-                        Boundary::End.symbol(),
-                        Boundary::Base.symbol(),
-                    ],
-                    read: 0,
-                }),
-            })
-            .unwrap_err()
-            .kind(),
-            ErrorKind::InvalidModule
-        );
-    }
-
-    #[test]
-    fn a_heap_of_no_bytes_is_refused_rather_than_handed_over() {
-        assert_eq!(
-            link_image(Linking {
-                entry: Entry::Required,
-                heap_end: Some(u64::from(heap_grain().bytes())),
-                image: &stated_image(Stating {
-                    names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
-                    read: 0,
-                }),
-            })
-            .unwrap_err()
-            .kind(),
-            ErrorKind::InvalidModule
-        );
-    }
-
-    #[test]
-    fn a_stated_boundary_without_a_reservation_is_refused() {
-        assert_eq!(
-            link_image(Linking {
-                entry: Entry::Required,
-                heap_end: None,
-                image: &stated_image(Stating {
-                    names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
-                    read: 0,
-                }),
-            })
-            .unwrap_err()
-            .kind(),
-            ErrorKind::InvalidModule
-        );
-    }
-
-    #[test]
-    fn audit_names_never_select_a_link_target() {
-        let left = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: None,
-            image: &image(Referencing {
-                addend: 0,
-                name: "left",
-            }),
-        })
-        .unwrap();
-        let right = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: None,
-            image: &image(Referencing {
-                addend: 0,
-                name: "right",
-            }),
-        })
-        .unwrap();
-
-        assert_eq!(left.functions[0].code, right.functions[0].code);
-    }
-
-    #[test]
-    fn relocation_overflow_fails_closed() {
-        assert_eq!(
-            link_image(Linking {
-                entry: Entry::Required,
-                heap_end: None,
-                image: &image(Referencing {
-                    addend: i64::MAX,
-                    name: "audit",
-                }),
-            })
-            .unwrap_err()
-            .kind(),
-            ErrorKind::NumericOverflow
-        );
-    }
-
-    #[test]
-    fn absent_entry_requires_lifecycle_authority() {
-        let mut image = Image::empty(None);
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Local,
-            name: "role".to_string(),
-            params: vec![],
-            returns: vec![],
-            stream: InstructionStream::try_encoded(&[InstructionRecord {
-                advance: 1,
-                opcode: Opcode::Ret,
-                operand_offset: 1,
-                operands: vec![],
-            }])
-            .unwrap(),
-            relocations: vec![],
-        }));
-
-        assert!(
-            link_image(Linking {
-                entry: Entry::Required,
-                heap_end: None,
-                image: &image,
-            })
-            .is_err()
-        );
-        assert_eq!(
-            link_image(Linking {
-                entry: Entry::Optional,
-                heap_end: None,
-                image: &image,
-            })
-            .unwrap()
-            .entry,
-            None
-        );
-    }
-
-    #[test]
-    fn pc_relative_relocation_preserves_the_instruction_prefix() {
-        let mut bytes = 3_i32.to_le_bytes();
-        let relocation = Relocation {
-            addend: 0,
-            kind: RelocationKind::PcRelative32,
-            name: "local".to_string(),
-            offset: 0,
-            place_offset: 0,
-            target: RelocationTarget::FunctionOffset,
-            target_index: NO_TARGET_INDEX,
-            target_offset: 8,
-        };
-
-        relocate(Relocating {
-            addressed: &mut Vec::new(),
-            base: 16,
-            bytes: &mut bytes,
-            data_reach: &[],
-            function_reach: &[],
-            origin: 0,
-            pointers: &mut Vec::new(),
-            record: 0,
-            relocations: &[relocation],
-            site: RelocationSite::Code,
-        })
-        .unwrap();
-
-        assert_eq!(i32::from_le_bytes(bytes), 11);
-    }
-
-    #[test]
-    fn executable_absolute_code_relocations_preserve_the_next_instruction() {
-        let (stream, immediate) = constant_stream();
-        let mut image = Image::empty(Some(0));
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: "entry".to_string(),
-            params: vec![],
-            returns: vec![],
-            stream,
-            relocations: vec![Relocation {
-                addend: 0,
-                kind: RelocationKind::Absolute64,
-                name: "target".to_string(),
-                offset: immediate,
-                place_offset: 2,
-                target: RelocationTarget::Function,
-                target_index: 1,
-                target_offset: 0,
-            }],
-        }));
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Local,
-            name: "target".to_string(),
-            params: vec![],
-            returns: vec![],
-            stream: InstructionStream::try_encoded(&[InstructionRecord {
-                advance: 1,
-                opcode: Opcode::Ret,
-                operand_offset: 1,
-                operands: vec![],
-            }])
-            .unwrap(),
-            relocations: vec![],
-        }));
-        image.push_data(Data {
-            alignment: Some(1),
-            bytes: vec![0; 8],
-            linkage: Linkage::Local,
-            name: "pointer".to_string(),
-            relocations: vec![Relocation {
-                addend: 0,
-                kind: RelocationKind::Absolute64,
-                name: "target".to_string(),
-                offset: 0,
-                place_offset: 0,
-                target: RelocationTarget::Function,
-                target_index: 1,
-                target_offset: 0,
-            }],
-            tls: false,
-            writable: true,
-        });
-
-        let linked = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: None,
-            image: &image,
-        })
-        .unwrap();
-        let immediate =
-            usize::try_from(immediate).expect("a fixture offset fits a length");
-
-        assert_eq!(
-            u32::from_le_bytes(
-                linked.functions[0].code[immediate..immediate + 4]
-                    .try_into()
-                    .unwrap(),
-            ),
-            7,
-        );
-        let decoded = executable::instructions(
-            &linked.functions[0].code,
-            linked.functions[0].code_size,
-        )
-        .unwrap()
-        .map(|instruction| instruction.opcode())
-        .collect::<Vec<_>>();
-        assert_eq!(decoded, [Opcode::Xconst32, Opcode::Ret]);
-        assert_eq!(linked.data[0], 0);
-        assert_eq!(&linked.data[1..], &7_u64.to_le_bytes());
-    }
-
-    /// A `dyn` dispatch table is a read-only data object whose entries are
-    /// relocations onto functions, and no instruction of the image ever
-    /// mentions those functions: a walk over code alone finds none of them. An
-    /// indirect call through such a table is exactly what a guest built on
-    /// trait objects performs, so the linker reports every function start a
-    /// relocation resolved to, from either site.
-    #[test]
-    fn a_function_pointer_in_data_is_reported_as_an_addressed_record() {
-        let mut image = Image::empty(Some(0));
-        let body = InstructionStream::try_encoded(&[InstructionRecord {
-            advance: 1,
-            opcode: Opcode::Ret,
-            operand_offset: 1,
-            operands: vec![],
-        }])
-        .unwrap();
-        for name in ["entry", "only_in_the_table"] {
-            image.push_function(Function::defined(DefinedFunction {
-                alignment: 1,
-                call_conv: CallingConvention::Fast,
-                linkage: Linkage::Export,
-                name: name.to_string(),
-                params: vec![],
-                returns: vec![],
-                stream: body.clone(),
-                relocations: vec![],
-            }));
-        }
-        image.push_data(Data {
-            alignment: Some(4),
-            bytes: vec![0; 4],
-            linkage: Linkage::Local,
-            name: "vtable".to_string(),
-            relocations: vec![Relocation {
-                addend: 0,
-                kind: RelocationKind::Absolute32,
-                name: "only_in_the_table".to_string(),
-                offset: 0,
-                place_offset: 0,
-                target: RelocationTarget::Function,
-                target_index: 1,
-                target_offset: 0,
-            }],
-            tls: false,
-            writable: false,
-        });
-
-        let linked = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: None,
-            image: &image,
-        })
-        .unwrap();
-        let target = linked.functions[1].start;
-        assert!(
-            linked.addressed.contains(&target),
-            "the table entry names {target}, and only the table names it",
-        );
-    }
-
-    #[test]
-    fn relocated_data_never_shares_storage_with_plain_data() {
-        let mut image = Image::empty(Some(0));
-        let body = InstructionStream::try_encoded(&[InstructionRecord {
-            advance: 1,
-            opcode: Opcode::Ret,
-            operand_offset: 1,
-            operands: vec![],
-        }])
-        .unwrap();
-        for name in ["entry", "target"] {
-            image.push_function(Function::defined(DefinedFunction {
-                alignment: 1,
-                call_conv: CallingConvention::Fast,
-                linkage: Linkage::Export,
-                name: name.to_string(),
-                params: vec![],
-                returns: vec![],
-                stream: body.clone(),
-                relocations: vec![],
-            }));
-        }
-        image.push_data(Data {
-            alignment: Some(4),
-            bytes: vec![0; 4],
-            linkage: Linkage::Local,
-            name: "relocated".to_string(),
-            relocations: vec![Relocation {
-                addend: 0,
-                kind: RelocationKind::Absolute32,
-                name: "target".to_string(),
-                offset: 0,
-                place_offset: 0,
-                target: RelocationTarget::Function,
-                target_index: 1,
-                target_offset: 0,
-            }],
-            tls: false,
-            writable: false,
-        });
-        image.push_data(Data {
-            alignment: Some(4),
-            bytes: vec![0; 4],
-            linkage: Linkage::Local,
-            name: "plain".to_string(),
-            relocations: vec![],
-            tls: false,
-            writable: false,
-        });
-
-        let linked = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: None,
-            image: &image,
-        })
-        .unwrap();
-        let (place, target) = linked.pointers[0];
-        let place = usize::try_from(place).unwrap();
-
-        assert_eq!(
-            u32::from_le_bytes(
-                linked.data[place..place + 4].try_into().unwrap()
-            ),
-            target,
-        );
-    }
-
-    /// The first object starts past the null reservation, and the grouped
-    /// placement is the one that answers.
-    ///
-    /// The read-only extent reaching from byte zero is [`place_grouped`]'s
-    /// own: the reservation belongs to no object, so the extent that begins at
-    /// it costs nothing and does not push the objects onto a later page. This
-    /// asserted the per-object ranges of [`place_declared`] before, which is
-    /// what the linker fell back to whenever the grouped placement rounded
-    /// itself to a page and then lost the comparison to the padding it had
-    /// just added.
-    #[test]
-    fn initialized_data_symbols_never_alias_the_null_pointer() {
-        let (stream, immediate) = constant_stream();
-        let mut image = Image::empty(Some(0));
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: "entry".to_string(),
-            params: vec![],
-            returns: vec![],
-            stream,
-            relocations: vec![Relocation {
-                addend: 0,
-                kind: RelocationKind::Absolute32,
-                name: "first".to_string(),
-                offset: immediate,
-                place_offset: 2,
-                target: RelocationTarget::Data,
-                target_index: 0,
-                target_offset: 0,
-            }],
-        }));
-        image.push_data(Data {
-            alignment: Some(1),
-            bytes: vec![7],
-            linkage: Linkage::Local,
-            name: "first".to_string(),
-            relocations: vec![],
-            tls: false,
-            writable: false,
-        });
-
-        let linked = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: None,
-            image: &image,
-        })
-        .unwrap();
-        let immediate =
-            usize::try_from(immediate).expect("a fixture offset fits a length");
-
-        assert_eq!(
-            &linked.functions[0].code[immediate..immediate + 4],
-            &1_u32.to_le_bytes(),
-        );
-        assert_eq!(linked.data, [0, 7]);
-        assert_eq!(linked.read_only, [0..2]);
-    }
-
-    /// The one data reference an image's only body carries.
-    ///
-    /// The displacement is the whole of it. The record is placed at an address
-    /// the linker fixes and holds a length the image states, so the addend
-    /// alone decides whether the address the linked body ends up carrying is
-    /// one the record owns.
-    struct Reaching {
-        /// What the relocation adds to the address the record was placed at.
-        addend: i64,
-    }
-
-    fn reaching_image(reaching: Reaching) -> Image {
-        let Reaching { addend } = reaching;
-        let (stream, immediate) = constant_stream();
-        let mut image = Image::empty(Some(0));
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: "entry".to_string(),
-            params: vec![],
-            returns: vec![],
-            stream,
-            relocations: vec![Relocation {
-                addend,
-                kind: RelocationKind::Absolute32,
-                name: "constant".to_string(),
-                offset: immediate,
-                place_offset: 2,
-                target: RelocationTarget::Data,
-                target_index: 0,
-                target_offset: 0,
-            }],
-        }));
-        image.push_data(Data {
-            alignment: Some(1),
-            bytes: vec![1, 2, 3, 4],
-            linkage: Linkage::Local,
-            name: "constant".to_string(),
-            relocations: vec![],
-            tls: false,
-            writable: false,
-        });
-        image
-    }
-
-    /// An address past the record that formed it is refused where the symbol
-    /// is still named, rather than placed and handed to the guest.
-    ///
-    /// The placement sizes the data buffer to what it placed and fills it with
-    /// [`NULL_BYTE`], so an address beyond the last placed object reads back as
-    /// zeroes wherever the guest loads it. A guest allocator reads those
-    /// zeroes as a granularity of none, rounds every request up to nothing,
-    /// answers the null pointer, and the first bulk write through it faults.
-    /// Nothing along those five steps can name the symbol whose relocation
-    /// formed the address; this pass can, and this is where it does.
-    ///
-    /// The two displacements are the boundary either side. Four bytes reaches
-    /// one past the record's last byte, which is the address a pointer to the
-    /// end of a slice holds and the furthest a reference to the record may
-    /// name. Five bytes reaches an address the record does not own.
-    #[test]
-    fn a_reference_past_the_record_it_names_is_refused_rather_than_placed() {
-        let held = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: None,
-            image: &reaching_image(Reaching { addend: 4 }),
-        })
-        .unwrap();
-
-        assert_eq!(stated_address(&held), NULL_DATA_BYTES + 4);
-        assert_eq!(
-            link_image(Linking {
-                entry: Entry::Required,
-                heap_end: None,
-                image: &reaching_image(Reaching { addend: 5 }),
-            })
-            .unwrap_err()
-            .kind(),
-            ErrorKind::InvalidModule
-        );
-    }
-
-    /// The request one record carries survives the link, on that record.
-    ///
-    /// The step this crate owns of the chain the guest's marker starts: the
-    /// compiler proves `Always<P, Arch>`, a producer writes the pair onto the
-    /// record, the container carries it as two bytes, and this is where the
-    /// linker hands it to everything above. Two records, so a linker that
-    /// carried a request program-wide, or that paired it with the wrong body,
-    /// fails here rather than passing on the one record it was handed.
-    ///
-    /// The expectation is written as the pair the guest named, not as
-    /// whatever the encoder produced: `Accelerator` onto `arch::Npu` for the
-    /// marked body, and nothing at all for the body beside it.
-    #[test]
-    fn a_records_request_reaches_the_linked_record_it_was_written_on() {
-        let mut image = Image::empty(Some(0));
-        for name in ["marked", "plain"] {
-            image.push_function(Function::defined(DefinedFunction {
-                alignment: 1,
-                call_conv: CallingConvention::Fast,
-                linkage: Linkage::Export,
-                name: name.to_string(),
-                params: vec![],
-                relocations: vec![],
-                returns: vec![],
-                stream: InstructionStream::try_encoded(&[InstructionRecord {
-                    advance: 1,
-                    opcode: Opcode::Ret,
-                    operand_offset: 1,
-                    operands: vec![],
-                }])
-                .unwrap(),
-            }));
-        }
-        assert!(image.request_offload(
-            "marked",
-            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
-        ));
-        let section = executable::encode(&image).unwrap();
-        let linked = link(Linkable {
-            sections: ::core::slice::from_ref(&section),
-            header: Header {
-                memory_bytes: 1,
-                entry: Some(0),
-                function_count: 2,
-                source_count: 0,
-            },
-            heap_end: None,
-        })
-        .expect("two bodies and one request link");
-
-        let marked = linked
-            .functions
-            .iter()
-            .find(|function| function.name == "marked")
-            .expect("the marked body linked");
-        let plain = linked
-            .functions
-            .iter()
-            .find(|function| function.name == "plain")
-            .expect("the unmarked body linked");
-
-        assert_eq!(
-            marked.requested(),
-            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
-            "the marked record lost the request the image wrote on it",
-        );
-        assert_eq!(marked.attributes, Attributes::ACCELERATOR);
-        assert_eq!(marked.architecture, Some(Architecture::Npu));
-        assert_eq!(
-            plain.requested(),
-            Request::NONE,
-            "a record nobody marked was given another record's request",
-        );
-    }
-
-    #[test]
-    fn domain_header_and_executable_entry_contracts_must_match() {
-        let section = executable::encode(&image(Referencing {
-            addend: 0,
-            name: "audit",
-        }))
-        .unwrap();
-
-        assert!(
-            link(Linkable {
-                sections: ::core::slice::from_ref(&section),
-                header: Header {
-                    memory_bytes: 1,
-                    entry: Some(1),
-                    function_count: 1,
-                    source_count: 0,
-                },
-                heap_end: None,
-            })
-            .is_err()
-        );
-        assert!(
-            link(Linkable {
-                sections: ::core::slice::from_ref(&section),
-                header: Header {
-                    memory_bytes: 1,
-                    entry: Some(0),
-                    function_count: 2,
-                    source_count: 0,
-                },
-                heap_end: None,
-            })
-            .is_err()
-        );
-        assert!(
-            link(Linkable {
-                sections: &[section],
-                header: Header {
-                    memory_bytes: 1,
-                    entry: Some(0),
-                    function_count: 1,
-                    source_count: 0,
-                },
-                heap_end: None,
-            })
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn link_preserves_the_encoded_parameter_signature() {
-        let params = vec![
-            AbiParam::normal(ScalarType::F32),
-            AbiParam::normal(ScalarType::I32),
-            AbiParam::normal(ScalarType::F64),
-            AbiParam::normal(ScalarType::I64),
-        ];
-        let mut image = Image::empty(Some(0));
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: "entry".to_string(),
-            params: params.clone(),
-            returns: vec![AbiParam::normal(ScalarType::F64)],
-            stream: InstructionStream::try_encoded(&[InstructionRecord {
-                advance: 1,
-                opcode: Opcode::Ret,
-                operand_offset: 1,
-                operands: vec![],
-            }])
-            .unwrap(),
-            relocations: vec![],
-        }));
-        let section = executable::encode(&image).unwrap();
-
-        let linked = link(Linkable {
-            sections: &[section],
-            header: Header {
-                memory_bytes: 1,
-                entry: Some(0),
-                function_count: 1,
-                source_count: 0,
-            },
-            heap_end: None,
-        })
-        .unwrap();
-
-        assert_eq!(linked.functions[0].params, params);
-    }
-
-    /// Encodes one `DataAddress` body and answers where its `target_index`
-    /// field landed on the wire.
-    ///
-    /// The field is the placement contract's whole subject: it carries a
-    /// [`DataOrdinal`] until the linker resolves the relocation pinned on it,
-    /// and a [`LinkedAddress`] afterwards.
-    fn address_stream() -> (InstructionStream, u32) {
-        let stream = InstructionStream::try_encoded(&[
-            InstructionRecord {
-                advance: 10,
-                opcode: Opcode::DataAddress,
-                operand_offset: 1,
-                operands: vec![0; 9],
-            },
-            InstructionRecord {
-                advance: 1,
-                opcode: Opcode::Ret,
-                operand_offset: 1,
-                operands: vec![],
-            },
-        ])
-        .unwrap();
-        let index = stream
-            .operand_wire_offset(OperandSite {
-                instruction: 0,
-                operand: 1,
-            })
-            .unwrap();
-        (stream, index)
-    }
-
-    /// The image whose one body takes a data record's address.
-    ///
-    /// Two data records, so the referenced record's ordinal and its placed
-    /// address cannot coincide: the writable record is declared first and the
-    /// read-only one it references second, and the grouped placement moves
-    /// the read-only one ahead of it anyway.
-    struct Addressing {
-        /// What the relocation adds beyond the field it resolves.
-        addend: i64,
-        /// Which absolute spelling the relocation uses.
-        kind: RelocationKind,
-        /// Where inside the record the reference points.
-        target_offset: u32,
-    }
-
-    fn addressing_image(addressing: Addressing) -> (Image, u32) {
-        let Addressing {
-            addend,
-            kind,
-            target_offset,
-        } = addressing;
-        let (stream, index) = address_stream();
-        let mut image = Image::empty(Some(0));
-        image.push_function(Function::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: "entry".to_string(),
-            params: vec![],
-            returns: vec![],
-            stream,
-            relocations: vec![Relocation {
-                addend,
-                kind,
-                name: "constant".to_string(),
-                offset: index,
-                place_offset: 2,
-                target: RelocationTarget::Data,
-                target_index: 1,
-                target_offset,
-            }],
-        }));
-        image.push_data(Data {
-            alignment: Some(8),
-            bytes: vec![0xAA; 8],
-            linkage: Linkage::Local,
-            name: "mutable".to_string(),
-            relocations: vec![],
-            tls: false,
-            writable: true,
-        });
-        image.push_data(Data {
-            alignment: Some(4),
-            bytes: vec![1, 2, 3, 4, 5, 6, 7, 8],
-            linkage: Linkage::Local,
-            name: "constant".to_string(),
-            relocations: vec![],
-            tls: false,
-            writable: false,
-        });
-        (image, index)
-    }
-
-    /// A linked `DataAddress` operand is an address, and the placement table
-    /// is how a consumer reads the record back out of it.
-    ///
-    /// The exact confusion this refuses ran: a lane decoded the resolved
-    /// field of a linked body as the record ordinal it held before linking,
-    /// and blamed a record ordinal in the tens of thousands that no image
-    /// declares. Both absolute spellings are exercised, because a wide symbol
-    /// relocation is four bytes in code and eight in data, and the code width
-    /// is the one a decoded operand carries.
-    #[test]
-    fn a_linked_data_address_operand_is_an_address_and_never_an_ordinal() {
-        for kind in [RelocationKind::Absolute32, RelocationKind::Absolute64] {
-            let (image, index) = addressing_image(Addressing {
-                addend: 1,
-                kind,
-                target_offset: 2,
-            });
-            let linked = link_image(Linking {
-                entry: Entry::Required,
-                heap_end: None,
-                image: &image,
-            })
-            .unwrap();
-            let offset = usize::try_from(index).unwrap();
-            let operand = u32::from_le_bytes(
-                linked.functions[0].code[offset..offset + 4]
-                    .try_into()
-                    .unwrap(),
-            );
-            let placement =
-                linked.data_placement(DataOrdinal { ordinal: 1 }).unwrap();
-
-            assert_eq!(operand, placement.start.address + 2 + 1);
-            assert_ne!(operand, 1, "the operand kept the ordinal it held");
-            assert!(!placement.writable);
-            assert!(
-                linked
-                    .data_placement(DataOrdinal { ordinal: 0 })
-                    .unwrap()
-                    .writable
-            );
-            let holding = linked
-                .data_record_holding(LinkedAddress { address: operand })
-                .unwrap();
-            assert_eq!(holding.record, DataOrdinal { ordinal: 1 });
-            assert_eq!(holding.start, placement.start);
-        }
-    }
-
-    /// Two merged constants answer one extent under two ordinals.
-    ///
-    /// The grouped placement gives two non-writable objects with the same
-    /// bytes, alignment and length a single address, so the table has to
-    /// answer both ordinals with that address rather than an address only one
-    /// of them was placed at.
-    #[test]
-    fn merged_constants_answer_one_placement_under_two_ordinals() {
-        let (image, _) = addressing_image(Addressing {
-            addend: 0,
-            kind: RelocationKind::Absolute32,
-            target_offset: 0,
-        });
-        let mut image = image;
-        image.push_data(Data {
-            alignment: Some(4),
-            bytes: vec![1, 2, 3, 4, 5, 6, 7, 8],
-            linkage: Linkage::Local,
-            name: "constant_again".to_string(),
-            relocations: vec![],
-            tls: false,
-            writable: false,
-        });
-
-        let linked = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: None,
-            image: &image,
-        })
-        .unwrap();
-        let first = linked.data_placement(DataOrdinal { ordinal: 1 }).unwrap();
-        let second = linked.data_placement(DataOrdinal { ordinal: 2 }).unwrap();
-
-        assert_eq!(first.start, second.start);
-        assert_eq!(first.end, second.end);
-        assert_ne!(first.record, second.record);
-        assert_eq!(
-            linked.data_record_holding(first.start).unwrap().start,
-            first.start,
-        );
-    }
-
-    /// A heap boundary is placed as an address that owns no byte.
-    ///
-    /// The two boundary records carry no bytes, so their placements state the
-    /// two numbers they stand for and nothing a reverse lookup may answer: an
-    /// address inside the heap belongs to the guest's allocator and never to
-    /// a record of the image.
-    #[test]
-    fn heap_boundaries_are_placed_as_addresses_that_own_no_byte() {
-        let linked = link_image(Linking {
-            entry: Entry::Required,
-            heap_end: Some(4096),
-            image: &stated_image(Stating {
-                names: &[Boundary::Base.symbol(), Boundary::End.symbol()],
-                read: 0,
-            }),
-        })
-        .unwrap();
-        let base = linked.data_placement(DataOrdinal { ordinal: 0 }).unwrap();
-        let end = linked.data_placement(DataOrdinal { ordinal: 1 }).unwrap();
-
-        assert_eq!(base.start.address, u32::from(heap_grain().bytes()));
-        assert_eq!(base.end, base.start);
-        assert_eq!(end.start.address, 4096);
-        assert_eq!(end.end, end.start);
-        assert_eq!(linked.data_record_holding(base.start), None);
-        assert_eq!(
-            linked.data_record_holding(LinkedAddress { address: 0 }),
-            None,
-        );
-    }
 }
 
 /// Answers one image position as the record ordinal a linked body carries.

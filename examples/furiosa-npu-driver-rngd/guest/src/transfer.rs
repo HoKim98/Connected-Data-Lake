@@ -150,7 +150,7 @@ pub const STOPPED: i32 = -125;
 /// The variants are the complete refusal set of this module. Each carries one
 /// errno, so the kernel half reports the condition and not merely a failure,
 /// and each carries the contract text a log line prints.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Refusal {
     /// A channel index at or above [`CHANNELS`].
     Channel,
@@ -301,7 +301,7 @@ const _: () = assert!(
 );
 
 /// The direction one transfer carries.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Direction {
     /// Host memory to device memory.
     ToDevice,
@@ -351,7 +351,7 @@ impl Direction {
 }
 
 /// The interrupt source one vector belongs to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Source {
     /// One of the eight PDMA channels.
     Channel,
@@ -398,7 +398,7 @@ impl Source {
 /// block. The eight the start plan publishes come from `pcie.rs:601` in that
 /// exact order; `Status` and `Processed` come from `pcie_mapping.rs:218` and
 /// `pcie_mapping.rs:250`, and `Control` from `pcie_mapping.rs:201`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Register {
     /// Source parameter word, `0x400`.
     SourceParameters,
@@ -594,7 +594,7 @@ pub const IRQ_AT_ERROR: u8 = 1 << 1;
 /// `pcie.rs:127-137`. Bytes 0-3 are the status word the controller writes
 /// back, which the host leaves zero (`pcie.rs:133-134` fills the descriptor
 /// with zeroes and writes from byte four on).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Descriptor {
     /// Request a status write-back for this descriptor, control bit 0, from
     /// `pcie.rs:89-90`.
@@ -699,7 +699,7 @@ impl Descriptor {
 /// A PLDA descriptor holds a source and a destination (`pcie.rs:103-106`), so
 /// a complete descriptor needs both the host bus address and the device
 /// address. This is the form the ring writes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Transfer {
     /// The channel that carries it.
     pub channel: usize,
@@ -906,7 +906,7 @@ const _: () = assert!(
 /// One mapped descriptor list serves both sides under combined
 /// scatter/gather, carrying the chain's own total size and direction, which
 /// is the plan `pcie.rs:558-574` records.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Request {
     /// The channel that carries it.
     pub channel: usize,
@@ -1048,7 +1048,7 @@ pub fn idle(channel: usize, control: u32) -> Outcome<()> {
 }
 
 /// The decode of one channel status word, from `pcie.rs:615-641`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Status(pub u32);
 
 impl Status {

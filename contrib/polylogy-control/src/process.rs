@@ -11,14 +11,15 @@ use core::time::Duration;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::builtins;
 
-use crate::fault::{Result, bail};
-use crate::{attr, config::Config};
-
-/// `process::status` answers this while the process runs.
-const RUNNING: i32 = -1;
+use crate::{
+    attr,
+    config::Config,
+    consts::process::RUNNING,
+    fault::{Result, bail},
+};
 
 /// The finished run of one tool.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Exit {
     /// The absolute program path.
@@ -54,7 +55,7 @@ impl Exit {
 }
 
 /// A spawned process and its output files.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spawned {
     /// The core process handle, valid inside the spawning runtime.

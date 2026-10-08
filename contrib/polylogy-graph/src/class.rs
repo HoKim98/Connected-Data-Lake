@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// One kind of accelerator card.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct AcceleratorClass {
     /// The resource name a Kubernetes node advertises (`<vendor>/<model>`).
     pub name: String,
@@ -114,12 +114,12 @@ impl AcceleratorClass {
     /// class publishes.
     pub fn matches_kube(&self, device: &KubeDevice) -> bool {
         let resource = device.resource.as_deref().is_some_and(|resource| {
-            resource == self.name || self.kube_resources.iter().any(|name| name == resource)
+            resource == self.name
+                || self.kube_resources.iter().any(|name| name == resource)
         });
-        let driver = device
-            .driver
-            .as_deref()
-            .is_some_and(|driver| self.dra_drivers.iter().any(|name| name == driver));
+        let driver = device.driver.as_deref().is_some_and(|driver| {
+            self.dra_drivers.iter().any(|name| name == driver)
+        });
         resource || driver
     }
 
@@ -139,7 +139,7 @@ impl AcceleratorClass {
 }
 
 /// The kernel module a class binds in host mode.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct ModuleSpec {
     pub name: String,
     /// The module object to load (`finit_module` through `insmod`).
@@ -160,7 +160,7 @@ pub struct ModuleSpec {
 }
 
 /// A lock another tool takes on the class's cards.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct ExternalLock {
     pub path: String,
     #[serde(flatten)]
@@ -168,7 +168,7 @@ pub struct ExternalLock {
 }
 
 /// How a lock is taken.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(tag = "protocol", rename_all = "snake_case")]
 pub enum LockProtocol {
     /// `mkdir` takes it, `rm -rf` gives it back; the owner name sits in a

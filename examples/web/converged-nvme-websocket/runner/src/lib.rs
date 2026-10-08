@@ -1,14 +1,24 @@
-use example_web::{Client, invalid};
+//! A CNV1 namespace client over the example WebSocket transport.
+
 use std::io;
-#[path = "../../guest/src/protocol.rs"]
-pub mod protocol;
+
+use wasm_direct_example_web::{Client, invalid};
+pub use wasm_direct_example_web_converged_nvme_websocket_guest::protocol;
+
+/// One CNV1 namespace reached through a WebSocket connection.
 pub struct Namespace {
+    /// WebSocket connection to the backend.
     client: Client,
+    /// Identifier of the latest request.
     next: u32,
+    /// Namespace identifier.
     pub nsid: u32,
+    /// Logical block size in bytes.
     pub block_size: u32,
 }
+
 impl Namespace {
+    /// Connects to the CNV1 backend at `address`.
     pub fn connect(
         address: &str,
         nsid: u32,
@@ -26,6 +36,8 @@ impl Namespace {
         })
     }
 
+    /// Runs one request and answers its payload after matching every
+    /// correlation field of the completion.
     pub fn exchange(
         &mut self,
         op: u8,

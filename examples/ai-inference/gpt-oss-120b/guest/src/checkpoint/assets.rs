@@ -93,11 +93,16 @@ impl Inventory {
 }
 
 /// Reads `bytes` bytes at `offset` of `file`.
-async fn read_exact_at(file: &File, offset: u64, bytes: u64) -> Result<Vec<u8>, AssetError> {
+async fn read_exact_at(
+    file: &File,
+    offset: u64,
+    bytes: u64,
+) -> Result<Vec<u8>, AssetError> {
     let length = usize::try_from(bytes).map_err(|_| AssetError::Format)?;
     let mut out = Vec::with_capacity(length);
     while out.len() < length {
-        let (at, left) = (offset + out.len() as u64, (length - out.len()) as u64);
+        let (at, left) =
+            (offset + out.len() as u64, (length - out.len()) as u64);
         let read = file.read_buf(&mut out, at as i64, left).await?;
         if read == 0 {
             return Err(AssetError::Io);
@@ -116,11 +121,23 @@ pub async fn inspect(directory: &Path) -> Result<Inventory, AssetError> {
     let shards: Vec<String> = match open(directory, INDEX_FILE).await {
         Ok(index) => {
             let size = index.metadata.size;
-            let bytes = if size <= MAX_INDEX_BYTES { read_exact_at(&index, 0, size).await } else { Err(AssetError::Format) };
+            let bytes = if size <= MAX_INDEX_BYTES {
+                read_exact_at(&index, 0, size).await
+            } else {
+                Err(AssetError::Format)
+            };
             index.close().await?;
-            let value: Value = serde_json::from_slice(&bytes?).map_err(|_| AssetError::Format)?;
-            let map = value.get("weight_map").and_then(Value::as_object).ok_or(AssetError::Format)?;
-            let mut names: Vec<String> = map.values().filter_map(Value::as_str).map(ToString::to_string).collect();
+            let value: Value = serde_json::from_slice(&bytes?)
+                .map_err(|_| AssetError::Format)?;
+            let map = value
+                .get("weight_map")
+                .and_then(Value::as_object)
+                .ok_or(AssetError::Format)?;
+            let mut names: Vec<String> = map
+                .values()
+                .filter_map(Value::as_str)
+                .map(ToString::to_string)
+                .collect();
             names.sort();
             names.dedup();
             names
@@ -133,29 +150,64 @@ pub async fn inspect(directory: &Path) -> Result<Inventory, AssetError> {
     for (shard, name) in shards.iter().enumerate() {
         let file = open(directory, name).await?;
         let head = read_exact_at(&file, 0, 8).await?;
-        let size = u64::from_le_bytes(head.as_slice().try_into().map_err(|_| AssetError::Format)?);
+        let size = u64::from_le_bytes(
+            head.as_slice().try_into().map_err(|_| AssetError::Format)?,
+        );
         if size > MAX_HEADER_BYTES {
             return Err(AssetError::Format);
         }
-        let header: Value = serde_json::from_slice(&read_exact_at(&file, 8, size).await?).map_err(|_| AssetError::Format)?;
+        let header: Value =
+            serde_json::from_slice(&read_exact_at(&file, 8, size).await?)
+                .map_err(|_| AssetError::Format)?;
         for (tensor, entry) in header.as_object().ok_or(AssetError::Format)? {
             if tensor == "__metadata__" {
                 continue;
             }
-            let dtype = entry.get("dtype").and_then(Value::as_str).ok_or(AssetError::Format)?.to_string();
-            let shape = entry.get("shape").and_then(Value::as_array).ok_or(AssetError::Format)?
-                .iter().map(|size| size.as_u64().map(|size| size as usize)).collect::<Option<Vec<_>>>()
+            let dtype = entry
+                .get("dtype")
+                .and_then(Value::as_str)
+                .ok_or(AssetError::Format)?
+                .to_string();
+            let shape = entry
+                .get("shape")
+                .and_then(Value::as_array)
+                .ok_or(AssetError::Format)?
+                .iter()
+                .map(|size| size.as_u64().map(|size| size as usize))
+                .collect::<Option<Vec<_>>>()
                 .ok_or(AssetError::Format)?;
-            let offsets = entry.get("data_offsets").and_then(Value::as_array).ok_or(AssetError::Format)?;
-            let begin = offsets.first().and_then(Value::as_u64).ok_or(AssetError::Format)?;
-            let end = offsets.get(1).and_then(Value::as_u64).ok_or(AssetError::Format)?;
+            let offsets = entry
+                .get("data_offsets")
+                .and_then(Value::as_array)
+                .ok_or(AssetError::Format)?;
+            let begin = offsets
+                .first()
+                .and_then(Value::as_u64)
+                .ok_or(AssetError::Format)?;
+            let end = offsets
+                .get(1)
+                .and_then(Value::as_u64)
+                .ok_or(AssetError::Format)?;
             payload += end - begin;
-            tensors.insert(tensor.clone(), Tensor { shard, dtype, shape, offset: 8 + size + begin, bytes: end - begin });
+            tensors.insert(
+                tensor.clone(),
+                Tensor {
+                    shard,
+                    dtype,
+                    shape,
+                    offset: 8 + size + begin,
+                    bytes: end - begin,
+                },
+            );
         }
         files.push(file);
     }
     if tensors.is_empty() {
         return Err(AssetError::Format);
     }
-    Ok(Inventory { files, tensors, payload })
+    Ok(Inventory {
+        files,
+        tensors,
+        payload,
+    })
 }

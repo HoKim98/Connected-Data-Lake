@@ -4,13 +4,9 @@
 //! [`crate::object`] leaves one strongly undefined symbol per operation a
 //! lowered body reaches, and [`crate::consts::LINKER_ARGUMENTS`] links the
 //! library with `-z now`, so the loader resolves all of them at the moment the
-//! library is opened. That check only buys anything if the process a guest is
-//! opened in defines them, and a process that defines none of them cannot open
-//! any lowered guest at all: `dlopen` answers `undefined symbol:
-//! wasm-direct::polytime::host-call::32` and the run ends before a single
-//! record retires.
-//!
-//! That is what this module answers. [`crate::dispatch::host_call`] is a
+//! library is opened, so the process a guest is opened in defines every one of
+//! them, and this module is where they are defined.
+//! [`crate::dispatch::host_call`] is a
 //! generic Rust function and carries a mangled name no object can import, so
 //! one wrapper per registered operation is published under the name the object
 //! imports, and each forwards to the operation its own number names.
@@ -24,11 +20,11 @@
 //! value so [`crate::core_host`] can hold it against
 //! [`::polyasm_format::syscall::DESCRIPTORS`] rather than a reader holding the
 //! two lists side by side. An operation registered in the table and missing
-//! here is then a refusal with words at inventory time instead of a
-//! `dlopen` that names one symbol and stops.
+//! here stops with words at inventory time, ahead of `dlopen`.
 
 #[cfg(feature = "std")]
 use ::alloc::{string::String, vec::Vec};
+use ::wasm_direct_core::error::{bail, error};
 
 /// Defines one exported entry per registered operation, and states which
 /// numbers were published.
@@ -36,10 +32,10 @@ use ::alloc::{string::String, vec::Vec};
 /// The name is built with `concat!` from
 /// [`::polytime_machine_host::host_call_symbol_prefix`] rather
 /// than written out, so every numeric name has one spelling. Each entry
-/// lives in its own anonymous constant because a `macro_rules!` cannot build
-/// distinct identifiers out of the numeric literals, and an item
-/// inside an anonymous constant is still an item of this crate: the export
-/// name is what the linker sees, and the Rust name is reached by nothing.
+/// lives in its own anonymous constant, because a `macro_rules!` builds one
+/// identifier for every numeric literal alike, and an item inside an
+/// anonymous constant is still an item of this crate: the export name is what
+/// the linker sees.
 macro_rules! publish_host_calls {
     ($($named:literal),+ $(,)?) => {
         $(
@@ -60,15 +56,17 @@ macro_rules! publish_host_calls {
                 ) -> u64 {
                     // SAFETY: the obligation is forwarded whole to the
                     // emitted body that entered this symbol.
-                    unsafe { crate::dispatch::host_call::<$named>(file, memory) }
+                    unsafe {
+                        crate::dispatch::host_call::<$named>(file, memory)
+                    }
                 }
             };
         )+
 
         /// Every operation number this process defines an entry symbol for.
         ///
-        /// Written by the same expansion that defines the symbols, so it
-        /// cannot name an operation no symbol was published for.
+        /// Written by the same expansion that defines the symbols, so every
+        /// number it names has its symbol.
         pub(crate) const PUBLISHED: &[u8] = &[$($named),+];
     };
 }
@@ -158,23 +156,16 @@ macro_rules! publish_operators {
 
 ::polyasm_format::operator_table!(publish_operators);
 
-/// Names every strong import of one library that this process does not
-/// define.
+/// Names every strong import of one library that this process leaves
+/// undefined.
 ///
-/// The loader answers a library it cannot open with one symbol and a status,
-/// and the status is all that survives the boundary to
-/// `wasm_direct_core::error::Error`, which carries a category and no words. A
-/// caller left holding `invalid data` cannot tell a missing entry symbol from
-/// a truncated file, so this answers the same question the loader answered,
-/// as a value, with every name rather than the first one.
+/// The loader answers a failed open with one symbol and a status, and the
+/// status alone crosses into `wasm_direct_core::error::Error`, which carries a
+/// category. This answers the loader's question as a value, with every name,
+/// so a caller tells a missing entry symbol from a truncated file and sees
+/// every missing symbol at once.
 ///
-/// It reads the file rather than the loader's message because the message is
-/// already gone by the time a caller has the error, and because one name is
-/// not the answer: a process missing every entry symbol is told about
-/// one, fixes nothing, and is told about the next.
-///
-/// A weak import is left out. Nothing has to define one for the library to
-/// open, so listing it would name a symbol that is not why the open failed.
+/// A weak import is left out: the library opens with it undefined.
 #[cfg(feature = "std")]
 pub fn unresolved_imports(
     path: &::std::path::Path,
@@ -183,7 +174,7 @@ pub fn unresolved_imports(
 
     let bytes = ::std::fs::read(path)?;
     let Ok(file) = ::object::read::File::parse(bytes.as_slice()) else {
-        refuse!(
+        bail!(
             InvalidData,
             "the library states no readable object: {}",
             path.display()
@@ -214,31 +205,24 @@ pub fn unresolved_imports(
 
 /// Answers whether one library reaches guest linear memory.
 ///
-/// The question a caller has to settle before it decides that a library
-/// standing without a `.poly` beside it is the native guest which addresses no
-/// guest memory. Those are two different libraries and a caller that reads the
-/// absence of the file as the answer cannot tell them apart: an emitted image
-/// whose container was moved, renamed or never copied looks exactly like a
-/// guest that never had one.
+/// The question a caller settles before it treats a library standing alone,
+/// with no `.poly` beside it, as a native guest: an emitted image whose
+/// container moved looks the same from the file system.
 ///
 /// [`crate::consts::LINEAR_MEMORY_BASE_SYMBOL`] is what parts them, and it
-/// parts them by construction rather than by convention. An emitted body
+/// parts them by construction. An emitted body
 /// reaches every one of its accesses through that symbol because the address
 /// is the host's to choose, so an image that addresses memory at all imports
 /// it and no other library in this tree names it. Reading it off the object is
 /// therefore asking the image what it needs instead of asking the filesystem
 /// what happens to be lying next to it.
 ///
-/// Undefined and not weak, for the reason the linker arguments state: the
-/// symbol is strongly imported so the loader refuses an image the host does
-/// not publish a base for. A weak one would be a library that had baked an
-/// address in, which is the disagreement the import exists to make unspellable.
+/// Strongly undefined, for the reason the linker arguments state: the loader
+/// stops an image whose host publishes no base, so every image takes its
+/// address from the host.
 ///
-/// The read is named rather than propagated. This is asked before the loader
-/// is, so a path naming no file reaches here first and the bare status it
-/// would otherwise answer with carries no file at all: a caller told only
-/// `entity not found` cannot tell a mistyped path from a guest that failed,
-/// which is the reading this question exists to stop.
+/// The read error names the file. This runs ahead of the loader, so a path
+/// naming no file reaches here first, and the error says which path it was.
 #[cfg(feature = "std")]
 pub fn addresses_guest_memory(
     path: &::std::path::Path,
@@ -246,7 +230,7 @@ pub fn addresses_guest_memory(
     use ::object::{Object, ObjectSymbol};
 
     let bytes = ::std::fs::read(path).map_err(|error| {
-        refused!(
+        error!(
             NotFound,
             "this host reads no library at {} to ask what it addresses: \
              {error}",
@@ -254,7 +238,7 @@ pub fn addresses_guest_memory(
         )
     })?;
     let Ok(file) = ::object::read::File::parse(bytes.as_slice()) else {
-        refuse!(
+        bail!(
             InvalidData,
             "the library states no readable object: {}",
             path.display()

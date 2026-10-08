@@ -329,7 +329,7 @@ pub const fn traps_rather_than_saturating(opcode: Opcode) -> bool {
     )
 }
 
-pub fn refuse(opcode: Opcode) -> Result<()> {
+pub fn unsupported(opcode: Opcode) -> Result<()> {
     if traps_rather_than_saturating(opcode) {
         bail!(
             Unsupported,
@@ -337,8 +337,8 @@ pub fn refuse(opcode: Opcode) -> Result<()> {
              float-to-integer conversions clamp to the destination range \
              instead: `cvt.rzi.s32.f32` answers the largest `s32` where the \
              format ends the body. The saturating row beside this one is \
-             written; this one is refused rather than spelled as the \
-             clamping instruction and reported as emitted"
+             written; this one ends with an error, since the clamping \
+             instruction computes a different answer"
         )
     }
     bail!(

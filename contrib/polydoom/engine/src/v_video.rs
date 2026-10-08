@@ -1,24 +1,27 @@
+pub use crate::consts::v_video::{
+    MOUSE_SPEED_BOX_HEIGHT, MOUSE_SPEED_BOX_WIDTH,
+};
 use crate::doomdef::SCREENHEIGHT;
 use crate::doomdef::SCREENWIDTH;
 use crate::filesystem::DoomFileSystem;
 use crate::game_state::GameState;
 use crate::i_system::error;
-use crate::i_video::get_palette_index;
 use crate::i_video::IVideoState;
+use crate::i_video::get_palette_index;
 use crate::index::ToIndex;
-use crate::m_bbox::add_to_box;
 use crate::m_bbox::BBox;
+use crate::m_bbox::add_to_box;
 use crate::m_fixed::Fixed;
 use crate::patch::Patch;
 use crate::platform::DoomPlatform;
-use crate::w_wad::lump_bytes;
-use crate::w_wad::lump_bytes_name;
 use crate::w_wad::LumpNum;
 use crate::w_wad::WWadState;
+use crate::w_wad::lump_bytes;
+use crate::w_wad::lump_bytes_name;
 use alloc::vec::Vec;
 
 /// Which framebuffer a drawing call targets.
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum Screen {
     /// The main video buffer (what gets blitted to the window).
     Video,
@@ -67,7 +70,14 @@ impl Default for VVideoState {
     }
 }
 
-pub fn mark_rect(v_video: &mut VVideoState, dest: Screen, x: i32, y: i32, width: i32, height: i32) {
+pub fn mark_rect(
+    v_video: &mut VVideoState,
+    dest: Screen,
+    x: i32,
+    y: i32,
+    width: i32,
+    height: i32,
+) {
     if dest == Screen::Video {
         add_to_box(&mut v_video.dirtybox, Fixed(x), Fixed(y));
         add_to_box(
@@ -116,16 +126,22 @@ pub fn copy_rect(
     let dst = state.screen_mut(dest);
     for row in 0..height {
         let start = ((desty + row) * SCREENWIDTH + destx).idx();
-        dst[start..start + width].copy_from_slice(&rows[row.idx() * width..][..width]);
+        dst[start..start + width]
+            .copy_from_slice(&rows[row.idx() * width..][..width]);
     }
 }
 /// Resolves a WAD lump number to its cached patch data. Cheap and
 /// idempotent: the lump cache never evicts.
-pub fn cache_patch_num(fs: &dyn DoomFileSystem, w_wad: &mut WWadState, lumpnum: LumpNum) -> Patch {
+pub fn cache_patch_num(
+    fs: &dyn DoomFileSystem,
+    w_wad: &mut WWadState,
+    lumpnum: LumpNum,
+) -> Patch {
     Patch::new(lump_bytes(fs, w_wad, lumpnum))
 }
-/// [`cache_patch_num`] for a graphic whose lump number is looked up when its screen is set up
-/// (the status bar, intermission, ...); drawing one that was never loaded is a bug.
+/// [`cache_patch_num`] for a graphic whose lump number is looked up when its
+/// screen is set up (the status bar, intermission, ...); drawing one that was
+/// never loaded is a bug.
 pub fn cache_loaded_patch(
     fs: &dyn DoomFileSystem,
     w_wad: &mut WWadState,
@@ -137,7 +153,11 @@ pub fn cache_loaded_patch(
         lumpnum.expect("patch drawn before its lump was loaded"),
     )
 }
-pub fn cache_patch_name(fs: &dyn DoomFileSystem, w_wad: &mut WWadState, name: &str) -> Patch {
+pub fn cache_patch_name(
+    fs: &dyn DoomFileSystem,
+    w_wad: &mut WWadState,
+    name: &str,
+) -> Patch {
     Patch::new(lump_bytes_name(fs, w_wad, name))
 }
 fn blit_patch(screen: &mut [u8], patch: &Patch, x: i32, y: i32, flipped: bool) {
@@ -145,7 +165,8 @@ fn blit_patch(screen: &mut [u8], patch: &Patch, x: i32, y: i32, flipped: bool) {
     for col in 0..w {
         let source_column = if flipped { w - 1 - col } else { col };
         for post in patch.posts(source_column) {
-            let mut index = ((y + post.topdelta as i32) * SCREENWIDTH + x + col).idx();
+            let mut index =
+                ((y + post.topdelta as i32) * SCREENWIDTH + x + col).idx();
             for &pixel in post.pixels {
                 screen[index] = pixel;
                 index += SCREENWIDTH as usize;
@@ -153,10 +174,20 @@ fn blit_patch(screen: &mut [u8], patch: &Patch, x: i32, y: i32, flipped: bool) {
         }
     }
 }
-pub fn draw_patch(state: &mut GameState, dest: Screen, x: i32, y: i32, patch: &Patch) {
+pub fn draw_patch(
+    state: &mut GameState,
+    dest: Screen,
+    x: i32,
+    y: i32,
+    patch: &Patch,
+) {
     let y = y - patch.topoffset();
     let x = x - patch.leftoffset();
-    if x < 0 || x + patch.width() > SCREENWIDTH || y < 0 || y + patch.height() > SCREENHEIGHT {
+    if x < 0
+        || x + patch.width() > SCREENWIDTH
+        || y < 0
+        || y + patch.height() > SCREENHEIGHT
+    {
         error(&format!(
             "Bad V_DrawPatch x={} y={} patch.width={} patch.height={} topoffset={} leftoffset={}",
             x,
@@ -177,10 +208,20 @@ pub fn draw_patch(state: &mut GameState, dest: Screen, x: i32, y: i32, patch: &P
     );
     blit_patch(state.screen_mut(dest), patch, x, y, false);
 }
-pub fn draw_patch_flipped(state: &mut GameState, dest: Screen, x: i32, y: i32, patch: &Patch) {
+pub fn draw_patch_flipped(
+    state: &mut GameState,
+    dest: Screen,
+    x: i32,
+    y: i32,
+    patch: &Patch,
+) {
     let y = y - patch.topoffset();
     let x = x - patch.leftoffset();
-    if x < 0 || x + patch.width() > SCREENWIDTH || y < 0 || y + patch.height() > SCREENHEIGHT {
+    if x < 0
+        || x + patch.width() > SCREENWIDTH
+        || y < 0
+        || y + patch.height() > SCREENHEIGHT
+    {
         error("Bad V_DrawPatchFlipped");
     }
     mark_rect(
@@ -193,7 +234,13 @@ pub fn draw_patch_flipped(state: &mut GameState, dest: Screen, x: i32, y: i32, p
     );
     blit_patch(state.screen_mut(dest), patch, x, y, true);
 }
-pub fn draw_patch_direct(state: &mut GameState, dest: Screen, x: i32, y: i32, patch: &Patch) {
+pub fn draw_patch_direct(
+    state: &mut GameState,
+    dest: Screen,
+    x: i32,
+    y: i32,
+    patch: &Patch,
+) {
     draw_patch(state, dest, x, y, patch);
 }
 pub fn draw_block(
@@ -216,22 +263,44 @@ pub fn draw_block(
         dst[start..start + width].copy_from_slice(&src[row * width..][..width]);
     }
 }
-pub fn draw_filled_box(state: &mut IVideoState, x: i32, y: i32, w: i32, h: i32, c: i32) {
+pub fn draw_filled_box(
+    state: &mut IVideoState,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    c: i32,
+) {
     for row in 0..h {
         let start = (SCREENWIDTH * (y + row) + x).idx();
-        state.i_video_buffer[start..start + w.idx()].fill(c.cast_unsigned() as u8);
+        state.i_video_buffer[start..start + w.idx()]
+            .fill(c.cast_unsigned() as u8);
     }
 }
-pub fn draw_horiz_line(state: &mut IVideoState, x: i32, y: i32, w: i32, c: i32) {
+pub fn draw_horiz_line(
+    state: &mut IVideoState,
+    x: i32,
+    y: i32,
+    w: i32,
+    c: i32,
+) {
     let start = (SCREENWIDTH * y + x).idx();
     state.i_video_buffer[start..start + w.idx()].fill(c.cast_unsigned() as u8);
 }
 pub fn draw_vert_line(state: &mut IVideoState, x: i32, y: i32, h: i32, c: i32) {
     for row in 0..h {
-        state.i_video_buffer[(SCREENWIDTH * (y + row) + x).idx()] = c.cast_unsigned() as u8;
+        state.i_video_buffer[(SCREENWIDTH * (y + row) + x).idx()] =
+            c.cast_unsigned() as u8;
     }
 }
-pub fn draw_box(state: &mut IVideoState, x: i32, y: i32, w: i32, h: i32, c: i32) {
+pub fn draw_box(
+    state: &mut IVideoState,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    c: i32,
+) {
     draw_horiz_line(state, x, y, w, c);
     draw_horiz_line(state, x, y + h - 1, w, c);
     draw_vert_line(state, x, y, h, c);
@@ -246,12 +315,15 @@ pub fn write_pcxfile(
     palette: &[u8],
 ) {
     // 128-byte on-disk PCX header.
-    let mut pack: Vec<u8> = Vec::with_capacity((128 + width * height * 2 + 768 + 1).idx());
+    let mut pack: Vec<u8> =
+        Vec::with_capacity((128 + width * height * 2 + 768 + 1).idx());
     pack.extend_from_slice(&[0xa, 5, 1, 8]);
     pack.extend_from_slice(&0_u16.to_le_bytes());
     pack.extend_from_slice(&0_u16.to_le_bytes());
     pack.extend_from_slice(&((width - 1) as i16).cast_unsigned().to_le_bytes());
-    pack.extend_from_slice(&((height - 1) as i16).cast_unsigned().to_le_bytes());
+    pack.extend_from_slice(
+        &((height - 1) as i16).cast_unsigned().to_le_bytes(),
+    );
     pack.extend_from_slice(&(width as i16).cast_unsigned().to_le_bytes());
     pack.extend_from_slice(&(height as i16).cast_unsigned().to_le_bytes());
     pack.extend_from_slice(&[0u8; 48]);
@@ -271,8 +343,13 @@ pub fn write_pcxfile(
     pack.extend_from_slice(&palette[..768]);
     fs.write_file(filename, &pack);
 }
-pub fn v_screen_shot(fs: &mut dyn DoomFileSystem, i_video: &IVideoState, w_wad: &mut WWadState) {
-    let Some(i) = (0..100).find(|i| !fs.exists(&format!("DOOM{i:02}.pcx"))) else {
+pub fn v_screen_shot(
+    fs: &mut dyn DoomFileSystem,
+    i_video: &IVideoState,
+    w_wad: &mut WWadState,
+) {
+    let Some(i) = (0..100).find(|i| !fs.exists(&format!("DOOM{i:02}.pcx")))
+    else {
         error("V_ScreenShot: Couldn't create a PCX");
     };
     let lbmname = format!("DOOM{i:02}.pcx");
@@ -286,16 +363,20 @@ pub fn v_screen_shot(fs: &mut dyn DoomFileSystem, i_video: &IVideoState, w_wad: 
         &palette,
     );
 }
-pub const MOUSE_SPEED_BOX_WIDTH: i32 = 120;
-pub const MOUSE_SPEED_BOX_HEIGHT: i32 = 9;
-pub fn draw_mouse_speed_box(state: &mut IVideoState, platform: &mut dyn DoomPlatform, speed: i32) {
+pub fn draw_mouse_speed_box(
+    state: &mut IVideoState,
+    platform: &mut dyn DoomPlatform,
+    speed: i32,
+) {
     let bgcolor: i32 = get_palette_index(platform, 0x77, 0x77, 0x77);
     let bordercolor: i32 = get_palette_index(platform, 0x55, 0x55, 0x55);
     let red: i32 = get_palette_index(platform, 0xff, 0, 0);
     let black: i32 = get_palette_index(platform, 0, 0, 0);
     let yellow: i32 = get_palette_index(platform, 0xff, 0xff, 0);
     let white: i32 = get_palette_index(platform, 0xff, 0xff, 0xff);
-    if state.usemouse == 0 || f64::from(state.mouse_acceleration - 1_f32).abs() < 0.01f64 {
+    if state.usemouse == 0
+        || f64::from(state.mouse_acceleration - 1_f32).abs() < 0.01f64
+    {
         return;
     }
     let box_x: i32 = SCREENWIDTH - MOUSE_SPEED_BOX_WIDTH - 10;
@@ -321,7 +402,8 @@ pub fn draw_mouse_speed_box(state: &mut IVideoState, platform: &mut dyn DoomPlat
         speed
     } else {
         let above_threshold = speed - state.mouse_threshold;
-        (above_threshold as f32 / state.mouse_acceleration) as i32 + state.mouse_threshold
+        (above_threshold as f32 / state.mouse_acceleration) as i32
+            + state.mouse_threshold
     };
     let mut linelen: i32 = original_speed * redline_x / state.mouse_threshold;
     if linelen > MOUSE_SPEED_BOX_WIDTH - 1 {

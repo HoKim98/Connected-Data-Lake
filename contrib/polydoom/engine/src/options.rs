@@ -1,26 +1,29 @@
 //! What the game is started with.
 //!
-//! The engine does not read a command line: the frontend (the `x11` program, the ESP firmware, the
-//! polyasm guest) fills in an [`Options`] and passes it to `doomgeneric_create`. `Options::default()` is
-//! "no options"; each field says which vanilla switch it stands for, so a frontend that does have
+//! The engine does not read a command line: the frontend (the `x11` program,
+//! the ESP firmware, the polyasm guest) fills in an [`Options`] and passes it
+//! to `doomgeneric_create`. `Options::default()` is "no options"; each field
+//! says which vanilla switch it stands for, so a frontend that does have
 //! a command line (`doomgeneric_cmdline` parses one) maps the switches onto it.
 use alloc::string::String;
 use alloc::vec::Vec;
 
-/// `-warp`, read both ways the game mode may need. In Doom II the first argument is a map
-/// number; in the other games it is an episode digit and the second argument a map digit.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// `-warp`, read both ways the game mode may need. In Doom II the first
+/// argument is a map number; in the other games it is an episode digit and the
+/// second argument a map digit.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Warp {
     /// The first argument as a number (the map in Doom II).
     pub map_number: i32,
     /// The digit the first argument starts with (the episode elsewhere).
     pub episode: i32,
-    /// The digit the second argument starts with, 1 if there is none (the map elsewhere).
+    /// The digit the second argument starts with, 1 if there is none (the map
+    /// elsewhere).
     pub episode_map: i32,
 }
 
 /// Everything the engine can be told at start-up.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Options {
     // ---- switches ----
     /// `-altdeath`: deathmatch 2.0.
@@ -51,7 +54,8 @@ pub struct Options {
     pub nosound: bool,
     /// `-record` was given (with or without a name; see also `record_file`).
     pub record: bool,
-    /// `-reject_pad_with_ff`: pad a short REJECT lump with 0xff (vanilla-compatibility switch).
+    /// `-reject_pad_with_ff`: pad a short REJECT lump with 0xff
+    /// (vanilla-compatibility switch).
     pub reject_pad_with_ff: bool,
     /// `-respawn`: respawning monsters.
     pub respawn: bool,
@@ -59,23 +63,22 @@ pub struct Options {
     pub right: bool,
     /// `-solo-net`: a net game with one player.
     pub solo_net: bool,
-    /// `-statdump` was given (with or without a name; see also `statdump_file`).
-    pub statdump: bool,
     /// `-controlsmode`: the input display mode.
     pub controlsmode: bool,
 
     // ---- options with a value ----
     /// `-config file`: the main configuration file.
     pub config: Option<String>,
-    /// `-donut floorheight floorpic`: the two values (vanilla-compatibility), as typed: the
-    /// overflow emulation reads them with the engine's own number reader.
+    /// `-donut floorheight floorpic`: the two values (vanilla-compatibility),
+    /// as typed: the overflow emulation reads them with the engine's own
+    /// number reader.
     pub donut: Option<(String, String)>,
     /// `-episode n`: the episode number.
     pub episode: Option<i32>,
     /// `-extraconfig file`: a second configuration file.
     pub extraconfig: Option<String>,
-    /// `-file a b c`: the files to add; `Some(empty)` if none were given. Also makes the game
-    /// count as modified.
+    /// `-file a b c`: the files to add; `Some(empty)` if none were given. Also
+    /// makes the game count as modified.
     pub file: Option<Vec<String>>,
     /// `-gameversion name`
     pub gameversion: Option<String>,
@@ -95,15 +98,15 @@ pub struct Options {
     pub record_file: Option<String>,
     /// `-scaling n`
     pub scaling: Option<i32>,
-    /// `-setmem ...`: a keyword (`dos71`, `dosbox`), or a run of numbers; as typed, since the
-    /// memory-dump emulation reads them with the engine's own number reader.
+    /// `-setmem ...`: a keyword (`dos71`, `dosbox`), or a run of numbers; as
+    /// typed, since the memory-dump emulation reads them with the engine's
+    /// own number reader.
     pub setmem: Option<Vec<String>>,
     /// `-skill n`: the level as typed, 1 (baby) to 5 (nightmare).
     pub skill: Option<i32>,
-    /// `-spechit address`: the base address for the spechit overflow emulation, as typed.
+    /// `-spechit address`: the base address for the spechit overflow
+    /// emulation, as typed.
     pub spechit: Option<String>,
-    /// `-statdump file`: the file to write (see also `statdump`).
-    pub statdump_file: Option<String>,
     /// `-timedemo name`
     pub timedemo: Option<String>,
     /// `-timer minutes`

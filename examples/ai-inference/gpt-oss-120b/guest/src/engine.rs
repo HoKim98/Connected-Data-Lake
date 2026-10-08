@@ -52,9 +52,7 @@ impl Refusal {
             | Self::UnencodablePrompt => BAD_REQUEST,
             Self::UnknownModel => NOT_FOUND,
             Self::ContextExceeded => TOO_LARGE,
-            Self::CheckpointAbsent
-            | Self::CheckpointRejected
-            => UNAVAILABLE,
+            Self::CheckpointAbsent | Self::CheckpointRejected => UNAVAILABLE,
             Self::DecodeRefused | Self::UndecodableCompletion => INTERNAL_ERROR,
         }
     }
@@ -67,9 +65,9 @@ impl Refusal {
             | Self::UnencodablePrompt
             | Self::ContextExceeded => INVALID_REQUEST,
             Self::UnknownModel => MODEL_NOT_FOUND,
-            Self::CheckpointAbsent
-            | Self::CheckpointRejected
-            => SERVICE_UNAVAILABLE,
+            Self::CheckpointAbsent | Self::CheckpointRejected => {
+                SERVICE_UNAVAILABLE
+            }
             Self::DecodeRefused | Self::UndecodableCompletion => SERVER_ERROR,
         }
     }
@@ -118,7 +116,8 @@ pub struct Output {
     pub finish: Finish,
     /// Exact generated IDs, including Harmony control and hidden-channel IDs.
     pub token_ids: Vec<usize>,
-    pub samples: Vec<wasm_direct_service_ai_inference_protocol::sampling::Sample>,
+    pub samples:
+        Vec<wasm_direct_service_ai_inference_protocol::sampling::Sample>,
 }
 
 pub fn conversation(
@@ -236,9 +235,13 @@ pub fn infer(
         });
     }
     let (produced, finish, samples, cached_prompt_tokens) = model::generate(
-        &placement.model, &tokens, limit, placement.context,
+        &placement.model,
+        &tokens,
+        limit,
+        placement.context,
         request.logprobs.then_some(request.top_logprobs),
-    ).ok_or(Refusal::DecodeRefused)?;
+    )
+    .ok_or(Refusal::DecodeRefused)?;
     let deltas = placement
         .tokenizer
         .final_deltas(&produced)

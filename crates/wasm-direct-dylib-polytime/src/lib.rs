@@ -1,15 +1,14 @@
 #![no_std]
+#![feature(macro_attr)]
 
 extern crate alloc;
 extern crate std;
 
 /// Declares the `Host` overrides that route back to a type's `PortableHost`.
 ///
-/// Came from `polytime-host` with [`crate::core_host`], which is the one module
-/// that expands it. It lived in that crate's root because a `macro_rules!` is
-/// only in scope after its definition, so it has to be declared before the
-/// module that uses it, which is why it sits here and not beside the impls it
-/// writes.
+/// [`crate::core_host`] is the one module that expands it. A `macro_rules!`
+/// stands in scope from its definition onward, so it sits at the crate root
+/// ahead of that module.
 ///
 /// Both hosted providers expose the wider numeric `wasm-direct-core` table by
 /// delegating to their own portable half, so that delegation is written once.
@@ -45,44 +44,6 @@ macro_rules! portable_host_override {
     };
 }
 
-/// Breaks the procedure with a refusal that states its words and its place.
-///
-/// The one place forty-one refusals of this crate are stated from. It answers
-/// `wasm_direct_core::error::bail!` and nothing else: that macro now hands its
-/// words to a `tracing` event where one is linked, to standard error where
-/// `std` is linked and `tracing` is not, and to a named-but-unsaid binding
-/// where neither is, so a measurement build states the words and the source
-/// coordinate without this crate saying them a second time.
-///
-/// It stays as a name of its own rather than being spelled away at the forty
-/// call sites, because what a refusal says is a property of this crate and
-/// the day it has to say something the common macro does not, one body
-/// changes and no call site does. That is the whole of what it bought when
-/// the words were dropped and the whole of what it buys now that they are
-/// not.
-macro_rules! refuse {
-    ($($arg:tt)*) => {
-        return ::core::result::Result::Err(refused!($($arg)*))
-    };
-}
-
-/// Answers a refusal that states its words and its place, without returning.
-///
-/// The half of [`refuse`] that a caller holds rather than propagates: a
-/// `map_err`, an `ok_or_else`, a branch that answers a refusal into a field.
-/// The two are one macro and one text so a refusal cannot say one thing where
-/// it is returned and another where it is held.
-///
-/// The coordinate is the call site's own: `wasm_direct_core::error::error!`
-/// reaches a `#[track_caller]` constructor, and this macro expands where it is
-/// written, so [`::core::panic::Location::caller`] there names the branch that
-/// refused and not one line every branch shares.
-macro_rules! refused {
-    ($($arg:tt)*) => {
-        ::wasm_direct_core::error::error!($($arg)*)
-    };
-}
-
 mod abi;
 mod consts;
 mod core_host;
@@ -91,13 +52,20 @@ mod emitter;
 mod global;
 #[cfg(feature = "std")]
 mod lane;
-#[cfg(not(target_arch = "arm"))]
-mod object;
-#[cfg(target_arch = "arm")]
-mod object { pub(crate) use ::polytime_machine_host::library::OffloadBinding; }
-mod operator;
+cfg_select! {
+    target_arch = "arm" => {
+        /// The offload binding an `arm` host reads from `machine-host`.
+        mod object {
+            pub(crate) use ::polytime_machine_host::library::OffloadBinding;
+        }
+    },
+    _ => {
+        mod object;
+    },
+}
 #[cfg(feature = "std")]
 mod offload;
+mod operator;
 mod publish;
 mod symbol;
 #[cfg(feature = "std")]
@@ -105,22 +73,12 @@ mod wasm;
 #[cfg(feature = "std")]
 mod work;
 
-/// Answers that a build without `tracing` leaves a value unsaid.
-///
-/// The events of this crate go through `tracing` alone, so a build without
-/// that feature owns values whose only reader is an event it holds none of.
-/// Taking each by name says where it ends: the configuration refuses it a
-/// writer, and the event beside the call is the one that prints.
-#[cfg(not(feature = "tracing"))]
-#[inline(always)]
-pub(crate) fn unsaid<T: ?Sized>(_value: &T) {}
-
-/// `String` is named by nothing *this module* writes and by everything
-/// `clap` derives here: a `default_value_t` expands to one in this scope,
-/// so the type has to be imported wherever the derive is enabled and is
-/// idle wherever it is not. `emitter` and `object` write `String`
-/// themselves and import it themselves. `ToOwned` stands beside it for the
-/// same reason: a `value_enum` default expands to a `to_owned` call.
+/// `String` is named by everything `clap` derives here: a
+/// `default_value_t` expands to one in this scope, so the type is imported
+/// for the derive and idle without it. `emitter` and `object` write
+/// `String` themselves and import it themselves. `ToOwned` stands beside
+/// it for the same reason: a `value_enum` default expands to a `to_owned`
+/// call.
 #[allow(
     unused_imports,
     reason = "`clap`'s `default_value_t` expands to `String` and `to_owned` \
@@ -132,7 +90,11 @@ use std::{fs, path::Path};
 
 pub use ::polyasm_format::syscall;
 pub use ::polyasm_format::work::Work;
-use wasm_direct_core::{default::TryDefault, result::Result};
+use wasm_direct_core::{
+    default::TryDefault,
+    error::{bail, error},
+    result::Result,
+};
 
 #[cfg(feature = "std")]
 pub use self::lane::{
@@ -160,14 +122,13 @@ pub use self::{
 ///
 /// Both sides of the boundary read this: the object leaves an undefined symbol
 /// under the name for every registered operation, and the process a guest is
-/// loaded into defines one under the same name. Spelled here rather than in
-/// each of them, so the two cannot part.
+/// loaded into defines one under the same name. Spelled here once, so the two
+/// always agree.
 ///
-/// The registered numeric identity and not the audit name the closed table
-/// carries beside it. The number is what the format holds and what an emitted
-/// call site is written from; the name is a label a table may respell, and it
-/// is the link name of the host interface the operation reaches, so
-/// reusing it would give one symbol two meanings.
+/// The name carries the registered numeric identity. The number is what the
+/// format holds and what an emitted call site is written from; the audit name
+/// the closed table carries beside it is the link name of the host interface
+/// the operation reaches, so each symbol keeps one meaning.
 #[inline]
 pub fn host_call_symbol(named: u8) -> String {
     ::alloc::format!("{}{named}", self::consts::HOST_CALL_SYMBOL_PREFIX)
@@ -175,21 +136,15 @@ pub fn host_call_symbol(named: u8) -> String {
 
 /// Compiles one `.poly` into the shared object a run then loads.
 ///
-/// `emitter` names which lowering writes the bytes, and there is one lowering
-/// left to decide between: the route through `polytime-jit` went with that
-/// crate, so what a guest is emitted by is the machine that owns the silicon
-/// it is emitted for. `shape` is what the passes are asked to decide about
-/// every body before one instruction is written, and it is a parameter rather
-/// than this crate's own preference because the same policy has to reach the
-/// stepped lane: an artifact emitted under one policy and compared against a
-/// run stepped under another differs in what it was asked.
+/// `emitter` names which lowering writes the bytes: the machine that owns the
+/// silicon a guest is emitted for. `shape` is what the passes are asked to
+/// decide about every body before one instruction is written, and it is a
+/// parameter because the same policy reaches the stepped lane, so an emitted
+/// artifact and a stepped run answer the same question.
 ///
-/// Which symbols the library publishes is not among what a caller decides. A
-/// work is entered under the namespace and the name its own image carries, and
-/// a caller that named them from the file would publish a library whose symbols
-/// name a work the image does not have, which is exactly what a run then fails
-/// to resolve. The harness discovers what a library published rather than
-/// assuming it, so the image is the only authority needed.
+/// The image decides which symbols the library publishes: a work is entered
+/// under the namespace and the name its own image carries, and the harness
+/// discovers what a library published, so the image is the one authority.
 pub fn compile_shared_object(
     poly: &Path,
     out: &Path,
@@ -200,28 +155,15 @@ pub fn compile_shared_object(
         Emitter::MachineHost => {
             self::emitter::compile_shared_object(poly, out, shape)
         }
-        Emitter::Llvm => {
-            #[cfg(feature = "llvm")]
-            {
-                ::polytime_llvm_aot::compile_shared_object(poly, out, shape)
-            }
-            #[cfg(not(feature = "llvm"))]
-            {
-                refuse!(
-                    Unsupported,
-                    "this build carries the machine-host emitter alone"
-                )
-            }
-        }
     }
 }
 
 /// Compiles one `.poly` container into a standalone WebAssembly module.
 ///
 /// The container remains the authority for its initialized data, pointer
-/// width, work names and lifecycle records. The target machine only spells
-/// those linked records as WebAssembly instructions; it does not synthesize a
-/// second work table from whichever bodies happened to lower.
+/// width, work names and lifecycle records. The target machine spells those
+/// linked records as WebAssembly instructions, and the work table stays the
+/// container's own.
 #[cfg(feature = "std")]
 pub fn compile_wasm_module(
     poly: &Path,
@@ -237,16 +179,15 @@ pub fn compile_wasm_module(
 /// made once around a measurement and released when it ends rather than being
 /// created and destroyed inside it.
 ///
-/// How wide it is is the image's own answer and not a number written here. The
-/// header carries the whole of the guest's linear memory in bytes (fixed by the
-/// linker, since nothing grows it), so that is what is reserved. It is widened
-/// to reach the private stack window when the image itself does not, because a
-/// guest's stack pointer starts at the top of that window whichever lane
-/// retires its steps, and a reservation that stopped below it would leave the
-/// first push outside the mapping.
+/// The image answers how wide it is. The header carries the whole of the
+/// guest's linear memory in bytes (fixed by the linker, since nothing grows
+/// it), so that is what is reserved. It is widened to reach the private stack
+/// window, because a guest's stack pointer starts at the top of that window
+/// whichever lane retires its steps, and the first push lands inside the
+/// mapping.
 ///
-/// The runtime it reads the container with names no frontend, no plugin, no
-/// backend and no placement, because asking where the linker put the guest's
+/// The runtime it reads the container with names zero frontends, plugins,
+/// backends and placements, because asking where the linker put the guest's
 /// bytes needs none of them.
 pub fn reserve_aot_guest_memory(
     poly: &Path,
@@ -254,7 +195,11 @@ pub fn reserve_aot_guest_memory(
     use ::wasm_direct_core::primitive::Primitive;
 
     let progress = ::std::env::var_os("POLYTIME_AOT_PROGRESS").is_some();
-    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve reads container"); }; }
+    if progress {
+        ::wasm_direct_core::tracing::info!(
+            "Polytime AOT reserve reads container"
+        );
+    }
 
     let bytes_read = fs::read(poly)?;
     let container =
@@ -265,12 +210,16 @@ pub fn reserve_aot_guest_memory(
         .map(|stack| container.header.memory_bytes.max(stack))
         .and_then(Primitive::try_to_usize)
     else {
-        refuse!(
+        bail!(
             OutOfMemory,
             "the image asks for more guest memory than this host addresses"
         )
     };
-    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve maps {bytes} bytes"); }; }
+    if progress {
+        ::wasm_direct_core::tracing::info!(
+            "Polytime AOT reserve maps {bytes} bytes"
+        );
+    }
     self::global::set_guest_memory_bytes(bytes);
     // The mapping and the address an emitted guest reads are one value: it
     // publishes where the kernel placed it for exactly as long as it stands,
@@ -281,13 +230,17 @@ pub fn reserve_aot_guest_memory(
             bytes,
         )
         .map_err(|_| {
-            refused!(
+            error!(
                 OutOfMemory,
                 "the kernel places no reservation of {bytes} guest bytes"
             )
         })?;
     let base = reserved.base();
-    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve commits memory"); }; }
+    if progress {
+        ::wasm_direct_core::tracing::info!(
+            "Polytime AOT reserve commits memory"
+        );
+    }
     // SAFETY: the reservation is just made at this address for this length.
     unsafe {
         ::polytime_machine_host::sys::linux::virtual_memory::commit_at(
@@ -295,27 +248,34 @@ pub fn reserve_aot_guest_memory(
         )
     }
     .map_err(|_| {
-        refused!(
+        error!(
             OutOfMemory,
             "the kernel commits none of the {bytes} reserved guest bytes"
         )
     })?;
-    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve links image"); }; }
+    if progress {
+        ::wasm_direct_core::tracing::info!("Polytime AOT reserve links image");
+    }
     let runtime = ::polytime::Runtime::<(), (), (), ()>::default();
     let artifact = map_result(runtime.image(
         &bytes_read,
         ::polytime_machine_host::portable::memory::stack_base_for(width),
     ))?;
     let image = artifact.data();
-    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve copies {} bytes", image.len()); }; }
+    if progress {
+        ::wasm_direct_core::tracing::info!(
+            "Polytime AOT reserve copies {} bytes",
+            image.len()
+        );
+    }
     // The two were reconciled by taking the smaller of them, which copies
     // what fits and says nothing about the rest. What the rest is is the tail
     // of the guest's own initialized data, and a guest reads an uncopied tail
     // as zeros: its statics stand at their const initializers' addresses
     // holding none of the bytes those initializers wrote, which is an absence
-    // answered as a number rather than refused.
+    // answered as a number rather than stopped.
     if image.len() > bytes {
-        refuse!(
+        bail!(
             OutOfMemory,
             "the linker placed {} bytes of guest data and this host reserves \
              {bytes}, so the data past the reservation would be read as zero \
@@ -324,44 +284,41 @@ pub fn reserve_aot_guest_memory(
         )
     }
     // SAFETY: the reservation is committed for `bytes` at `base`, and the
-    // image is no wider than that, which is what the refusal above settles.
+    // image is no wider than that, which is what the stop above settles.
     unsafe {
         ::core::ptr::copy_nonoverlapping(image.as_ptr(), base, image.len());
     }
-    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve protects read-only data"); }; }
+    if progress {
+        ::wasm_direct_core::tracing::info!(
+            "Polytime AOT reserve protects read-only data"
+        );
+    }
     self::keep_read_only(base, bytes, artifact.read_only())?;
-    if progress { { #[cfg(feature = "tracing")] ::tracing::info!("Polytime AOT reserve ready"); }; }
+    if progress {
+        ::wasm_direct_core::tracing::info!("Polytime AOT reserve ready");
+    }
     Ok(reserved)
 }
 
-/// Makes the object lane refuse the writes the image itself forbids.
+/// Makes the object lane stop the writes the image itself forbids.
 ///
 /// The stepping lane asks the host to keep the linker's non-writable extent
-/// and stops testing once it has it. This lane emits no test at all, so
-/// without this the one store that lane refuses this lane performs, and one
-/// body gets two answers depending on which lane retired it. A guest that
-/// wrote where its own image says it may not would then be a measurement that
-/// ran to exit zero while the other lane called the same run trapped.
+/// and stops testing once it has it. This lane emits zero tests, so the page
+/// table stops the same stores here, and one body gets one answer whichever
+/// lane retires it.
 ///
 /// Each extent is the linker's own and is narrowed inward to whole pages
-/// here, because a page is the smallest thing a host can refuse and a page
-/// reaching past the extent would refuse a byte the image allows. An extent
-/// too short to hold one page therefore keeps nothing, and that is a guest
-/// whose non-writable objects do not fill a page rather than a failure.
+/// here, because a page is the smallest thing a host can stop, so every byte
+/// the image allows stays writable. An extent shorter than one page keeps
+/// zero pages: a guest whose non-writable objects fill less than a page.
 ///
-/// # Why every extent and never one hull
+/// # Why every extent stands on its own
 ///
-/// The extents arrive as a list and were folded into `[first.start ..
-/// last.end]` before being kept. A linked image puts its writable heap
-/// between two runs of non-writable objects as often as not, and that fold
-/// put the heap inside the window: a guest with a writable heap window of one
-/// page had its first allocation land thirteen thousand bytes past the end of
-/// it, and the run died inside the allocator rather than at any store the
-/// image forbids.
-///
-/// So each extent is kept on its own, which is the answer the list already
-/// held. It costs one call per extent, before the guest is entered. What it
-/// buys is enforced by the page table, so no step of the run pays for it.
+/// A linked image puts its writable heap between two runs of non-writable
+/// objects as often as not, so one hull `[first.start .. last.end]` would
+/// cover the heap. Each extent is kept on its own, which is the answer the
+/// list already holds. It costs one call per extent, before the guest is
+/// entered, and the page table enforces it at zero cost per step.
 fn keep_read_only(
     base: *mut u8,
     bytes: usize,
@@ -371,7 +328,7 @@ fn keep_read_only(
 
     for extent in read_only {
         if extent.end > bytes {
-            refuse!(
+            bail!(
                 InvalidData,
                 "the image forbids writing up to {} of the {bytes} bytes \
                  this reservation covers",
@@ -391,7 +348,7 @@ fn keep_read_only(
             virtual_memory::protect_read_at(window, len)
         }
         .map_err(|_| {
-            refused!(
+            error!(
                 PermissionDenied,
                 "the kernel keeps none of the {len} bytes from {start} that \
                  this image forbids writing"
@@ -453,17 +410,27 @@ impl PolytimeEngineBuilder {
     /// so the default follows the build rather than contradicting it.
     #[inline]
     const fn default_interpreter() -> bool {
-        cfg!(feature = "runtime-interpreter")
+        cfg_select! {
+            feature = "runtime-interpreter" => {
+                true
+            },
+            _ => {
+                false
+            },
+        }
     }
 
     /// The width of the machine this process runs on, which is the width a
     /// width-unfixed image takes when a caller names none.
     #[inline]
     const fn default_width() -> ::polyasm_format::syscall::PointerWidth {
-        if cfg!(target_pointer_width = "64") {
-            ::polyasm_format::syscall::PointerWidth::Bits64
-        } else {
-            ::polyasm_format::syscall::PointerWidth::Bits32
+        cfg_select! {
+            target_pointer_width = "64" => {
+                ::polyasm_format::syscall::PointerWidth::Bits64
+            },
+            _ => {
+                ::polyasm_format::syscall::PointerWidth::Bits32
+            },
         }
     }
 }
@@ -483,11 +450,11 @@ impl Default for PolytimeEngineBuilder {
 impl PolytimeEngineBuilder {
     /// Creates a new [`PolytimeEngine`].
     ///
-    /// A lane this build never compiled cannot be offered, and answering the
-    /// request on the other lane is exactly the substitution these knobs
-    /// exist to prevent. Which lanes exist is what the combination
-    /// `polytime` names decides, and `cfg!` is the one place that
-    /// knows whether the crate behind one is linked in at all.
+    /// A lane this build compiled is the one lane offered, and these knobs
+    /// keep every request on the lane it names. Which lanes exist is what the
+    /// combination `polytime` names decides, and
+    /// [`Self::default_interpreter`] is the one place that knows whether the
+    /// crate behind one is linked in.
     pub fn build(&self) -> Result<PolytimeEngine> {
         let &Self {
             emitter,
@@ -495,8 +462,8 @@ impl PolytimeEngineBuilder {
             shape,
             width,
         } = self;
-        if interpreter && !cfg!(feature = "runtime-interpreter") {
-            refuse!(
+        if interpreter && !Self::default_interpreter() {
+            bail!(
                 Unsupported,
                 "this build compiled no stepping backend, so the interpreted \
                  lane cannot be offered",
@@ -549,10 +516,8 @@ impl PolytimeEngine {
     /// Returns whether a guest of this engine may retire its steps on the
     /// interpreted lane.
     ///
-    /// Declared and not discovered: a run that quietly drops to stepping
-    /// reports interpreted time under a compiled lane's name, so what a
-    /// measurement is taken on is read off the engine rather than off the
-    /// guest that happened to be loaded.
+    /// Declared on the engine, so what a measurement is taken on is read off
+    /// the engine and every run reports its time under its own lane's name.
     #[inline]
     pub const fn interpreter(&self) -> bool {
         self.interpreter
@@ -561,9 +526,8 @@ impl PolytimeEngine {
     /// Returns what the shape passes decide about every body this engine
     /// reaches.
     ///
-    /// Read off the engine by both lanes, so an artifact emitted under one
-    /// policy and a stepped run asked for another cannot be reported as one
-    /// measurement.
+    /// Read off the engine by both lanes, so an emitted artifact and a stepped
+    /// run share one policy.
     #[inline]
     pub const fn shape(
         &self,
@@ -585,7 +549,7 @@ impl PolytimeEngine {
     #[inline]
     pub fn port<'a>(&self, bytes: &'a [u8]) -> Result<&'a [u8]> {
         ::polyasm_format::port::port(bytes, self.width).map_err(|error| {
-            refused!(
+            error!(
                 InvalidData,
                 "porting the image to a {}-bit instance answered {error}",
                 u8::from(self.width),
@@ -619,7 +583,7 @@ impl PolytimeEngine {
             return Ok(poly.to_path_buf());
         }
         let Some(name) = poly.file_name() else {
-            refuse!(InvalidInput, "{} names a directory to port", poly.display())
+            bail!(InvalidInput, "{} names a directory to port", poly.display())
         };
         if let Some(store) = ::wasm_direct_fs::store::attached_or_default()
             && let Some(named) = name.to_str()
@@ -656,11 +620,14 @@ impl PolytimeEngine {
         &self,
         bytes: &[u8],
     ) -> Result<self::work::JitModule> {
-        #[cfg(feature = "runtime-interpreter")]
-        let module = self::work::load(bytes, self.shape);
-        #[cfg(not(feature = "runtime-interpreter"))]
-        let module = self::work::load(bytes);
-        module
+        cfg_select! {
+            feature = "runtime-interpreter" => {
+                self::work::load(bytes, self.shape)
+            },
+            _ => {
+                self::work::load(bytes)
+            },
+        }
     }
 }
 

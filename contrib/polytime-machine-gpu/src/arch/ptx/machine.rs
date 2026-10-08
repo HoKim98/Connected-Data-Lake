@@ -8,8 +8,8 @@
 //! * **There is one register file in the trait and one per lane in the
 //!   hardware.** [`Machine::registers`] answers `&mut [u64; REGISTERS]`, which
 //!   is a thread's file. A GPU running this body has as many of them as it has
-//!   resident threads, and there is no answer to "which one". This machine
-//!   refuses to run, and answers for no arbitrary one.
+//!   resident threads, and "which one" has no answer. This machine leaves
+//!   running to the device and answers for no arbitrary one.
 //! * **There is one linear window in the trait and five address spaces in the
 //!   hardware.** A PolyASM load names a width and an addressing family and
 //!   never a space, so every access here becomes `ld.global`. Shared memory
@@ -33,7 +33,7 @@
 //!   the PTX framing module. Adding a `.shared` spelling here without it
 //!   would mean this machine deciding on its own which of a guest's accesses
 //!   are neighbourly, which is exactly the inference the rest of this crate
-//!   refuses to make about a warp.
+//!   leaves to the format about a warp.
 //! * **A branch is a property of a warp and a directive is a property of a
 //!   thread.** [`Machine::emit_branch`] hands one comparison for one thread.
 //!   Whether the lanes agree decides between one instruction and a
@@ -45,9 +45,9 @@
 //!   cannot ask the launching process for anything. Serving one means ending
 //!   the kernel, serving the call and launching what is left, a record that
 //!   ends and resumes, which PolyASM already fixes as a work's `poll`
-//!   ([`::polyasm_format::work::Role::Poll`]). So the directive is refused and
-//!   a record that must reach the host is written as a `poll` instead, which a
-//!   launch enters again.
+//!   ([`::polyasm_format::work::Role::Poll`]). So the directive ends with an
+//!   error and a record that must reach the host is written as a `poll`
+//!   instead, which a launch enters again.
 //!
 //! The deepest of them is the one none of those four is: **nothing in this
 //! trait says what is parallel.** A record is a sequence of steps, and a GPU
@@ -81,7 +81,7 @@ use wasm_direct_core::{
 };
 
 use crate::{
-    consts::REGISTER_BYTES,
+    consts::{REGISTER_BYTES, STATE_CELL_BYTES, STATE_VIEWS},
     emit,
     options::GpuMachineOptions,
     select::{self, Selected},
@@ -293,7 +293,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        if BITS == u32::BITS as u8 {
+        if u32::from(BITS) == u32::BITS {
             sink.text("    cvt.u32.u64 %word, ")?;
             sink.register(from)?;
             sink.text(";\n")?;
@@ -301,7 +301,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         sink.text("    ")?;
         sink.text(operation)?;
         sink.text(" ")?;
-        if BITS == u32::BITS as u8 {
+        if u32::from(BITS) == u32::BITS {
             sink.text("%bits, %word")?;
         } else {
             sink.register(into)?;
@@ -311,7 +311,7 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
         sink.text(", ")?;
         sink.decimal(u64::from(by & (BITS - 1)))?;
         sink.text(";\n")?;
-        if BITS == u32::BITS as u8 {
+        if u32::from(BITS) == u32::BITS {
             sink.text("    cvt.u64.u32 ")?;
             sink.register(into)?;
             sink.text(", %bits;\n")?;
@@ -484,7 +484,8 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             .records()
             .first()
             .ok_or_else(|| error!(InvalidInput, "no record is emitted"))?
-            .first as usize;
+            .first
+            .to_usize();
         let before = self.emitted;
         let rest = self.object.get_mut(before..).ok_or_else(|| {
             error!(StorageFull, "the object buffer is already full")
@@ -526,7 +527,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
 {
     /// Answers what a GPU can do, and what it cannot be asked for here.
     ///
-    /// The refusals are properties of the target. There is no bulk memory
+    /// The errors are properties of the target. There is no bulk memory
     /// instruction, so `bulk_memory` is false and `inline_copy_bytes` is a
     /// coalesced access, with no copy behind it. There is no fused compare and
     /// branch: PTX compares into a predicate and branches on it, which is
@@ -596,7 +597,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
         &mut self.registers
     }
 
-    /// Refuses to run what it wrote.
+    /// Answers an error: the device runs what this machine writes.
     #[inline]
     fn enter(&mut self, _record: u32) -> Result<u32> {
         bail!(
@@ -606,7 +607,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
         )
     }
 
-    /// Refuses a host call, for the reason a kernel cannot make one.
+    /// Answers a host call with an error: a running kernel reaches the host
+    /// through a work's `poll` alone.
     #[inline]
     fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         bail!(
@@ -638,10 +640,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     /// Selects the instruction one step becomes, weighing only its opcode.
     ///
     /// Two questions are asked and both are answered by the opcode alone.
-    /// [`select::banked`] refuses a step naming a register file this machine
+    /// [`select::banked`] stops at a step naming a register file this machine
     /// writes none of, which is the difference between a machine that cannot
     /// spell `FConst32` and one that spells it as `mov.u64` and says nothing;
-    /// [`select::reached`] refuses the transfers this device reaches through
+    /// [`select::reached`] stops at the transfers this device reaches through
     /// something other than an instruction. Whether the operands fit is
     /// [`Emitter::finish`]'s question, because that is where the text is
     /// written.
@@ -754,12 +756,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         Ok(sink.written())
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "gpu_open",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(record = ?record),
         err(Display),
-    ))]
+    )]
     #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
@@ -919,20 +921,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    st.")?;
-                sink.text(kind)?;
-                sink.text(" [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("], ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(";\n")?;
-            }
-        }
+        store_state::<REGISTERS>(&mut sink)?;
         sink.text("    st.param.b64 [answer], %r0;\n    ret;\n")?;
         self.frame.stop();
         self.emitted += sink.written();
@@ -960,40 +949,13 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    st.")?;
-                sink.text(kind)?;
-                sink.text(" [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("], ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(";\n")?;
-            }
-        }
+        store_state::<REGISTERS>(&mut sink)?;
         sink.text("    { .param .b64 %answer; .param .b64 %given; .param .b64 %registers;\n        st.param.b64 [%given], %base;\n        st.param.b64 [%registers], %state;\n        call.uni (%answer), ")?;
         sink.text(self.selected_prefix.unwrap_or(&self.options.module_prefix))?;
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    ld.")?;
-                sink.text(kind)?;
-                sink.text(" ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(", [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("]")?;
-                sink.text(";\n")?;
-            }
-        }
+        load_state::<REGISTERS>(&mut sink)?;
         self.emitted += sink.written();
         self.called[call_slot] = Some(record);
         Ok(())
@@ -1017,7 +979,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                     "Call1 names an unavailable argument register"
                 )
             })?;
-        self.registers.get(0).ok_or_else(|| {
+        self.registers.first().ok_or_else(|| {
             error!(InvalidInput, "Call1 needs 1 argument registers")
         })?;
         let call_slot = self
@@ -1032,20 +994,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    st.")?;
-                sink.text(kind)?;
-                sink.text(" [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("], ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(";\n")?;
-            }
-        }
+        store_state::<REGISTERS>(&mut sink)?;
         sink.text("    st.u64 [%state+0], ")?;
         sink.register(argument0.register)?;
         sink.text(";\n")?;
@@ -1054,21 +1003,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    ld.")?;
-                sink.text(kind)?;
-                sink.text(" ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(", [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("]")?;
-                sink.text(";\n")?;
-            }
-        }
+        load_state::<REGISTERS>(&mut sink)?;
         self.emitted += sink.written();
         self.called[call_slot] = Some(record);
         Ok(())
@@ -1118,20 +1053,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    st.")?;
-                sink.text(kind)?;
-                sink.text(" [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("], ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(";\n")?;
-            }
-        }
+        store_state::<REGISTERS>(&mut sink)?;
         sink.text("    st.u64 [%state+0], ")?;
         sink.register(argument0.register)?;
         sink.text(";\n")?;
@@ -1143,21 +1065,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    ld.")?;
-                sink.text(kind)?;
-                sink.text(" ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(", [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("]")?;
-                sink.text(";\n")?;
-            }
-        }
+        load_state::<REGISTERS>(&mut sink)?;
         self.emitted += sink.written();
         self.called[call_slot] = Some(record);
         Ok(())
@@ -1216,20 +1124,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    st.")?;
-                sink.text(kind)?;
-                sink.text(" [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("], ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(";\n")?;
-            }
-        }
+        store_state::<REGISTERS>(&mut sink)?;
         sink.text("    st.u64 [%state+0], ")?;
         sink.register(argument0.register)?;
         sink.text(";\n")?;
@@ -1244,21 +1139,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    ld.")?;
-                sink.text(kind)?;
-                sink.text(" ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(", [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("]")?;
-                sink.text(";\n")?;
-            }
-        }
+        load_state::<REGISTERS>(&mut sink)?;
         self.emitted += sink.written();
         self.called[call_slot] = Some(record);
         Ok(())
@@ -1326,20 +1207,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
                 || error!(StorageFull, "the PTX buffer is full"),
             )?);
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    st.")?;
-                sink.text(kind)?;
-                sink.text(" [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("], ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(";\n")?;
-            }
-        }
+        store_state::<REGISTERS>(&mut sink)?;
         sink.text("    st.u64 [%state+0], ")?;
         sink.register(argument0.register)?;
         sink.text(";\n")?;
@@ -1357,21 +1225,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("_r")?;
         sink.decimal(u64::from(record))?;
         sink.text(", (%given, %registers);\n        ld.param.b64 %r0, [%answer];\n    }\n")?;
-        for index in 0..REGISTERS {
-            for (prefix, kind, offset) in
-                [("%r", "u64", 0_u64), ("%f", "f32", 8), ("%fd", "f64", 16)]
-            {
-                sink.text("    ld.")?;
-                sink.text(kind)?;
-                sink.text(" ")?;
-                sink.text(prefix)?;
-                sink.decimal(index as u64)?;
-                sink.text(", [%state+")?;
-                sink.decimal(index as u64 * 24 + offset)?;
-                sink.text("]")?;
-                sink.text(";\n")?;
-            }
-        }
+        load_state::<REGISTERS>(&mut sink)?;
         self.emitted += sink.written();
         self.called[call_slot] = Some(record);
         Ok(())
@@ -4134,7 +3988,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         sink.text("    mov.u64 ")?;
         sink.register(into.register)?;
         sink.text(", ")?;
-        sink.decimal(i64::from(immediate).cast_unsigned())?;
+        sink.decimal(immediate.cast_unsigned())?;
         sink.text(";\n")?;
         self.emitted += sink.written();
         Ok(())
@@ -14810,7 +14664,10 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             self.registers
                 .get(usize::from(register.number()))
                 .ok_or_else(|| {
-                    error!(InvalidInput, "Fexp32 requires an available float register")
+                    error!(
+                        InvalidInput,
+                        "Fexp32 requires an available float register"
+                    )
                 })?;
         }
         let mut sink =
@@ -24165,4 +24022,43 @@ impl<P: Program + ?Sized, const REGISTERS: usize, const RECORDS: usize>
         let Bounding { program, record } = bounding;
         program.length(record).to_usize()
     }
+}
+
+/// Writes every guest register into the `%state` array.
+///
+/// Each guest register owns a [`STATE_CELL_BYTES`] cell there holding its
+/// integer word, its single-precision view and its double-precision view, so
+/// a callee reads the caller's whole file through one pointer.
+fn store_state<const REGISTERS: usize>(sink: &mut Sink<'_>) -> Result<()> {
+    for index in (0_u64..).take(REGISTERS) {
+        for (prefix, kind, offset) in STATE_VIEWS {
+            sink.text("    st.")?;
+            sink.text(kind)?;
+            sink.text(" [%state+")?;
+            sink.decimal(index * STATE_CELL_BYTES + offset)?;
+            sink.text("], ")?;
+            sink.text(prefix)?;
+            sink.decimal(index)?;
+            sink.text(";\n")?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads every guest register back out of the `%state` array that
+/// [`store_state`] fills.
+fn load_state<const REGISTERS: usize>(sink: &mut Sink<'_>) -> Result<()> {
+    for index in (0_u64..).take(REGISTERS) {
+        for (prefix, kind, offset) in STATE_VIEWS {
+            sink.text("    ld.")?;
+            sink.text(kind)?;
+            sink.text(" ")?;
+            sink.text(prefix)?;
+            sink.decimal(index)?;
+            sink.text(", [%state+")?;
+            sink.decimal(index * STATE_CELL_BYTES + offset)?;
+            sink.text("];\n")?;
+        }
+    }
+    Ok(())
 }

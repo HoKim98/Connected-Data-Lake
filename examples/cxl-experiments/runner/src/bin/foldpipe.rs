@@ -522,7 +522,8 @@ fn verify(
 }
 
 fn main() {
-    let args: Vec<String> = example_runner::arguments().into_iter().collect();
+    let args: Vec<String> =
+        wasm_direct_example_base::arguments().into_iter().collect();
     let mode = args.get(1).map(String::as_str);
     let mut fold = Fold::Fnv;
     let mut chunk = 65536usize;

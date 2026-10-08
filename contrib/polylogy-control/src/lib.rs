@@ -6,7 +6,8 @@
 //! the offsets the capability lists report; kernel modules through
 //! `insmod`, `rmmod` and `modprobe` with automatic probing paused; VFIO
 //! handover of single-member IOMMU groups; qemu VMs with a root port per
-//! function or the host switch grouping; cgroups and launches. Each action reads its state back.
+//! function or the host switch grouping; cgroups and launches. Each action
+//! reads its state back.
 //!
 //! The lease ledger in `<state>/leases` decides who holds which function.
 //! A lease takes the ledger lock and the external locks its accelerator
@@ -29,6 +30,7 @@ pub mod action;
 pub mod attr;
 pub mod cgroup;
 pub mod config;
+mod consts;
 pub mod fault;
 pub mod kmod;
 pub mod launch;

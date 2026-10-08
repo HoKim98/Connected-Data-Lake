@@ -74,7 +74,7 @@ pub(crate) const CONSTANT_REGISTERS: u8 = 4;
 ///
 /// A name under it is an intrinsic: LLVM gives it no body, so it reaches a
 /// record only where this frontend or the loader supplies one. Written once
-/// because a refusal that says an intrinsic is missing and the test that
+/// because a stop that says an intrinsic is missing and the test that
 /// decides whether one is have to mean the same names.
 pub(crate) const INTRINSIC_PREFIX: &str = "llvm.";
 
@@ -123,7 +123,7 @@ pub(crate) const REMAINDER_PAIR_SIGNED: &str = "__modti3";
 /// halves; the record is not a shortcut, it is the only right answer.
 ///
 /// This and the nine below are reached through one call, so a name the image
-/// happens not to carry is refused by that name rather than by a claim about
+/// happens not to carry is stopped by that name rather than by a claim about
 /// what a half is. `__divhf3` is exactly such a name today.
 pub(crate) const HALF_SUM: &str = "__addhf3";
 
@@ -136,7 +136,7 @@ pub(crate) const HALF_PRODUCT: &str = "__mulhf3";
 /// The record a half's quotient is answered by.
 ///
 /// Named beside the other three though no image in this tree carries it, so
-/// that dividing two halves is refused by the name it would be answered by
+/// that dividing two halves is stopped by the name it would be answered by
 /// and not by a claim that a half cannot be divided.
 ///
 /// The three records beside it widen to single precision, operate there and
@@ -185,7 +185,7 @@ pub(crate) const QUAD_INTO_HALF: &str = "__trunctfhf2";
 /// Spelling this as two doubles would be a different number and not a slower
 /// one: a quadruple's significand is wider than two doubles' put together
 /// have any agreed meaning as, and nothing in the format says a quadruple is
-/// a pair of anything. So this is a record or it is a refusal.
+/// a pair of anything. So this is a record or it is a stop.
 pub(crate) const QUAD_SUM: &str = "__addtf3";
 
 /// The record a quadruple float's difference is answered by.
@@ -323,7 +323,7 @@ pub(crate) const QUAD_UNORDERED: &str = "__unordtf2";
 /// and it is not the four put together either: what `frem` answers is the
 /// exact remainder of a truncating division, which is a rounding of its own
 /// and not a subtraction of a rounded product. So this is a record or it is a
-/// refusal. The name is `libm`'s, which is what `compiler_builtins` compiles
+/// stop. The name is `libm`'s, which is what `compiler_builtins` compiles
 /// the body under for a target with no system library.
 pub(crate) const DOUBLE_REMAINDER: &str = "fmod";
 
@@ -336,12 +336,12 @@ pub(crate) const SINGLE_REMAINDER: &str = "fmodf";
 /// of the product followed by a rounding of the sum, so a lowering that
 /// spelled it as a multiplication and an addition answers a different number
 /// wherever the exact product needs more bits than the format keeps. There is
-/// no PolyASM step that rounds once, so this is a record or it is a refusal,
+/// no PolyASM step that rounds once, so this is a record or it is a stop,
 /// and it is never the two steps.
 ///
 /// The name is `libm`'s, which is what `compiler_builtins` compiles the body
 /// under for a target with no system library, and it is reached rather than
-/// declared: an image carrying no such body refuses by this name.
+/// declared: an image carrying no such body stops by this name.
 pub(crate) const DOUBLE_FUSED: &str = "fma";
 
 /// The record a single-precision fused multiply and add is answered by.
@@ -402,13 +402,13 @@ pub(crate) const FOLD_SWEEP_CEILING: usize = 64;
 /// block: 150 of the 3,603 steps the two hot bodies stand at with this on,
 /// 118 of them into and out of registers the machine already seats in a host
 /// register and still reloads from the frame. Keeping the register for the
-/// block instead was built, baked and refused twice, and the image says why.
+/// block instead was built, baked and stopped twice, and the image says why.
 ///
 /// `XLoad32LeO32 R10 R10` and `Xband32S8 R6 R6` are rows of the standing
 /// image that write the register they read, because [`Lowering::define`]
 /// hands a result the register of an operand it has just retired — its own
 /// paragraph says so. A register a reading is answered with is therefore not
-/// read-only, and both refused arms invalidated by *slot* and were blind to
+/// read-only, and both stopped arms invalidated by *slot* and were blind to
 /// it: the regex builder read four bytes below nought and the guest faulted.
 ///
 /// The invalidation a row that writes what it reads answers to is by
@@ -451,7 +451,7 @@ pub(crate) const RESIDENT_RELOADS: bool = true;
 /// do not name, which [`::polyasm_format::written::written`] answers, and the
 /// file's own floor, which [`Registers::reserve`] moves per body to that
 /// body's widest call and which was being read as the ABI's floor. The third
-/// faulted `regex-stage-1` on both refused arms and it was not a writer of
+/// faulted `regex-stage-1` on both stopped arms and it was not a writer of
 /// rows at all: **the reading answered a register the file no longer held**.
 ///
 /// Three kinds of site write a value into a frame slot. A flush is done with
@@ -462,7 +462,7 @@ pub(crate) const RESIDENT_RELOADS: bool = true;
 /// the reader wrote a live value's register and gave it back to the file as
 /// its own, and the next value served was served a register something was
 /// standing in. The narrow arm never met it because
-/// [`Registers::claimed`] refused exactly those and the slot was loaded.
+/// [`Registers::claimed`] stopped exactly those and the slot was loaded.
 ///
 /// [`Resident::held`] parts them: the answer is the file's wherever the file
 /// still has the register, the reading's own only where
@@ -470,9 +470,9 @@ pub(crate) const RESIDENT_RELOADS: bool = true;
 ///
 /// # What it is worth
 ///
-/// Measured over `polyasm-bench-guest`, one emitter binary, two bakes one
-/// handle apart, all arms `stubbed 0 of 5363`, `regex-stage-1` and
-/// `malloc-64-uninit-1000-x` entered on every arm and answering `0`. With
+/// Measured over `wasm-direct-example-polyasm-bench-guest`, one emitter binary,
+/// two bakes one handle apart, all arms `stubbed 0 of 5363`, `regex-stage-1`
+/// and `malloc-64-uninit-1000-x` entered on every arm and answering `0`. With
 /// [`RESIDENT_HOLD`] the image goes 1,320,386 steps to 1,313,475 and the
 /// `8dlmalloc` bodies 7,189 to 7,134; without it, to 1,319,710 and 7,188,
 /// which is what says the holding is the half that pays.
@@ -520,9 +520,9 @@ pub(crate) const RESIDENT_WINDOW: bool = true;
 /// only with it on is an arm whose holding is.
 ///
 /// It costs a register for as long as a reading stands, which is until the
-/// next store or the next label. Measured over `polyasm-bench-guest` that
-/// showed as a shared object 163,840 bytes larger, and as two more steps over
-/// the fixture set.
+/// next store or the next label. Measured over
+/// `wasm-direct-example-polyasm-bench-guest` that showed as a shared object
+/// 163,840 bytes larger, and as two more steps over the fixture set.
 ///
 /// # What the two handles answered
 ///
@@ -609,7 +609,7 @@ pub(crate) const LOOP_UNROLLING: bool = true;
 
 /// Whether the pipeline may vectorize a loop.
 ///
-/// The selection below is scalar, so a vectorized loop is one it must refuse.
+/// The selection below is scalar, so a vectorized loop is one it must stop.
 /// It is off, and named.
 pub(crate) const LOOP_VECTORIZATION: bool = false;
 
@@ -644,13 +644,13 @@ pub(crate) const OPTIMIZATION_LEVEL: u8 = 3;
 /// where the next one starts without either re-deriving the types.
 pub(crate) const OVERFLOW_STRIDE: u32 = 8;
 
-/// Plans one body can be selected under before it is refused.
+/// Plans one body can be selected under before it is stopped.
 ///
 /// The plan decides what lives in a register before an instruction is
 /// emitted, so it cannot see how many working registers one selection will
 /// need at once. When it promises too many, the file runs out somewhere no
 /// eviction can help, and the answer is a narrower plan, with no
-/// refusal. Six attempts, each withholding one more scratch file's worth,
+/// stop. Six attempts, each withholding one more scratch file's worth,
 /// reaches a plan that promises nothing on a file this wide.
 pub(crate) const PLAN_ATTEMPTS: usize = 6;
 
@@ -670,7 +670,7 @@ pub(crate) const RECORD_ALIGNMENT: u32 = 1;
 /// here rather than restated. A file wider than a byte could name is one no
 /// operand byte could address, so the unreachable arm answers [`u8::MAX`]:
 /// every name an operand byte can spell stays inside the limit, and the
-/// widening the spelling cannot reach is refused where a name is checked.
+/// widening the spelling cannot reach is stopped where a name is checked.
 pub(crate) const REGISTER_LIMIT: u8 =
     match ::polytime_core::portable::abi::REGISTER_SET_WIDTH.try_to_u8() {
         Some(width) => width,
@@ -689,9 +689,9 @@ pub(crate) const SCRATCH_REGISTERS: u8 = 6;
 ///
 /// On, because the values a turn of a loop carries through and the parameters
 /// a file cannot hold above its window are the two things no rung of the
-/// narrowing ladder ever reaches otherwise, and a body refused for them is
+/// narrowing ladder ever reaches otherwise, and a body stopped for them is
 /// answered by a trapping stub. It is named so the two arms can be measured
-/// against each other on one build, which is how a refusal that moves is told
+/// against each other on one build, which is how a stop that moves is told
 /// apart from an answer that moves.
 pub(crate) const NARROWED_FRAMES: bool = true;
 
@@ -716,7 +716,7 @@ pub(crate) const SLP_VECTORIZATION: bool = false;
 /// Most frame slots one body may keep for values evicted while it is selected.
 ///
 /// A body reserves one slot per field it defines, which is the most it can
-/// ever evict; this is only the ceiling, so a pathological body is refused
+/// ever evict; this is only the ceiling, so a pathological body is stopped
 /// rather than given an enormous frame.
 pub(crate) const SPILL_SLOTS: u32 = 4096;
 
@@ -737,7 +737,7 @@ pub(crate) const SPREAD_SLOT_BITS: u32 = 64;
 /// the sysroot's `compiler_builtins` carries softfloat bodies for widths no
 /// PolyASM instruction produces, so nothing a guest can write makes a value to
 /// pass them. And every entry in a `.poly` is trusted with nothing and may end
-/// in a refusal, which is what a trapping body is: it stops rather than
+/// in a stop, which is what a trapping body is: it stops rather than
 /// answering wrongly.
 ///
 /// What made this dangerous is traps nobody counted, so they are counted:
@@ -993,3 +993,19 @@ pub(crate) const POSITIVE_CLASS_BASE: u8 = 6;
 /// written in the order the numbers themselves fall in, from a negative
 /// infinity to a positive one.
 pub(crate) const NEGATIVE_CLASS_BASE: i32 = 5;
+
+/// Symbol suffixes of rustc's global allocator entry points:
+/// `__rust_alloc(bytes, align)`, `__rust_alloc_zeroed(bytes, align)`,
+/// `__rust_realloc(pointer, bytes, align, new_bytes)` and
+/// `__rust_dealloc(pointer, bytes, align)`, which Box, Vec and String take and
+/// release their heap bytes through.
+pub(crate) const RUST_HEAP_ENTRIES: [&str; 4] = [
+    "__rust_alloc",
+    "__rust_alloc_zeroed",
+    "__rust_realloc",
+    "__rust_dealloc",
+];
+
+/// The widest constant fill a body spells as exact scalar stores rather
+/// than a runtime loop.
+pub(crate) const MAX_INLINE_BYTES: u64 = 64;

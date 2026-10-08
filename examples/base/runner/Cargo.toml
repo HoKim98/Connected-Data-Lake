@@ -1,11 +1,11 @@
 [package]
-name = "example-runner"
-version.workspace = true
+name = "wasm-direct-example-base"
 edition.workspace = true
+version.workspace = true
 
 [features]
 gui = ["dep:polytime-core"]
 
 [dependencies]
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "string", "usage"] }
 polytime-core = { workspace = true, optional = true }
-clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context", "string"] }

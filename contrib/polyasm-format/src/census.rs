@@ -3,11 +3,9 @@
 //!
 //! # The question this answers
 //!
-//! Two images run at different speeds and every reading of *why* has been
-//! taken off the machine code they were turned into: a disassembly of the
-//! `.so` counted an x86 pattern, and a pattern is a word the machine's
-//! encoder owns and this format never said. Ten such counts were plausible
-//! and wrong, and each was wrong in a way only a denominator caught.
+//! Two images run at different speeds, and this reads *why* in the format's
+//! own words instead of off the machine code they were turned into: a
+//! pattern in a disassembly is a word the machine's encoder owns.
 //!
 //! A `.poly` is a closed set of rows, a closed set of register files and a
 //! closed set of immediate fills. Those are words the registry declares, so a
@@ -347,8 +345,7 @@ pub struct Compared<'a> {
 /// Everything two censuses disagree about, and nothing they agree on.
 ///
 /// A key stands in one of these maps **only** where the two sides counted
-/// differently, which is what makes [`Difference::agrees`] a canary rather
-/// than a summary: two spellings of one image answer an empty difference on
+/// differently, so two spellings of one image answer an empty difference on
 /// every axis, and one row changed answers a difference on that row.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Difference {
@@ -364,8 +361,8 @@ pub struct Difference {
 impl Difference {
     /// Answers whether the two censuses agree on every axis.
     ///
-    /// The positive canary's whole statement. Two censuses of one image
-    /// answer `true`, and anything at all that moved answers `false`.
+    /// Two censuses of one image answer `true`, and anything at all that
+    /// moved answers `false`.
     #[inline]
     #[must_use]
     pub fn agrees(&self) -> bool {

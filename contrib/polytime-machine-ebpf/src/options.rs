@@ -4,7 +4,7 @@
 //! kernel verifier caps how many instructions a program may hold and how
 //! large a stack frame can be, and neither cap has a field in
 //! [`::polytime_core::capability::Capabilities`]. They are stated here so a
-//! caller sets them explicitly and a refusal names a number the caller chose,
+//! caller sets them explicitly and an error names a number the caller chose,
 //! rather than one compiled in.
 
 use ::clap::Parser;
@@ -17,7 +17,7 @@ pub struct BpfMachineOptions {
     /// Whether a signed divide or remainder can be spelled at all.
     ///
     /// Base eBPF has only an unsigned divide, so a signed one has to be
-    /// synthesised or refused. Leaving this off is what makes
+    /// synthesised or end with an error. Leaving this off is what makes
     /// [`::polytime_core::capability::Instructions::integer_divide`] answer
     /// `false`, which is the honest answer for a machine that cannot spell
     /// every divide PolyASM names.
@@ -75,8 +75,8 @@ pub struct BpfMachineOptions {
     /// How many bytes of stack frame a record may reserve.
     ///
     /// The verifier fixes this at five hundred and twelve and gives a program
-    /// no other memory it may address freely, so a reservation past it is
-    /// refused rather than emitted.
+    /// no other memory it may address freely, so a reservation past it ends
+    /// with an error before emission.
     #[arg(
         long = "machine-ebpf-stack-bytes",
         env = "POLYTIME_MACHINE_EBPF_STACK_BYTES",
@@ -89,7 +89,8 @@ pub struct BpfMachineOptions {
     /// eBPF has no instruction that writes a comparison into a register: a
     /// compare is only ever a branch. A PolyASM `Xeq64` and its kin therefore
     /// become a conditional branch between moves of zero and one. Turning this
-    /// off refuses those directives instead, which is what a caller wanting to
+    /// off ends those directives with an error instead, which is what a
+    /// caller wanting to
     /// see exactly which of them a body contains asks for.
     #[arg(
         long = "machine-ebpf-synthesise-compares",
@@ -112,11 +113,10 @@ impl Default for BpfMachineOptions {
 impl BpfMachineOptions {
     /// Reads every option from the environment alone.
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "ebpf_machine_from_env",
-        level = tracing::Level::INFO,
-        skip(),
-    ))]
+        level = Level::INFO,
+    )]
     pub fn from_env() -> Self {
         Self::parse_from([env!("CARGO_PKG_NAME")])
     }
@@ -124,7 +124,7 @@ impl BpfMachineOptions {
     /// The policy that spells only what eBPF has an instruction for.
     ///
     /// Nothing is synthesised and no divide is claimed, so what comes out is
-    /// exactly the directives eBPF answers one-for-one and a refusal for
+    /// exactly the directives eBPF answers one-for-one and an error for
     /// every other.
     #[inline]
     pub const fn literal() -> Self {

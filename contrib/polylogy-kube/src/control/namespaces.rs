@@ -7,15 +7,15 @@ use alloc::{string::String, vec::Vec};
 use serde_json::json;
 
 use crate::{
-    api::Ctx,
-    defaults::NAMESPACE_FINALIZER,
-    json,
-    registry::Registry,
-    status::ApiResult,
-    store::Store,
+    api::Ctx, defaults::NAMESPACE_FINALIZER, json, registry::Registry,
+    status::ApiResult, store::Store,
 };
 
-pub fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()> {
+pub fn run(
+    store: &mut Store,
+    ctx: Ctx<'_>,
+    registry: &Registry,
+) -> ApiResult<()> {
     let terminating: Vec<(String, String)> = store
         .range("namespaces", None)
         .filter(|(_, namespace)| json::deleting(namespace))
@@ -55,11 +55,14 @@ pub fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()
         let Some(mut object) = store.get(&key).cloned() else {
             continue;
         };
-        let finalizers: Vec<serde_json::Value> = json::list(&object, &["spec", "finalizers"])
-            .iter()
-            .filter(|finalizer| finalizer.as_str() != Some(NAMESPACE_FINALIZER))
-            .cloned()
-            .collect();
+        let finalizers: Vec<serde_json::Value> =
+            json::list(&object, &["spec", "finalizers"])
+                .iter()
+                .filter(|finalizer| {
+                    finalizer.as_str() != Some(NAMESPACE_FINALIZER)
+                })
+                .cloned()
+                .collect();
         json::set(&mut object, &["spec", "finalizers"], json!(finalizers));
         if finalizers.is_empty() && json::finalizers(&object).is_empty() {
             store.delete(&key);

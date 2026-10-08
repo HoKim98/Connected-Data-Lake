@@ -18,11 +18,21 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = ["export", "unwind"]
 export = []
-std = ["gpt-oss-120b-guest/std", "wasm-direct-core/std"]
-tracing = ["gpt-oss-120b-guest/tracing", "wasm-direct-core/tracing", "wasm-direct-http/tracing"]
-unwind = ["gpt-oss-120b-guest/unwind", "wasm-direct-core/unwind"]
+std = [
+    "wasm-direct-core/std",
+    "wasm-direct-example-ai-inference-gpt-oss-120b-guest/std",
+]
+tracing = [
+    "wasm-direct-core/tracing",
+    "wasm-direct-example-ai-inference-gpt-oss-120b-guest/tracing",
+    "wasm-direct-http/tracing",
+]
+unwind = [
+    "wasm-direct-core/unwind",
+    "wasm-direct-example-ai-inference-gpt-oss-120b-guest/unwind",
+]
 
 [dependencies]
-gpt-oss-120b-guest = { path = "../../../examples/ai-inference/gpt-oss-120b/guest", default-features = false }
 wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
+wasm-direct-example-ai-inference-gpt-oss-120b-guest = { workspace = true }
 wasm-direct-http = { workspace = true, features = ["macros"] }

@@ -1,10 +1,15 @@
+//! `GetBucketLocation`.
+
 use cdl::prelude::{models::api::get_bucket_location::LocationConstraint, *};
 
+/// `GetBucketLocation` of the target bucket.
 pub(super) struct Api {
+    /// The request.
     pub(super) handle: HttpHandle,
 }
 
 impl Api {
+    /// Answers the location of the target bucket.
     pub(super) async fn handle(self) -> Result<HttpResponse> {
         let Self { handle } = self;
 

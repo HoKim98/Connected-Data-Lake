@@ -34,23 +34,49 @@ pub struct OffloadRoute {
 /// The NUMA node of the CPU the calling thread runs on.
 fn current_numa() -> Option<u32> {
     let (mut cpu, mut node) = (0_u32, 0_u32);
-    let answered = unsafe { libc::syscall(libc::SYS_getcpu, &mut cpu, &mut node, core::ptr::null_mut::<u8>()) };
+    let answered = unsafe {
+        libc::syscall(
+            libc::SYS_getcpu,
+            &mut cpu,
+            &mut node,
+            core::ptr::null_mut::<u8>(),
+        )
+    };
     (answered == 0).then_some(node)
 }
 
 impl OffloadRoute {
     /// The route to the card at graph vertex `device` over a view of the
     /// namespace and its calibration.
-    pub fn over(graph: Graph, calibration: Calibration, device: &str) -> io::Result<Self> {
+    pub fn over(
+        graph: Graph,
+        calibration: Calibration,
+        device: &str,
+    ) -> io::Result<Self> {
         let host_numa = current_numa();
         let view = View::new(&graph);
-        let host = view.host_vertex(device, host_numa).ok_or_else(||
-            io::Error::new(io::ErrorKind::NotFound, format!("polylogy graph: host vertex of {device}")))?;
-        let route = view.route(host, device, false).ok_or_else(||
-            io::Error::new(io::ErrorKind::NotFound, format!("polylogy graph: route {host} -> {device}")))?;
+        let host = view.host_vertex(device, host_numa).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("polylogy graph: host vertex of {device}"),
+            )
+        })?;
+        let route = view.route(host, device, false).ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("polylogy graph: route {host} -> {device}"),
+            )
+        })?;
         let (host, class) = (host.to_owned(), format!("host_{}", route.class));
         drop(view);
-        Ok(Self { graph, device: device.to_owned(), host, host_numa, class, calibration })
+        Ok(Self {
+            graph,
+            device: device.to_owned(),
+            host,
+            host_numa,
+            class,
+            calibration,
+        })
     }
 
     /// The route to the card at graph vertex `device` over the namespace of
@@ -72,11 +98,19 @@ impl OffloadRoute {
 
     /// One timed transfer of `bytes` over the route.
     pub fn observe(&mut self, bytes: u64, seconds: f64) {
-        if bytes > 0 { self.calibration.observe(&self.class, bytes, seconds, None); }
+        if bytes > 0 {
+            self.calibration.observe(&self.class, bytes, seconds, None);
+        }
     }
 
     /// The efficiency of one call.
     pub fn estimate(&self, offload: &Offload) -> Option<OffloadEstimate> {
-        offload_efficiency(&View::new(&self.graph), &self.calibration, &self.device, self.host_numa, offload)
+        offload_efficiency(
+            &View::new(&self.graph),
+            &self.calibration,
+            &self.device,
+            self.host_numa,
+            offload,
+        )
     }
 }

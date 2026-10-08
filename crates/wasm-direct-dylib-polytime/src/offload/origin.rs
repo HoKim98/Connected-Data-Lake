@@ -16,13 +16,19 @@
 //! reuses) copies as before. Each object read is kept as a span for
 //! [`super::reback`].
 
-use alloc::{collections::BTreeMap, format, string::{String, ToString}, vec, vec::Vec};
+use alloc::{
+    collections::BTreeMap,
+    format,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 use std::{sync::Mutex, time::Instant};
 
 use polytime_machine_npu::compiler::store::Origin;
 
 /// What a descriptor reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Class {
     /// An object of the attached root.
     Object,
@@ -43,7 +49,8 @@ pub(crate) struct Source {
 }
 
 /// Descriptors by number, resolved at their first read.
-static SOURCES: Mutex<BTreeMap<i32, Option<Source>>> = Mutex::new(BTreeMap::new());
+static SOURCES: Mutex<BTreeMap<i32, Option<Source>>> =
+    Mutex::new(BTreeMap::new());
 
 /// One object read: `length` bytes of `key` from `offset`.
 #[derive(Clone, Debug)]
@@ -76,7 +83,17 @@ static LOADING: Mutex<BTreeMap<usize, Loading>> = Mutex::new(BTreeMap::new());
 /// base pages and skip huge-page compaction); on again at the settle.
 pub(crate) fn advise_huge_pages(base: *mut u8, len: usize, on: bool) {
     // SAFETY: advice over this guest's own reservation; every byte stands.
-    unsafe { libc::madvise(base.cast(), len, if on { libc::MADV_HUGEPAGE } else { libc::MADV_NOHUGEPAGE }) };
+    unsafe {
+        libc::madvise(
+            base.cast(),
+            len,
+            if on {
+                libc::MADV_HUGEPAGE
+            } else {
+                libc::MADV_NOHUGEPAGE
+            },
+        )
+    };
 }
 
 /// Reads and bytes by class, and the bytes served by mappings, since the
@@ -105,23 +122,52 @@ pub(crate) fn tally(update: impl FnOnce(&mut Tally)) {
 fn page() -> u64 {
     // SAFETY: `sysconf` reads a process constant.
     let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
-    u64::try_from(size).ok().filter(|size| size.is_power_of_two()).unwrap_or(4096)
+    u64::try_from(size)
+        .ok()
+        .filter(|size| size.is_power_of_two())
+        .unwrap_or(4096)
 }
 
 /// Resolves descriptor `fd`: its path through `/proc/self/fd` and its size.
 fn resolve(fd: i32) -> Option<Source> {
     let path = std::fs::read_link(format!("/proc/self/fd/{fd}")).ok()?;
     let text = path.to_str()?;
-    let size = std::fs::metadata(&path).ok().map_or(0, |metadata| metadata.len());
-    let (class, origin) = match wasm_direct_fs::store::attached().map(|store| store.filesystem()) {
+    let size = std::fs::metadata(&path)
+        .ok()
+        .map_or(0, |metadata| metadata.len());
+    let (class, origin) = match wasm_direct_fs::store::attached()
+        .map(|store| store.filesystem())
+    {
         Some(fs) => match fs.object_key(text) {
-            Some(key) => (Class::Object, Some(Origin::Object { key: String::from(key), offset: 0 })),
+            Some(key) => (
+                Class::Object,
+                Some(Origin::Object {
+                    key: String::from(key),
+                    offset: 0,
+                }),
+            ),
             None if fs.is_row(text) => (Class::Row, None),
-            None => (Class::Host, Some(Origin::Host { path: path.clone(), offset: 0 })),
+            None => (
+                Class::Host,
+                Some(Origin::Host {
+                    path: path.clone(),
+                    offset: 0,
+                }),
+            ),
         },
-        None => (Class::Host, Some(Origin::Host { path: path.clone(), offset: 0 })),
+        None => (
+            Class::Host,
+            Some(Origin::Host {
+                path: path.clone(),
+                offset: 0,
+            }),
+        ),
     };
-    Some(Source { class, origin, size })
+    Some(Source {
+        class,
+        origin,
+        size,
+    })
 }
 
 /// The source descriptor `fd` reads.
@@ -140,37 +186,63 @@ pub(crate) fn forget(fd: i32) {
 
 /// Takes what the guest memory at `base` read since it last settled.
 pub(crate) fn take_loading(base: usize) -> Option<Loading> {
-    LOADING.lock().ok().and_then(|mut loading| loading.remove(&base))
+    LOADING
+        .lock()
+        .ok()
+        .and_then(|mut loading| loading.remove(&base))
 }
 
 /// Whether the guest memory at `base` read objects since it last settled.
 pub(crate) fn is_loading(base: usize) -> bool {
-    LOADING.lock().is_ok_and(|loading| loading.contains_key(&base))
+    LOADING
+        .lock()
+        .is_ok_and(|loading| loading.contains_key(&base))
 }
 
 /// The anonymous resident bytes of this process.
 fn anonymous() -> u64 {
-    let Ok(text) = std::fs::read_to_string("/proc/self/statm") else { return 0 };
-    let mut fields = text.split_whitespace().skip(1).map(|field| field.parse::<u64>().unwrap_or(0));
-    let (resident, shared) = (fields.next().unwrap_or(0), fields.next().unwrap_or(0));
+    let Ok(text) = std::fs::read_to_string("/proc/self/statm") else {
+        return 0;
+    };
+    let mut fields = text
+        .split_whitespace()
+        .skip(1)
+        .map(|field| field.parse::<u64>().unwrap_or(0));
+    let (resident, shared) =
+        (fields.next().unwrap_or(0), fields.next().unwrap_or(0));
     resident.saturating_sub(shared) * page()
 }
 
 /// The memory this host makes available (`MemAvailable`).
 fn available() -> u64 {
-    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else { return 0 };
-    text.lines().find_map(|line| line.strip_prefix("MemAvailable:"))
-        .and_then(|rest| rest.trim().trim_end_matches("kB").trim().parse::<u64>().ok())
+    let Ok(text) = std::fs::read_to_string("/proc/meminfo") else {
+        return 0;
+    };
+    text.lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))
+        .and_then(|rest| {
+            rest.trim()
+                .trim_end_matches("kB")
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
         .map_or(0, |kilobytes| kilobytes * 1024)
 }
 
 /// Whether this host stalled on memory over the last minutes: the `some`
 /// share of `/proc/pressure/memory` over 300 seconds.
 fn pressed() -> bool {
-    std::fs::read_to_string("/proc/pressure/memory").ok().and_then(|text| {
-        let line = text.lines().find(|line| line.starts_with("some"))?;
-        line.split_whitespace().find_map(|field| field.strip_prefix("avg300="))?.parse::<f64>().ok()
-    }).is_some_and(|share| share > 0.0)
+    std::fs::read_to_string("/proc/pressure/memory")
+        .ok()
+        .and_then(|text| {
+            let line = text.lines().find(|line| line.starts_with("some"))?;
+            line.split_whitespace()
+                .find_map(|field| field.strip_prefix("avg300="))?
+                .parse::<f64>()
+                .ok()
+        })
+        .is_some_and(|share| share > 0.0)
 }
 
 /// The anonymous growth that starts a re-backing pass while a guest memory
@@ -191,26 +263,48 @@ fn pass_step(pressed: bool) -> u64 {
 /// The free bytes the page allocator holds in blocks of a huge page and
 /// more: what huge-page faults take without compaction.
 fn huge_free() -> u64 {
-    let huge = std::fs::read_to_string("/sys/kernel/mm/transparent_hugepage/hpage_pmd_size").ok()
-        .and_then(|text| text.trim().parse::<u64>().ok()).unwrap_or(2 << 20);
+    let huge = std::fs::read_to_string(
+        "/sys/kernel/mm/transparent_hugepage/hpage_pmd_size",
+    )
+    .ok()
+    .and_then(|text| text.trim().parse::<u64>().ok())
+    .unwrap_or(2 << 20);
     let order = (huge / page()).trailing_zeros() as usize;
-    let Ok(text) = std::fs::read_to_string("/proc/buddyinfo") else { return 0 };
-    text.lines().map(|line| {
-        let counts = line.split_once("zone").map_or("", |(_, rest)| rest).split_whitespace().skip(1);
-        counts.enumerate().filter(|&(at, _)| at >= order)
-            .map(|(at, count)| count.parse::<u64>().unwrap_or(0) * (page() << at)).sum::<u64>()
-    }).sum()
+    let Ok(text) = std::fs::read_to_string("/proc/buddyinfo") else {
+        return 0;
+    };
+    text.lines()
+        .map(|line| {
+            let counts = line
+                .split_once("zone")
+                .map_or("", |(_, rest)| rest)
+                .split_whitespace()
+                .skip(1);
+            counts
+                .enumerate()
+                .filter(|&(at, _)| at >= order)
+                .map(|(at, count)| {
+                    count.parse::<u64>().unwrap_or(0) * (page() << at)
+                })
+                .sum::<u64>()
+        })
+        .sum()
 }
 
 /// Notes one guest host call and serves it when it is an object read this
 /// side completes: answers the work identity for the guest's result slot.
-pub(crate) fn host_call(id: polyasm_format::syscall::Id, args: &[u64], memory: *mut u8, memory_bytes: usize)
-    -> Option<u64>
-{
+pub(crate) fn host_call(
+    id: polyasm_format::syscall::Id,
+    args: &[u64],
+    memory: *mut u8,
+    memory_bytes: usize,
+) -> Option<u64> {
     use polyasm_format::syscall::Id;
     let served = match id {
         Id::PipeClose => {
-            if let Some(&fd) = args.get(1) { forget(fd as u32 as i32); }
+            if let Some(&fd) = args.get(1) {
+                forget(fd as u32 as i32);
+            }
             None
         }
         Id::PipePreadRaw => pread(args, memory, memory_bytes),
@@ -225,8 +319,11 @@ pub(crate) fn host_call(id: polyasm_format::syscall::Id, args: &[u64], memory: *
         && let Some(held) = loading.get_mut(&(memory as usize))
     {
         match super::host_call_ranges(id, args) {
-            Some(ranges) => held.pending.extend(ranges.into_iter().filter(|&(_, bytes)| bytes != 0)
-                .map(|(offset, bytes)| (offset, offset.saturating_add(bytes)))),
+            Some(ranges) => held.pending.extend(
+                ranges.into_iter().filter(|&(_, bytes)| bytes != 0).map(
+                    |(offset, bytes)| (offset, offset.saturating_add(bytes)),
+                ),
+            ),
             None => held.pending.push((0, memory_bytes as u64)),
         }
     }
@@ -234,30 +331,64 @@ pub(crate) fn host_call(id: polyasm_format::syscall::Id, args: &[u64], memory: *
 }
 
 fn pread(args: &[u64], memory: *mut u8, memory_bytes: usize) -> Option<u64> {
-    let (&ret, &fd, &offset, &guest, &count) = (args.first()?, args.get(1)?, args.get(2)?, args.get(3)?, args.get(4)?);
+    let (&ret, &fd, &offset, &guest, &count) = (
+        args.first()?,
+        args.get(1)?,
+        args.get(2)?,
+        args.get(3)?,
+        args.get(4)?,
+    );
     let fd = fd as u32 as i32;
     let source = source(fd)?;
-    let index = match source.class { Class::Object => 0, Class::Row => 1, Class::Host => 2 };
+    let index = match source.class {
+        Class::Object => 0,
+        Class::Row => 1,
+        Class::Host => 2,
+    };
     let offset = offset as i64;
-    let length = if offset >= 0 { count.min(source.size.saturating_sub(offset as u64)) } else { count };
+    let length = if offset >= 0 {
+        count.min(source.size.saturating_sub(offset as u64))
+    } else {
+        count
+    };
     tally(|tally| {
         tally.reads[index] += 1;
         tally.bytes[index] += length;
-        if let (Class::Host, Some(Origin::Host { path, .. })) = (source.class, &source.origin) {
-            *tally.hosts.entry(path.display().to_string()).or_default() += length;
+        if let (Class::Host, Some(Origin::Host { path, .. })) =
+            (source.class, &source.origin)
+        {
+            *tally.hosts.entry(path.display().to_string()).or_default() +=
+                length;
         }
     });
-    if source.class != Class::Object || offset < 0 || length == 0 { return None; }
-    let Some(Origin::Object { key, .. }) = &source.origin else { return None };
+    if source.class != Class::Object || offset < 0 || length == 0 {
+        return None;
+    }
+    let Some(Origin::Object { key, .. }) = &source.origin else {
+        return None;
+    };
     let pass = {
-        let Ok(mut loading) = LOADING.lock() else { return None };
+        let Ok(mut loading) = LOADING.lock() else {
+            return None;
+        };
         let held = loading.entry(memory as usize).or_insert_with(|| {
             let pressed = pressed();
             let huge_off = pressed || huge_free() < pass_step(pressed);
-            if huge_off { advise_huge_pages(memory, memory_bytes, false); }
-            Loading { passed: anonymous(), huge_off, pressed, ..Loading::default() }
+            if huge_off {
+                advise_huge_pages(memory, memory_bytes, false);
+            }
+            Loading {
+                passed: anonymous(),
+                huge_off,
+                pressed,
+                ..Loading::default()
+            }
         });
-        held.spans.push(Span { key: key.clone(), offset: offset as u64, length });
+        held.spans.push(Span {
+            key: key.clone(),
+            offset: offset as u64,
+            length,
+        });
         // The first read of an object starts a pass once the anonymous bytes
         // grew a step since the last one: the guest copies it read before
         // take their object pages while it loads.
@@ -266,12 +397,15 @@ fn pread(args: &[u64], memory: *mut u8, memory_bytes: usize) -> Option<u64> {
     };
     if let Some((spans, pending)) = pass {
         super::reback::pass(memory, memory_bytes, spans, &pending);
-        if let Ok(mut loading) = LOADING.lock() && let Some(held) = loading.get_mut(&(memory as usize)) {
+        if let Ok(mut loading) = LOADING.lock()
+            && let Some(held) = loading.get_mut(&(memory as usize))
+        {
             held.passed = anonymous();
         }
     }
     let began = Instant::now();
-    let served = map_read(fd, offset as u64, length, ret, guest, memory, memory_bytes);
+    let served =
+        map_read(fd, offset as u64, length, ret, guest, memory, memory_bytes);
     tally(|tally| {
         let first = tally.window.map_or(began, |(first, _)| first);
         tally.window = Some((first, Instant::now()));
@@ -284,45 +418,83 @@ fn pread(args: &[u64], memory: *mut u8, memory_bytes: usize) -> Option<u64> {
 /// both ends by `pread`. Answers `None`, with guest memory as it stands, for
 /// a destination of fewer than sixteen whole pages congruent with the file
 /// offset or of pages the guest touched already.
-fn map_read(fd: i32, offset: u64, length: u64, ret: u64, guest: u64, memory: *mut u8, memory_bytes: usize)
-    -> Option<u64>
-{
-    if super::devices_active() { return None; }
+fn map_read(
+    fd: i32,
+    offset: u64,
+    length: u64,
+    ret: u64,
+    guest: u64,
+    memory: *mut u8,
+    memory_bytes: usize,
+) -> Option<u64> {
+    if super::devices_active() {
+        return None;
+    }
     let page = page();
     let end = guest.checked_add(length)?;
-    if end > memory_bytes as u64 || ret.checked_add(16)? > memory_bytes as u64 { return None; }
+    if end > memory_bytes as u64 || ret.checked_add(16)? > memory_bytes as u64 {
+        return None;
+    }
     let base = memory as u64;
     let start = base + guest;
-    if start % page != offset % page { return None; }
+    if start % page != offset % page {
+        return None;
+    }
     let began = Instant::now();
     let first = start.next_multiple_of(page);
     let last = (base + end) & !(page - 1);
-    if last <= first || last - first < 16 * page { return None; }
+    if last <= first || last - first < 16 * page {
+        return None;
+    }
     // A destination the guest touched already is a buffer it reuses: a copy
     // into its present pages costs less than a mapping its next write would
     // copy again. Fresh pages take the mapping.
     let mut present = vec![0u8; ((last - first) / page) as usize];
     // SAFETY: the vector holds one byte per page of the range.
-    let answered = unsafe { libc::mincore(first as *mut libc::c_void, (last - first) as usize, present.as_mut_ptr()) };
-    if answered != 0 || present.iter().any(|&byte| byte & 1 != 0) { return None; }
+    let answered = unsafe {
+        libc::mincore(
+            first as *mut libc::c_void,
+            (last - first) as usize,
+            present.as_mut_ptr(),
+        )
+    };
+    if answered != 0 || present.iter().any(|&byte| byte & 1 != 0) {
+        return None;
+    }
     // SAFETY: `[first, last)` lies inside this guest's committed window, which
     // the guest asked to receive these bytes; the object stays immutable
     // under its key, so a private mapping of it holds exactly them.
     let mapped = unsafe {
-        libc::mmap(first as *mut libc::c_void, (last - first) as usize, libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_PRIVATE | libc::MAP_FIXED, fd,
-            (offset + (first - start)) as libc::off_t)
+        libc::mmap(
+            first as *mut libc::c_void,
+            (last - first) as usize,
+            libc::PROT_READ | libc::PROT_WRITE,
+            libc::MAP_PRIVATE | libc::MAP_FIXED,
+            fd,
+            (offset + (first - start)) as libc::off_t,
+        )
     };
-    if mapped as u64 != first { return None; }
+    if mapped as u64 != first {
+        return None;
+    }
     // Page tables for reading: a population for writing would copy every
     // page of a private mapping.
     // SAFETY: the mapping just made.
-    unsafe { libc::madvise(first as *mut libc::c_void, (last - first) as usize, libc::MADV_POPULATE_READ) };
+    unsafe {
+        libc::madvise(
+            first as *mut libc::c_void,
+            (last - first) as usize,
+            libc::MADV_POPULATE_READ,
+        )
+    };
     let head = read_exact(fd, start, first - start, offset);
     let tail = read_exact(fd, last, base + end - last, offset + (last - start));
     let answer = head.and(tail);
     // SAFETY: the guest's result slot for this call, inside its window.
-    let slot = unsafe { &*(memory.add(ret as usize) as *const wasm_direct_core::edma::result::Return<u64>) };
+    let slot = unsafe {
+        &*(memory.add(ret as usize)
+            as *const wasm_direct_core::edma::result::Return<u64>)
+    };
     match answer {
         Ok(()) => slot.write(Ok::<u64, wasm_direct_core::error::Error>(length)),
         Err(kind) => slot.write_err(kind),
@@ -331,18 +503,34 @@ fn map_read(fd: i32, offset: u64, length: u64, ret: u64, guest: u64, memory: *mu
         tally.mapped += last - first;
         tally.load_micros += began.elapsed().as_micros() as u64;
     });
-    Some(u64::from(wasm_direct_core::runtime::WorkId::NIL.into_inner().cast_unsigned()))
+    Some(u64::from(
+        wasm_direct_core::runtime::WorkId::NIL
+            .into_inner()
+            .cast_unsigned(),
+    ))
 }
 
 /// Reads `length` bytes of `fd` from `offset` into host address `at`.
-fn read_exact(fd: i32, at: u64, length: u64, offset: u64) -> Result<(), wasm_direct_core::error::ErrorKind> {
+fn read_exact(
+    fd: i32,
+    at: u64,
+    length: u64,
+    offset: u64,
+) -> Result<(), wasm_direct_core::error::ErrorKind> {
     let mut done = 0u64;
     while done < length {
         // SAFETY: `[at, at + length)` lies inside the guest's window.
         let read = unsafe {
-            libc::pread(fd, (at + done) as *mut libc::c_void, (length - done) as usize, (offset + done) as libc::off_t)
+            libc::pread(
+                fd,
+                (at + done) as *mut libc::c_void,
+                (length - done) as usize,
+                (offset + done) as libc::off_t,
+            )
         };
-        if read <= 0 { return Err(wasm_direct_core::error::ErrorKind::UnexpectedEof); }
+        if read <= 0 {
+            return Err(wasm_direct_core::error::ErrorKind::UnexpectedEof);
+        }
         done += read as u64;
     }
     Ok(())
@@ -352,33 +540,106 @@ fn read_exact(fd: i32, at: u64, length: u64, offset: u64) -> Result<(), wasm_dir
 /// file of the attached root, with `module` naming the guest: one row per
 /// read class, per host path read, and for the mapped and re-backed bytes.
 pub(crate) fn report(module: &str) {
-    let Some(store) = wasm_direct_fs::store::attached() else { return };
-    let Some(tally) = TALLY.lock().ok().and_then(|mut held| held.take()) else { return };
-    let mut rows: Vec<(String, String, u64, u64, u64)> = ["object", "row", "host"].iter().enumerate()
-        .map(|(index, class)| (format!("read-{class}"), String::new(), tally.reads[index], tally.bytes[index], 0))
-        .collect();
-    rows.extend(tally.hosts.iter().map(|(path, bytes)| (String::from("host-path"), path.clone(), 0, *bytes, 0)));
-    rows.push((String::from("mapped"), String::new(), 0, tally.mapped, tally.load_micros));
-    let window = tally.window.map_or(0, |(first, last)| last.duration_since(first).as_micros() as u64);
-    rows.push((String::from("object-window"), String::new(), tally.reads[0], tally.bytes[0], window));
-    #[cfg(feature = "tracing")]
-    ::tracing::info!("Polytime reads of {module}: objects {} B in {} reads over {:.2} s ({} B mapped in {:.2} s), \
-        rows {} B, host paths {} B, re-backed {} B in {:.2} s", tally.bytes[0], tally.reads[0], window as f64 / 1e6,
-        tally.mapped, tally.load_micros as f64 / 1e6, tally.bytes[1], tally.bytes[2], tally.rebacked,
-        tally.settle_micros as f64 / 1e6);
-    rows.push((String::from("rebacked"), String::new(), 0, tally.rebacked, tally.settle_micros));
-    let integer = |values: Vec<u64>| wasm_direct_fs::Values::Integer(values.into_iter().map(|value| value as i64).collect());
+    let Some(store) = wasm_direct_fs::store::attached() else {
+        return;
+    };
+    let Some(tally) = TALLY.lock().ok().and_then(|mut held| held.take()) else {
+        return;
+    };
+    let mut rows: Vec<(String, String, u64, u64, u64)> =
+        ["object", "row", "host"]
+            .iter()
+            .enumerate()
+            .map(|(index, class)| {
+                (
+                    format!("read-{class}"),
+                    String::new(),
+                    tally.reads[index],
+                    tally.bytes[index],
+                    0,
+                )
+            })
+            .collect();
+    rows.extend(tally.hosts.iter().map(|(path, bytes)| {
+        (String::from("host-path"), path.clone(), 0, *bytes, 0)
+    }));
+    rows.push((
+        String::from("mapped"),
+        String::new(),
+        0,
+        tally.mapped,
+        tally.load_micros,
+    ));
+    let window = tally.window.map_or(0, |(first, last)| {
+        last.duration_since(first).as_micros() as u64
+    });
+    rows.push((
+        String::from("object-window"),
+        String::new(),
+        tally.reads[0],
+        tally.bytes[0],
+        window,
+    ));
+    ::wasm_direct_core::tracing::info!(
+        "Polytime reads of {module}: objects {} B in {} reads over {:.2} s ({} \
+         B mapped in {:.2} s), rows {} B, host paths {} B, re-backed {} B in \
+         {:.2} s",
+        tally.bytes[0],
+        tally.reads[0],
+        window as f64 / 1e6,
+        tally.mapped,
+        tally.load_micros as f64 / 1e6,
+        tally.bytes[1],
+        tally.bytes[2],
+        tally.rebacked,
+        tally.settle_micros as f64 / 1e6
+    );
+    rows.push((
+        String::from("rebacked"),
+        String::new(),
+        0,
+        tally.rebacked,
+        tally.settle_micros,
+    ));
+    let integer = |values: Vec<u64>| {
+        wasm_direct_fs::Values::Integer(
+            values.into_iter().map(|value| value as i64).collect(),
+        )
+    };
     let columns = vec![
-        (String::from("module"), wasm_direct_fs::Values::Text(vec![String::from(module); rows.len()])),
-        (String::from("kind"), wasm_direct_fs::Values::Text(rows.iter().map(|row| row.0.clone()).collect())),
-        (String::from("name"), wasm_direct_fs::Values::Text(rows.iter().map(|row| row.1.clone()).collect())),
-        (String::from("count"), integer(rows.iter().map(|row| row.2).collect())),
-        (String::from("bytes"), integer(rows.iter().map(|row| row.3).collect())),
-        (String::from("micros"), integer(rows.iter().map(|row| row.4).collect())),
+        (
+            String::from("module"),
+            wasm_direct_fs::Values::Text(vec![
+                String::from(module);
+                rows.len()
+            ]),
+        ),
+        (
+            String::from("kind"),
+            wasm_direct_fs::Values::Text(
+                rows.iter().map(|row| row.0.clone()).collect(),
+            ),
+        ),
+        (
+            String::from("name"),
+            wasm_direct_fs::Values::Text(
+                rows.iter().map(|row| row.1.clone()).collect(),
+            ),
+        ),
+        (
+            String::from("count"),
+            integer(rows.iter().map(|row| row.2).collect()),
+        ),
+        (
+            String::from("bytes"),
+            integer(rows.iter().map(|row| row.3).collect()),
+        ),
+        (
+            String::from("micros"),
+            integer(rows.iter().map(|row| row.4).collect()),
+        ),
     ];
     if let Err(error) = store.publish_rows("telemetry/reads", columns) {
-        #[cfg(feature = "tracing")]
-        ::tracing::warn!("Polytime telemetry: {error}");
-        #[cfg(not(feature = "tracing"))] crate::unsaid(&error);
+        ::wasm_direct_core::tracing::warn!("Polytime telemetry: {error}");
     }
 }

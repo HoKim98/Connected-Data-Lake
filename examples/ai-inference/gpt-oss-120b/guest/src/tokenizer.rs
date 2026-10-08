@@ -116,9 +116,8 @@ impl OfficialTokenizer {
                 if read == 0 {
                     return Err(TokenizerError::Format);
                 }
-                offset = offset
-                    .checked_add(read)
-                    .ok_or(TokenizerError::Capacity)?;
+                offset =
+                    offset.checked_add(read).ok_or(TokenizerError::Capacity)?;
             }
             Self::from_bytes(&bytes)
         }
@@ -284,13 +283,18 @@ impl OfficialTokenizer {
         let mut at = 0;
         let mut tokens = Vec::new();
         while at < text.len() {
-            if let Some(special) = SPECIALS.iter().find(|special| text[at..].starts_with(**special)) {
+            if let Some(special) = SPECIALS
+                .iter()
+                .find(|special| text[at..].starts_with(**special))
+            {
                 at += special.len();
                 continue;
             }
             let next = SPECIALS
                 .iter()
-                .filter_map(|special| text[at..].find(special).map(|offset| at + offset))
+                .filter_map(|special| {
+                    text[at..].find(special).map(|offset| at + offset)
+                })
                 .min()
                 .unwrap_or(text.len());
             let plain = &text[at..next];
@@ -304,29 +308,47 @@ impl OfficialTokenizer {
                     {
                         end += 1;
                     }
-                    if self.encode_piece(&plain[within..end], &mut tokens).is_none() {
-                        return Some((at + within, plain[within..end].to_string()));
+                    if self
+                        .encode_piece(&plain[within..end], &mut tokens)
+                        .is_none()
+                    {
+                        return Some((
+                            at + within,
+                            plain[within..end].to_string(),
+                        ));
                     }
                     within = end;
                     continue;
                 }
                 let Some(matched) = self.split.find_at(plain, within) else {
-                    return Some((at + within, plain[within..].chars().take(32).collect()));
+                    return Some((
+                        at + within,
+                        plain[within..].chars().take(32).collect(),
+                    ));
                 };
                 if matched.start() != within || matched.end() == within {
-                    return Some((at + within, plain[within..].chars().take(32).collect()));
+                    return Some((
+                        at + within,
+                        plain[within..].chars().take(32).collect(),
+                    ));
                 }
                 let mut end = matched.end();
                 let piece = &plain[within..end];
                 if piece.chars().count() > 1
                     && piece.chars().all(char::is_whitespace)
                     && !piece.contains(['\r', '\n'])
-                    && plain[end..].chars().next().is_some_and(|next| !next.is_whitespace())
+                    && plain[end..]
+                        .chars()
+                        .next()
+                        .is_some_and(|next| !next.is_whitespace())
                 {
                     let (last, _) = piece.char_indices().last()?;
                     end = within + last;
                 }
-                if self.encode_piece(&plain[within..end], &mut tokens).is_none() {
+                if self
+                    .encode_piece(&plain[within..end], &mut tokens)
+                    .is_none()
+                {
                     return Some((at + within, plain[within..end].to_string()));
                 }
                 within = end;
@@ -461,8 +483,12 @@ impl OfficialTokenizer {
         self.channel_deltas(tokens, b"final")
     }
 
-    pub fn channel_deltas(&self, tokens: &[usize], wanted: &[u8]) -> Option<Vec<String>> {
-        #[derive(Clone, Copy)]
+    pub fn channel_deltas(
+        &self,
+        tokens: &[usize],
+        wanted: &[u8],
+    ) -> Option<Vec<String>> {
+        #[derive(Copy, Clone)]
         enum Stage {
             Direct,
             Header,
@@ -470,7 +496,11 @@ impl OfficialTokenizer {
             Final,
         }
 
-        let mut stage = if wanted == b"final" { Stage::Direct } else { Stage::Hidden };
+        let mut stage = if wanted == b"final" {
+            Stage::Direct
+        } else {
+            Stage::Hidden
+        };
         let mut has_channel = false;
         let mut channel = Vec::new();
         let mut held = Vec::new();
@@ -492,7 +522,9 @@ impl OfficialTokenizer {
                 }
                 // <|message|> starts the named channel's body.
                 200_008 => {
-                    stage = if (!has_channel && wanted == b"final") || channel.as_slice() == wanted {
+                    stage = if (!has_channel && wanted == b"final")
+                        || channel.as_slice() == wanted
+                    {
                         Stage::Final
                     } else {
                         Stage::Hidden
@@ -512,7 +544,8 @@ impl OfficialTokenizer {
                             Ok(text) => text.len(),
                             Err(error) => error.valid_up_to(),
                         };
-                        let text = core::str::from_utf8(held.get(..taken)?).ok()?;
+                        let text =
+                            core::str::from_utf8(held.get(..taken)?).ok()?;
                         deltas[index].push_str(text);
                         held.drain(..taken);
                     }
@@ -544,7 +577,7 @@ pub struct FinalStreamDecoder {
     held: Vec<u8>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum StreamStage {
     Direct,
     Header,
@@ -563,7 +596,11 @@ impl FinalStreamDecoder {
     }
 
     /// Accepts one generated ID and returns the own Chat SSE visible event.
-    pub fn push(&mut self, tokenizer: &OfficialTokenizer, token: usize) -> Option<StreamVisible> {
+    pub fn push(
+        &mut self,
+        tokenizer: &OfficialTokenizer,
+        token: usize,
+    ) -> Option<StreamVisible> {
         match token {
             200_006 | 200_007 => {
                 self.stage = StreamStage::Header;
@@ -576,7 +613,9 @@ impl FinalStreamDecoder {
                 self.channel.clear();
             }
             200_008 => {
-                self.stage = if !self.has_channel || self.channel.as_slice() == b"final" {
+                self.stage = if !self.has_channel
+                    || self.channel.as_slice() == b"final"
+                {
                     StreamStage::Final
                 } else {
                     StreamStage::Reasoning
@@ -585,28 +624,37 @@ impl FinalStreamDecoder {
                 self.channel.clear();
                 return Some(match self.stage {
                     StreamStage::Final => StreamVisible::Content(String::new()),
-                    StreamStage::Reasoning => StreamVisible::Reasoning(String::new()),
+                    StreamStage::Reasoning => {
+                        StreamVisible::Reasoning(String::new())
+                    }
                     _ => StreamVisible::Skip,
                 });
             }
             token if token >= ORDINARY_TOKENS => {}
             _ => match self.stage {
                 StreamStage::Header if self.has_channel => {
-                    self.channel.extend_from_slice(&tokenizer.piece_bytes(token)?);
+                    self.channel
+                        .extend_from_slice(&tokenizer.piece_bytes(token)?);
                 }
-                StreamStage::Direct | StreamStage::Final | StreamStage::Reasoning => {
+                StreamStage::Direct
+                | StreamStage::Final
+                | StreamStage::Reasoning => {
                     self.held.extend_from_slice(&tokenizer.piece_bytes(token)?);
                     let taken = match core::str::from_utf8(&self.held) {
                         Ok(text) => text.len(),
                         Err(error) => error.valid_up_to(),
                     };
-                    let text = core::str::from_utf8(self.held.get(..taken)?).ok()?.to_string();
+                    let text = core::str::from_utf8(self.held.get(..taken)?)
+                        .ok()?
+                        .to_string();
                     self.held.drain(..taken);
-                    return Some(if matches!(self.stage, StreamStage::Reasoning) {
-                        StreamVisible::Reasoning(text)
-                    } else {
-                        StreamVisible::Content(text)
-                    });
+                    return Some(
+                        if matches!(self.stage, StreamStage::Reasoning) {
+                            StreamVisible::Reasoning(text)
+                        } else {
+                            StreamVisible::Content(text)
+                        },
+                    );
                 }
                 StreamStage::Header => {}
             },

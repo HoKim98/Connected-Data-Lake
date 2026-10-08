@@ -28,6 +28,12 @@
 //! [`DoomPlatform::music_open`], parses it with [`GenMidi`], plays it with
 //! [`MusicPlayer`] and takes each request as a [`MusicCommand`].
 
+#![allow(
+    clippy::as_conversions,
+    reason = "the engine keeps the integer arithmetic of the C source: each \
+cast is the C conversion (truncation, wrap or sign reinterpretation) that demo \
+playback, savegames and the fixed-point renderer reproduce bit for bit"
+)]
 #![deny(unsafe_code)]
 #![no_std]
 
@@ -51,6 +57,7 @@ mod m_random;
 mod tables;
 
 // Definitions & Game state
+mod consts;
 mod d_items;
 mod d_mode;
 mod d_player;
@@ -76,7 +83,6 @@ mod d_main;
 mod d_net;
 mod doomgeneric;
 mod g_game;
-mod statdump;
 
 // Platform interface
 mod filesystem;

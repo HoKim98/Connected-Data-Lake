@@ -18,10 +18,9 @@ use wasm_direct_core::{
 };
 use zeroize::Zeroizing;
 
+pub use crate::consts::identity::RSA_PSS_RSAE_SHA256;
+use crate::consts::identity::{PKCS8_BEGIN, PKCS8_END};
 use crate::x509::{self, Certificate};
-
-/// The TLS signature scheme for an rsaEncryption certificate.
-pub const RSA_PSS_RSAE_SHA256: u16 = 0x0804;
 
 /// A checked certificate chain and its matching private key.
 pub struct Identity {
@@ -34,9 +33,6 @@ enum PrivateKey {
     P256(p256::ecdsa::SigningKey),
     P384(p384::ecdsa::SigningKey),
 }
-
-const PKCS8_BEGIN: &[u8] = b"-----BEGIN PRIVATE KEY-----";
-const PKCS8_END: &[u8] = b"-----END PRIVATE KEY-----";
 
 fn pem_key(
     pem: &[u8],
@@ -91,54 +87,107 @@ impl Identity {
             );
         }
         if let Some((scheme, public)) = leaf.ec_public_key() {
-            let (private_der, pkcs8) = if let Some(der) =
-                pem_key(key_pem, PKCS8_BEGIN, PKCS8_END)?
-            {
-                (der, true)
-            } else {
-                let der = pem_key(
-                    key_pem,
-                    b"-----BEGIN EC PRIVATE KEY-----",
-                    b"-----END EC PRIVATE KEY-----",
-                )?
-                .ok_or_else(|| {
-                    error!(Unsupported, "the client EC key requires SEC1 or PKCS#8 PEM")
-                })?;
-                (der, false)
-            };
-            let key = if scheme == 0x0403 {
-                let secret = if pkcs8 {
-                    p256::SecretKey::from_pkcs8_der(&private_der)
-                        .map_err(|_| error!(InvalidData, "the client EC private key is malformed"))?
+            let (private_der, pkcs8) =
+                if let Some(der) = pem_key(key_pem, PKCS8_BEGIN, PKCS8_END)? {
+                    (der, true)
                 } else {
-                    p256::SecretKey::from_sec1_der(&private_der)
-                        .map_err(|_| error!(InvalidData, "the client EC private key is malformed"))?
+                    let der = pem_key(
+                        key_pem,
+                        b"-----BEGIN EC PRIVATE KEY-----",
+                        b"-----END EC PRIVATE KEY-----",
+                    )?
+                    .ok_or_else(|| {
+                        error!(
+                            Unsupported,
+                            "the client EC key requires SEC1 or PKCS#8 PEM"
+                        )
+                    })?;
+                    (der, false)
                 };
-                let key = p256::ecdsa::SigningKey::from_bytes(&secret.to_bytes())
-                    .map_err(|_| error!(InvalidData, "the client EC private key is malformed"))?;
-                let public = p256::PublicKey::from_sec1_bytes(public)
-                    .map_err(|_| error!(InvalidData, "the client certificate EC key is malformed"))?;
-                if secret.public_key() != public {
-                    bail!(PermissionDenied, "the client certificate and private key differ");
-                }
-                PrivateKey::P256(key)
-            } else {
-                let secret = if pkcs8 {
-                    p384::SecretKey::from_pkcs8_der(&private_der)
-                        .map_err(|_| error!(InvalidData, "the client EC private key is malformed"))?
+            let key =
+                if scheme == 0x0403 {
+                    let secret =
+                        if pkcs8 {
+                            p256::SecretKey::from_pkcs8_der(&private_der)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "the client EC private key is malformed"
+                                    )
+                                })?
+                        } else {
+                            p256::SecretKey::from_sec1_der(&private_der)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "the client EC private key is malformed"
+                                    )
+                                })?
+                        };
+                    let key =
+                        p256::ecdsa::SigningKey::from_bytes(&secret.to_bytes())
+                            .map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "the client EC private key is malformed"
+                                )
+                            })?;
+                    let public = p256::PublicKey::from_sec1_bytes(public)
+                        .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "the client certificate EC key is malformed"
+                            )
+                        })?;
+                    if secret.public_key() != public {
+                        bail!(
+                            PermissionDenied,
+                            "the client certificate and private key differ"
+                        );
+                    }
+                    PrivateKey::P256(key)
                 } else {
-                    p384::SecretKey::from_sec1_der(&private_der)
-                        .map_err(|_| error!(InvalidData, "the client EC private key is malformed"))?
+                    let secret =
+                        if pkcs8 {
+                            p384::SecretKey::from_pkcs8_der(&private_der)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "the client EC private key is malformed"
+                                    )
+                                })?
+                        } else {
+                            p384::SecretKey::from_sec1_der(&private_der)
+                                .map_err(|_| {
+                                    error!(
+                                        InvalidData,
+                                        "the client EC private key is malformed"
+                                    )
+                                })?
+                        };
+                    let key =
+                        p384::ecdsa::SigningKey::from_bytes(&secret.to_bytes())
+                            .map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "the client EC private key is malformed"
+                                )
+                            })?;
+                    let public = p384::PublicKey::from_sec1_bytes(public)
+                        .map_err(|_| {
+                            error!(
+                                InvalidData,
+                                "the client certificate EC key is malformed"
+                            )
+                        })?;
+                    if secret.public_key() != public {
+                        bail!(
+                            PermissionDenied,
+                            "the client certificate and private key differ"
+                        );
+                    }
+                    PrivateKey::P384(key)
                 };
-                let key = p384::ecdsa::SigningKey::from_bytes(&secret.to_bytes())
-                    .map_err(|_| error!(InvalidData, "the client EC private key is malformed"))?;
-                let public = p384::PublicKey::from_sec1_bytes(public)
-                    .map_err(|_| error!(InvalidData, "the client certificate EC key is malformed"))?;
-                if secret.public_key() != public {
-                    bail!(PermissionDenied, "the client certificate and private key differ");
-                }
-                PrivateKey::P384(key)
-            };
             return Ok(Self { chain, key });
         }
         let public = RsaPublicKey::from_pkcs1_der(leaf.rsa_public_key()?)
@@ -169,7 +218,10 @@ impl Identity {
                 "the client certificate and private key differ"
             );
         }
-        Ok(Self { chain, key: PrivateKey::Rsa(key) })
+        Ok(Self {
+            chain,
+            key: PrivateKey::Rsa(key),
+        })
     }
 
     /// Returns the TLS signature scheme selected by the client certificate.
@@ -191,16 +243,23 @@ impl Identity {
             PrivateKey::Rsa(_) => 1,
             PrivateKey::P256(_) | PrivateKey::P384(_) => 64,
         };
-        if !certificate_types.contains(&certificate_type) || schemes.len() % 2 != 0 {
+        if !certificate_types.contains(&certificate_type)
+            || !schemes.len().is_multiple_of(2)
+        {
             return None;
         }
-        schemes.chunks_exact(2).map(|bytes| {
-            u16::from_be_bytes([bytes[0], bytes[1]])
-        }).find(|scheme| match &self.key {
-            PrivateKey::Rsa(_) => matches!(*scheme, 0x0401 | RSA_PSS_RSAE_SHA256),
-            PrivateKey::P256(_) => *scheme == 0x0403,
-            PrivateKey::P384(_) => *scheme == 0x0503,
-        })
+        schemes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|bytes| u16::from_be_bytes([bytes[0], bytes[1]]))
+            .find(|scheme| match &self.key {
+                PrivateKey::Rsa(_) => {
+                    matches!(*scheme, 0x0401 | RSA_PSS_RSAE_SHA256)
+                }
+                PrivateKey::P256(_) => *scheme == 0x0403,
+                PrivateKey::P384(_) => *scheme == 0x0503,
+            })
     }
 
     /// Encodes the TLS 1.2 Certificate handshake message.
@@ -242,13 +301,19 @@ impl Identity {
                 let sum = Sha256::digest(covered);
                 key.sign_with_rng(&mut rng, Pkcs1v15Sign::new::<Sha256>(), &sum)
                     .map_err(|_| {
-                        error!(PermissionDenied, "the client certificate signature failed")
+                        error!(
+                            PermissionDenied,
+                            "the client certificate signature failed"
+                        )
                     })
             }
             (PrivateKey::Rsa(_), RSA_PSS_RSAE_SHA256)
             | (PrivateKey::P256(_), 0x0403)
             | (PrivateKey::P384(_), 0x0503) => self.sign(covered, seed),
-            _ => bail!(Unsupported, "the client certificate signature algorithm is unsupported"),
+            _ => bail!(
+                Unsupported,
+                "the client certificate signature algorithm is unsupported"
+            ),
         }
     }
 
@@ -292,20 +357,29 @@ impl Identity {
                 let sum = Sha256::digest(covered);
                 key.sign_with_rng(&mut rng, Pss::new_blinded::<Sha256>(), &sum)
                     .map_err(|_| {
-                        error!(PermissionDenied, "the client certificate signature failed")
+                        error!(
+                            PermissionDenied,
+                            "the client certificate signature failed"
+                        )
                     })
             }
             PrivateKey::P256(key) => {
-                let signature: p256::ecdsa::Signature = key.try_sign(covered)
-                    .map_err(|_| {
-                        error!(PermissionDenied, "the client certificate signature failed")
+                let signature: p256::ecdsa::Signature =
+                    key.try_sign(covered).map_err(|_| {
+                        error!(
+                            PermissionDenied,
+                            "the client certificate signature failed"
+                        )
                     })?;
                 Ok(signature.to_der().as_bytes().to_vec())
             }
             PrivateKey::P384(key) => {
-                let signature: p384::ecdsa::Signature = key.try_sign(covered)
-                    .map_err(|_| {
-                        error!(PermissionDenied, "the client certificate signature failed")
+                let signature: p384::ecdsa::Signature =
+                    key.try_sign(covered).map_err(|_| {
+                        error!(
+                            PermissionDenied,
+                            "the client certificate signature failed"
+                        )
                     })?;
                 Ok(signature.to_der().as_bytes().to_vec())
             }

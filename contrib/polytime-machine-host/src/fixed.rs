@@ -1,7 +1,7 @@
 //! The fixed guest allocation every executable instance is placed in.
 //!
 //! An instance never grows or moves its linear memory: it captures one
-//! allocation's address and byte length once and refuses every later use that
+//! allocation's address and byte length once and stops every later use that
 //! does not still find exactly that allocation. This module holds the trait a
 //! provider implements and the capture that judges it.
 
@@ -134,7 +134,7 @@ where
 pub use FixedMemory as GuestMemory;
 
 /// Captured page count and allocation identity for one executable instance.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct MemoryLayout {
     address: usize,
     bytes: usize,
@@ -237,8 +237,8 @@ impl MemoryLayout {
 
 /// Returns the byte length `pages` PolyASM guest pages occupy.
 ///
-/// An empty memory and one larger than the wire format admits are both
-/// refused here, well before the allocation that would follow.
+/// An empty memory and one larger than the wire format admits both stop
+/// here, well before the allocation that would follow.
 fn memory_len(pages: u32) -> Option<usize> {
     if pages == 0 {
         return None;

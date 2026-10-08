@@ -24,9 +24,10 @@
 //!   one has to be a work's `poll` ([`::polyasm_format::work::Role::Poll`]). It
 //!   returns rather than blocking, so the unit runs another of its threads
 //!   while the doorbell is answered, and it is entered again. That is why
-//!   [`Emitter::emit_CallIndirectHost`] and every host-runtime role are refused
-//!   here rather than spelled as calls: the format already fixes how a record
-//!   ends and resumes, and a second convention beside it would be an invention.
+//!   [`Emitter::emit_CallIndirectHost`] and every host-runtime role end with an
+//!   error here rather than spelled as calls: the format already fixes how a
+//!   record ends and resumes, and a second convention beside it would be an
+//!   invention.
 //!
 //! See [`machine`] for the four places the trait and this device disagree.
 //!
@@ -45,10 +46,11 @@
 //! touches it.
 //!
 //! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
-//! Anything said is said through `tracing`, behind the `tracing` and
-//! `tracing-debug` features. Nothing here prints.
+//! Every span goes through [`::wasm_direct_core::tracing`], which the
+//! `tracing` feature switches on.
 
 #![feature(const_trait_impl)]
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate std;
@@ -56,7 +58,6 @@ extern crate std;
 pub mod consts;
 pub mod emit;
 pub mod float;
-mod global;
 pub mod machine;
 pub mod options;
 pub mod select;

@@ -2,15 +2,15 @@
 
 자체 모듈은 관리 장치 `rngd!npu{N}mgmt`에 카드가 답하는 값을 싣는다. polylogy class의 `record_attributes`가 lease snapshot 이름을 정하고, `runtime/target.rs`가 레코드로 `Target`을 만들어 컴파일러에 설치한다.
 
-| 속성 | 원천 | 형식 |
-|---|---|---|
-| `hbm_bytes` | doorbell `0x40`(HBM MiB) − firmware 512 MiB | 십진수 |
-| `pe_count` | 설정 word 1(PE bitmap)의 bit 수 | 십진수 |
-| `peer_windows` | BAR2·BAR4 bus 창 | `bar2=S+L bar4=S+L` |
-| `atu_state` | 모듈이 프로그램한 group·창 | `vid nnpu ats own peer oatu pe` |
-| `firmware_slots` | PE runtime image loader | `release= page= <cell>=<offset>` |
-| `boot_layout` | image loader, firmware release 서술 | `release= silicon= nec= state= reserved= pec= core= sram_resource= pec_enable=` |
-| `capture` | 녹화(binary) | 아래 |
+| 속성             | 원천                                        | 형식                                                                            |
+| ---------------- | ------------------------------------------- | ------------------------------------------------------------------------------- |
+| `hbm_bytes`      | doorbell `0x40`(HBM MiB) − firmware 512 MiB | 십진수                                                                          |
+| `pe_count`       | 설정 word 1(PE bitmap)의 bit 수             | 십진수                                                                          |
+| `peer_windows`   | BAR2·BAR4 bus 창                            | `bar2=S+L bar4=S+L`                                                             |
+| `atu_state`      | 모듈이 프로그램한 group·창                  | `vid nnpu ats own peer oatu pe`                                                 |
+| `firmware_slots` | PE runtime image loader                     | `release= page= <cell>=<offset>`                                                |
+| `boot_layout`    | image loader, firmware release 서술         | `release= silicon= nec= state= reserved= pec= core= sram_resource= pec_enable=` |
+| `capture`        | 녹화(binary)                                | 아래                                                                            |
 
 `boot_layout`: raw PE 준비(`native_boot.rs`)는 명령 113의 release로 시작하는 서술을 쓴다. runtime은 PE 준비 전에 store 파일 `firmware/rngd/<release>/boot_layout`, 그다음 `rngd::BOOT_LAYOUTS`를 써 넣는다. 새 release는 store 파일 하나로 붙는다.
 

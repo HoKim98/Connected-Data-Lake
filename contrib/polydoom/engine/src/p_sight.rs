@@ -1,10 +1,10 @@
 use crate::game_state::GameState;
 use crate::i_system::error;
 use crate::index::ToIndex;
+use crate::m_fixed::FRACBITS;
+use crate::m_fixed::Fixed;
 use crate::m_fixed::fixed_div;
 use crate::m_fixed::fixed_mul;
-use crate::m_fixed::Fixed;
-use crate::m_fixed::FRACBITS;
 use crate::p_maputl::DivLine;
 use crate::p_mobj::LineFlags;
 use crate::p_mobj::MobjId;
@@ -78,10 +78,15 @@ pub fn intercept_vector2(v2: &DivLine, v1: &DivLine) -> Fixed {
     if den == Fixed::ZERO {
         return Fixed::ZERO;
     }
-    let num = fixed_mul((v1.x - v2.x) >> 8, v1.dy) + fixed_mul((v2.y - v1.y) >> 8, v1.dx);
+    let num = fixed_mul((v1.x - v2.x) >> 8, v1.dy)
+        + fixed_mul((v2.y - v1.y) >> 8, v1.dx);
     fixed_div(num, den)
 }
-pub fn cross_subsector(p_setup: &mut PSetupState, p_sight: &mut PSightState, num: i32) -> bool {
+pub fn cross_subsector(
+    p_setup: &mut PSetupState,
+    p_sight: &mut PSightState,
+    num: i32,
+) -> bool {
     if num >= p_setup.numsubsectors {
         error(&format!(
             "P_CrossSubsector: ss {} with numss = {}",
@@ -104,7 +109,9 @@ pub fn cross_subsector(p_setup: &mut PSetupState, p_sight: &mut PSightState, num
             (line.v1, line.v2, line.backsector.is_some(), line.flags);
         let v1 = p_setup.vertex(v1_id);
         let v2 = p_setup.vertex(v2_id);
-        if divline_side(v1.x, v1.y, &strace) == divline_side(v2.x, v2.y, &strace) {
+        if divline_side(v1.x, v1.y, &strace)
+            == divline_side(v2.x, v2.y, &strace)
+        {
             continue;
         }
         let divl = DivLine {
@@ -113,7 +120,9 @@ pub fn cross_subsector(p_setup: &mut PSetupState, p_sight: &mut PSightState, num
             dx: v2.x - v1.x,
             dy: v2.y - v1.y,
         };
-        if divline_side(strace.x, strace.y, &divl) == divline_side(t2x, t2y, &divl) {
+        if divline_side(strace.x, strace.y, &divl)
+            == divline_side(t2x, t2y, &divl)
+        {
             continue;
         }
         if !has_back {
@@ -123,13 +132,15 @@ pub fn cross_subsector(p_setup: &mut PSetupState, p_sight: &mut PSightState, num
             return false;
         }
         let (front_floor, front_ceiling) = {
-            let front =
-                p_setup.sector_mut(seg.frontsector.expect("a two-sided seg has a front sector"));
+            let front = p_setup.sector_mut(
+                seg.frontsector.expect("a two-sided seg has a front sector"),
+            );
             (front.floorheight, front.ceilingheight)
         };
         let (back_floor, back_ceiling) = {
-            let back =
-                p_setup.sector_mut(seg.backsector.expect("a two-sided seg has a back sector"));
+            let back = p_setup.sector_mut(
+                seg.backsector.expect("a two-sided seg has a back sector"),
+            );
             (back.floorheight, back.ceilingheight)
         };
         if front_floor == back_floor && front_ceiling == back_ceiling {
@@ -162,7 +173,11 @@ pub fn cross_subsector(p_setup: &mut PSetupState, p_sight: &mut PSightState, num
 pub fn cross_bspnode(state: &mut GameState, bspnum: i32) -> bool {
     if bspnum & NF_SUBSECTOR != 0 {
         if bspnum == -1 {
-            return cross_subsector(&mut state.world.p_setup, &mut state.world.p_sight, 0);
+            return cross_subsector(
+                &mut state.world.p_setup,
+                &mut state.world.p_sight,
+                0,
+            );
         }
         return cross_subsector(
             &mut state.world.p_setup,
@@ -189,7 +204,9 @@ pub fn cross_bspnode(state: &mut GameState, bspnum: i32) -> bool {
     if !cross_bspnode(state, i32::from(children[side.idx()])) {
         return false;
     }
-    if side == divline_side(state.world.p_sight.t2x, state.world.p_sight.t2y, &divl) {
+    if side
+        == divline_side(state.world.p_sight.t2x, state.world.p_sight.t2y, &divl)
+    {
         return true;
     }
     cross_bspnode(state, i32::from(children[(side ^ 1).idx()]))
@@ -212,14 +229,16 @@ pub fn check_sight(state: &mut GameState, t1: MobjId, t2: MobjId) -> bool {
     let pnum = s1 * state.world.p_setup.numsectors + s2;
     let bytenum = pnum >> 3;
     let bitnum = 1 << (pnum & 7);
-    if i32::from(state.world.p_setup.rejectmatrix[bytenum.idx()]) & bitnum != 0 {
+    if i32::from(state.world.p_setup.rejectmatrix[bytenum.idx()]) & bitnum != 0
+    {
         state.world.p_sight.sightcounts[0] += 1;
         return false;
     }
     state.world.p_sight.sightcounts[1] += 1;
     state.world.p_setup.validcount += 1;
     state.world.p_sight.sightzstart = t1_z + t1_height - (t1_height >> 2);
-    state.world.p_sight.topslope = t2_z + t2_height - state.world.p_sight.sightzstart;
+    state.world.p_sight.topslope =
+        t2_z + t2_height - state.world.p_sight.sightzstart;
     state.world.p_sight.bottomslope = t2_z - state.world.p_sight.sightzstart;
     state.world.p_sight.strace.x = t1_x;
     state.world.p_sight.strace.y = t1_y;

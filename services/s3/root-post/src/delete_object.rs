@@ -1,4 +1,4 @@
-extern crate alloc;
+//! `DeleteObjects`.
 
 use alloc::vec::Vec;
 
@@ -7,11 +7,14 @@ use cdl::prelude::{
     *,
 };
 
+/// `DeleteObjects` over the target bucket.
 pub(super) struct Api {
-    pub handle: HttpHandle,
+    /// The request.
+    pub(super) handle: HttpHandle,
 }
 
 impl Api {
+    /// Deletes every listed object.
     pub(super) async fn handle(self) -> Result<HttpResponse> {
         let Self { mut handle } = self;
         let Delete { quiet, object } = handle.xml().await?;

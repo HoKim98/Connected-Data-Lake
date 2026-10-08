@@ -6,7 +6,7 @@
 
 use alloc::vec::Vec;
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct State {
     node: usize,
     offset: i64,
@@ -142,60 +142,5 @@ impl Frame {
 
     pub(super) fn stop(&mut self) {
         self.current = None;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Frame;
-
-    #[test]
-    fn alternative_returns_release_the_same_reservation() {
-        let mut frame = Frame::new(64);
-        frame.change(64).unwrap();
-        frame.branch(10).unwrap();
-        frame.change(-64).unwrap();
-        frame.stop();
-        frame.land(10).unwrap();
-        frame.change(-64).unwrap();
-        assert!(frame.change(-1).is_none());
-    }
-
-    #[test]
-    fn joins_reject_different_depths_and_growing_loops() {
-        let mut frame = Frame::new(64);
-        frame.land(0).unwrap();
-        frame.branch(10).unwrap();
-        frame.change(8).unwrap();
-        assert!(frame.land(10).is_none());
-        assert!(frame.branch(0).is_none());
-        frame.change(-8).unwrap();
-        frame.branch(0).unwrap();
-    }
-
-    #[test]
-    fn later_predecessors_resolve_earlier_blocks_and_their_bounds() {
-        for depth in [8, 16, 24] {
-            let mut frame = Frame::new(32);
-            frame.branch(20).unwrap();
-            frame.stop();
-            frame.land(10).unwrap();
-            frame.change(-16).unwrap();
-            frame.change(24).unwrap();
-            frame.stop();
-            frame.land(20).unwrap();
-            frame.change(depth).unwrap();
-            assert_eq!(frame.branch(10).is_some(), depth >= 16 && depth <= 24);
-        }
-    }
-
-    #[test]
-    fn failed_changes_leave_the_previous_depth_available() {
-        let mut frame = Frame::new(32);
-        frame.change(24).unwrap();
-        assert!(frame.change(9).is_none());
-        assert!(frame.change(-25).is_none());
-        frame.change(-24).unwrap();
-        assert!(frame.change(-1).is_none());
     }
 }

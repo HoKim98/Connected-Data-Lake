@@ -1,16 +1,20 @@
 //! First-index BF16 argmax through the RNGD vector integer reduction path.
 
-use crate::compiler::{device::NativeDeviceTask, device_argmax,
-    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
-        TUC_YIELD_STACK_BYTES}};
-
-const FRAME_BYTES: usize = 144;
-pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
-pub const WORKSPACE_BYTES: u64 = device_argmax::INPUT_BYTES + device_argmax::OUTPUT_BYTES;
-const FRESH_ELEMENTS: u64 = device_argmax::CANDIDATES - 1;
+use crate::compiler::{
+    device::NativeDeviceTask,
+    device_argmax,
+    isa::{
+        Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES, TucCommand,
+        TucOperand, Width,
+    },
+};
+use crate::consts::compiler::native_argmax::{FRAME_BYTES, FRESH_ELEMENTS};
+pub use crate::consts::compiler::native_argmax::{
+    STACK_BYTES, WORKSPACE_BYTES,
+};
 
 /// Input pointer, element count, and returned index use guest integer slots.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct ArgmaxArguments {
     pub input: u32,
     pub length: u32,
@@ -20,9 +24,10 @@ pub struct ArgmaxArguments {
 /// The first packet element carries the preceding winner, so equal values
 /// select the earliest source index across every batch. Integer memory moves
 /// preserve original BF16 bits; Branch, Logic, and IntMax perform selection.
-pub fn emit_callable(arguments: ArgmaxArguments, workspace: u64)
-    -> Result<NativeDeviceTask, String>
-{
+pub fn emit_callable(
+    arguments: ArgmaxArguments,
+    workspace: u64,
+) -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let returned = a.label();
     let next_batch = a.label();
@@ -73,7 +78,8 @@ pub fn emit_callable(arguments: ArgmaxArguments, workspace: u64)
     }
     // Position tags are packet layout constants. The hardware preserves the
     // selected tag through its integer reduction. The batch range determines
-    // each fresh element's global index, while position zero retains its winner.
+    // each fresh element's global index, while position zero retains its
+    // winner.
     a.mov_imm64(4, 0xffff)?;
     a.store(Width::Half, 4, 21, 0)?;
     a.load(Width::Half, 4, 31, 112)?;
@@ -131,24 +137,34 @@ pub fn emit_callable(arguments: ArgmaxArguments, workspace: u64)
     }
     a.add_imm64(31, 31, FRAME_BYTES as u16)?;
     a.ret(30)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 fn append_batch(a: &mut RngdAssembler, returned: Label) -> Result<(), String> {
-    let configuration = device_argmax::configuration(0, device_argmax::INPUT_BYTES)?;
+    let configuration =
+        device_argmax::configuration(0, device_argmax::INPUT_BYTES)?;
     let entry = a.label();
     a.b(entry)?;
-    let descriptors = configuration.dma.iter()
+    let descriptors = configuration
+        .dma
+        .iter()
         .map(|dma| a.append_data_aligned(&dma.encode(), 256))
         .collect::<Result<Vec<_>, _>>()?;
     let main = a.append_data_aligned(configuration.main_sfr[0].bytes(), 16)?;
-    let reduce = a.append_data_aligned(configuration.main_sfr[1].bytes(), 16)?;
+    let reduce =
+        a.append_data_aligned(configuration.main_sfr[1].bytes(), 16)?;
     a.bind(entry)?;
-    for ((label, descriptor), (pointer, offset)) in descriptors.into_iter()
-        .zip([25, 26, 27]).zip([(21, 16), (22, 16), (22, 24)]) {
+    for ((label, descriptor), (pointer, offset)) in descriptors
+        .into_iter()
+        .zip([25, 26, 27])
+        .zip([(21, 16), (22, 16), (22, 24)])
+    {
         a.adr(descriptor, label)?;
         a.store(Width::Dword, pointer, descriptor, offset)?;
-        publish_descriptor(a, descriptor)?;
+        a.clean_descriptor(descriptor)?;
     }
     a.adr(24, main)?;
     a.adr(28, reduce)?;
@@ -161,47 +177,39 @@ fn append_batch(a: &mut RngdAssembler, returned: Label) -> Result<(), String> {
     let empty = [imm(0); 4];
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
     let wait = TucCommand::wait(false, 1, 0);
-    let dma_args = |register| [reg(register), imm(0xffff_ffff),
-        imm(0xffff_ffff), imm(0xffff_ffff)];
+    let dma_args = |register| {
+        [
+            reg(register),
+            imm(0xffff_ffff),
+            imm(0xffff_ffff),
+            imm(0xffff_ffff),
+        ]
+    };
     let commands = [
-        (dma, dma_args(26)), (wait, empty),
-        (dma, dma_args(25)), (wait, empty),
-        (TucCommand::registers(4, [0; 4], false)?,
-            [reg(24), imm(0), imm(0), imm(0)]),
+        (dma, dma_args(26)),
+        (wait, empty),
+        (dma, dma_args(25)),
+        (wait, empty),
+        (
+            TucCommand::registers(4, [0; 4], false)?,
+            [reg(24), imm(0), imm(0), imm(0)],
+        ),
         (TucCommand::execute(false, 0, 0x2b), empty),
         (TucCommand::wait(false, 0, 0), empty),
-        (TucCommand::registers(4, [0; 4], false)?,
-            [reg(28), imm(0), imm(0), imm(0)]),
+        (
+            TucCommand::registers(4, [0; 4], false)?,
+            [reg(28), imm(0), imm(0), imm(0)],
+        ),
         (TucCommand::execute(false, 0, 0x2b), empty),
         (TucCommand::wait(false, 0, 0), empty),
-        (dma, dma_args(27)), (wait, empty),
+        (dma, dma_args(27)),
+        (wait, empty),
     ];
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15], Some(returned))
-}
-
-fn publish_descriptor(a: &mut RngdAssembler, address: u8) -> Result<(), String> {
-    a.emit_word(0xd53b_002a);
-    a.lsr_imm64(10, 10, 16)?;
-    a.mov_imm64(11, 15)?;
-    a.and_reg64(10, 10, 11)?;
-    a.mov_imm64(11, 4)?;
-    a.emit_word(0x9aca_216a);
-    a.sub_imm64(11, 10, 1)?;
-    a.mov_imm64(8, u64::MAX)?;
-    a.eor_reg64(11, 11, 8)?;
-    a.and_reg64(8, address, 11)?;
-    a.add_imm64(9, address, 256)?;
-    let next = a.label();
-    let done = a.label();
-    a.dsb_sy();
-    a.bind(next)?;
-    a.cmp_reg64(8, 9)?;
-    a.b_cond(Condition::Cs, done)?;
-    a.dc_cvac(8)?;
-    a.add_reg64(8, 8, 10)?;
-    a.b(next)?;
-    a.bind(done)?;
-    a.dsb_sy();
-    Ok(())
+    a.submit_tuc_batch_with_completion(
+        &commands,
+        11,
+        [12, 13, 14, 15],
+        Some(returned),
+    )
 }

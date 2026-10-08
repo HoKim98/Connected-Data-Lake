@@ -4,15 +4,15 @@
 
 The Qwen object library is `/mnt/build/models/furiosa-ai/Qwen2.5-0.5B-Instruct/binary_bundle.zip`. Its first128, mid128 and prefill1024 PE payloads use these EDF coordinates:
 
-| EDF member | PE payload start | PE bytes |
-|---|---:|---:|
-| `7482236ed330efa3c9df12377cc7f3a5.edf` | 1753 | 51712 |
-| `b0377e65585f5c0f9658b0978b5ddf50.edf` | 2672 | 87040 |
-| `d881ed2c7a76f4ec72ec0074ddfc2c9c.edf` | 1239 | 52480 |
+| EDF member                             | PE payload start | PE bytes |
+| -------------------------------------- | ---------------: | -------: |
+| `7482236ed330efa3c9df12377cc7f3a5.edf` | 1753             | 51712    |
+| `b0377e65585f5c0f9658b0978b5ddf50.edf` | 2672             | 87040    |
+| `d881ed2c7a76f4ec72ec0074ddfc2c9c.edf` | 1239             | 52480    |
 
 `task_binaries_map.binaries` holds each PE byte string. `LOADSFR` low 24 bits select an SPM byte offset inside that string. The model checkpoint starts with a little-endian u64 JSON length `0x7eb0`=32432; tensor bytes start at file byte32440. L0 gamma, Q/K/V bias and RoPE coefficients use BF16. Header `data_offsets` for K/Q/V bias are `[298421760,298422016]`, `[300257024,300258816]`, `[310253056,310253312]`; file positions add32440. The PE arithmetic expands these BF16 values to FP32.
 
-The portable entry bodies are in `examples/ai-inference/qwen2.5-0.5b/guest/src/serving.rs`: `pre_attention_separate` performs norm, Q/K/V and RoPE; `attention_separate` performs QK, scale, mask, softmax and PV; `post_attention` performs O, RMS and MLP. [QWEN_CALL_ABI.md](QWEN_CALL_ABI.md) gives public argument order. All offsets in this document address Main SFR images in PE SPM.
+The portable entry bodies: `pre_attention_separate` performs norm, Q/K/V and RoPE; `attention_separate` performs QK, scale, mask, softmax and PV; `post_attention` performs O, RMS and MLP. [QWEN_CALL_ABI.md](QWEN_CALL_ABI.md) gives public argument order. All offsets in this document address Main SFR images in PE SPM.
 
 ## Norm and Q/K/V
 

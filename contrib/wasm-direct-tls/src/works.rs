@@ -15,9 +15,8 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::works::CHUNK;
 use crate::{Credentials, Request, Response};
-
-const CHUNK: u64 = 1 << 16;
 
 /// Reads standard input to its end.
 async fn read_stdin() -> Result<Vec<u8>> {
@@ -51,7 +50,9 @@ fn pem(request: &Value, key: &str) -> Result<Vec<u8>> {
         return Ok(text.as_bytes().to_vec());
     }
     match request.get(format!("{key}Data")).and_then(Value::as_str) {
-        Some(data) => STANDARD.decode(data).map_err(|_| ErrorKind::InvalidInput.into()),
+        Some(data) => STANDARD
+            .decode(data)
+            .map_err(|_| ErrorKind::InvalidInput.into()),
         None => Ok(Vec::new()),
     }
 }
@@ -66,7 +67,9 @@ fn headers(request: &Value) -> Result<Vec<(String, String)>> {
     };
     match request.get("headers") {
         None | Some(Value::Null) => Ok(Vec::new()),
-        Some(Value::Object(map)) => map.iter().map(|(name, value)| pair(name, value)).collect(),
+        Some(Value::Object(map)) => {
+            map.iter().map(|(name, value)| pair(name, value)).collect()
+        }
         Some(Value::Array(list)) => list
             .iter()
             .map(|entry| match entry.as_array().map(Vec::as_slice) {
@@ -86,10 +89,13 @@ fn answer(response: Response) -> Value {
         .map(|(name, value)| json!([name, value]))
         .collect();
     let size = response.body.len();
-    let mut answer = json!({ "status": response.status, "headers": headers, "size": size });
+    let mut answer =
+        json!({ "status": response.status, "headers": headers, "size": size });
     match String::from_utf8(response.body) {
         Ok(text) => answer["text"] = Value::String(text),
-        Err(error) => answer["base64"] = Value::String(STANDARD.encode(error.as_bytes())),
+        Err(error) => {
+            answer["base64"] = Value::String(STANDARD.encode(error.as_bytes()))
+        }
     }
     answer
 }
@@ -98,13 +104,19 @@ async fn exchange(request: &Value) -> Result<Value> {
     let Some(url) = request.get("url").and_then(Value::as_str) else {
         bail!(InvalidInput, "the request requires `url`");
     };
-    let method = request.get("method").and_then(Value::as_str).unwrap_or("GET");
+    let method = request
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET");
     let headers = headers(request)?;
     let headers: Vec<(&str, &str)> = headers
         .iter()
         .map(|(name, value)| (name.as_str(), value.as_str()))
         .collect();
-    let body = request.get("text").and_then(Value::as_str).unwrap_or_default();
+    let body = request
+        .get("text")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let outgoing = Request {
         method,
         url,
@@ -141,7 +153,9 @@ pub async fn request() -> Result<()> {
     .await;
     let answer = match result {
         Ok(value) => json!({ "ok": value }),
-        Err(error) => json!({ "error": { "kind": format!("{:?}", error.kind()) } }),
+        Err(error) => {
+            json!({ "error": { "kind": format!("{:?}", error.kind()) } })
+        }
     };
     let mut bytes = ::serde_json::to_vec(&answer)?;
     bytes.push(b'\n');

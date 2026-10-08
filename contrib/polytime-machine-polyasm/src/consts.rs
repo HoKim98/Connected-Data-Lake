@@ -31,14 +31,15 @@ pub(crate) const DISPLACEMENT_BYTES: usize = ::core::mem::size_of::<i32>();
 ///
 /// Zero, because a machine is handed records by ordinal and the first one it
 /// is asked to open is the one a run reaches first unless a caller says
-/// otherwise. A container whose entry names no defined record is refused by
-/// the linker, so this is a default, with no guess kept by the encoder.
+/// otherwise. The linker stops with an error at a container whose entry
+/// names no defined record, so this is a default, with no guess kept by the
+/// encoder.
 pub const ENTRY_RECORD: u32 = 0;
 
 /// Guest memory bytes the emitted container declares.
 ///
 /// One WebAssembly page, which is what a body that allocates nothing needs,
-/// and the container header refuses zero. Anything larger is the guest's to
+/// and the container header stops at zero. Anything larger is the guest's to
 /// ask for through the option rather than something an encoder decides for
 /// it. It is declared in bytes because the header is: there is one unit for
 /// the size of a memory and no second one that has to agree with it.
@@ -98,7 +99,7 @@ pub const RECORD_NAME_BYTES: usize =
 /// How many digits a record ordinal's decimal spelling takes.
 ///
 /// Ten, which is what `u32::MAX` needs, and every name uses all ten. Padding
-/// is not decoration here: `verify_names` refuses an image whose function
+/// is not decoration here: `verify_names` stops at an image whose function
 /// names do not ascend, and only a fixed width makes decimal order and
 /// lexicographic order the same order.
 pub(crate) const RECORD_NAME_DIGITS: usize = 10;
@@ -122,20 +123,8 @@ pub(crate) const RECORD_NAME_PREFIX_BYTES: usize = 1;
 ///
 /// PolyASM spells a register set as one machine word of bits, so the file is
 /// exactly that word wide; the width is imported rather than restated.
-pub(crate) const REGISTER_LIMIT: u8 =
-    match u8::try_from(::polytime_core::portable::abi::REGISTER_SET_WIDTH) {
-        Ok(width) => width,
-        Err(_) => REGISTER_LIMIT_FALLBACK,
-    };
-
-/// The register file width used where the ABI's own does not fit an operand.
-///
-/// An operand byte names a register, so a file wider than a byte is one this
-/// machine could not spell at all. The ABI's width is thirty-two and has never
-/// been otherwise, so this is unreachable in practice; it exists because a
-/// `const` cannot refuse, and it is the narrowest honest answer, every register
-/// this machine can name.
-pub(crate) const REGISTER_LIMIT_FALLBACK: u8 = u8::MAX;
+pub(crate) const REGISTER_LIMIT: usize =
+    ::polytime_core::portable::abi::REGISTER_SET_WIDTH;
 
 /// The byte every high byte of a negative immediate carries.
 ///

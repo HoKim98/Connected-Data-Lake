@@ -24,13 +24,14 @@
 //! returned.
 
 use ::alloc::{boxed::Box, vec};
+use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
     Result, capability::Capabilities, environment::Environment,
     placement::Placed, portable::site::Site,
 };
 use ::polyasm_format::bank::Bank;
-use ::polyasm_format::fault::Refusal;
+use ::polyasm_format::fault::Reason;
 use ::polyasm_format::ir::{Program, Site as IrSite};
 use ::polyasm_format::operands::OpCode;
 use ::polyasm_format::register::{Register, RegisterSet};
@@ -62,22 +63,22 @@ pub struct FloatingIndexedLoad {
 /// each site: this tree passed `0`, `1`, `3`, `7` and `9` from different
 /// places and nothing said what any of them meant.
 ///
-/// It is [`Refusal`] and not [`::polyasm_format::fault::Fault`]. `Fault` says
-/// what a **row** refuses on, and a guard closing a site is refusing where no
+/// It is [`Reason`] and not [`::polyasm_format::fault::Fault`]. `Fault` says
+/// what a **row** stops on, and a guard closing a site is stopping where no
 /// row is. A machine that holds a row's fault instead crosses by
-/// [`::polyasm_format::fault::Fault::refusal`], so no machine picks a number.
+/// [`::polyasm_format::fault::Fault::reason`], so no machine picks a number.
 ///
 /// The place is a [`Site`] and not a bare counter. A `u32` here is an open
 /// type: every number of that width is one of its values, so the body the
 /// counter belongs to travelled beside it or not at all, and a machine that
 /// wanted to name both had a number and a guess. [`Site`] carries the body and
-/// the instruction together and is what [`crate::plugin::Guard::refuse`]
+/// the instruction together and is what [`crate::plugin::Guard::stop`]
 /// already speaks, so the value a guard decided on is the value the machine
 /// is handed, unchanged and never rebuilt from halves.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Trapped {
     /// Why the guest is stopped, as the guest is shown it.
-    pub refusal: Refusal,
+    pub reason: Reason,
 
     /// The place in the guest program the closed site sits at.
     pub site: Site,
@@ -275,7 +276,7 @@ pub struct Promoted {
 /// the number answers *equal* for a floating cell named against an integer
 /// store. It would then read a host register holding an integer where the
 /// guest asked for a float, at every step of a body that mixes the banks, and
-/// nothing would refuse.
+/// nothing would stop.
 ///
 /// The machine cannot supply the missing half itself. It knows which cell it
 /// wrote, but what it needs to know is which cell the step directed *next*
@@ -431,7 +432,7 @@ pub enum Overwritten {
     /// `None` at the step directed next, so a machine that handed the
     /// contract what it had was handed back a permission over a value that
     /// no longer stands. What kept those seven from being forwarded was a
-    /// refusal written at the call site, and a refusal written at the call
+    /// stop written at the call site, and a stop written at the call
     /// site is a second statement of this contract that can part from it.
     ///
     /// Named as the absence of a write rather than by any of the seven,
@@ -745,7 +746,7 @@ pub enum Kept {
 /// today by a row that clears it and tomorrow by a row that keeps it, comes
 /// out holding zeroes either way. Every other disagreement between the two
 /// rows parts the cell, and the same fold over a cell whose upper half held
-/// anything is refused — which is the difference a byte-for-byte comparison
+/// anything is stopped — which is the difference a byte-for-byte comparison
 /// of the two encodings cannot see and this can.
 #[inline]
 #[must_use]
@@ -1159,8 +1160,8 @@ pub struct Taking<'a> {
 /// machine takes it.
 ///
 /// The absence answers [`Worth::Declined`] rather than the caller matching it
-/// first, because a caller that matched would write the refusal itself and
-/// two spellings of one refusal part exactly the way two `bool`s do. There is
+/// first, because a caller that matched would write the stop itself and
+/// two spellings of one stop part exactly the way two `bool`s do. There is
 /// no `bool` anywhere in this signature, which is the whole of what it is
 /// for.
 #[inline]
@@ -1271,7 +1272,6 @@ macro_rules! operator_fallbacks {
     )+};
 }
 
-
 /// Every instruction of PolyASM, one method each, and the directives around
 /// them.
 ///
@@ -1346,7 +1346,7 @@ pub trait Emitter: Environment {
     /// resolves it once every emit's length is known), which is what lets this
     /// stay a pure selection.
     ///
-    /// No default stands here. A default refusal compiles for a machine
+    /// No default stands here. A default stop compiles for a machine
     /// nobody wrote a selection for and reads, at the site, exactly like a
     /// machine that was asked and declined; required, the machine that has
     /// written none is named where it is declared.
@@ -1383,7 +1383,6 @@ pub trait Emitter: Environment {
     /// Without it a machine holding guest registers in host registers cannot
     /// know where to write them back, so it either spills at every step or is
     /// wrong.
-    #[inline]
     fn emit_label(&mut self, labeled: Labeled) -> Result<()>;
 
     /// Names the guest registers a later step may still read.
@@ -1454,7 +1453,7 @@ pub trait Emitter: Environment {
     /// of one step written nowhere but in this comment; a machine widening
     /// the window and a walk widening the window then each held their own
     /// answer to how long it lasts, and two answers to one question part
-    /// without anything refusing. [`Forwarding::stands_after`] is where the
+    /// without anything stopping. [`Forwarding::stands_after`] is where the
     /// rule now lives, and a machine holds none of its own.
     ///
     /// A machine that has not learned to widen anything is still correct: it
@@ -1511,7 +1510,7 @@ pub trait Emitter: Environment {
     /// Not in an `emit_*` body. The body that reads an operand asks for the
     /// operand and writes one instruction; a body that asked *whether* the
     /// operand forwards would carry the walk's own answer as a branch of its
-    /// own, which is the shape this trait refuses everywhere else. The state
+    /// own, which is the shape this trait stops everywhere else. The state
     /// belongs beside [`Self::promote`]'s: a field this directive writes, read
     /// by whatever the machine already calls to turn a guest register into an
     /// operand, so every body stays exactly the instruction it was.
@@ -1786,20 +1785,20 @@ pub trait Emitter: Environment {
     ///
     /// Directed before every step of the record, the way [`Self::at_cell`] is,
     /// and before the landing that step carries, because the landing is part
-    /// of the same step and a machine that refuses one of the two refuses at
+    /// of the same step and a machine that stops one of the two stops at
     /// the same place.
     ///
-    /// What it is for is the refusal. A machine refuses out of the middle of
+    /// What it is for is the stop. A machine stops out of the middle of
     /// an `emit`, and the value it hands back names a category and nothing
     /// else: the words are stated on a stream and the site is lost by the time
     /// a caller reads the failure. A caller told which step this directs last
-    /// holds the site the refusal belongs to without the machine
+    /// holds the site the stop belongs to without the machine
     /// having to carry one, because the step directed last is the step
-    /// refused.
+    /// stopped.
     ///
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine that keeps no site is correct whatever this says,
-    /// and its caller reports a refusal that names no step, which is what
+    /// and its caller reports a stop that names no step, which is what
     /// every caller had before.
     #[inline]
     fn at_pc(&mut self, _pc: u32) {}
@@ -1829,23 +1828,22 @@ pub trait Emitter: Environment {
     ///
     /// The two numbers cross as one [`Called`] and never as two arguments, for
     /// the reason [`Trapped`] is one argument.
-    #[inline]
     fn emit_call_foreign(&mut self, called: Called) -> Result<()>;
 
-    /// Directs the refusal one guard decided on.
+    /// Directs the stop one guard decided on.
     ///
     /// A [`crate::plugin::Guard`] decides whether a site needs one; this
     /// is what the site becomes when it does. Apart from the `Trap` row's own
-    /// method, because a guard's refusal is a site the backend decided to
+    /// method, because a guard's stop is a site the backend decided to
     /// close and never an instruction the program spelled.
     ///
     /// **What this emits does not return to the caller of the record it sits
-    /// in.** A refusal stops the guest; it is not an answer a record hands
+    /// in.** A stop stops the guest; it is not an answer a record hands
     /// back. The distinction is the whole of this method: a machine that
     /// writes the reason into the place a record's answer is read from, and
     /// then leaves the record the way a record that answered leaves it, has
-    /// emitted a *value* and not a refusal, and the caller reads it as the
-    /// answer it asked for. [`Refusal`] names why the guest stopped and no
+    /// emitted a *value* and not a stop, and the caller reads it as the
+    /// answer it asked for. [`Reason`] names why the guest stopped and no
     /// caller inside the guest is a reader of it.
     ///
     /// It cost the regex lane. `polytime-frontend-llvm` stubs a record it
@@ -1856,589 +1854,491 @@ pub trait Emitter: Environment {
     /// — so the `Option<Searcher>` those records answer was never written,
     /// the `Arc` inside it was read as a null guest pointer, and the atomic
     /// that clones it faulted on guest address zero, eight frames away from
-    /// the record that refused. A stub that stops where it stands names
+    /// the record that stopped. A stub that stops where it stands names
     /// itself; a stub that returns is a wrong answer wearing the shape of a
     /// right one.
-    #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()>;
 
-    #[inline]
     fn emit_Nop(
         &mut self,
         operands: &::polyasm_format::operands::carried::Nop<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Ret(
         &mut self,
         operands: &::polyasm_format::operands::carried::Ret<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Call(
         &mut self,
         operands: &::polyasm_format::operands::carried::Call<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Call1(
         &mut self,
         operands: &::polyasm_format::operands::carried::Call1<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Call2(
         &mut self,
         operands: &::polyasm_format::operands::carried::Call2<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Call3(
         &mut self,
         operands: &::polyasm_format::operands::carried::Call3<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Call4(
         &mut self,
         operands: &::polyasm_format::operands::carried::Call4<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_CallIndirect(
         &mut self,
         operands: &::polyasm_format::operands::carried::CallIndirect<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Jump(
         &mut self,
         operands: &::polyasm_format::operands::carried::Jump<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIf(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIf<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfNot(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfNot<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXeq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXneq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXult32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXulteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXeq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXneq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslteq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXult64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXulteq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXeq32I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq32I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXeq32I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq32I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXneq32I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq32I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXneq32I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq32I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslt32I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt32I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslt32I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt32I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgt32I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt32I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgt32I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt32I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslteq32I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq32I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslteq32I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq32I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgteq32I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgteq32I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXult32U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult32U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXult32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult32U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXulteq32U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq32U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXulteq32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq32U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugt32U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt32U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugt32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt32U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugteq32U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq32U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugteq32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq32U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXeq64I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq64I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXeq64I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXeq64I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXneq64I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq64I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXneq64I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXneq64I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslt64I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt64I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslt64I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslt64I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgt64I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt64I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgt64I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt64I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslteq64I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq64I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXslteq64I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXslteq64I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgteq64I8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64I8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgteq64I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64I32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXult64U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult64U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXult64U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXult64U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXulteq64U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq64U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXulteq64U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXulteq64U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugt64U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt64U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugt64U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt64U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugteq64U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq64U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugteq64U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq64U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrTable32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrTable32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmov(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmov<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xzero(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xzero<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xone(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xone<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xconst8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xconst8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xconst16(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xconst16<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xconst32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xconst32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xconst64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xconst64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xadd32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xadd32U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd32U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xadd32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd32U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xadd64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xadd64U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd64U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xadd64U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd64U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmadd32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmadd32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmadd64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmadd64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsub32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsub32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsub32U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsub32U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsub32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsub32U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsub64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsub64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsub64U8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsub64U8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsub64U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsub64U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XMul32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XMul32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmul32S8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmul32S8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmul32S32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmul32S32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XMul64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XMul64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmul64S8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmul64S8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmul64S32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmul64S32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xctz32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xctz32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xctz64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xctz64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xclz32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xclz32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xclz64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xclz64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xpopcnt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xpopcnt32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xpopcnt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xpopcnt64<'_>,
@@ -2460,7 +2360,6 @@ pub trait Emitter: Environment {
     /// row and holds nothing from the row before it, and a body that did hold
     /// something would be a lease. So the pair is stated as a row and the
     /// machine writes what a row means.
-    #[inline]
     fn emit_Xlowbits32U6(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
@@ -2471,7 +2370,6 @@ pub trait Emitter: Environment {
     /// [`Emitter::emit_Xlowbits32U6`]'s row at sixty-four bits, and the one
     /// the priority-one lane actually spells: `shl $0x3f` and `shr $0x3f` on
     /// one slot are this row with `by` of one.
-    #[inline]
     fn emit_Xlowbits64U6(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
@@ -2502,7 +2400,6 @@ pub trait Emitter: Environment {
     /// comes up one short. `polyasm_format::transfer::steps_and_branches` is
     /// the reading that says so, and it is asked before the transfer reading
     /// and not after.
-    #[inline]
     fn emit_XaddBrIfXneq32I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
@@ -2513,7 +2410,6 @@ pub trait Emitter: Environment {
     ///
     /// [`Emitter::emit_XaddBrIfXneq32I32`]'s row at the whole width, and
     /// everything stated there holds of this one.
-    #[inline]
     fn emit_XaddBrIfXneq64I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
@@ -2538,7 +2434,6 @@ pub trait Emitter: Environment {
     /// cell. Whether the two are interchangeable at a site is
     /// [`Forwarding`]'s question and not this row's — see [`Seated`] and
     /// [`seated`], which is where the invariant that decides it is stated.
-    #[inline]
     fn emit_Xacc32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
@@ -2549,7 +2444,6 @@ pub trait Emitter: Environment {
     /// The high half is the cell's own here, so there is no seating question
     /// to ask of it at all: a whole-width accumulate defines every bit it
     /// reads.
-    #[inline]
     fn emit_Xacc64U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
@@ -2567,7 +2461,6 @@ pub trait Emitter: Environment {
     /// the half its width names and states nothing about the half above.
     /// Whether it may stand where a widening `XBand32` stands is [`kept`]'s
     /// question and never this row's.
-    #[inline]
     fn emit_Xand32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
@@ -2578,835 +2471,696 @@ pub trait Emitter: Environment {
     /// The high half is the cell's own here, so there is no seating question
     /// to ask of it at all: a whole-width accumulate defines every bit it
     /// reads.
-    #[inline]
     fn emit_Xand64U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xrotl32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xrotl64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xrotl64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xrotr32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xrotr32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xrotr64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xrotr64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshl32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshl32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshr32S(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr32S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshr32U(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr32U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshl64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshl64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshr64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshr64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshl32U6(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshl32U6<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshr32SU6(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr32SU6<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshr32UU6(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr32UU6<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshl64U6(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshl64U6<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshr64SU6(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr64SU6<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xshr64UU6(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xshr64UU6<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xneg32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xneg32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xneg64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xneg64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xeq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xeq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xneq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xneq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xslt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xslt64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xslteq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xslteq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xult64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xult64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xulteq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xulteq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xeq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xeq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xneq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xneq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xslt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xslt32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xslteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xslteq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xult32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xult32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xulteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xulteq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsgt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsgteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xugt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xugt32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xugteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsgt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsgteq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xugt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xugt64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xugteq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXsgteq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BrIfXugteq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8U32O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8S32O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8S32O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeU32O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeU32O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeS32O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeS32O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad64LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore8O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore8O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore16LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore16LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore32LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore32LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore64LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8U32Z(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32Z<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8S32Z(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8S32Z<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeU32Z(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeU32Z<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeS32Z(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeS32Z<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad64LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore8Z(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore8Z<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore16LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore16LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore32LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore64LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8U32G32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32G32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8S32G32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8S32G32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeU32G32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeU32G32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeS32G32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeS32G32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad64LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore8G32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore8G32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore16LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore16LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore32LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore32LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore64LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8U32G32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32G32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8S32G32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8S32G32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeU32G32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeU32G32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeS32G32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeS32G32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeG32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeG32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad64LeG32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64LeG32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore8G32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore8G32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore16LeG32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore16LeG32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore32LeG32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore32LeG32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore64LeG32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64LeG32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PushFrame(
         &mut self,
         operands: &::polyasm_format::operands::carried::PushFrame<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PopFrame(
         &mut self,
         operands: &::polyasm_format::operands::carried::PopFrame<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PushFrameSave(
         &mut self,
         operands: &::polyasm_format::operands::carried::PushFrameSave<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PopFrameRestore(
         &mut self,
         operands: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_StackAlloc32(
         &mut self,
         operands: &::polyasm_format::operands::carried::StackAlloc32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_StackFree32(
         &mut self,
         operands: &::polyasm_format::operands::carried::StackFree32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Zext8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Zext8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Zext16(
         &mut self,
         operands: &::polyasm_format::operands::carried::Zext16<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Zext32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Zext32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Sext8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Sext8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Sext16(
         &mut self,
         operands: &::polyasm_format::operands::carried::Sext16<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Sext32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Sext32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XAbs32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XAbs32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XAbs64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XAbs64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XDiv32S(
         &mut self,
         operands: &::polyasm_format::operands::carried::XDiv32S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XDiv64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::XDiv64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XDiv32U(
         &mut self,
         operands: &::polyasm_format::operands::carried::XDiv32U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XDiv64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::XDiv64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XRem32S(
         &mut self,
         operands: &::polyasm_format::operands::carried::XRem32S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XRem64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::XRem64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XRem32U(
         &mut self,
         operands: &::polyasm_format::operands::carried::XRem32U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XRem64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::XRem64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XBand32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XBand32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xband32S8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xband32S8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xband32S32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xband32S32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XBand64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XBand64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xband64S8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xband64S8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xband64S32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xband64S32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XBor32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XBor32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbor32S8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbor32S8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbor32S32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbor32S32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XBor64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XBor64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbor64S8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbor64S8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbor64S32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbor64S32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XBxor32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XBxor32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbxor32S8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbxor32S8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbxor32S32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbxor32S32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XBxor64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XBxor64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbxor64S8(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbxor64S8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbxor64S32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbxor64S32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XBnot32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XBnot32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XBnot64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XBnot64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmin32U(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmin32U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmin32S(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmin32S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmax32U(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmax32U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmax32S(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmax32S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmin64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmin64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmin64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmin64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmax64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmax64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xmax64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmax64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XSelect32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XSelect32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XSelect64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XSelect64<'_>,
@@ -3416,312 +3170,262 @@ pub trait Emitter: Environment {
     ///
     /// [`::polyasm_format::fault::fault`] answers
     /// [`::polyasm_format::fault::Fault::Always`] for it and
-    /// [`::polyasm_format::fault::Fault::refusal`] crosses that to
-    /// [`Refusal::Trap`], so the reason the guest is shown is read and never
-    /// chosen. `Refusal::Unsupported` is a different reason and belongs to a
+    /// [`::polyasm_format::fault::Fault::reason`] crosses that to
+    /// [`Reason::Trap`], so the reason the guest is shown is read and never
+    /// chosen. `Reason::Unsupported` is a different reason and belongs to a
     /// site a machine could not spell, which this row is not: this row is a
     /// site the program spelled.
     ///
     /// **What this emits does not return to the caller of the record it sits
     /// in**, for the reason [`Emitter::emit_trap`] states at length. The two
-    /// methods are one sentence said at the two places a refusal is decided:
+    /// methods are one sentence said at the two places a stop is decided:
     /// there by a guard, here by the program.
-    #[inline]
     fn emit_Trap(
         &mut self,
         operands: &::polyasm_format::operands::carried::Trap<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_CallIndirectHost(
         &mut self,
         operands: &::polyasm_format::operands::carried::CallIndirectHost<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xpcadd(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XmovFp(
         &mut self,
         operands: &::polyasm_format::operands::carried::XmovFp<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XmovLr(
         &mut self,
         operands: &::polyasm_format::operands::carried::XmovLr<'_>,
     ) -> Result<()>;
 
     /// Reverses the source low two bytes and zeroes result bits 16..64.
-    #[inline]
     fn emit_Bswap16(
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap16<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Bswap32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Bswap64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Bswap64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xadd32UoverflowTrap(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xadd64UoverflowTrap(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XMulHi64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::XMulHi64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XMulHi64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::XMulHi64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbmask32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbmask32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xbmask64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xbmask64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16BeU32O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16BeU32O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16BeS32O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16BeS32O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32BeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32BeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad64BeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64BeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore16BeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore16BeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore32BeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore32BeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore64BeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64BeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload32BeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32BeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload64BeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload64BeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore32BeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore32BeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore64BeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore64BeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload32LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload64LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload64LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore32LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore32LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore64LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore64LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload32LeO64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload64LeO64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore32LeO64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore64LeO64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload64LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload64LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore32LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore32LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore64LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore64LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload32LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload32LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fload64LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fload64LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore32LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore32LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fstore64LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fstore64LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VLoad128O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::VLoad128O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Vstore128LeO32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Vstore128LeO32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VLoad128Z(
         &mut self,
         operands: &::polyasm_format::operands::carried::VLoad128Z<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Vstore128LeZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::Vstore128LeZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VLoad128G32(
         &mut self,
         operands: &::polyasm_format::operands::carried::VLoad128G32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Vstore128LeG32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Vstore128LeG32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fmov(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fmov<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Vmov(
         &mut self,
         operands: &::polyasm_format::operands::carried::Vmov<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BitcastIntFromFloat32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BitcastIntFromFloat32<
@@ -3729,7 +3433,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BitcastIntFromFloat64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BitcastIntFromFloat64<
@@ -3737,7 +3440,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BitcastFloatFromInt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::BitcastFloatFromInt32<
@@ -3745,7 +3447,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_BitcastFloatFromInt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::BitcastFloatFromInt64<
@@ -3753,307 +3454,256 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_FConst32(
         &mut self,
         operands: &::polyasm_format::operands::carried::FConst32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_FConst64(
         &mut self,
         operands: &::polyasm_format::operands::carried::FConst64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Feq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Feq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fneq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fneq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Flt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Flt32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Flteq32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Flteq32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Feq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Feq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fneq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fneq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Flt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Flt64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Flteq64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Flteq64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_FSelect32(
         &mut self,
         operands: &::polyasm_format::operands::carried::FSelect32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_FSelect64(
         &mut self,
         operands: &::polyasm_format::operands::carried::FSelect64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F32FromF64(
         &mut self,
         operands: &::polyasm_format::operands::carried::F32FromF64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F64FromF32(
         &mut self,
         operands: &::polyasm_format::operands::carried::F64FromF32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F32FromX32S(
         &mut self,
         operands: &::polyasm_format::operands::carried::F32FromX32S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F32FromX32U(
         &mut self,
         operands: &::polyasm_format::operands::carried::F32FromX32U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F32FromX64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::F32FromX64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F32FromX64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::F32FromX64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F64FromX32S(
         &mut self,
         operands: &::polyasm_format::operands::carried::F64FromX32S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F64FromX32U(
         &mut self,
         operands: &::polyasm_format::operands::carried::F64FromX32U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F64FromX64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::F64FromX64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_F64FromX64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::F64FromX64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X32FromF32S(
         &mut self,
         operands: &::polyasm_format::operands::carried::X32FromF32S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X32FromF32U(
         &mut self,
         operands: &::polyasm_format::operands::carried::X32FromF32U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X32FromF64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::X32FromF64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X32FromF64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::X32FromF64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X64FromF32S(
         &mut self,
         operands: &::polyasm_format::operands::carried::X64FromF32S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X64FromF32U(
         &mut self,
         operands: &::polyasm_format::operands::carried::X64FromF32U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X64FromF64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::X64FromF64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X64FromF64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::X64FromF64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X32FromF32SSat(
         &mut self,
         operands: &::polyasm_format::operands::carried::X32FromF32SSat<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X32FromF32USat(
         &mut self,
         operands: &::polyasm_format::operands::carried::X32FromF32USat<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X32FromF64SSat(
         &mut self,
         operands: &::polyasm_format::operands::carried::X32FromF64SSat<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X32FromF64USat(
         &mut self,
         operands: &::polyasm_format::operands::carried::X32FromF64USat<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X64FromF32SSat(
         &mut self,
         operands: &::polyasm_format::operands::carried::X64FromF32SSat<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X64FromF32USat(
         &mut self,
         operands: &::polyasm_format::operands::carried::X64FromF32USat<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X64FromF64SSat(
         &mut self,
         operands: &::polyasm_format::operands::carried::X64FromF64SSat<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_X64FromF64USat(
         &mut self,
         operands: &::polyasm_format::operands::carried::X64FromF64USat<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_FCopySign32(
         &mut self,
         operands: &::polyasm_format::operands::carried::FCopySign32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_FCopySign64(
         &mut self,
         operands: &::polyasm_format::operands::carried::FCopySign64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fadd32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fadd32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fsub32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fsub32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fmul32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fmul32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fdiv32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fdiv32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fmaximum32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fmaximum32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fminimum32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fminimum32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Ftrunc32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Ftrunc32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Ffloor32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Ffloor32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fceil32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fceil32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fnearest32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fnearest32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fsqrt32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
@@ -4325,289 +3975,241 @@ pub trait Emitter: Environment {
 
     ::polyasm_format::operator_table!(operator_fallbacks);
 
-    #[inline]
     fn emit_Fneg32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fneg32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fabs32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fabs32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fadd64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fadd64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fsub64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fsub64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fmul64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fmul64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fdiv64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fdiv64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fmaximum64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fmaximum64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fminimum64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fminimum64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Ftrunc64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Ftrunc64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Ffloor64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Ffloor64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fceil64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fceil64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fnearest64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fnearest64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fsqrt64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fsqrt64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fneg64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fneg64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Fabs64(
         &mut self,
         operands: &::polyasm_format::operands::carried::Fabs64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Vconst128(
         &mut self,
         operands: &::polyasm_format::operands::carried::Vconst128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VLoad8x8SZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::VLoad8x8SZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VLoad8x8UZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::VLoad8x8UZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VLoad16x4LeSZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::VLoad16x4LeSZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VLoad16x4LeUZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::VLoad16x4LeUZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VLoad32x2LeSZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::VLoad32x2LeSZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VLoad32x2LeUZ(
         &mut self,
         operands: &::polyasm_format::operands::carried::VLoad32x2LeUZ<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XExtractV8x16(
         &mut self,
         operands: &::polyasm_format::operands::carried::XExtractV8x16<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XExtractV16x8(
         &mut self,
         operands: &::polyasm_format::operands::carried::XExtractV16x8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XExtractV32x4(
         &mut self,
         operands: &::polyasm_format::operands::carried::XExtractV32x4<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XExtractV64x2(
         &mut self,
         operands: &::polyasm_format::operands::carried::XExtractV64x2<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_FExtractV32x4(
         &mut self,
         operands: &::polyasm_format::operands::carried::FExtractV32x4<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_FExtractV64x2(
         &mut self,
         operands: &::polyasm_format::operands::carried::FExtractV64x2<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VInsertX8(
         &mut self,
         operands: &::polyasm_format::operands::carried::VInsertX8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VInsertX16(
         &mut self,
         operands: &::polyasm_format::operands::carried::VInsertX16<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VInsertX32(
         &mut self,
         operands: &::polyasm_format::operands::carried::VInsertX32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VInsertX64(
         &mut self,
         operands: &::polyasm_format::operands::carried::VInsertX64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VInsertF32(
         &mut self,
         operands: &::polyasm_format::operands::carried::VInsertF32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VInsertF64(
         &mut self,
         operands: &::polyasm_format::operands::carried::VInsertF64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VShuffle(
         &mut self,
         operands: &::polyasm_format::operands::carried::VShuffle<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xadd128(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xsub128(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsub128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xwidemul64S(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xwidemul64S<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_Xwidemul64U(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xwidemul64U<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicLoadI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicLoadI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicLoadI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI16Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicLoadI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicLoadI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI32Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicLoadI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicLoadI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicLoadI64Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicStoreI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicStoreI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI16Little<
@@ -4615,13 +4217,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicStoreI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI16Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicStoreI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI32Little<
@@ -4629,13 +4229,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicStoreI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI32Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicStoreI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI64Little<
@@ -4643,13 +4241,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicStoreI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicStoreI64Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicCompareAndSwapI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI8<
@@ -4657,301 +4253,251 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicCompareAndSwapI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicCompareAndSwapI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicCompareAndSwapI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicCompareAndSwapI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicCompareAndSwapI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicCompareAndSwapI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAddI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAddI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAddI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI16Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAddI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAddI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI32Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAddI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAddI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAddI64Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSubI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSubI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSubI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI16Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSubI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSubI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI32Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSubI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSubI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSubI64Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAndI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAndI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAndI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI16Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAndI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAndI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI32Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAndI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicAndI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicAndI64Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicNandI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicNandI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicNandI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI16Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicNandI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicNandI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI32Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicNandI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicNandI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicNandI64Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicOrI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicOrI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicOrI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI16Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicOrI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicOrI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI32Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicOrI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicOrI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicOrI64Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicXorI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicXorI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicXorI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI16Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicXorI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicXorI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI32Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicXorI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicXorI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicXorI64Big<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicExchangeI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicExchangeI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicExchangeI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicExchangeI16Little<
@@ -4959,7 +4505,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicExchangeI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicExchangeI16Big<
@@ -4967,7 +4512,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicExchangeI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicExchangeI32Little<
@@ -4975,7 +4519,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicExchangeI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicExchangeI32Big<
@@ -4983,7 +4526,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicExchangeI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicExchangeI64Little<
@@ -4991,7 +4533,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicExchangeI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicExchangeI64Big<
@@ -4999,19 +4540,16 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMinI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMinI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMinI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Big<
@@ -5019,13 +4557,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMinI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMinI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Big<
@@ -5033,13 +4569,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMinI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMinI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Big<
@@ -5047,19 +4581,16 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMaxI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMaxI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMaxI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Big<
@@ -5067,13 +4598,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMaxI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMaxI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Big<
@@ -5081,13 +4610,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMaxI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicSignedMaxI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Big<
@@ -5095,19 +4622,16 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMinI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMinI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMinI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Big<
@@ -5115,13 +4639,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMinI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMinI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Big<
@@ -5129,13 +4651,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMinI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMinI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Big<
@@ -5143,19 +4663,16 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMaxI8(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMaxI16Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMaxI16Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Big<
@@ -5163,13 +4680,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMaxI32Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMaxI32Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Big<
@@ -5177,13 +4692,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMaxI64Little(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Little<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicUnsignedMaxI64Big(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Big<
@@ -5191,31 +4704,26 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_AtomicFence(
         &mut self,
         operands: &::polyasm_format::operands::carried::AtomicFence<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorSplat8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorSplat8X128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorLoadX128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorLoadX128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorStoreX128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorStoreX128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorCompareEq8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorCompareEq8X128<
@@ -5223,31 +4731,26 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorAndX128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorAndX128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorOrX128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorOrX128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorBitmask8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorBitmask8X128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorSwizzle8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorSwizzle8X128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShiftLeft8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShiftLeft8X128<
@@ -5255,25 +4758,21 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShiftRightUnsigned8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShiftRightSigned8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShuffle8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShuffle8X128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorCompareSlt8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorCompareSlt8X128<
@@ -5281,7 +4780,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorCompareSlteq8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorCompareSlteq8X128<
@@ -5289,7 +4787,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorCompareUlt8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorCompareUlt8X128<
@@ -5297,7 +4794,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorCompareUlteq8X128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorCompareUlteq8X128<
@@ -5305,25 +4801,21 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorSplat8X256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorSplat8X256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorLoadX256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorLoadX256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorStoreX256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorStoreX256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorCompareEq8X256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorCompareEq8X256<
@@ -5331,31 +4823,26 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorAndX256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorAndX256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorOrX256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorOrX256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorBitmask8X256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorBitmask8X256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorSwizzle8X256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorSwizzle8X256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShiftLeft8X256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShiftLeft8X256<
@@ -5363,43 +4850,36 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShiftRightUnsigned8X256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShiftRightSigned8X256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShuffle8X256(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShuffle8X256<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorSplat8X512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorSplat8X512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorLoadX512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorLoadX512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorStoreX512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorStoreX512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorCompareEq8X512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorCompareEq8X512<
@@ -5407,31 +4887,26 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorAndX512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorAndX512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorOrX512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorOrX512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorBitmask8X512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorBitmask8X512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorSwizzle8X512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorSwizzle8X512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShiftLeft8X512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShiftLeft8X512<
@@ -5439,397 +4914,331 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShiftRightUnsigned8X512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShiftRightSigned8X512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorShuffle8X512(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8U32O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8S32O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8S32O64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeU32O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeU32O64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeS32O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeS32O64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeO64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeO64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad64LeO64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64LeO64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore8O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore8O64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore16LeO64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore16LeO64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore32LeO64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore32LeO64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore64LeO64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64LeO64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8U32G64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32G64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8S32G64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8S32G64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeU32G64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeU32G64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeS32G64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeS32G64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeG64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeG64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad64LeG64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64LeG64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore8G64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore8G64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore16LeG64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore16LeG64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore32LeG64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore32LeG64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore64LeG64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64LeG64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeS64O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeS64O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeS64Z(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeS64Z<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeS64G32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeS64G32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeS64G32Bne(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeS64G32Bne<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeS64O64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeS64O64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeS64G64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeS64G64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32BeS64O32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32BeS64O32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_VectorXorX128(
         &mut self,
         operands: &::polyasm_format::operands::carried::VectorXorX128<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8U32X32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32X32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8S32X32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8S32X32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeU32X32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeU32X32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeS32X32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeS32X32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeX32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeX32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad64LeX32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64LeX32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeS64X32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeS64X32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore8X32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore8X32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore16LeX32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore16LeX32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore32LeX32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore32LeX32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore64LeX32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64LeX32<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8U32X64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8U32X64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad8S32X64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad8S32X64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeU32X64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeU32X64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad16LeS32X64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad16LeS32X64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeX64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeX64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad64LeX64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad64LeX64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XLoad32LeS64X64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XLoad32LeS64X64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore8X64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore8X64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore16LeX64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore16LeX64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore32LeX64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore32LeX64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XStore64LeX64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XStore64LeX64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_MemoryCopy(
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_MemoryMove(
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryMove<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_MemorySet(
         &mut self,
         operands: &::polyasm_format::operands::carried::MemorySet<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_MemoryCompare(
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryCompare<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_MemoryCopy8(
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryCopy8<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_MemoryCopy64(
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryCopy64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_DataAddress(
         &mut self,
         operands: &::polyasm_format::operands::carried::DataAddress<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_FunctionAddress(
         &mut self,
         operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_EpipeRunHost(
         &mut self,
         operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_RuntimeWorkRead(
         &mut self,
         operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_RuntimeWorkAbort(
         &mut self,
         operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_RuntimeWorkWake(
         &mut self,
         operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_RuntimeWorkWakeCurrent(
         &mut self,
         operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
@@ -5837,13 +5246,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketDataLoad8Abs(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketDataLoad16BeAbs(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
@@ -5851,7 +5258,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketDataLoad32BeAbs(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
@@ -5859,13 +5265,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketDataLoad8Ind(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketDataLoad16BeInd(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
@@ -5873,7 +5277,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketDataLoad32BeInd(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
@@ -5881,13 +5284,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketMacLoad8Abs(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketMacLoad16BeAbs(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
@@ -5895,7 +5296,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketMacLoad32BeAbs(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
@@ -5903,13 +5303,11 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketMacLoad8Ind(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketMacLoad16BeInd(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
@@ -5917,7 +5315,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketMacLoad32BeInd(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
@@ -5925,7 +5322,6 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketNetworkLoad8Abs(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
@@ -5933,19 +5329,16 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketNetworkLoad16BeAbs(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketNetworkLoad32BeAbs(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketNetworkLoad8Ind(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
@@ -5953,43 +5346,36 @@ pub trait Emitter: Environment {
         >,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketNetworkLoad16BeInd(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketNetworkLoad32BeInd(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketDataStart(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketDataEnd(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_PacketDataRange(
         &mut self,
         operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XSpill64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XSpill64<'_>,
     ) -> Result<()>;
 
-    #[inline]
     fn emit_XRestore64(
         &mut self,
         operands: &::polyasm_format::operands::carried::XRestore64<'_>,
@@ -6420,8 +5806,12 @@ pub trait Emitter: Environment {
             }
             OpCode::Fload32LeO64(operands) => self.emit_Fload32LeO64(operands),
             OpCode::Fload64LeO64(operands) => self.emit_Fload64LeO64(operands),
-            OpCode::Fstore32LeO64(operands) => self.emit_Fstore32LeO64(operands),
-            OpCode::Fstore64LeO64(operands) => self.emit_Fstore64LeO64(operands),
+            OpCode::Fstore32LeO64(operands) => {
+                self.emit_Fstore32LeO64(operands)
+            }
+            OpCode::Fstore64LeO64(operands) => {
+                self.emit_Fstore64LeO64(operands)
+            }
             OpCode::Fload32LeZ(operands) => self.emit_Fload32LeZ(operands),
             OpCode::Fload64LeZ(operands) => self.emit_Fload64LeZ(operands),
             OpCode::Fstore32LeZ(operands) => self.emit_Fstore32LeZ(operands),
@@ -6543,12 +5933,20 @@ pub trait Emitter: Environment {
             OpCode::Fpow64(operands) => self.emit_Fpow64(operands),
             OpCode::F32FromF16(operands) => self.emit_F32FromF16(operands),
             OpCode::F32FromBf16(operands) => self.emit_F32FromBf16(operands),
-            OpCode::F32FromF8E4m3(operands) => self.emit_F32FromF8E4m3(operands),
-            OpCode::F32FromF8E5m2(operands) => self.emit_F32FromF8E5m2(operands),
+            OpCode::F32FromF8E4m3(operands) => {
+                self.emit_F32FromF8E4m3(operands)
+            }
+            OpCode::F32FromF8E5m2(operands) => {
+                self.emit_F32FromF8E5m2(operands)
+            }
             OpCode::F16FromF32(operands) => self.emit_F16FromF32(operands),
             OpCode::Bf16FromF32(operands) => self.emit_Bf16FromF32(operands),
-            OpCode::F8E4m3FromF32(operands) => self.emit_F8E4m3FromF32(operands),
-            OpCode::F8E5m2FromF32(operands) => self.emit_F8E5m2FromF32(operands),
+            OpCode::F8E4m3FromF32(operands) => {
+                self.emit_F8E4m3FromF32(operands)
+            }
+            OpCode::F8E5m2FromF32(operands) => {
+                self.emit_F8E5m2FromF32(operands)
+            }
             OpCode::Gemm(operands) => self.emit_Gemm(operands),
             OpCode::GemmGrouped(operands) => self.emit_GemmGrouped(operands),
             OpCode::Convolve(operands) => self.emit_Convolve(operands),
@@ -7258,14 +6656,14 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
         for index in 0..steps {
             let opcode =
                 program.at(IrSite { record, index }).ok_or_else(|| {
-                    refused!(
+                    error!(
                         InvalidData,
                         "record {record} names {steps} steps and has no \
                          step {index}"
                     )
                 })?;
             let rest = into.get_mut(written..).ok_or_else(|| {
-                refused!(
+                error!(
                     InvalidInput,
                     "a record is lent room for {written} emits and needs \
                      more"
@@ -7298,7 +6696,7 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
 ///
 /// Every method is forwarded, including the two the trait gives defaults for. A
 /// borrow that inherited a default would answer differently from the machine it
-/// borrows, a machine that overrode `emit_call_foreign` would silently refuse
+/// borrows, a machine that overrode `emit_call_foreign` would silently stop
 /// through the borrow.
 impl<T: Emitter + ?Sized> Emitter for &mut T {
     /// The borrowed machine's own instruction, so a borrow selects into
@@ -7308,6 +6706,8 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     /// The borrowed machine's own width, so a borrow and the value
     /// it borrows answer the same file length.
     const REGISTERS: usize = T::REGISTERS;
+
+    ::polyasm_format::operator_table!(operator_forwarders);
 
     #[inline]
     fn emit_Nop(
@@ -10284,8 +9684,6 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     ) -> Result<()> {
         (**self).emit_F8E5m2FromF32(operands)
     }
-
-    ::polyasm_format::operator_table!(operator_forwarders);
 
     #[inline]
     fn emit_Fneg32(
@@ -12690,6 +12088,8 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     /// answer the same file length.
     const REGISTERS: usize = T::REGISTERS;
 
+    ::polyasm_format::operator_table!(operator_forwarders);
+
     #[inline]
     fn emit_Nop(
         &mut self,
@@ -15665,8 +15065,6 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     ) -> Result<()> {
         (**self).emit_F8E5m2FromF32(operands)
     }
-
-    ::polyasm_format::operator_table!(operator_forwarders);
 
     #[inline]
     fn emit_Fneg32(
@@ -18114,9 +17512,9 @@ impl<P: Program + ?Sized> Machines<P> for () {
         None
     }
 
-    /// Refuses, because an empty set has no member to direct a record into.
+    /// Stops, because an empty set has no member to direct a record into.
     ///
-    /// A refusal and not a zero: a caller that reached here is told by a
+    /// A stop and not a zero: a caller that reached here is told by a
     /// placement to put a record somewhere, and there is nowhere.
     #[inline]
     fn region(&self, directed: Directed<'_, P>) -> Result<usize> {
@@ -18126,7 +17524,7 @@ impl<P: Program + ?Sized> Machines<P> for () {
             program: _program,
             record: _record,
         } = directed;
-        refuse!(
+        bail!(
             InvalidInput,
             "a record is directed at machine {index} of a set that holds none"
         )
@@ -18170,7 +17568,7 @@ where
         record,
     })?;
     let selected = emits.get(..selected).ok_or_else(|| {
-        refused!(
+        error!(
             InvalidData,
             "a machine selected more than the {bound} emits it said record \
              {record} would take"
@@ -18218,7 +17616,7 @@ macro_rules! machines {
                         program,
                         record,
                     }),)+
-                    _ => refuse!(
+                    _ => bail!(
                         InvalidInput,
                         "a record is directed at machine {index} of a set \
                          that holds {}",
@@ -18237,21210 +17635,3 @@ machines!(2; (0, M0), (1, M1));
 machines!(3; (0, M0), (1, M1), (2, M2));
 
 machines!(4; (0, M0), (1, M1), (2, M2), (3, M3));
-
-#[cfg(test)]
-mod tests {
-    use ::alloc::{boxed::Box, format, string::String, vec::Vec};
-
-    use ::polyasm_format::{
-        bank::{Bank, IntegerFile},
-        executable::Opcode,
-        operands::{OpCode, carried},
-        register::{Banked, Register},
-    };
-    use ::wasm_direct_core::error::bail;
-
-    use super::{
-        Asked, Called, Emitter, Finishing, Forwarded, Forwarding, Home,
-        Housing, Kept, Labeled, Leaving, Opened, Overwritten, Owed, Reaching,
-        Reader, Seated, Seating, Selecting, Serving, Settled, Sharing,
-        Standing, Taking, Trapped, Worth, housed, kept, owed, shares, taken,
-    };
-    use crate::{
-        Result,
-        capability::Capabilities,
-        environment::{Calling, Environment},
-    };
-
-    /// What one row's method was reached with.
-    ///
-    /// Both halves, because the entry can fail in two ways that a count of
-    /// calls reads alike: it can reach the wrong row's method, and it can
-    /// reach the right one having lost the operands on the way.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    struct Reached {
-        /// The operands the method was handed, spelled by the field names the
-        /// row declares, which is what the derived formatting writes.
-        operands: String,
-
-        /// The row whose own method ran.
-        row: Opcode,
-    }
-
-    /// Answers whether each instruction walked was answered by its own row's
-    /// method, in the order the instructions were walked.
-    ///
-    /// The whole of what the entry claims, written once so a machine that
-    /// holds it and a machine that breaks it are read by the same sentence.
-    /// A judge that only counted calls would pass every machine below.
-    /// One walk's record of what ran, beside the rows that were walked.
-    ///
-    /// The two stood as neighbouring slices whose element types differ only
-    /// because [`Reached`] carries the operands with the row. A judge handed
-    /// them the other way round compares a row against itself and passes a
-    /// machine that answered none of them.
-    struct Answered<'a> {
-        /// What each method call recorded, in the order the calls came.
-        reached: &'a [Reached],
-        /// The rows the walk handed over, in the order it handed them.
-        rows: &'a [Opcode],
-    }
-
-    fn answered(answered: Answered<'_>) -> bool {
-        let Answered { reached, rows } = answered;
-        reached.len() == rows.len()
-            && reached.iter().zip(rows).all(|(one, row)| one.row == *row)
-    }
-
-    /// The machine whose every body spells its own row.
-    #[derive(Default)]
-    struct Naming {
-        /// What each method that ran was reached with.
-        reached: Vec<Reached>,
-    }
-
-    /// The machine whose every body answers as one row.
-    #[derive(Default)]
-    struct Forgetting {
-        /// What each method that ran was reached with.
-        reached: Vec<Reached>,
-    }
-
-    /// The machine whose every body refuses.
-    #[derive(Default)]
-    struct Refusing {
-        /// Never written, because no body of this machine answers.
-        reached: Vec<Reached>,
-    }
-
-    impl Environment for Naming {
-        #[inline]
-        fn capabilities(&self) -> Capabilities {
-            Capabilities::default()
-        }
-
-        #[inline]
-        fn linear(&mut self) -> &mut [u8] {
-            &mut []
-        }
-
-        #[inline]
-        fn registers(&mut self) -> &mut [u64] {
-            &mut []
-        }
-
-        #[inline]
-        fn enter(&mut self, _record: u32) -> Result<u32> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
-            Ok(0)
-        }
-    }
-
-    impl Environment for Forgetting {
-        #[inline]
-        fn capabilities(&self) -> Capabilities {
-            Capabilities::default()
-        }
-
-        #[inline]
-        fn linear(&mut self) -> &mut [u8] {
-            &mut []
-        }
-
-        #[inline]
-        fn registers(&mut self) -> &mut [u64] {
-            &mut []
-        }
-
-        #[inline]
-        fn enter(&mut self, _record: u32) -> Result<u32> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
-            Ok(0)
-        }
-    }
-
-    impl Environment for Refusing {
-        #[inline]
-        fn capabilities(&self) -> Capabilities {
-            Capabilities::default()
-        }
-
-        #[inline]
-        fn linear(&mut self) -> &mut [u8] {
-            &mut []
-        }
-
-        #[inline]
-        fn registers(&mut self) -> &mut [u64] {
-            &mut []
-        }
-
-        #[inline]
-        fn enter(&mut self, _record: u32) -> Result<u32> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
-            Ok(0)
-        }
-    }
-
-    impl Emitter for Naming {
-        type Emit = ();
-
-        const REGISTERS: usize = 0;
-
-        #[inline]
-        fn emit_Nop(&mut self, operands: &carried::Nop<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ret(&mut self, operands: &carried::Ret<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Ret,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call(&mut self, operands: &carried::Call<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Call,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call1(&mut self, operands: &carried::Call1<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Call1,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call2(&mut self, operands: &carried::Call2<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Call2,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call3(&mut self, operands: &carried::Call3<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Call3,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call4(&mut self, operands: &carried::Call4<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Call4,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_CallIndirect(
-            &mut self,
-            operands: &carried::CallIndirect<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::CallIndirect,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Jump(&mut self, operands: &carried::Jump<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Jump,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIf(&mut self, operands: &carried::BrIf<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIf,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfNot(
-            &mut self,
-            operands: &carried::BrIfNot<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfNot,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq32(
-            &mut self,
-            operands: &carried::BrIfXeq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXeq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq32(
-            &mut self,
-            operands: &carried::BrIfXneq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXneq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt32(
-            &mut self,
-            operands: &carried::BrIfXslt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq32(
-            &mut self,
-            operands: &carried::BrIfXslteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslteq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult32(
-            &mut self,
-            operands: &carried::BrIfXult32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXult32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq32(
-            &mut self,
-            operands: &carried::BrIfXulteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXulteq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq64(
-            &mut self,
-            operands: &carried::BrIfXeq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXeq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq64(
-            &mut self,
-            operands: &carried::BrIfXneq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXneq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt64(
-            &mut self,
-            operands: &carried::BrIfXslt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq64(
-            &mut self,
-            operands: &carried::BrIfXslteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslteq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult64(
-            &mut self,
-            operands: &carried::BrIfXult64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXult64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq64(
-            &mut self,
-            operands: &carried::BrIfXulteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXulteq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq32I8(
-            &mut self,
-            operands: &carried::BrIfXeq32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXeq32I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq32I32(
-            &mut self,
-            operands: &carried::BrIfXeq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXeq32I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq32I8(
-            &mut self,
-            operands: &carried::BrIfXneq32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXneq32I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq32I32(
-            &mut self,
-            operands: &carried::BrIfXneq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXneq32I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt32I8(
-            &mut self,
-            operands: &carried::BrIfXslt32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslt32I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt32I32(
-            &mut self,
-            operands: &carried::BrIfXslt32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslt32I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt32I8(
-            &mut self,
-            operands: &carried::BrIfXsgt32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgt32I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt32I32(
-            &mut self,
-            operands: &carried::BrIfXsgt32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgt32I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq32I8(
-            &mut self,
-            operands: &carried::BrIfXslteq32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslteq32I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq32I32(
-            &mut self,
-            operands: &carried::BrIfXslteq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslteq32I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq32I8(
-            &mut self,
-            operands: &carried::BrIfXsgteq32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgteq32I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq32I32(
-            &mut self,
-            operands: &carried::BrIfXsgteq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgteq32I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult32U8(
-            &mut self,
-            operands: &carried::BrIfXult32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXult32U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult32U32(
-            &mut self,
-            operands: &carried::BrIfXult32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXult32U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq32U8(
-            &mut self,
-            operands: &carried::BrIfXulteq32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXulteq32U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq32U32(
-            &mut self,
-            operands: &carried::BrIfXulteq32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXulteq32U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt32U8(
-            &mut self,
-            operands: &carried::BrIfXugt32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugt32U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt32U32(
-            &mut self,
-            operands: &carried::BrIfXugt32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugt32U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq32U8(
-            &mut self,
-            operands: &carried::BrIfXugteq32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugteq32U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq32U32(
-            &mut self,
-            operands: &carried::BrIfXugteq32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugteq32U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq64I8(
-            &mut self,
-            operands: &carried::BrIfXeq64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXeq64I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq64I32(
-            &mut self,
-            operands: &carried::BrIfXeq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXeq64I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq64I8(
-            &mut self,
-            operands: &carried::BrIfXneq64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXneq64I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq64I32(
-            &mut self,
-            operands: &carried::BrIfXneq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXneq64I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt64I8(
-            &mut self,
-            operands: &carried::BrIfXslt64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslt64I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt64I32(
-            &mut self,
-            operands: &carried::BrIfXslt64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslt64I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt64I8(
-            &mut self,
-            operands: &carried::BrIfXsgt64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgt64I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt64I32(
-            &mut self,
-            operands: &carried::BrIfXsgt64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgt64I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq64I8(
-            &mut self,
-            operands: &carried::BrIfXslteq64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslteq64I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq64I32(
-            &mut self,
-            operands: &carried::BrIfXslteq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXslteq64I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq64I8(
-            &mut self,
-            operands: &carried::BrIfXsgteq64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgteq64I8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq64I32(
-            &mut self,
-            operands: &carried::BrIfXsgteq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgteq64I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult64U8(
-            &mut self,
-            operands: &carried::BrIfXult64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXult64U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult64U32(
-            &mut self,
-            operands: &carried::BrIfXult64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXult64U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq64U8(
-            &mut self,
-            operands: &carried::BrIfXulteq64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXulteq64U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq64U32(
-            &mut self,
-            operands: &carried::BrIfXulteq64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXulteq64U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt64U8(
-            &mut self,
-            operands: &carried::BrIfXugt64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugt64U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt64U32(
-            &mut self,
-            operands: &carried::BrIfXugt64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugt64U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq64U8(
-            &mut self,
-            operands: &carried::BrIfXugteq64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugteq64U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq64U32(
-            &mut self,
-            operands: &carried::BrIfXugteq64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugteq64U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrTable32(
-            &mut self,
-            operands: &carried::BrTable32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrTable32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmov(&mut self, operands: &carried::Xmov<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmov,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xzero(&mut self, operands: &carried::Xzero<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xzero,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xone(&mut self, operands: &carried::Xone<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xone,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xconst8(
-            &mut self,
-            operands: &carried::Xconst8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xconst8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xconst16(
-            &mut self,
-            operands: &carried::Xconst16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xconst16,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xconst32(
-            &mut self,
-            operands: &carried::Xconst32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xconst32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xconst64(
-            &mut self,
-            operands: &carried::Xconst64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xconst64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd32(
-            &mut self,
-            operands: &carried::Xadd32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xadd32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd32U8(
-            &mut self,
-            operands: &carried::Xadd32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xadd32U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd32U32(
-            &mut self,
-            operands: &carried::Xadd32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xadd32U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd64(
-            &mut self,
-            operands: &carried::Xadd64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xadd64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd64U8(
-            &mut self,
-            operands: &carried::Xadd64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xadd64U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd64U32(
-            &mut self,
-            operands: &carried::Xadd64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xadd64U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmadd32(
-            &mut self,
-            operands: &carried::Xmadd32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmadd32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmadd64(
-            &mut self,
-            operands: &carried::Xmadd64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmadd64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub32(
-            &mut self,
-            operands: &carried::Xsub32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsub32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub32U8(
-            &mut self,
-            operands: &carried::Xsub32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsub32U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub32U32(
-            &mut self,
-            operands: &carried::Xsub32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsub32U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub64(
-            &mut self,
-            operands: &carried::Xsub64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsub64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub64U8(
-            &mut self,
-            operands: &carried::Xsub64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsub64U8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub64U32(
-            &mut self,
-            operands: &carried::Xsub64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsub64U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XMul32(
-            &mut self,
-            operands: &carried::XMul32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XMul32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmul32S8(
-            &mut self,
-            operands: &carried::Xmul32S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmul32S8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmul32S32(
-            &mut self,
-            operands: &carried::Xmul32S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmul32S32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XMul64(
-            &mut self,
-            operands: &carried::XMul64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XMul64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmul64S8(
-            &mut self,
-            operands: &carried::Xmul64S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmul64S8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmul64S32(
-            &mut self,
-            operands: &carried::Xmul64S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmul64S32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xctz32(
-            &mut self,
-            operands: &carried::Xctz32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xctz32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xctz64(
-            &mut self,
-            operands: &carried::Xctz64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xctz64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xclz32(
-            &mut self,
-            operands: &carried::Xclz32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xclz32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xclz64(
-            &mut self,
-            operands: &carried::Xclz64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xclz64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xpopcnt32(
-            &mut self,
-            operands: &carried::Xpopcnt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xpopcnt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xpopcnt64(
-            &mut self,
-            operands: &carried::Xpopcnt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xpopcnt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xlowbits32U6(
-            &mut self,
-            operands: &carried::Xlowbits32U6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xlowbits32U6,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xlowbits64U6(
-            &mut self,
-            operands: &carried::Xlowbits64U6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xlowbits64U6,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XaddBrIfXneq32I32(
-            &mut self,
-            operands: &carried::XaddBrIfXneq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XaddBrIfXneq32I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XaddBrIfXneq64I32(
-            &mut self,
-            operands: &carried::XaddBrIfXneq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XaddBrIfXneq64I32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xacc32U32(
-            &mut self,
-            operands: &carried::Xacc32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xacc32U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xacc64U32(
-            &mut self,
-            operands: &carried::Xacc64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xacc64U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xand32U32(
-            &mut self,
-            operands: &carried::Xand32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xand32U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xand64U32(
-            &mut self,
-            operands: &carried::Xand64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xand64U32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xrotl32(
-            &mut self,
-            operands: &carried::Xrotl32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xrotl32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xrotl64(
-            &mut self,
-            operands: &carried::Xrotl64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xrotl64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xrotr32(
-            &mut self,
-            operands: &carried::Xrotr32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xrotr32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xrotr64(
-            &mut self,
-            operands: &carried::Xrotr64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xrotr64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshl32(
-            &mut self,
-            operands: &carried::Xshl32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshl32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr32S(
-            &mut self,
-            operands: &carried::Xshr32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshr32S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr32U(
-            &mut self,
-            operands: &carried::Xshr32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshr32U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshl64(
-            &mut self,
-            operands: &carried::Xshl64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshl64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr64S(
-            &mut self,
-            operands: &carried::Xshr64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshr64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr64U(
-            &mut self,
-            operands: &carried::Xshr64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshr64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshl32U6(
-            &mut self,
-            operands: &carried::Xshl32U6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshl32U6,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr32SU6(
-            &mut self,
-            operands: &carried::Xshr32SU6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshr32SU6,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr32UU6(
-            &mut self,
-            operands: &carried::Xshr32UU6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshr32UU6,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshl64U6(
-            &mut self,
-            operands: &carried::Xshl64U6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshl64U6,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr64SU6(
-            &mut self,
-            operands: &carried::Xshr64SU6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshr64SU6,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr64UU6(
-            &mut self,
-            operands: &carried::Xshr64UU6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xshr64UU6,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xneg32(
-            &mut self,
-            operands: &carried::Xneg32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xneg32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xneg64(
-            &mut self,
-            operands: &carried::Xneg64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xneg64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xeq64(&mut self, operands: &carried::Xeq64<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xeq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xneq64(
-            &mut self,
-            operands: &carried::Xneq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xneq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xslt64(
-            &mut self,
-            operands: &carried::Xslt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xslt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xslteq64(
-            &mut self,
-            operands: &carried::Xslteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xslteq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xult64(
-            &mut self,
-            operands: &carried::Xult64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xult64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xulteq64(
-            &mut self,
-            operands: &carried::Xulteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xulteq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xeq32(&mut self, operands: &carried::Xeq32<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xeq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xneq32(
-            &mut self,
-            operands: &carried::Xneq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xneq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xslt32(
-            &mut self,
-            operands: &carried::Xslt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xslt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xslteq32(
-            &mut self,
-            operands: &carried::Xslteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xslteq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xult32(
-            &mut self,
-            operands: &carried::Xult32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xult32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xulteq32(
-            &mut self,
-            operands: &carried::Xulteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xulteq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsgt32(
-            &mut self,
-            operands: &carried::Xsgt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsgt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsgteq32(
-            &mut self,
-            operands: &carried::Xsgteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsgteq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xugt32(
-            &mut self,
-            operands: &carried::Xugt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xugt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xugteq32(
-            &mut self,
-            operands: &carried::Xugteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xugteq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsgt64(
-            &mut self,
-            operands: &carried::Xsgt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsgt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsgteq64(
-            &mut self,
-            operands: &carried::Xsgteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsgteq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xugt64(
-            &mut self,
-            operands: &carried::Xugt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xugt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xugteq64(
-            &mut self,
-            operands: &carried::Xugteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xugteq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt32(
-            &mut self,
-            operands: &carried::BrIfXsgt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq32(
-            &mut self,
-            operands: &carried::BrIfXsgteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgteq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt32(
-            &mut self,
-            operands: &carried::BrIfXugt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq32(
-            &mut self,
-            operands: &carried::BrIfXugteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugteq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt64(
-            &mut self,
-            operands: &carried::BrIfXsgt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq64(
-            &mut self,
-            operands: &carried::BrIfXsgteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXsgteq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt64(
-            &mut self,
-            operands: &carried::BrIfXugt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq64(
-            &mut self,
-            operands: &carried::BrIfXugteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BrIfXugteq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32O32(
-            &mut self,
-            operands: &carried::XLoad8U32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8U32O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32O32(
-            &mut self,
-            operands: &carried::XLoad8S32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8S32O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32O32(
-            &mut self,
-            operands: &carried::XLoad16LeU32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeU32O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32O32(
-            &mut self,
-            operands: &carried::XLoad16LeS32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeS32O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeO32(
-            &mut self,
-            operands: &carried::XLoad32LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeO32(
-            &mut self,
-            operands: &carried::XLoad64LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad64LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8O32(
-            &mut self,
-            operands: &carried::XStore8O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore8O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeO32(
-            &mut self,
-            operands: &carried::XStore16LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore16LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeO32(
-            &mut self,
-            operands: &carried::XStore32LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore32LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeO32(
-            &mut self,
-            operands: &carried::XStore64LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore64LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32Z(
-            &mut self,
-            operands: &carried::XLoad8U32Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8U32Z,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32Z(
-            &mut self,
-            operands: &carried::XLoad8S32Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8S32Z,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32Z(
-            &mut self,
-            operands: &carried::XLoad16LeU32Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeU32Z,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32Z(
-            &mut self,
-            operands: &carried::XLoad16LeS32Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeS32Z,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeZ(
-            &mut self,
-            operands: &carried::XLoad32LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeZ(
-            &mut self,
-            operands: &carried::XLoad64LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad64LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8Z(
-            &mut self,
-            operands: &carried::XStore8Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore8Z,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeZ(
-            &mut self,
-            operands: &carried::XStore16LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore16LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeZ(
-            &mut self,
-            operands: &carried::XStore32LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore32LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeZ(
-            &mut self,
-            operands: &carried::XStore64LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore64LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32G32(
-            &mut self,
-            operands: &carried::XLoad8U32G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8U32G32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32G32(
-            &mut self,
-            operands: &carried::XLoad8S32G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8S32G32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32G32(
-            &mut self,
-            operands: &carried::XLoad16LeU32G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeU32G32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32G32(
-            &mut self,
-            operands: &carried::XLoad16LeS32G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeS32G32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeG32(
-            &mut self,
-            operands: &carried::XLoad32LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeG32(
-            &mut self,
-            operands: &carried::XLoad64LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad64LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8G32(
-            &mut self,
-            operands: &carried::XStore8G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore8G32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeG32(
-            &mut self,
-            operands: &carried::XStore16LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore16LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeG32(
-            &mut self,
-            operands: &carried::XStore32LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore32LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeG32(
-            &mut self,
-            operands: &carried::XStore64LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore64LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32G32Bne(
-            &mut self,
-            operands: &carried::XLoad8U32G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8U32G32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32G32Bne(
-            &mut self,
-            operands: &carried::XLoad8S32G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8S32G32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32G32Bne(
-            &mut self,
-            operands: &carried::XLoad16LeU32G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeU32G32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32G32Bne(
-            &mut self,
-            operands: &carried::XLoad16LeS32G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeS32G32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeG32Bne(
-            &mut self,
-            operands: &carried::XLoad32LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeG32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeG32Bne(
-            &mut self,
-            operands: &carried::XLoad64LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad64LeG32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8G32Bne(
-            &mut self,
-            operands: &carried::XStore8G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore8G32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeG32Bne(
-            &mut self,
-            operands: &carried::XStore16LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore16LeG32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeG32Bne(
-            &mut self,
-            operands: &carried::XStore32LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore32LeG32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeG32Bne(
-            &mut self,
-            operands: &carried::XStore64LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore64LeG32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PushFrame(
-            &mut self,
-            operands: &carried::PushFrame<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PushFrame,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PopFrame(
-            &mut self,
-            operands: &carried::PopFrame<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PopFrame,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PushFrameSave(
-            &mut self,
-            operands: &carried::PushFrameSave<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PushFrameSave,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PopFrameRestore(
-            &mut self,
-            operands: &carried::PopFrameRestore<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PopFrameRestore,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_StackAlloc32(
-            &mut self,
-            operands: &carried::StackAlloc32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::StackAlloc32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_StackFree32(
-            &mut self,
-            operands: &carried::StackFree32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::StackFree32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Zext8(&mut self, operands: &carried::Zext8<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Zext8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Zext16(
-            &mut self,
-            operands: &carried::Zext16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Zext16,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Zext32(
-            &mut self,
-            operands: &carried::Zext32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Zext32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Sext8(&mut self, operands: &carried::Sext8<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Sext8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Sext16(
-            &mut self,
-            operands: &carried::Sext16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Sext16,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Sext32(
-            &mut self,
-            operands: &carried::Sext32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Sext32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XAbs32(
-            &mut self,
-            operands: &carried::XAbs32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XAbs32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XAbs64(
-            &mut self,
-            operands: &carried::XAbs64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XAbs64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XDiv32S(
-            &mut self,
-            operands: &carried::XDiv32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XDiv32S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XDiv64S(
-            &mut self,
-            operands: &carried::XDiv64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XDiv64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XDiv32U(
-            &mut self,
-            operands: &carried::XDiv32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XDiv32U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XDiv64U(
-            &mut self,
-            operands: &carried::XDiv64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XDiv64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRem32S(
-            &mut self,
-            operands: &carried::XRem32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XRem32S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRem64S(
-            &mut self,
-            operands: &carried::XRem64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XRem64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRem32U(
-            &mut self,
-            operands: &carried::XRem32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XRem32U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRem64U(
-            &mut self,
-            operands: &carried::XRem64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XRem64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBand32(
-            &mut self,
-            operands: &carried::XBand32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XBand32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xband32S8(
-            &mut self,
-            operands: &carried::Xband32S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xband32S8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xband32S32(
-            &mut self,
-            operands: &carried::Xband32S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xband32S32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBand64(
-            &mut self,
-            operands: &carried::XBand64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XBand64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xband64S8(
-            &mut self,
-            operands: &carried::Xband64S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xband64S8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xband64S32(
-            &mut self,
-            operands: &carried::Xband64S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xband64S32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBor32(
-            &mut self,
-            operands: &carried::XBor32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XBor32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbor32S8(
-            &mut self,
-            operands: &carried::Xbor32S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbor32S8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbor32S32(
-            &mut self,
-            operands: &carried::Xbor32S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbor32S32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBor64(
-            &mut self,
-            operands: &carried::XBor64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XBor64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbor64S8(
-            &mut self,
-            operands: &carried::Xbor64S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbor64S8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbor64S32(
-            &mut self,
-            operands: &carried::Xbor64S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbor64S32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBxor32(
-            &mut self,
-            operands: &carried::XBxor32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XBxor32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbxor32S8(
-            &mut self,
-            operands: &carried::Xbxor32S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbxor32S8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbxor32S32(
-            &mut self,
-            operands: &carried::Xbxor32S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbxor32S32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBxor64(
-            &mut self,
-            operands: &carried::XBxor64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XBxor64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbxor64S8(
-            &mut self,
-            operands: &carried::Xbxor64S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbxor64S8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbxor64S32(
-            &mut self,
-            operands: &carried::Xbxor64S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbxor64S32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBnot32(
-            &mut self,
-            operands: &carried::XBnot32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XBnot32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBnot64(
-            &mut self,
-            operands: &carried::XBnot64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XBnot64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmin32U(
-            &mut self,
-            operands: &carried::Xmin32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmin32U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmin32S(
-            &mut self,
-            operands: &carried::Xmin32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmin32S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmax32U(
-            &mut self,
-            operands: &carried::Xmax32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmax32U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmax32S(
-            &mut self,
-            operands: &carried::Xmax32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmax32S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmin64U(
-            &mut self,
-            operands: &carried::Xmin64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmin64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmin64S(
-            &mut self,
-            operands: &carried::Xmin64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmin64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmax64U(
-            &mut self,
-            operands: &carried::Xmax64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmax64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmax64S(
-            &mut self,
-            operands: &carried::Xmax64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xmax64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XSelect32(
-            &mut self,
-            operands: &carried::XSelect32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XSelect32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XSelect64(
-            &mut self,
-            operands: &carried::XSelect64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XSelect64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Trap(&mut self, operands: &carried::Trap<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Trap,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_CallIndirectHost(
-            &mut self,
-            operands: &carried::CallIndirectHost<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::CallIndirectHost,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xpcadd(
-            &mut self,
-            operands: &carried::Xpcadd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xpcadd,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XmovFp(
-            &mut self,
-            operands: &carried::XmovFp<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XmovFp,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XmovLr(
-            &mut self,
-            operands: &carried::XmovLr<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XmovLr,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Bswap16(
-            &mut self,
-            operands: &carried::Bswap16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Bswap16,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Bswap32(
-            &mut self,
-            operands: &carried::Bswap32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Bswap32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Bswap64(
-            &mut self,
-            operands: &carried::Bswap64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Bswap64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd32UoverflowTrap(
-            &mut self,
-            operands: &carried::Xadd32UoverflowTrap<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xadd32UoverflowTrap,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd64UoverflowTrap(
-            &mut self,
-            operands: &carried::Xadd64UoverflowTrap<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xadd64UoverflowTrap,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XMulHi64S(
-            &mut self,
-            operands: &carried::XMulHi64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XMulHi64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XMulHi64U(
-            &mut self,
-            operands: &carried::XMulHi64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XMulHi64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbmask32(
-            &mut self,
-            operands: &carried::Xbmask32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbmask32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbmask64(
-            &mut self,
-            operands: &carried::Xbmask64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xbmask64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16BeU32O32(
-            &mut self,
-            operands: &carried::XLoad16BeU32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16BeU32O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16BeS32O32(
-            &mut self,
-            operands: &carried::XLoad16BeS32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16BeS32O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32BeO32(
-            &mut self,
-            operands: &carried::XLoad32BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32BeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64BeO32(
-            &mut self,
-            operands: &carried::XLoad64BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad64BeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16BeO32(
-            &mut self,
-            operands: &carried::XStore16BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore16BeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32BeO32(
-            &mut self,
-            operands: &carried::XStore32BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore32BeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64BeO32(
-            &mut self,
-            operands: &carried::XStore64BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore64BeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload32BeO32(
-            &mut self,
-            operands: &carried::Fload32BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fload32BeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload64BeO32(
-            &mut self,
-            operands: &carried::Fload64BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fload64BeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore32BeO32(
-            &mut self,
-            operands: &carried::Fstore32BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fstore32BeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore64BeO32(
-            &mut self,
-            operands: &carried::Fstore64BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fstore64BeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload32LeO32(
-            &mut self,
-            operands: &carried::Fload32LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fload32LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload64LeO32(
-            &mut self,
-            operands: &carried::Fload64LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fload64LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore32LeO32(
-            &mut self,
-            operands: &carried::Fstore32LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fstore32LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore64LeO32(
-            &mut self,
-            operands: &carried::Fstore64LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fstore64LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload32LeZ(
-            &mut self,
-            operands: &carried::Fload32LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fload32LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload64LeZ(
-            &mut self,
-            operands: &carried::Fload64LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fload64LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore32LeZ(
-            &mut self,
-            operands: &carried::Fstore32LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fstore32LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore64LeZ(
-            &mut self,
-            operands: &carried::Fstore64LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fstore64LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload32LeG32(
-            &mut self,
-            operands: &carried::Fload32LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fload32LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload64LeG32(
-            &mut self,
-            operands: &carried::Fload64LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fload64LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore32LeG32(
-            &mut self,
-            operands: &carried::Fstore32LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fstore32LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore64LeG32(
-            &mut self,
-            operands: &carried::Fstore64LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fstore64LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad128O32(
-            &mut self,
-            operands: &carried::VLoad128O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VLoad128O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vstore128LeO32(
-            &mut self,
-            operands: &carried::Vstore128LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Vstore128LeO32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad128Z(
-            &mut self,
-            operands: &carried::VLoad128Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VLoad128Z,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vstore128LeZ(
-            &mut self,
-            operands: &carried::Vstore128LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Vstore128LeZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad128G32(
-            &mut self,
-            operands: &carried::VLoad128G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VLoad128G32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vstore128LeG32(
-            &mut self,
-            operands: &carried::Vstore128LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Vstore128LeG32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmov(&mut self, operands: &carried::Fmov<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fmov,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vmov(&mut self, operands: &carried::Vmov<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Vmov,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BitcastIntFromFloat32(
-            &mut self,
-            operands: &carried::BitcastIntFromFloat32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BitcastIntFromFloat32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BitcastIntFromFloat64(
-            &mut self,
-            operands: &carried::BitcastIntFromFloat64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BitcastIntFromFloat64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BitcastFloatFromInt32(
-            &mut self,
-            operands: &carried::BitcastFloatFromInt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BitcastFloatFromInt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BitcastFloatFromInt64(
-            &mut self,
-            operands: &carried::BitcastFloatFromInt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::BitcastFloatFromInt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FConst32(
-            &mut self,
-            operands: &carried::FConst32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::FConst32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FConst64(
-            &mut self,
-            operands: &carried::FConst64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::FConst64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Feq32(&mut self, operands: &carried::Feq32<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Feq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fneq32(
-            &mut self,
-            operands: &carried::Fneq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fneq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Flt32(&mut self, operands: &carried::Flt32<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Flt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Flteq32(
-            &mut self,
-            operands: &carried::Flteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Flteq32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Feq64(&mut self, operands: &carried::Feq64<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Feq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fneq64(
-            &mut self,
-            operands: &carried::Fneq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fneq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Flt64(&mut self, operands: &carried::Flt64<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Flt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Flteq64(
-            &mut self,
-            operands: &carried::Flteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Flteq64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FSelect32(
-            &mut self,
-            operands: &carried::FSelect32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::FSelect32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FSelect64(
-            &mut self,
-            operands: &carried::FSelect64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::FSelect64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromF64(
-            &mut self,
-            operands: &carried::F32FromF64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F32FromF64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromF32(
-            &mut self,
-            operands: &carried::F64FromF32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F64FromF32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromX32S(
-            &mut self,
-            operands: &carried::F32FromX32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F32FromX32S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromX32U(
-            &mut self,
-            operands: &carried::F32FromX32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F32FromX32U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromX64S(
-            &mut self,
-            operands: &carried::F32FromX64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F32FromX64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromX64U(
-            &mut self,
-            operands: &carried::F32FromX64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F32FromX64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromX32S(
-            &mut self,
-            operands: &carried::F64FromX32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F64FromX32S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromX32U(
-            &mut self,
-            operands: &carried::F64FromX32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F64FromX32U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromX64S(
-            &mut self,
-            operands: &carried::F64FromX64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F64FromX64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromX64U(
-            &mut self,
-            operands: &carried::F64FromX64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::F64FromX64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF32S(
-            &mut self,
-            operands: &carried::X32FromF32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X32FromF32S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF32U(
-            &mut self,
-            operands: &carried::X32FromF32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X32FromF32U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF64S(
-            &mut self,
-            operands: &carried::X32FromF64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X32FromF64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF64U(
-            &mut self,
-            operands: &carried::X32FromF64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X32FromF64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF32S(
-            &mut self,
-            operands: &carried::X64FromF32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X64FromF32S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF32U(
-            &mut self,
-            operands: &carried::X64FromF32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X64FromF32U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF64S(
-            &mut self,
-            operands: &carried::X64FromF64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X64FromF64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF64U(
-            &mut self,
-            operands: &carried::X64FromF64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X64FromF64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF32SSat(
-            &mut self,
-            operands: &carried::X32FromF32SSat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X32FromF32SSat,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF32USat(
-            &mut self,
-            operands: &carried::X32FromF32USat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X32FromF32USat,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF64SSat(
-            &mut self,
-            operands: &carried::X32FromF64SSat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X32FromF64SSat,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF64USat(
-            &mut self,
-            operands: &carried::X32FromF64USat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X32FromF64USat,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF32SSat(
-            &mut self,
-            operands: &carried::X64FromF32SSat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X64FromF32SSat,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF32USat(
-            &mut self,
-            operands: &carried::X64FromF32USat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X64FromF32USat,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF64SSat(
-            &mut self,
-            operands: &carried::X64FromF64SSat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X64FromF64SSat,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF64USat(
-            &mut self,
-            operands: &carried::X64FromF64USat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::X64FromF64USat,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FCopySign32(
-            &mut self,
-            operands: &carried::FCopySign32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::FCopySign32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FCopySign64(
-            &mut self,
-            operands: &carried::FCopySign64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::FCopySign64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fadd32(
-            &mut self,
-            operands: &carried::Fadd32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fadd32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fsub32(
-            &mut self,
-            operands: &carried::Fsub32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fsub32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmul32(
-            &mut self,
-            operands: &carried::Fmul32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fmul32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fdiv32(
-            &mut self,
-            operands: &carried::Fdiv32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fdiv32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmaximum32(
-            &mut self,
-            operands: &carried::Fmaximum32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fmaximum32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fminimum32(
-            &mut self,
-            operands: &carried::Fminimum32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fminimum32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ftrunc32(
-            &mut self,
-            operands: &carried::Ftrunc32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Ftrunc32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ffloor32(
-            &mut self,
-            operands: &carried::Ffloor32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Ffloor32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fceil32(
-            &mut self,
-            operands: &carried::Fceil32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fceil32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fnearest32(
-            &mut self,
-            operands: &carried::Fnearest32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fnearest32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fsqrt32(
-            &mut self,
-            operands: &carried::Fsqrt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fsqrt32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fneg32(
-            &mut self,
-            operands: &carried::Fneg32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fneg32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fabs32(
-            &mut self,
-            operands: &carried::Fabs32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fabs32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fadd64(
-            &mut self,
-            operands: &carried::Fadd64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fadd64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fsub64(
-            &mut self,
-            operands: &carried::Fsub64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fsub64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmul64(
-            &mut self,
-            operands: &carried::Fmul64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fmul64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fdiv64(
-            &mut self,
-            operands: &carried::Fdiv64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fdiv64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmaximum64(
-            &mut self,
-            operands: &carried::Fmaximum64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fmaximum64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fminimum64(
-            &mut self,
-            operands: &carried::Fminimum64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fminimum64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ftrunc64(
-            &mut self,
-            operands: &carried::Ftrunc64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Ftrunc64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ffloor64(
-            &mut self,
-            operands: &carried::Ffloor64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Ffloor64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fceil64(
-            &mut self,
-            operands: &carried::Fceil64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fceil64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fnearest64(
-            &mut self,
-            operands: &carried::Fnearest64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fnearest64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fsqrt64(
-            &mut self,
-            operands: &carried::Fsqrt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fsqrt64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fneg64(
-            &mut self,
-            operands: &carried::Fneg64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fneg64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fabs64(
-            &mut self,
-            operands: &carried::Fabs64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Fabs64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vconst128(
-            &mut self,
-            operands: &carried::Vconst128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Vconst128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad8x8SZ(
-            &mut self,
-            operands: &carried::VLoad8x8SZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VLoad8x8SZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad8x8UZ(
-            &mut self,
-            operands: &carried::VLoad8x8UZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VLoad8x8UZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad16x4LeSZ(
-            &mut self,
-            operands: &carried::VLoad16x4LeSZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VLoad16x4LeSZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad16x4LeUZ(
-            &mut self,
-            operands: &carried::VLoad16x4LeUZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VLoad16x4LeUZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad32x2LeSZ(
-            &mut self,
-            operands: &carried::VLoad32x2LeSZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VLoad32x2LeSZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad32x2LeUZ(
-            &mut self,
-            operands: &carried::VLoad32x2LeUZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VLoad32x2LeUZ,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XExtractV8x16(
-            &mut self,
-            operands: &carried::XExtractV8x16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XExtractV8x16,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XExtractV16x8(
-            &mut self,
-            operands: &carried::XExtractV16x8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XExtractV16x8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XExtractV32x4(
-            &mut self,
-            operands: &carried::XExtractV32x4<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XExtractV32x4,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XExtractV64x2(
-            &mut self,
-            operands: &carried::XExtractV64x2<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XExtractV64x2,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FExtractV32x4(
-            &mut self,
-            operands: &carried::FExtractV32x4<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::FExtractV32x4,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FExtractV64x2(
-            &mut self,
-            operands: &carried::FExtractV64x2<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::FExtractV64x2,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertX8(
-            &mut self,
-            operands: &carried::VInsertX8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VInsertX8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertX16(
-            &mut self,
-            operands: &carried::VInsertX16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VInsertX16,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertX32(
-            &mut self,
-            operands: &carried::VInsertX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VInsertX32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertX64(
-            &mut self,
-            operands: &carried::VInsertX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VInsertX64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertF32(
-            &mut self,
-            operands: &carried::VInsertF32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VInsertF32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertF64(
-            &mut self,
-            operands: &carried::VInsertF64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VInsertF64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VShuffle(
-            &mut self,
-            operands: &carried::VShuffle<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VShuffle,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd128(
-            &mut self,
-            operands: &carried::Xadd128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xadd128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub128(
-            &mut self,
-            operands: &carried::Xsub128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xsub128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xwidemul64S(
-            &mut self,
-            operands: &carried::Xwidemul64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xwidemul64S,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xwidemul64U(
-            &mut self,
-            operands: &carried::Xwidemul64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::Xwidemul64U,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI8(
-            &mut self,
-            operands: &carried::AtomicLoadI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicLoadI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI16Little(
-            &mut self,
-            operands: &carried::AtomicLoadI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicLoadI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI16Big(
-            &mut self,
-            operands: &carried::AtomicLoadI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicLoadI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI32Little(
-            &mut self,
-            operands: &carried::AtomicLoadI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicLoadI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI32Big(
-            &mut self,
-            operands: &carried::AtomicLoadI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicLoadI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI64Little(
-            &mut self,
-            operands: &carried::AtomicLoadI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicLoadI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI64Big(
-            &mut self,
-            operands: &carried::AtomicLoadI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicLoadI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI8(
-            &mut self,
-            operands: &carried::AtomicStoreI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicStoreI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI16Little(
-            &mut self,
-            operands: &carried::AtomicStoreI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicStoreI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI16Big(
-            &mut self,
-            operands: &carried::AtomicStoreI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicStoreI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI32Little(
-            &mut self,
-            operands: &carried::AtomicStoreI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicStoreI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI32Big(
-            &mut self,
-            operands: &carried::AtomicStoreI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicStoreI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI64Little(
-            &mut self,
-            operands: &carried::AtomicStoreI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicStoreI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI64Big(
-            &mut self,
-            operands: &carried::AtomicStoreI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicStoreI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI8(
-            &mut self,
-            operands: &carried::AtomicCompareAndSwapI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicCompareAndSwapI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI16Little(
-            &mut self,
-            operands: &carried::AtomicCompareAndSwapI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicCompareAndSwapI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI16Big(
-            &mut self,
-            operands: &carried::AtomicCompareAndSwapI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicCompareAndSwapI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI32Little(
-            &mut self,
-            operands: &carried::AtomicCompareAndSwapI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicCompareAndSwapI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI32Big(
-            &mut self,
-            operands: &carried::AtomicCompareAndSwapI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicCompareAndSwapI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI64Little(
-            &mut self,
-            operands: &carried::AtomicCompareAndSwapI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicCompareAndSwapI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI64Big(
-            &mut self,
-            operands: &carried::AtomicCompareAndSwapI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicCompareAndSwapI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI8(
-            &mut self,
-            operands: &carried::AtomicAddI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAddI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI16Little(
-            &mut self,
-            operands: &carried::AtomicAddI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAddI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI16Big(
-            &mut self,
-            operands: &carried::AtomicAddI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAddI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI32Little(
-            &mut self,
-            operands: &carried::AtomicAddI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAddI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI32Big(
-            &mut self,
-            operands: &carried::AtomicAddI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAddI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI64Little(
-            &mut self,
-            operands: &carried::AtomicAddI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAddI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI64Big(
-            &mut self,
-            operands: &carried::AtomicAddI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAddI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI8(
-            &mut self,
-            operands: &carried::AtomicSubI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSubI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI16Little(
-            &mut self,
-            operands: &carried::AtomicSubI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSubI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI16Big(
-            &mut self,
-            operands: &carried::AtomicSubI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSubI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI32Little(
-            &mut self,
-            operands: &carried::AtomicSubI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSubI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI32Big(
-            &mut self,
-            operands: &carried::AtomicSubI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSubI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI64Little(
-            &mut self,
-            operands: &carried::AtomicSubI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSubI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI64Big(
-            &mut self,
-            operands: &carried::AtomicSubI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSubI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI8(
-            &mut self,
-            operands: &carried::AtomicAndI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAndI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI16Little(
-            &mut self,
-            operands: &carried::AtomicAndI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAndI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI16Big(
-            &mut self,
-            operands: &carried::AtomicAndI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAndI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI32Little(
-            &mut self,
-            operands: &carried::AtomicAndI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAndI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI32Big(
-            &mut self,
-            operands: &carried::AtomicAndI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAndI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI64Little(
-            &mut self,
-            operands: &carried::AtomicAndI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAndI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI64Big(
-            &mut self,
-            operands: &carried::AtomicAndI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicAndI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI8(
-            &mut self,
-            operands: &carried::AtomicNandI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicNandI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI16Little(
-            &mut self,
-            operands: &carried::AtomicNandI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicNandI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI16Big(
-            &mut self,
-            operands: &carried::AtomicNandI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicNandI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI32Little(
-            &mut self,
-            operands: &carried::AtomicNandI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicNandI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI32Big(
-            &mut self,
-            operands: &carried::AtomicNandI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicNandI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI64Little(
-            &mut self,
-            operands: &carried::AtomicNandI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicNandI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI64Big(
-            &mut self,
-            operands: &carried::AtomicNandI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicNandI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI8(
-            &mut self,
-            operands: &carried::AtomicOrI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicOrI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI16Little(
-            &mut self,
-            operands: &carried::AtomicOrI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicOrI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI16Big(
-            &mut self,
-            operands: &carried::AtomicOrI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicOrI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI32Little(
-            &mut self,
-            operands: &carried::AtomicOrI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicOrI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI32Big(
-            &mut self,
-            operands: &carried::AtomicOrI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicOrI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI64Little(
-            &mut self,
-            operands: &carried::AtomicOrI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicOrI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI64Big(
-            &mut self,
-            operands: &carried::AtomicOrI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicOrI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI8(
-            &mut self,
-            operands: &carried::AtomicXorI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicXorI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI16Little(
-            &mut self,
-            operands: &carried::AtomicXorI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicXorI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI16Big(
-            &mut self,
-            operands: &carried::AtomicXorI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicXorI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI32Little(
-            &mut self,
-            operands: &carried::AtomicXorI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicXorI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI32Big(
-            &mut self,
-            operands: &carried::AtomicXorI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicXorI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI64Little(
-            &mut self,
-            operands: &carried::AtomicXorI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicXorI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI64Big(
-            &mut self,
-            operands: &carried::AtomicXorI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicXorI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI8(
-            &mut self,
-            operands: &carried::AtomicExchangeI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicExchangeI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI16Little(
-            &mut self,
-            operands: &carried::AtomicExchangeI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicExchangeI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI16Big(
-            &mut self,
-            operands: &carried::AtomicExchangeI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicExchangeI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI32Little(
-            &mut self,
-            operands: &carried::AtomicExchangeI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicExchangeI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI32Big(
-            &mut self,
-            operands: &carried::AtomicExchangeI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicExchangeI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI64Little(
-            &mut self,
-            operands: &carried::AtomicExchangeI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicExchangeI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI64Big(
-            &mut self,
-            operands: &carried::AtomicExchangeI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicExchangeI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI8(
-            &mut self,
-            operands: &carried::AtomicSignedMinI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMinI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI16Little(
-            &mut self,
-            operands: &carried::AtomicSignedMinI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMinI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI16Big(
-            &mut self,
-            operands: &carried::AtomicSignedMinI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMinI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI32Little(
-            &mut self,
-            operands: &carried::AtomicSignedMinI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMinI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI32Big(
-            &mut self,
-            operands: &carried::AtomicSignedMinI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMinI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI64Little(
-            &mut self,
-            operands: &carried::AtomicSignedMinI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMinI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI64Big(
-            &mut self,
-            operands: &carried::AtomicSignedMinI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMinI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI8(
-            &mut self,
-            operands: &carried::AtomicSignedMaxI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMaxI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI16Little(
-            &mut self,
-            operands: &carried::AtomicSignedMaxI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMaxI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI16Big(
-            &mut self,
-            operands: &carried::AtomicSignedMaxI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMaxI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI32Little(
-            &mut self,
-            operands: &carried::AtomicSignedMaxI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMaxI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI32Big(
-            &mut self,
-            operands: &carried::AtomicSignedMaxI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMaxI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI64Little(
-            &mut self,
-            operands: &carried::AtomicSignedMaxI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMaxI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI64Big(
-            &mut self,
-            operands: &carried::AtomicSignedMaxI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicSignedMaxI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI8(
-            &mut self,
-            operands: &carried::AtomicUnsignedMinI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMinI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI16Little(
-            &mut self,
-            operands: &carried::AtomicUnsignedMinI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMinI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI16Big(
-            &mut self,
-            operands: &carried::AtomicUnsignedMinI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMinI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI32Little(
-            &mut self,
-            operands: &carried::AtomicUnsignedMinI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMinI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI32Big(
-            &mut self,
-            operands: &carried::AtomicUnsignedMinI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMinI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI64Little(
-            &mut self,
-            operands: &carried::AtomicUnsignedMinI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMinI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI64Big(
-            &mut self,
-            operands: &carried::AtomicUnsignedMinI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMinI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI8(
-            &mut self,
-            operands: &carried::AtomicUnsignedMaxI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMaxI8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI16Little(
-            &mut self,
-            operands: &carried::AtomicUnsignedMaxI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMaxI16Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI16Big(
-            &mut self,
-            operands: &carried::AtomicUnsignedMaxI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMaxI16Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI32Little(
-            &mut self,
-            operands: &carried::AtomicUnsignedMaxI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMaxI32Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI32Big(
-            &mut self,
-            operands: &carried::AtomicUnsignedMaxI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMaxI32Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI64Little(
-            &mut self,
-            operands: &carried::AtomicUnsignedMaxI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMaxI64Little,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI64Big(
-            &mut self,
-            operands: &carried::AtomicUnsignedMaxI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicUnsignedMaxI64Big,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicFence(
-            &mut self,
-            operands: &carried::AtomicFence<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::AtomicFence,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSplat8X128(
-            &mut self,
-            operands: &carried::VectorSplat8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorSplat8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorLoadX128(
-            &mut self,
-            operands: &carried::VectorLoadX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorLoadX128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorStoreX128(
-            &mut self,
-            operands: &carried::VectorStoreX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorStoreX128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareEq8X128(
-            &mut self,
-            operands: &carried::VectorCompareEq8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorCompareEq8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorAndX128(
-            &mut self,
-            operands: &carried::VectorAndX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorAndX128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorOrX128(
-            &mut self,
-            operands: &carried::VectorOrX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorOrX128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorBitmask8X128(
-            &mut self,
-            operands: &carried::VectorBitmask8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorBitmask8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSwizzle8X128(
-            &mut self,
-            operands: &carried::VectorSwizzle8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorSwizzle8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftLeft8X128(
-            &mut self,
-            operands: &carried::VectorShiftLeft8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShiftLeft8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightUnsigned8X128(
-            &mut self,
-            operands: &carried::VectorShiftRightUnsigned8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShiftRightUnsigned8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightSigned8X128(
-            &mut self,
-            operands: &carried::VectorShiftRightSigned8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShiftRightSigned8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShuffle8X128(
-            &mut self,
-            operands: &carried::VectorShuffle8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShuffle8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareSlt8X128(
-            &mut self,
-            operands: &carried::VectorCompareSlt8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorCompareSlt8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareSlteq8X128(
-            &mut self,
-            operands: &carried::VectorCompareSlteq8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorCompareSlteq8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareUlt8X128(
-            &mut self,
-            operands: &carried::VectorCompareUlt8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorCompareUlt8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareUlteq8X128(
-            &mut self,
-            operands: &carried::VectorCompareUlteq8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorCompareUlteq8X128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSplat8X256(
-            &mut self,
-            operands: &carried::VectorSplat8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorSplat8X256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorLoadX256(
-            &mut self,
-            operands: &carried::VectorLoadX256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorLoadX256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorStoreX256(
-            &mut self,
-            operands: &carried::VectorStoreX256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorStoreX256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareEq8X256(
-            &mut self,
-            operands: &carried::VectorCompareEq8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorCompareEq8X256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorAndX256(
-            &mut self,
-            operands: &carried::VectorAndX256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorAndX256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorOrX256(
-            &mut self,
-            operands: &carried::VectorOrX256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorOrX256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorBitmask8X256(
-            &mut self,
-            operands: &carried::VectorBitmask8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorBitmask8X256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSwizzle8X256(
-            &mut self,
-            operands: &carried::VectorSwizzle8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorSwizzle8X256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftLeft8X256(
-            &mut self,
-            operands: &carried::VectorShiftLeft8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShiftLeft8X256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightUnsigned8X256(
-            &mut self,
-            operands: &carried::VectorShiftRightUnsigned8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShiftRightUnsigned8X256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightSigned8X256(
-            &mut self,
-            operands: &carried::VectorShiftRightSigned8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShiftRightSigned8X256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShuffle8X256(
-            &mut self,
-            operands: &carried::VectorShuffle8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShuffle8X256,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSplat8X512(
-            &mut self,
-            operands: &carried::VectorSplat8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorSplat8X512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorLoadX512(
-            &mut self,
-            operands: &carried::VectorLoadX512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorLoadX512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorStoreX512(
-            &mut self,
-            operands: &carried::VectorStoreX512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorStoreX512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareEq8X512(
-            &mut self,
-            operands: &carried::VectorCompareEq8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorCompareEq8X512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorAndX512(
-            &mut self,
-            operands: &carried::VectorAndX512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorAndX512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorOrX512(
-            &mut self,
-            operands: &carried::VectorOrX512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorOrX512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorBitmask8X512(
-            &mut self,
-            operands: &carried::VectorBitmask8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorBitmask8X512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSwizzle8X512(
-            &mut self,
-            operands: &carried::VectorSwizzle8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorSwizzle8X512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftLeft8X512(
-            &mut self,
-            operands: &carried::VectorShiftLeft8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShiftLeft8X512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightUnsigned8X512(
-            &mut self,
-            operands: &carried::VectorShiftRightUnsigned8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShiftRightUnsigned8X512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightSigned8X512(
-            &mut self,
-            operands: &carried::VectorShiftRightSigned8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShiftRightSigned8X512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShuffle8X512(
-            &mut self,
-            operands: &carried::VectorShuffle8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorShuffle8X512,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32O64(
-            &mut self,
-            operands: &carried::XLoad8U32O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8U32O64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32O64(
-            &mut self,
-            operands: &carried::XLoad8S32O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8S32O64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32O64(
-            &mut self,
-            operands: &carried::XLoad16LeU32O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeU32O64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32O64(
-            &mut self,
-            operands: &carried::XLoad16LeS32O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeS32O64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeO64(
-            &mut self,
-            operands: &carried::XLoad32LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeO64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeO64(
-            &mut self,
-            operands: &carried::XLoad64LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad64LeO64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8O64(
-            &mut self,
-            operands: &carried::XStore8O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore8O64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeO64(
-            &mut self,
-            operands: &carried::XStore16LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore16LeO64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeO64(
-            &mut self,
-            operands: &carried::XStore32LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore32LeO64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeO64(
-            &mut self,
-            operands: &carried::XStore64LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore64LeO64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32G64(
-            &mut self,
-            operands: &carried::XLoad8U32G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8U32G64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32G64(
-            &mut self,
-            operands: &carried::XLoad8S32G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8S32G64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32G64(
-            &mut self,
-            operands: &carried::XLoad16LeU32G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeU32G64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32G64(
-            &mut self,
-            operands: &carried::XLoad16LeS32G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeS32G64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeG64(
-            &mut self,
-            operands: &carried::XLoad32LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeG64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeG64(
-            &mut self,
-            operands: &carried::XLoad64LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad64LeG64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8G64(
-            &mut self,
-            operands: &carried::XStore8G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore8G64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeG64(
-            &mut self,
-            operands: &carried::XStore16LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore16LeG64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeG64(
-            &mut self,
-            operands: &carried::XStore32LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore32LeG64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeG64(
-            &mut self,
-            operands: &carried::XStore64LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore64LeG64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64O32(
-            &mut self,
-            operands: &carried::XLoad32LeS64O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeS64O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64Z(
-            &mut self,
-            operands: &carried::XLoad32LeS64Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeS64Z,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64G32(
-            &mut self,
-            operands: &carried::XLoad32LeS64G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeS64G32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64G32Bne(
-            &mut self,
-            operands: &carried::XLoad32LeS64G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeS64G32Bne,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64O64(
-            &mut self,
-            operands: &carried::XLoad32LeS64O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeS64O64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64G64(
-            &mut self,
-            operands: &carried::XLoad32LeS64G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeS64G64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32BeS64O32(
-            &mut self,
-            operands: &carried::XLoad32BeS64O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32BeS64O32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorXorX128(
-            &mut self,
-            operands: &carried::VectorXorX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::VectorXorX128,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32X32(
-            &mut self,
-            operands: &carried::XLoad8U32X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8U32X32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32X32(
-            &mut self,
-            operands: &carried::XLoad8S32X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8S32X32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32X32(
-            &mut self,
-            operands: &carried::XLoad16LeU32X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeU32X32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32X32(
-            &mut self,
-            operands: &carried::XLoad16LeS32X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeS32X32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeX32(
-            &mut self,
-            operands: &carried::XLoad32LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeX32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeX32(
-            &mut self,
-            operands: &carried::XLoad64LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad64LeX32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64X32(
-            &mut self,
-            operands: &carried::XLoad32LeS64X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeS64X32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8X32(
-            &mut self,
-            operands: &carried::XStore8X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore8X32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeX32(
-            &mut self,
-            operands: &carried::XStore16LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore16LeX32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeX32(
-            &mut self,
-            operands: &carried::XStore32LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore32LeX32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeX32(
-            &mut self,
-            operands: &carried::XStore64LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore64LeX32,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32X64(
-            &mut self,
-            operands: &carried::XLoad8U32X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8U32X64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32X64(
-            &mut self,
-            operands: &carried::XLoad8S32X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad8S32X64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32X64(
-            &mut self,
-            operands: &carried::XLoad16LeU32X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeU32X64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32X64(
-            &mut self,
-            operands: &carried::XLoad16LeS32X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad16LeS32X64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeX64(
-            &mut self,
-            operands: &carried::XLoad32LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeX64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeX64(
-            &mut self,
-            operands: &carried::XLoad64LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad64LeX64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64X64(
-            &mut self,
-            operands: &carried::XLoad32LeS64X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XLoad32LeS64X64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8X64(
-            &mut self,
-            operands: &carried::XStore8X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore8X64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeX64(
-            &mut self,
-            operands: &carried::XStore16LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore16LeX64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeX64(
-            &mut self,
-            operands: &carried::XStore32LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore32LeX64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeX64(
-            &mut self,
-            operands: &carried::XStore64LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XStore64LeX64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryCopy(
-            &mut self,
-            operands: &carried::MemoryCopy<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::MemoryCopy,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryMove(
-            &mut self,
-            operands: &carried::MemoryMove<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::MemoryMove,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemorySet(
-            &mut self,
-            operands: &carried::MemorySet<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::MemorySet,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryCompare(
-            &mut self,
-            operands: &carried::MemoryCompare<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::MemoryCompare,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryCopy8(
-            &mut self,
-            operands: &carried::MemoryCopy8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::MemoryCopy8,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryCopy64(
-            &mut self,
-            operands: &carried::MemoryCopy64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::MemoryCopy64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_DataAddress(
-            &mut self,
-            operands: &carried::DataAddress<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::DataAddress,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FunctionAddress(
-            &mut self,
-            operands: &carried::FunctionAddress<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::FunctionAddress,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_EpipeRunHost(
-            &mut self,
-            operands: &carried::EpipeRunHost<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::EpipeRunHost,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkRead(
-            &mut self,
-            operands: &carried::RuntimeWorkRead<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::RuntimeWorkRead,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkAbort(
-            &mut self,
-            operands: &carried::RuntimeWorkAbort<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::RuntimeWorkAbort,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkWake(
-            &mut self,
-            operands: &carried::RuntimeWorkWake<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::RuntimeWorkWake,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkWakeCurrent(
-            &mut self,
-            operands: &carried::RuntimeWorkWakeCurrent<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::RuntimeWorkWakeCurrent,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad8Abs(
-            &mut self,
-            operands: &carried::PacketDataLoad8Abs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketDataLoad8Abs,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad16BeAbs(
-            &mut self,
-            operands: &carried::PacketDataLoad16BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketDataLoad16BeAbs,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad32BeAbs(
-            &mut self,
-            operands: &carried::PacketDataLoad32BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketDataLoad32BeAbs,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad8Ind(
-            &mut self,
-            operands: &carried::PacketDataLoad8Ind<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketDataLoad8Ind,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad16BeInd(
-            &mut self,
-            operands: &carried::PacketDataLoad16BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketDataLoad16BeInd,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad32BeInd(
-            &mut self,
-            operands: &carried::PacketDataLoad32BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketDataLoad32BeInd,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad8Abs(
-            &mut self,
-            operands: &carried::PacketMacLoad8Abs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketMacLoad8Abs,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad16BeAbs(
-            &mut self,
-            operands: &carried::PacketMacLoad16BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketMacLoad16BeAbs,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad32BeAbs(
-            &mut self,
-            operands: &carried::PacketMacLoad32BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketMacLoad32BeAbs,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad8Ind(
-            &mut self,
-            operands: &carried::PacketMacLoad8Ind<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketMacLoad8Ind,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad16BeInd(
-            &mut self,
-            operands: &carried::PacketMacLoad16BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketMacLoad16BeInd,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad32BeInd(
-            &mut self,
-            operands: &carried::PacketMacLoad32BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketMacLoad32BeInd,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad8Abs(
-            &mut self,
-            operands: &carried::PacketNetworkLoad8Abs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketNetworkLoad8Abs,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad16BeAbs(
-            &mut self,
-            operands: &carried::PacketNetworkLoad16BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketNetworkLoad16BeAbs,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad32BeAbs(
-            &mut self,
-            operands: &carried::PacketNetworkLoad32BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketNetworkLoad32BeAbs,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad8Ind(
-            &mut self,
-            operands: &carried::PacketNetworkLoad8Ind<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketNetworkLoad8Ind,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad16BeInd(
-            &mut self,
-            operands: &carried::PacketNetworkLoad16BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketNetworkLoad16BeInd,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad32BeInd(
-            &mut self,
-            operands: &carried::PacketNetworkLoad32BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketNetworkLoad32BeInd,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataStart(
-            &mut self,
-            operands: &carried::PacketDataStart<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketDataStart,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataEnd(
-            &mut self,
-            operands: &carried::PacketDataEnd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketDataEnd,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataRange(
-            &mut self,
-            operands: &carried::PacketDataRange<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::PacketDataRange,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XSpill64(
-            &mut self,
-            operands: &carried::XSpill64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XSpill64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRestore64(
-            &mut self,
-            operands: &carried::XRestore64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: format!("{operands:?}"),
-                row: Opcode::XRestore64,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn select(
-            &self,
-            _selecting: Selecting<'_, '_, Self::Emit>,
-        ) -> Result<usize> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn finish(
-            &self,
-            _finishing: Finishing<'_, Self::Emit>,
-        ) -> Result<usize> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn open(&mut self, _record: u32) -> Result<()> {
-            Ok(())
-        }
-
-        #[inline]
-        fn close(&mut self) -> Result<usize> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn emit_label(&mut self, _labeled: Labeled) -> Result<()> {
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_call_foreign(&mut self, _called: Called) -> Result<()> {
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_trap(&mut self, _trapped: Trapped) -> Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Emitter for Forgetting {
-        type Emit = ();
-
-        const REGISTERS: usize = 0;
-
-        #[inline]
-        fn emit_Nop(&mut self, _operands: &carried::Nop<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ret(&mut self, _operands: &carried::Ret<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call(&mut self, _operands: &carried::Call<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call1(&mut self, _operands: &carried::Call1<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call2(&mut self, _operands: &carried::Call2<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call3(&mut self, _operands: &carried::Call3<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Call4(&mut self, _operands: &carried::Call4<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_CallIndirect(
-            &mut self,
-            _operands: &carried::CallIndirect<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Jump(&mut self, _operands: &carried::Jump<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIf(&mut self, _operands: &carried::BrIf<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfNot(
-            &mut self,
-            _operands: &carried::BrIfNot<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq32(
-            &mut self,
-            _operands: &carried::BrIfXeq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq32(
-            &mut self,
-            _operands: &carried::BrIfXneq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt32(
-            &mut self,
-            _operands: &carried::BrIfXslt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq32(
-            &mut self,
-            _operands: &carried::BrIfXslteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult32(
-            &mut self,
-            _operands: &carried::BrIfXult32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq32(
-            &mut self,
-            _operands: &carried::BrIfXulteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq64(
-            &mut self,
-            _operands: &carried::BrIfXeq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq64(
-            &mut self,
-            _operands: &carried::BrIfXneq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt64(
-            &mut self,
-            _operands: &carried::BrIfXslt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq64(
-            &mut self,
-            _operands: &carried::BrIfXslteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult64(
-            &mut self,
-            _operands: &carried::BrIfXult64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq64(
-            &mut self,
-            _operands: &carried::BrIfXulteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq32I8(
-            &mut self,
-            _operands: &carried::BrIfXeq32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq32I32(
-            &mut self,
-            _operands: &carried::BrIfXeq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq32I8(
-            &mut self,
-            _operands: &carried::BrIfXneq32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq32I32(
-            &mut self,
-            _operands: &carried::BrIfXneq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt32I8(
-            &mut self,
-            _operands: &carried::BrIfXslt32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt32I32(
-            &mut self,
-            _operands: &carried::BrIfXslt32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt32I8(
-            &mut self,
-            _operands: &carried::BrIfXsgt32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt32I32(
-            &mut self,
-            _operands: &carried::BrIfXsgt32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq32I8(
-            &mut self,
-            _operands: &carried::BrIfXslteq32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq32I32(
-            &mut self,
-            _operands: &carried::BrIfXslteq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq32I8(
-            &mut self,
-            _operands: &carried::BrIfXsgteq32I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq32I32(
-            &mut self,
-            _operands: &carried::BrIfXsgteq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult32U8(
-            &mut self,
-            _operands: &carried::BrIfXult32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult32U32(
-            &mut self,
-            _operands: &carried::BrIfXult32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq32U8(
-            &mut self,
-            _operands: &carried::BrIfXulteq32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq32U32(
-            &mut self,
-            _operands: &carried::BrIfXulteq32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt32U8(
-            &mut self,
-            _operands: &carried::BrIfXugt32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt32U32(
-            &mut self,
-            _operands: &carried::BrIfXugt32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq32U8(
-            &mut self,
-            _operands: &carried::BrIfXugteq32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq32U32(
-            &mut self,
-            _operands: &carried::BrIfXugteq32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq64I8(
-            &mut self,
-            _operands: &carried::BrIfXeq64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXeq64I32(
-            &mut self,
-            _operands: &carried::BrIfXeq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq64I8(
-            &mut self,
-            _operands: &carried::BrIfXneq64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXneq64I32(
-            &mut self,
-            _operands: &carried::BrIfXneq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt64I8(
-            &mut self,
-            _operands: &carried::BrIfXslt64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslt64I32(
-            &mut self,
-            _operands: &carried::BrIfXslt64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt64I8(
-            &mut self,
-            _operands: &carried::BrIfXsgt64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt64I32(
-            &mut self,
-            _operands: &carried::BrIfXsgt64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq64I8(
-            &mut self,
-            _operands: &carried::BrIfXslteq64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq64I32(
-            &mut self,
-            _operands: &carried::BrIfXslteq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq64I8(
-            &mut self,
-            _operands: &carried::BrIfXsgteq64I8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq64I32(
-            &mut self,
-            _operands: &carried::BrIfXsgteq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult64U8(
-            &mut self,
-            _operands: &carried::BrIfXult64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXult64U32(
-            &mut self,
-            _operands: &carried::BrIfXult64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq64U8(
-            &mut self,
-            _operands: &carried::BrIfXulteq64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq64U32(
-            &mut self,
-            _operands: &carried::BrIfXulteq64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt64U8(
-            &mut self,
-            _operands: &carried::BrIfXugt64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt64U32(
-            &mut self,
-            _operands: &carried::BrIfXugt64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq64U8(
-            &mut self,
-            _operands: &carried::BrIfXugteq64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq64U32(
-            &mut self,
-            _operands: &carried::BrIfXugteq64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrTable32(
-            &mut self,
-            _operands: &carried::BrTable32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmov(&mut self, _operands: &carried::Xmov<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xzero(&mut self, _operands: &carried::Xzero<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xone(&mut self, _operands: &carried::Xone<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xconst8(
-            &mut self,
-            _operands: &carried::Xconst8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xconst16(
-            &mut self,
-            _operands: &carried::Xconst16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xconst32(
-            &mut self,
-            _operands: &carried::Xconst32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xconst64(
-            &mut self,
-            _operands: &carried::Xconst64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd32(
-            &mut self,
-            _operands: &carried::Xadd32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd32U8(
-            &mut self,
-            _operands: &carried::Xadd32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd32U32(
-            &mut self,
-            _operands: &carried::Xadd32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd64(
-            &mut self,
-            _operands: &carried::Xadd64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd64U8(
-            &mut self,
-            _operands: &carried::Xadd64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd64U32(
-            &mut self,
-            _operands: &carried::Xadd64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmadd32(
-            &mut self,
-            _operands: &carried::Xmadd32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmadd64(
-            &mut self,
-            _operands: &carried::Xmadd64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub32(
-            &mut self,
-            _operands: &carried::Xsub32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub32U8(
-            &mut self,
-            _operands: &carried::Xsub32U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub32U32(
-            &mut self,
-            _operands: &carried::Xsub32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub64(
-            &mut self,
-            _operands: &carried::Xsub64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub64U8(
-            &mut self,
-            _operands: &carried::Xsub64U8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub64U32(
-            &mut self,
-            _operands: &carried::Xsub64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XMul32(
-            &mut self,
-            _operands: &carried::XMul32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmul32S8(
-            &mut self,
-            _operands: &carried::Xmul32S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmul32S32(
-            &mut self,
-            _operands: &carried::Xmul32S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XMul64(
-            &mut self,
-            _operands: &carried::XMul64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmul64S8(
-            &mut self,
-            _operands: &carried::Xmul64S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmul64S32(
-            &mut self,
-            _operands: &carried::Xmul64S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xctz32(
-            &mut self,
-            _operands: &carried::Xctz32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xctz64(
-            &mut self,
-            _operands: &carried::Xctz64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xclz32(
-            &mut self,
-            _operands: &carried::Xclz32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xclz64(
-            &mut self,
-            _operands: &carried::Xclz64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xpopcnt32(
-            &mut self,
-            _operands: &carried::Xpopcnt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xpopcnt64(
-            &mut self,
-            _operands: &carried::Xpopcnt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xlowbits32U6(
-            &mut self,
-            _operands: &carried::Xlowbits32U6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xlowbits64U6(
-            &mut self,
-            _operands: &carried::Xlowbits64U6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XaddBrIfXneq32I32(
-            &mut self,
-            _operands: &carried::XaddBrIfXneq32I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XaddBrIfXneq64I32(
-            &mut self,
-            _operands: &carried::XaddBrIfXneq64I32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xacc32U32(
-            &mut self,
-            _operands: &carried::Xacc32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xacc64U32(
-            &mut self,
-            _operands: &carried::Xacc64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xand32U32(
-            &mut self,
-            _operands: &carried::Xand32U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xand64U32(
-            &mut self,
-            _operands: &carried::Xand64U32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xrotl32(
-            &mut self,
-            _operands: &carried::Xrotl32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xrotl64(
-            &mut self,
-            _operands: &carried::Xrotl64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xrotr32(
-            &mut self,
-            _operands: &carried::Xrotr32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xrotr64(
-            &mut self,
-            _operands: &carried::Xrotr64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshl32(
-            &mut self,
-            _operands: &carried::Xshl32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr32S(
-            &mut self,
-            _operands: &carried::Xshr32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr32U(
-            &mut self,
-            _operands: &carried::Xshr32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshl64(
-            &mut self,
-            _operands: &carried::Xshl64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr64S(
-            &mut self,
-            _operands: &carried::Xshr64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr64U(
-            &mut self,
-            _operands: &carried::Xshr64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshl32U6(
-            &mut self,
-            _operands: &carried::Xshl32U6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr32SU6(
-            &mut self,
-            _operands: &carried::Xshr32SU6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr32UU6(
-            &mut self,
-            _operands: &carried::Xshr32UU6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshl64U6(
-            &mut self,
-            _operands: &carried::Xshl64U6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr64SU6(
-            &mut self,
-            _operands: &carried::Xshr64SU6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xshr64UU6(
-            &mut self,
-            _operands: &carried::Xshr64UU6<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xneg32(
-            &mut self,
-            _operands: &carried::Xneg32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xneg64(
-            &mut self,
-            _operands: &carried::Xneg64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xeq64(&mut self, _operands: &carried::Xeq64<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xneq64(
-            &mut self,
-            _operands: &carried::Xneq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xslt64(
-            &mut self,
-            _operands: &carried::Xslt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xslteq64(
-            &mut self,
-            _operands: &carried::Xslteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xult64(
-            &mut self,
-            _operands: &carried::Xult64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xulteq64(
-            &mut self,
-            _operands: &carried::Xulteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xeq32(&mut self, _operands: &carried::Xeq32<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xneq32(
-            &mut self,
-            _operands: &carried::Xneq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xslt32(
-            &mut self,
-            _operands: &carried::Xslt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xslteq32(
-            &mut self,
-            _operands: &carried::Xslteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xult32(
-            &mut self,
-            _operands: &carried::Xult32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xulteq32(
-            &mut self,
-            _operands: &carried::Xulteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsgt32(
-            &mut self,
-            _operands: &carried::Xsgt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsgteq32(
-            &mut self,
-            _operands: &carried::Xsgteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xugt32(
-            &mut self,
-            _operands: &carried::Xugt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xugteq32(
-            &mut self,
-            _operands: &carried::Xugteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsgt64(
-            &mut self,
-            _operands: &carried::Xsgt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsgteq64(
-            &mut self,
-            _operands: &carried::Xsgteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xugt64(
-            &mut self,
-            _operands: &carried::Xugt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xugteq64(
-            &mut self,
-            _operands: &carried::Xugteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt32(
-            &mut self,
-            _operands: &carried::BrIfXsgt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq32(
-            &mut self,
-            _operands: &carried::BrIfXsgteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt32(
-            &mut self,
-            _operands: &carried::BrIfXugt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq32(
-            &mut self,
-            _operands: &carried::BrIfXugteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt64(
-            &mut self,
-            _operands: &carried::BrIfXsgt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq64(
-            &mut self,
-            _operands: &carried::BrIfXsgteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugt64(
-            &mut self,
-            _operands: &carried::BrIfXugt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq64(
-            &mut self,
-            _operands: &carried::BrIfXugteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32O32(
-            &mut self,
-            _operands: &carried::XLoad8U32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32O32(
-            &mut self,
-            _operands: &carried::XLoad8S32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32O32(
-            &mut self,
-            _operands: &carried::XLoad16LeU32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32O32(
-            &mut self,
-            _operands: &carried::XLoad16LeS32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeO32(
-            &mut self,
-            _operands: &carried::XLoad32LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeO32(
-            &mut self,
-            _operands: &carried::XLoad64LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8O32(
-            &mut self,
-            _operands: &carried::XStore8O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeO32(
-            &mut self,
-            _operands: &carried::XStore16LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeO32(
-            &mut self,
-            _operands: &carried::XStore32LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeO32(
-            &mut self,
-            _operands: &carried::XStore64LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32Z(
-            &mut self,
-            _operands: &carried::XLoad8U32Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32Z(
-            &mut self,
-            _operands: &carried::XLoad8S32Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32Z(
-            &mut self,
-            _operands: &carried::XLoad16LeU32Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32Z(
-            &mut self,
-            _operands: &carried::XLoad16LeS32Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeZ(
-            &mut self,
-            _operands: &carried::XLoad32LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeZ(
-            &mut self,
-            _operands: &carried::XLoad64LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8Z(
-            &mut self,
-            _operands: &carried::XStore8Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeZ(
-            &mut self,
-            _operands: &carried::XStore16LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeZ(
-            &mut self,
-            _operands: &carried::XStore32LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeZ(
-            &mut self,
-            _operands: &carried::XStore64LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32G32(
-            &mut self,
-            _operands: &carried::XLoad8U32G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32G32(
-            &mut self,
-            _operands: &carried::XLoad8S32G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32G32(
-            &mut self,
-            _operands: &carried::XLoad16LeU32G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32G32(
-            &mut self,
-            _operands: &carried::XLoad16LeS32G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeG32(
-            &mut self,
-            _operands: &carried::XLoad32LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeG32(
-            &mut self,
-            _operands: &carried::XLoad64LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8G32(
-            &mut self,
-            _operands: &carried::XStore8G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeG32(
-            &mut self,
-            _operands: &carried::XStore16LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeG32(
-            &mut self,
-            _operands: &carried::XStore32LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeG32(
-            &mut self,
-            _operands: &carried::XStore64LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32G32Bne(
-            &mut self,
-            _operands: &carried::XLoad8U32G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32G32Bne(
-            &mut self,
-            _operands: &carried::XLoad8S32G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32G32Bne(
-            &mut self,
-            _operands: &carried::XLoad16LeU32G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32G32Bne(
-            &mut self,
-            _operands: &carried::XLoad16LeS32G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeG32Bne(
-            &mut self,
-            _operands: &carried::XLoad32LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeG32Bne(
-            &mut self,
-            _operands: &carried::XLoad64LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8G32Bne(
-            &mut self,
-            _operands: &carried::XStore8G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeG32Bne(
-            &mut self,
-            _operands: &carried::XStore16LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeG32Bne(
-            &mut self,
-            _operands: &carried::XStore32LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeG32Bne(
-            &mut self,
-            _operands: &carried::XStore64LeG32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PushFrame(
-            &mut self,
-            _operands: &carried::PushFrame<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PopFrame(
-            &mut self,
-            _operands: &carried::PopFrame<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PushFrameSave(
-            &mut self,
-            _operands: &carried::PushFrameSave<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PopFrameRestore(
-            &mut self,
-            _operands: &carried::PopFrameRestore<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_StackAlloc32(
-            &mut self,
-            _operands: &carried::StackAlloc32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_StackFree32(
-            &mut self,
-            _operands: &carried::StackFree32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Zext8(&mut self, _operands: &carried::Zext8<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Zext16(
-            &mut self,
-            _operands: &carried::Zext16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Zext32(
-            &mut self,
-            _operands: &carried::Zext32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Sext8(&mut self, _operands: &carried::Sext8<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Sext16(
-            &mut self,
-            _operands: &carried::Sext16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Sext32(
-            &mut self,
-            _operands: &carried::Sext32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XAbs32(
-            &mut self,
-            _operands: &carried::XAbs32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XAbs64(
-            &mut self,
-            _operands: &carried::XAbs64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XDiv32S(
-            &mut self,
-            _operands: &carried::XDiv32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XDiv64S(
-            &mut self,
-            _operands: &carried::XDiv64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XDiv32U(
-            &mut self,
-            _operands: &carried::XDiv32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XDiv64U(
-            &mut self,
-            _operands: &carried::XDiv64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRem32S(
-            &mut self,
-            _operands: &carried::XRem32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRem64S(
-            &mut self,
-            _operands: &carried::XRem64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRem32U(
-            &mut self,
-            _operands: &carried::XRem32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRem64U(
-            &mut self,
-            _operands: &carried::XRem64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBand32(
-            &mut self,
-            _operands: &carried::XBand32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xband32S8(
-            &mut self,
-            _operands: &carried::Xband32S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xband32S32(
-            &mut self,
-            _operands: &carried::Xband32S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBand64(
-            &mut self,
-            _operands: &carried::XBand64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xband64S8(
-            &mut self,
-            _operands: &carried::Xband64S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xband64S32(
-            &mut self,
-            _operands: &carried::Xband64S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBor32(
-            &mut self,
-            _operands: &carried::XBor32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbor32S8(
-            &mut self,
-            _operands: &carried::Xbor32S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbor32S32(
-            &mut self,
-            _operands: &carried::Xbor32S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBor64(
-            &mut self,
-            _operands: &carried::XBor64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbor64S8(
-            &mut self,
-            _operands: &carried::Xbor64S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbor64S32(
-            &mut self,
-            _operands: &carried::Xbor64S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBxor32(
-            &mut self,
-            _operands: &carried::XBxor32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbxor32S8(
-            &mut self,
-            _operands: &carried::Xbxor32S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbxor32S32(
-            &mut self,
-            _operands: &carried::Xbxor32S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBxor64(
-            &mut self,
-            _operands: &carried::XBxor64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbxor64S8(
-            &mut self,
-            _operands: &carried::Xbxor64S8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbxor64S32(
-            &mut self,
-            _operands: &carried::Xbxor64S32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBnot32(
-            &mut self,
-            _operands: &carried::XBnot32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XBnot64(
-            &mut self,
-            _operands: &carried::XBnot64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmin32U(
-            &mut self,
-            _operands: &carried::Xmin32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmin32S(
-            &mut self,
-            _operands: &carried::Xmin32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmax32U(
-            &mut self,
-            _operands: &carried::Xmax32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmax32S(
-            &mut self,
-            _operands: &carried::Xmax32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmin64U(
-            &mut self,
-            _operands: &carried::Xmin64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmin64S(
-            &mut self,
-            _operands: &carried::Xmin64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmax64U(
-            &mut self,
-            _operands: &carried::Xmax64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xmax64S(
-            &mut self,
-            _operands: &carried::Xmax64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XSelect32(
-            &mut self,
-            _operands: &carried::XSelect32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XSelect64(
-            &mut self,
-            _operands: &carried::XSelect64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Trap(&mut self, _operands: &carried::Trap<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_CallIndirectHost(
-            &mut self,
-            _operands: &carried::CallIndirectHost<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xpcadd(
-            &mut self,
-            _operands: &carried::Xpcadd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XmovFp(
-            &mut self,
-            _operands: &carried::XmovFp<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XmovLr(
-            &mut self,
-            _operands: &carried::XmovLr<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Bswap16(
-            &mut self,
-            _operands: &carried::Bswap16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Bswap32(
-            &mut self,
-            _operands: &carried::Bswap32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Bswap64(
-            &mut self,
-            _operands: &carried::Bswap64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd32UoverflowTrap(
-            &mut self,
-            _operands: &carried::Xadd32UoverflowTrap<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd64UoverflowTrap(
-            &mut self,
-            _operands: &carried::Xadd64UoverflowTrap<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XMulHi64S(
-            &mut self,
-            _operands: &carried::XMulHi64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XMulHi64U(
-            &mut self,
-            _operands: &carried::XMulHi64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbmask32(
-            &mut self,
-            _operands: &carried::Xbmask32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xbmask64(
-            &mut self,
-            _operands: &carried::Xbmask64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16BeU32O32(
-            &mut self,
-            _operands: &carried::XLoad16BeU32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16BeS32O32(
-            &mut self,
-            _operands: &carried::XLoad16BeS32O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32BeO32(
-            &mut self,
-            _operands: &carried::XLoad32BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64BeO32(
-            &mut self,
-            _operands: &carried::XLoad64BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16BeO32(
-            &mut self,
-            _operands: &carried::XStore16BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32BeO32(
-            &mut self,
-            _operands: &carried::XStore32BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64BeO32(
-            &mut self,
-            _operands: &carried::XStore64BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload32BeO32(
-            &mut self,
-            _operands: &carried::Fload32BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload64BeO32(
-            &mut self,
-            _operands: &carried::Fload64BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore32BeO32(
-            &mut self,
-            _operands: &carried::Fstore32BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore64BeO32(
-            &mut self,
-            _operands: &carried::Fstore64BeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload32LeO32(
-            &mut self,
-            _operands: &carried::Fload32LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload64LeO32(
-            &mut self,
-            _operands: &carried::Fload64LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore32LeO32(
-            &mut self,
-            _operands: &carried::Fstore32LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore64LeO32(
-            &mut self,
-            _operands: &carried::Fstore64LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload32LeZ(
-            &mut self,
-            _operands: &carried::Fload32LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload64LeZ(
-            &mut self,
-            _operands: &carried::Fload64LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore32LeZ(
-            &mut self,
-            _operands: &carried::Fstore32LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore64LeZ(
-            &mut self,
-            _operands: &carried::Fstore64LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload32LeG32(
-            &mut self,
-            _operands: &carried::Fload32LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fload64LeG32(
-            &mut self,
-            _operands: &carried::Fload64LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore32LeG32(
-            &mut self,
-            _operands: &carried::Fstore32LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fstore64LeG32(
-            &mut self,
-            _operands: &carried::Fstore64LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad128O32(
-            &mut self,
-            _operands: &carried::VLoad128O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vstore128LeO32(
-            &mut self,
-            _operands: &carried::Vstore128LeO32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad128Z(
-            &mut self,
-            _operands: &carried::VLoad128Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vstore128LeZ(
-            &mut self,
-            _operands: &carried::Vstore128LeZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad128G32(
-            &mut self,
-            _operands: &carried::VLoad128G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vstore128LeG32(
-            &mut self,
-            _operands: &carried::Vstore128LeG32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmov(&mut self, _operands: &carried::Fmov<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vmov(&mut self, _operands: &carried::Vmov<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BitcastIntFromFloat32(
-            &mut self,
-            _operands: &carried::BitcastIntFromFloat32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BitcastIntFromFloat64(
-            &mut self,
-            _operands: &carried::BitcastIntFromFloat64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BitcastFloatFromInt32(
-            &mut self,
-            _operands: &carried::BitcastFloatFromInt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_BitcastFloatFromInt64(
-            &mut self,
-            _operands: &carried::BitcastFloatFromInt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FConst32(
-            &mut self,
-            _operands: &carried::FConst32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FConst64(
-            &mut self,
-            _operands: &carried::FConst64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Feq32(&mut self, _operands: &carried::Feq32<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fneq32(
-            &mut self,
-            _operands: &carried::Fneq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Flt32(&mut self, _operands: &carried::Flt32<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Flteq32(
-            &mut self,
-            _operands: &carried::Flteq32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Feq64(&mut self, _operands: &carried::Feq64<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fneq64(
-            &mut self,
-            _operands: &carried::Fneq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Flt64(&mut self, _operands: &carried::Flt64<'_>) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Flteq64(
-            &mut self,
-            _operands: &carried::Flteq64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FSelect32(
-            &mut self,
-            _operands: &carried::FSelect32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FSelect64(
-            &mut self,
-            _operands: &carried::FSelect64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromF64(
-            &mut self,
-            _operands: &carried::F32FromF64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromF32(
-            &mut self,
-            _operands: &carried::F64FromF32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromX32S(
-            &mut self,
-            _operands: &carried::F32FromX32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromX32U(
-            &mut self,
-            _operands: &carried::F32FromX32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromX64S(
-            &mut self,
-            _operands: &carried::F32FromX64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F32FromX64U(
-            &mut self,
-            _operands: &carried::F32FromX64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromX32S(
-            &mut self,
-            _operands: &carried::F64FromX32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromX32U(
-            &mut self,
-            _operands: &carried::F64FromX32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromX64S(
-            &mut self,
-            _operands: &carried::F64FromX64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_F64FromX64U(
-            &mut self,
-            _operands: &carried::F64FromX64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF32S(
-            &mut self,
-            _operands: &carried::X32FromF32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF32U(
-            &mut self,
-            _operands: &carried::X32FromF32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF64S(
-            &mut self,
-            _operands: &carried::X32FromF64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF64U(
-            &mut self,
-            _operands: &carried::X32FromF64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF32S(
-            &mut self,
-            _operands: &carried::X64FromF32S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF32U(
-            &mut self,
-            _operands: &carried::X64FromF32U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF64S(
-            &mut self,
-            _operands: &carried::X64FromF64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF64U(
-            &mut self,
-            _operands: &carried::X64FromF64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF32SSat(
-            &mut self,
-            _operands: &carried::X32FromF32SSat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF32USat(
-            &mut self,
-            _operands: &carried::X32FromF32USat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF64SSat(
-            &mut self,
-            _operands: &carried::X32FromF64SSat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X32FromF64USat(
-            &mut self,
-            _operands: &carried::X32FromF64USat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF32SSat(
-            &mut self,
-            _operands: &carried::X64FromF32SSat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF32USat(
-            &mut self,
-            _operands: &carried::X64FromF32USat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF64SSat(
-            &mut self,
-            _operands: &carried::X64FromF64SSat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_X64FromF64USat(
-            &mut self,
-            _operands: &carried::X64FromF64USat<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FCopySign32(
-            &mut self,
-            _operands: &carried::FCopySign32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FCopySign64(
-            &mut self,
-            _operands: &carried::FCopySign64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fadd32(
-            &mut self,
-            _operands: &carried::Fadd32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fsub32(
-            &mut self,
-            _operands: &carried::Fsub32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmul32(
-            &mut self,
-            _operands: &carried::Fmul32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fdiv32(
-            &mut self,
-            _operands: &carried::Fdiv32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmaximum32(
-            &mut self,
-            _operands: &carried::Fmaximum32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fminimum32(
-            &mut self,
-            _operands: &carried::Fminimum32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ftrunc32(
-            &mut self,
-            _operands: &carried::Ftrunc32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ffloor32(
-            &mut self,
-            _operands: &carried::Ffloor32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fceil32(
-            &mut self,
-            _operands: &carried::Fceil32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fnearest32(
-            &mut self,
-            _operands: &carried::Fnearest32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fsqrt32(
-            &mut self,
-            _operands: &carried::Fsqrt32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fneg32(
-            &mut self,
-            _operands: &carried::Fneg32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fabs32(
-            &mut self,
-            _operands: &carried::Fabs32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fadd64(
-            &mut self,
-            _operands: &carried::Fadd64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fsub64(
-            &mut self,
-            _operands: &carried::Fsub64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmul64(
-            &mut self,
-            _operands: &carried::Fmul64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fdiv64(
-            &mut self,
-            _operands: &carried::Fdiv64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fmaximum64(
-            &mut self,
-            _operands: &carried::Fmaximum64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fminimum64(
-            &mut self,
-            _operands: &carried::Fminimum64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ftrunc64(
-            &mut self,
-            _operands: &carried::Ftrunc64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Ffloor64(
-            &mut self,
-            _operands: &carried::Ffloor64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fceil64(
-            &mut self,
-            _operands: &carried::Fceil64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fnearest64(
-            &mut self,
-            _operands: &carried::Fnearest64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fsqrt64(
-            &mut self,
-            _operands: &carried::Fsqrt64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fneg64(
-            &mut self,
-            _operands: &carried::Fneg64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Fabs64(
-            &mut self,
-            _operands: &carried::Fabs64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Vconst128(
-            &mut self,
-            _operands: &carried::Vconst128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad8x8SZ(
-            &mut self,
-            _operands: &carried::VLoad8x8SZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad8x8UZ(
-            &mut self,
-            _operands: &carried::VLoad8x8UZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad16x4LeSZ(
-            &mut self,
-            _operands: &carried::VLoad16x4LeSZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad16x4LeUZ(
-            &mut self,
-            _operands: &carried::VLoad16x4LeUZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad32x2LeSZ(
-            &mut self,
-            _operands: &carried::VLoad32x2LeSZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VLoad32x2LeUZ(
-            &mut self,
-            _operands: &carried::VLoad32x2LeUZ<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XExtractV8x16(
-            &mut self,
-            _operands: &carried::XExtractV8x16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XExtractV16x8(
-            &mut self,
-            _operands: &carried::XExtractV16x8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XExtractV32x4(
-            &mut self,
-            _operands: &carried::XExtractV32x4<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XExtractV64x2(
-            &mut self,
-            _operands: &carried::XExtractV64x2<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FExtractV32x4(
-            &mut self,
-            _operands: &carried::FExtractV32x4<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FExtractV64x2(
-            &mut self,
-            _operands: &carried::FExtractV64x2<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertX8(
-            &mut self,
-            _operands: &carried::VInsertX8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertX16(
-            &mut self,
-            _operands: &carried::VInsertX16<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertX32(
-            &mut self,
-            _operands: &carried::VInsertX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertX64(
-            &mut self,
-            _operands: &carried::VInsertX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertF32(
-            &mut self,
-            _operands: &carried::VInsertF32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VInsertF64(
-            &mut self,
-            _operands: &carried::VInsertF64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VShuffle(
-            &mut self,
-            _operands: &carried::VShuffle<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xadd128(
-            &mut self,
-            _operands: &carried::Xadd128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xsub128(
-            &mut self,
-            _operands: &carried::Xsub128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xwidemul64S(
-            &mut self,
-            _operands: &carried::Xwidemul64S<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_Xwidemul64U(
-            &mut self,
-            _operands: &carried::Xwidemul64U<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI8(
-            &mut self,
-            _operands: &carried::AtomicLoadI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI16Little(
-            &mut self,
-            _operands: &carried::AtomicLoadI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI16Big(
-            &mut self,
-            _operands: &carried::AtomicLoadI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI32Little(
-            &mut self,
-            _operands: &carried::AtomicLoadI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI32Big(
-            &mut self,
-            _operands: &carried::AtomicLoadI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI64Little(
-            &mut self,
-            _operands: &carried::AtomicLoadI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI64Big(
-            &mut self,
-            _operands: &carried::AtomicLoadI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI8(
-            &mut self,
-            _operands: &carried::AtomicStoreI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI16Little(
-            &mut self,
-            _operands: &carried::AtomicStoreI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI16Big(
-            &mut self,
-            _operands: &carried::AtomicStoreI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI32Little(
-            &mut self,
-            _operands: &carried::AtomicStoreI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI32Big(
-            &mut self,
-            _operands: &carried::AtomicStoreI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI64Little(
-            &mut self,
-            _operands: &carried::AtomicStoreI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI64Big(
-            &mut self,
-            _operands: &carried::AtomicStoreI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI8(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI16Little(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI16Big(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI32Little(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI32Big(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI64Little(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI64Big(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI8(
-            &mut self,
-            _operands: &carried::AtomicAddI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI16Little(
-            &mut self,
-            _operands: &carried::AtomicAddI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI16Big(
-            &mut self,
-            _operands: &carried::AtomicAddI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI32Little(
-            &mut self,
-            _operands: &carried::AtomicAddI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI32Big(
-            &mut self,
-            _operands: &carried::AtomicAddI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI64Little(
-            &mut self,
-            _operands: &carried::AtomicAddI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAddI64Big(
-            &mut self,
-            _operands: &carried::AtomicAddI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI8(
-            &mut self,
-            _operands: &carried::AtomicSubI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI16Little(
-            &mut self,
-            _operands: &carried::AtomicSubI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI16Big(
-            &mut self,
-            _operands: &carried::AtomicSubI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI32Little(
-            &mut self,
-            _operands: &carried::AtomicSubI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI32Big(
-            &mut self,
-            _operands: &carried::AtomicSubI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI64Little(
-            &mut self,
-            _operands: &carried::AtomicSubI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSubI64Big(
-            &mut self,
-            _operands: &carried::AtomicSubI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI8(
-            &mut self,
-            _operands: &carried::AtomicAndI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI16Little(
-            &mut self,
-            _operands: &carried::AtomicAndI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI16Big(
-            &mut self,
-            _operands: &carried::AtomicAndI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI32Little(
-            &mut self,
-            _operands: &carried::AtomicAndI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI32Big(
-            &mut self,
-            _operands: &carried::AtomicAndI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI64Little(
-            &mut self,
-            _operands: &carried::AtomicAndI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicAndI64Big(
-            &mut self,
-            _operands: &carried::AtomicAndI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI8(
-            &mut self,
-            _operands: &carried::AtomicNandI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI16Little(
-            &mut self,
-            _operands: &carried::AtomicNandI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI16Big(
-            &mut self,
-            _operands: &carried::AtomicNandI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI32Little(
-            &mut self,
-            _operands: &carried::AtomicNandI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI32Big(
-            &mut self,
-            _operands: &carried::AtomicNandI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI64Little(
-            &mut self,
-            _operands: &carried::AtomicNandI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicNandI64Big(
-            &mut self,
-            _operands: &carried::AtomicNandI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI8(
-            &mut self,
-            _operands: &carried::AtomicOrI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI16Little(
-            &mut self,
-            _operands: &carried::AtomicOrI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI16Big(
-            &mut self,
-            _operands: &carried::AtomicOrI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI32Little(
-            &mut self,
-            _operands: &carried::AtomicOrI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI32Big(
-            &mut self,
-            _operands: &carried::AtomicOrI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI64Little(
-            &mut self,
-            _operands: &carried::AtomicOrI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicOrI64Big(
-            &mut self,
-            _operands: &carried::AtomicOrI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI8(
-            &mut self,
-            _operands: &carried::AtomicXorI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI16Little(
-            &mut self,
-            _operands: &carried::AtomicXorI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI16Big(
-            &mut self,
-            _operands: &carried::AtomicXorI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI32Little(
-            &mut self,
-            _operands: &carried::AtomicXorI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI32Big(
-            &mut self,
-            _operands: &carried::AtomicXorI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI64Little(
-            &mut self,
-            _operands: &carried::AtomicXorI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicXorI64Big(
-            &mut self,
-            _operands: &carried::AtomicXorI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI8(
-            &mut self,
-            _operands: &carried::AtomicExchangeI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI16Little(
-            &mut self,
-            _operands: &carried::AtomicExchangeI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI16Big(
-            &mut self,
-            _operands: &carried::AtomicExchangeI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI32Little(
-            &mut self,
-            _operands: &carried::AtomicExchangeI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI32Big(
-            &mut self,
-            _operands: &carried::AtomicExchangeI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI64Little(
-            &mut self,
-            _operands: &carried::AtomicExchangeI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI64Big(
-            &mut self,
-            _operands: &carried::AtomicExchangeI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI8(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI16Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI16Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI32Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI32Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI64Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI64Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI8(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI16Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI16Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI32Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI32Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI64Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI64Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI8(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI16Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI16Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI32Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI32Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI64Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI64Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI8(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI16Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI16Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI16Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI16Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI32Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI32Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI32Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI32Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI64Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI64Little<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI64Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI64Big<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_AtomicFence(
-            &mut self,
-            _operands: &carried::AtomicFence<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSplat8X128(
-            &mut self,
-            _operands: &carried::VectorSplat8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorLoadX128(
-            &mut self,
-            _operands: &carried::VectorLoadX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorStoreX128(
-            &mut self,
-            _operands: &carried::VectorStoreX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareEq8X128(
-            &mut self,
-            _operands: &carried::VectorCompareEq8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorAndX128(
-            &mut self,
-            _operands: &carried::VectorAndX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorOrX128(
-            &mut self,
-            _operands: &carried::VectorOrX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorBitmask8X128(
-            &mut self,
-            _operands: &carried::VectorBitmask8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSwizzle8X128(
-            &mut self,
-            _operands: &carried::VectorSwizzle8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftLeft8X128(
-            &mut self,
-            _operands: &carried::VectorShiftLeft8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightUnsigned8X128(
-            &mut self,
-            _operands: &carried::VectorShiftRightUnsigned8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightSigned8X128(
-            &mut self,
-            _operands: &carried::VectorShiftRightSigned8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShuffle8X128(
-            &mut self,
-            _operands: &carried::VectorShuffle8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareSlt8X128(
-            &mut self,
-            _operands: &carried::VectorCompareSlt8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareSlteq8X128(
-            &mut self,
-            _operands: &carried::VectorCompareSlteq8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareUlt8X128(
-            &mut self,
-            _operands: &carried::VectorCompareUlt8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareUlteq8X128(
-            &mut self,
-            _operands: &carried::VectorCompareUlteq8X128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSplat8X256(
-            &mut self,
-            _operands: &carried::VectorSplat8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorLoadX256(
-            &mut self,
-            _operands: &carried::VectorLoadX256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorStoreX256(
-            &mut self,
-            _operands: &carried::VectorStoreX256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareEq8X256(
-            &mut self,
-            _operands: &carried::VectorCompareEq8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorAndX256(
-            &mut self,
-            _operands: &carried::VectorAndX256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorOrX256(
-            &mut self,
-            _operands: &carried::VectorOrX256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorBitmask8X256(
-            &mut self,
-            _operands: &carried::VectorBitmask8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSwizzle8X256(
-            &mut self,
-            _operands: &carried::VectorSwizzle8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftLeft8X256(
-            &mut self,
-            _operands: &carried::VectorShiftLeft8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightUnsigned8X256(
-            &mut self,
-            _operands: &carried::VectorShiftRightUnsigned8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightSigned8X256(
-            &mut self,
-            _operands: &carried::VectorShiftRightSigned8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShuffle8X256(
-            &mut self,
-            _operands: &carried::VectorShuffle8X256<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSplat8X512(
-            &mut self,
-            _operands: &carried::VectorSplat8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorLoadX512(
-            &mut self,
-            _operands: &carried::VectorLoadX512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorStoreX512(
-            &mut self,
-            _operands: &carried::VectorStoreX512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorCompareEq8X512(
-            &mut self,
-            _operands: &carried::VectorCompareEq8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorAndX512(
-            &mut self,
-            _operands: &carried::VectorAndX512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorOrX512(
-            &mut self,
-            _operands: &carried::VectorOrX512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorBitmask8X512(
-            &mut self,
-            _operands: &carried::VectorBitmask8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorSwizzle8X512(
-            &mut self,
-            _operands: &carried::VectorSwizzle8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftLeft8X512(
-            &mut self,
-            _operands: &carried::VectorShiftLeft8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightUnsigned8X512(
-            &mut self,
-            _operands: &carried::VectorShiftRightUnsigned8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightSigned8X512(
-            &mut self,
-            _operands: &carried::VectorShiftRightSigned8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorShuffle8X512(
-            &mut self,
-            _operands: &carried::VectorShuffle8X512<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32O64(
-            &mut self,
-            _operands: &carried::XLoad8U32O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32O64(
-            &mut self,
-            _operands: &carried::XLoad8S32O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32O64(
-            &mut self,
-            _operands: &carried::XLoad16LeU32O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32O64(
-            &mut self,
-            _operands: &carried::XLoad16LeS32O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeO64(
-            &mut self,
-            _operands: &carried::XLoad32LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeO64(
-            &mut self,
-            _operands: &carried::XLoad64LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8O64(
-            &mut self,
-            _operands: &carried::XStore8O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeO64(
-            &mut self,
-            _operands: &carried::XStore16LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeO64(
-            &mut self,
-            _operands: &carried::XStore32LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeO64(
-            &mut self,
-            _operands: &carried::XStore64LeO64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32G64(
-            &mut self,
-            _operands: &carried::XLoad8U32G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32G64(
-            &mut self,
-            _operands: &carried::XLoad8S32G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32G64(
-            &mut self,
-            _operands: &carried::XLoad16LeU32G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32G64(
-            &mut self,
-            _operands: &carried::XLoad16LeS32G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeG64(
-            &mut self,
-            _operands: &carried::XLoad32LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeG64(
-            &mut self,
-            _operands: &carried::XLoad64LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8G64(
-            &mut self,
-            _operands: &carried::XStore8G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeG64(
-            &mut self,
-            _operands: &carried::XStore16LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeG64(
-            &mut self,
-            _operands: &carried::XStore32LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeG64(
-            &mut self,
-            _operands: &carried::XStore64LeG64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64O32(
-            &mut self,
-            _operands: &carried::XLoad32LeS64O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64Z(
-            &mut self,
-            _operands: &carried::XLoad32LeS64Z<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64G32(
-            &mut self,
-            _operands: &carried::XLoad32LeS64G32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64G32Bne(
-            &mut self,
-            _operands: &carried::XLoad32LeS64G32Bne<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64O64(
-            &mut self,
-            _operands: &carried::XLoad32LeS64O64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64G64(
-            &mut self,
-            _operands: &carried::XLoad32LeS64G64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32BeS64O32(
-            &mut self,
-            _operands: &carried::XLoad32BeS64O32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_VectorXorX128(
-            &mut self,
-            _operands: &carried::VectorXorX128<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32X32(
-            &mut self,
-            _operands: &carried::XLoad8U32X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32X32(
-            &mut self,
-            _operands: &carried::XLoad8S32X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32X32(
-            &mut self,
-            _operands: &carried::XLoad16LeU32X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32X32(
-            &mut self,
-            _operands: &carried::XLoad16LeS32X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeX32(
-            &mut self,
-            _operands: &carried::XLoad32LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeX32(
-            &mut self,
-            _operands: &carried::XLoad64LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64X32(
-            &mut self,
-            _operands: &carried::XLoad32LeS64X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8X32(
-            &mut self,
-            _operands: &carried::XStore8X32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeX32(
-            &mut self,
-            _operands: &carried::XStore16LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeX32(
-            &mut self,
-            _operands: &carried::XStore32LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeX32(
-            &mut self,
-            _operands: &carried::XStore64LeX32<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8U32X64(
-            &mut self,
-            _operands: &carried::XLoad8U32X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad8S32X64(
-            &mut self,
-            _operands: &carried::XLoad8S32X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32X64(
-            &mut self,
-            _operands: &carried::XLoad16LeU32X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32X64(
-            &mut self,
-            _operands: &carried::XLoad16LeS32X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeX64(
-            &mut self,
-            _operands: &carried::XLoad32LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad64LeX64(
-            &mut self,
-            _operands: &carried::XLoad64LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64X64(
-            &mut self,
-            _operands: &carried::XLoad32LeS64X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore8X64(
-            &mut self,
-            _operands: &carried::XStore8X64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore16LeX64(
-            &mut self,
-            _operands: &carried::XStore16LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore32LeX64(
-            &mut self,
-            _operands: &carried::XStore32LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XStore64LeX64(
-            &mut self,
-            _operands: &carried::XStore64LeX64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryCopy(
-            &mut self,
-            _operands: &carried::MemoryCopy<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryMove(
-            &mut self,
-            _operands: &carried::MemoryMove<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemorySet(
-            &mut self,
-            _operands: &carried::MemorySet<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryCompare(
-            &mut self,
-            _operands: &carried::MemoryCompare<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryCopy8(
-            &mut self,
-            _operands: &carried::MemoryCopy8<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_MemoryCopy64(
-            &mut self,
-            _operands: &carried::MemoryCopy64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_DataAddress(
-            &mut self,
-            _operands: &carried::DataAddress<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_FunctionAddress(
-            &mut self,
-            _operands: &carried::FunctionAddress<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_EpipeRunHost(
-            &mut self,
-            _operands: &carried::EpipeRunHost<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkRead(
-            &mut self,
-            _operands: &carried::RuntimeWorkRead<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkAbort(
-            &mut self,
-            _operands: &carried::RuntimeWorkAbort<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkWake(
-            &mut self,
-            _operands: &carried::RuntimeWorkWake<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkWakeCurrent(
-            &mut self,
-            _operands: &carried::RuntimeWorkWakeCurrent<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad8Abs(
-            &mut self,
-            _operands: &carried::PacketDataLoad8Abs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad16BeAbs(
-            &mut self,
-            _operands: &carried::PacketDataLoad16BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad32BeAbs(
-            &mut self,
-            _operands: &carried::PacketDataLoad32BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad8Ind(
-            &mut self,
-            _operands: &carried::PacketDataLoad8Ind<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad16BeInd(
-            &mut self,
-            _operands: &carried::PacketDataLoad16BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad32BeInd(
-            &mut self,
-            _operands: &carried::PacketDataLoad32BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad8Abs(
-            &mut self,
-            _operands: &carried::PacketMacLoad8Abs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad16BeAbs(
-            &mut self,
-            _operands: &carried::PacketMacLoad16BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad32BeAbs(
-            &mut self,
-            _operands: &carried::PacketMacLoad32BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad8Ind(
-            &mut self,
-            _operands: &carried::PacketMacLoad8Ind<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad16BeInd(
-            &mut self,
-            _operands: &carried::PacketMacLoad16BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad32BeInd(
-            &mut self,
-            _operands: &carried::PacketMacLoad32BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad8Abs(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad8Abs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad16BeAbs(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad16BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad32BeAbs(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad32BeAbs<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad8Ind(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad8Ind<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad16BeInd(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad16BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad32BeInd(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad32BeInd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataStart(
-            &mut self,
-            _operands: &carried::PacketDataStart<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataEnd(
-            &mut self,
-            _operands: &carried::PacketDataEnd<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_PacketDataRange(
-            &mut self,
-            _operands: &carried::PacketDataRange<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XSpill64(
-            &mut self,
-            _operands: &carried::XSpill64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_XRestore64(
-            &mut self,
-            _operands: &carried::XRestore64<'_>,
-        ) -> Result<()> {
-            self.reached.push(Reached {
-                operands: String::new(),
-                row: Opcode::Nop,
-            });
-            Ok(())
-        }
-
-        #[inline]
-        fn select(
-            &self,
-            _selecting: Selecting<'_, '_, Self::Emit>,
-        ) -> Result<usize> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn finish(
-            &self,
-            _finishing: Finishing<'_, Self::Emit>,
-        ) -> Result<usize> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn open(&mut self, _record: u32) -> Result<()> {
-            Ok(())
-        }
-
-        #[inline]
-        fn close(&mut self) -> Result<usize> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn emit_label(&mut self, _labeled: Labeled) -> Result<()> {
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_call_foreign(&mut self, _called: Called) -> Result<()> {
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_trap(&mut self, _trapped: Trapped) -> Result<()> {
-            Ok(())
-        }
-    }
-
-    impl Emitter for Refusing {
-        type Emit = ();
-
-        const REGISTERS: usize = 0;
-
-        #[inline]
-        fn emit_Nop(&mut self, _operands: &carried::Nop<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Ret(&mut self, _operands: &carried::Ret<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Call(&mut self, _operands: &carried::Call<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Call1(&mut self, _operands: &carried::Call1<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Call2(&mut self, _operands: &carried::Call2<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Call3(&mut self, _operands: &carried::Call3<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Call4(&mut self, _operands: &carried::Call4<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_CallIndirect(
-            &mut self,
-            _operands: &carried::CallIndirect<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Jump(&mut self, _operands: &carried::Jump<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIf(&mut self, _operands: &carried::BrIf<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfNot(
-            &mut self,
-            _operands: &carried::BrIfNot<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXeq32(
-            &mut self,
-            _operands: &carried::BrIfXeq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXneq32(
-            &mut self,
-            _operands: &carried::BrIfXneq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslt32(
-            &mut self,
-            _operands: &carried::BrIfXslt32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq32(
-            &mut self,
-            _operands: &carried::BrIfXslteq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXult32(
-            &mut self,
-            _operands: &carried::BrIfXult32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq32(
-            &mut self,
-            _operands: &carried::BrIfXulteq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXeq64(
-            &mut self,
-            _operands: &carried::BrIfXeq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXneq64(
-            &mut self,
-            _operands: &carried::BrIfXneq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslt64(
-            &mut self,
-            _operands: &carried::BrIfXslt64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq64(
-            &mut self,
-            _operands: &carried::BrIfXslteq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXult64(
-            &mut self,
-            _operands: &carried::BrIfXult64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq64(
-            &mut self,
-            _operands: &carried::BrIfXulteq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXeq32I8(
-            &mut self,
-            _operands: &carried::BrIfXeq32I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXeq32I32(
-            &mut self,
-            _operands: &carried::BrIfXeq32I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXneq32I8(
-            &mut self,
-            _operands: &carried::BrIfXneq32I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXneq32I32(
-            &mut self,
-            _operands: &carried::BrIfXneq32I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslt32I8(
-            &mut self,
-            _operands: &carried::BrIfXslt32I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslt32I32(
-            &mut self,
-            _operands: &carried::BrIfXslt32I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt32I8(
-            &mut self,
-            _operands: &carried::BrIfXsgt32I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt32I32(
-            &mut self,
-            _operands: &carried::BrIfXsgt32I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq32I8(
-            &mut self,
-            _operands: &carried::BrIfXslteq32I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq32I32(
-            &mut self,
-            _operands: &carried::BrIfXslteq32I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq32I8(
-            &mut self,
-            _operands: &carried::BrIfXsgteq32I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq32I32(
-            &mut self,
-            _operands: &carried::BrIfXsgteq32I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXult32U8(
-            &mut self,
-            _operands: &carried::BrIfXult32U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXult32U32(
-            &mut self,
-            _operands: &carried::BrIfXult32U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq32U8(
-            &mut self,
-            _operands: &carried::BrIfXulteq32U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq32U32(
-            &mut self,
-            _operands: &carried::BrIfXulteq32U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugt32U8(
-            &mut self,
-            _operands: &carried::BrIfXugt32U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugt32U32(
-            &mut self,
-            _operands: &carried::BrIfXugt32U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq32U8(
-            &mut self,
-            _operands: &carried::BrIfXugteq32U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq32U32(
-            &mut self,
-            _operands: &carried::BrIfXugteq32U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXeq64I8(
-            &mut self,
-            _operands: &carried::BrIfXeq64I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXeq64I32(
-            &mut self,
-            _operands: &carried::BrIfXeq64I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXneq64I8(
-            &mut self,
-            _operands: &carried::BrIfXneq64I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXneq64I32(
-            &mut self,
-            _operands: &carried::BrIfXneq64I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslt64I8(
-            &mut self,
-            _operands: &carried::BrIfXslt64I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslt64I32(
-            &mut self,
-            _operands: &carried::BrIfXslt64I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt64I8(
-            &mut self,
-            _operands: &carried::BrIfXsgt64I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt64I32(
-            &mut self,
-            _operands: &carried::BrIfXsgt64I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq64I8(
-            &mut self,
-            _operands: &carried::BrIfXslteq64I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXslteq64I32(
-            &mut self,
-            _operands: &carried::BrIfXslteq64I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq64I8(
-            &mut self,
-            _operands: &carried::BrIfXsgteq64I8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq64I32(
-            &mut self,
-            _operands: &carried::BrIfXsgteq64I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXult64U8(
-            &mut self,
-            _operands: &carried::BrIfXult64U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXult64U32(
-            &mut self,
-            _operands: &carried::BrIfXult64U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq64U8(
-            &mut self,
-            _operands: &carried::BrIfXulteq64U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXulteq64U32(
-            &mut self,
-            _operands: &carried::BrIfXulteq64U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugt64U8(
-            &mut self,
-            _operands: &carried::BrIfXugt64U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugt64U32(
-            &mut self,
-            _operands: &carried::BrIfXugt64U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq64U8(
-            &mut self,
-            _operands: &carried::BrIfXugteq64U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq64U32(
-            &mut self,
-            _operands: &carried::BrIfXugteq64U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrTable32(
-            &mut self,
-            _operands: &carried::BrTable32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmov(&mut self, _operands: &carried::Xmov<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xzero(&mut self, _operands: &carried::Xzero<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xone(&mut self, _operands: &carried::Xone<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xconst8(
-            &mut self,
-            _operands: &carried::Xconst8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xconst16(
-            &mut self,
-            _operands: &carried::Xconst16<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xconst32(
-            &mut self,
-            _operands: &carried::Xconst32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xconst64(
-            &mut self,
-            _operands: &carried::Xconst64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xadd32(
-            &mut self,
-            _operands: &carried::Xadd32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xadd32U8(
-            &mut self,
-            _operands: &carried::Xadd32U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xadd32U32(
-            &mut self,
-            _operands: &carried::Xadd32U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xadd64(
-            &mut self,
-            _operands: &carried::Xadd64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xadd64U8(
-            &mut self,
-            _operands: &carried::Xadd64U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xadd64U32(
-            &mut self,
-            _operands: &carried::Xadd64U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmadd32(
-            &mut self,
-            _operands: &carried::Xmadd32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmadd64(
-            &mut self,
-            _operands: &carried::Xmadd64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsub32(
-            &mut self,
-            _operands: &carried::Xsub32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsub32U8(
-            &mut self,
-            _operands: &carried::Xsub32U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsub32U32(
-            &mut self,
-            _operands: &carried::Xsub32U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsub64(
-            &mut self,
-            _operands: &carried::Xsub64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsub64U8(
-            &mut self,
-            _operands: &carried::Xsub64U8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsub64U32(
-            &mut self,
-            _operands: &carried::Xsub64U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XMul32(
-            &mut self,
-            _operands: &carried::XMul32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmul32S8(
-            &mut self,
-            _operands: &carried::Xmul32S8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmul32S32(
-            &mut self,
-            _operands: &carried::Xmul32S32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XMul64(
-            &mut self,
-            _operands: &carried::XMul64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmul64S8(
-            &mut self,
-            _operands: &carried::Xmul64S8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmul64S32(
-            &mut self,
-            _operands: &carried::Xmul64S32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xctz32(
-            &mut self,
-            _operands: &carried::Xctz32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xctz64(
-            &mut self,
-            _operands: &carried::Xctz64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xclz32(
-            &mut self,
-            _operands: &carried::Xclz32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xclz64(
-            &mut self,
-            _operands: &carried::Xclz64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xpopcnt32(
-            &mut self,
-            _operands: &carried::Xpopcnt32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xpopcnt64(
-            &mut self,
-            _operands: &carried::Xpopcnt64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xlowbits32U6(
-            &mut self,
-            _operands: &carried::Xlowbits32U6<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xlowbits64U6(
-            &mut self,
-            _operands: &carried::Xlowbits64U6<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XaddBrIfXneq32I32(
-            &mut self,
-            _operands: &carried::XaddBrIfXneq32I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XaddBrIfXneq64I32(
-            &mut self,
-            _operands: &carried::XaddBrIfXneq64I32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xacc32U32(
-            &mut self,
-            _operands: &carried::Xacc32U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xacc64U32(
-            &mut self,
-            _operands: &carried::Xacc64U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xand32U32(
-            &mut self,
-            _operands: &carried::Xand32U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xand64U32(
-            &mut self,
-            _operands: &carried::Xand64U32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xrotl32(
-            &mut self,
-            _operands: &carried::Xrotl32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xrotl64(
-            &mut self,
-            _operands: &carried::Xrotl64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xrotr32(
-            &mut self,
-            _operands: &carried::Xrotr32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xrotr64(
-            &mut self,
-            _operands: &carried::Xrotr64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshl32(
-            &mut self,
-            _operands: &carried::Xshl32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshr32S(
-            &mut self,
-            _operands: &carried::Xshr32S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshr32U(
-            &mut self,
-            _operands: &carried::Xshr32U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshl64(
-            &mut self,
-            _operands: &carried::Xshl64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshr64S(
-            &mut self,
-            _operands: &carried::Xshr64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshr64U(
-            &mut self,
-            _operands: &carried::Xshr64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshl32U6(
-            &mut self,
-            _operands: &carried::Xshl32U6<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshr32SU6(
-            &mut self,
-            _operands: &carried::Xshr32SU6<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshr32UU6(
-            &mut self,
-            _operands: &carried::Xshr32UU6<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshl64U6(
-            &mut self,
-            _operands: &carried::Xshl64U6<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshr64SU6(
-            &mut self,
-            _operands: &carried::Xshr64SU6<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xshr64UU6(
-            &mut self,
-            _operands: &carried::Xshr64UU6<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xneg32(
-            &mut self,
-            _operands: &carried::Xneg32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xneg64(
-            &mut self,
-            _operands: &carried::Xneg64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xeq64(&mut self, _operands: &carried::Xeq64<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xneq64(
-            &mut self,
-            _operands: &carried::Xneq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xslt64(
-            &mut self,
-            _operands: &carried::Xslt64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xslteq64(
-            &mut self,
-            _operands: &carried::Xslteq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xult64(
-            &mut self,
-            _operands: &carried::Xult64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xulteq64(
-            &mut self,
-            _operands: &carried::Xulteq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xeq32(&mut self, _operands: &carried::Xeq32<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xneq32(
-            &mut self,
-            _operands: &carried::Xneq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xslt32(
-            &mut self,
-            _operands: &carried::Xslt32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xslteq32(
-            &mut self,
-            _operands: &carried::Xslteq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xult32(
-            &mut self,
-            _operands: &carried::Xult32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xulteq32(
-            &mut self,
-            _operands: &carried::Xulteq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsgt32(
-            &mut self,
-            _operands: &carried::Xsgt32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsgteq32(
-            &mut self,
-            _operands: &carried::Xsgteq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xugt32(
-            &mut self,
-            _operands: &carried::Xugt32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xugteq32(
-            &mut self,
-            _operands: &carried::Xugteq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsgt64(
-            &mut self,
-            _operands: &carried::Xsgt64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsgteq64(
-            &mut self,
-            _operands: &carried::Xsgteq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xugt64(
-            &mut self,
-            _operands: &carried::Xugt64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xugteq64(
-            &mut self,
-            _operands: &carried::Xugteq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt32(
-            &mut self,
-            _operands: &carried::BrIfXsgt32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq32(
-            &mut self,
-            _operands: &carried::BrIfXsgteq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugt32(
-            &mut self,
-            _operands: &carried::BrIfXugt32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq32(
-            &mut self,
-            _operands: &carried::BrIfXugteq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgt64(
-            &mut self,
-            _operands: &carried::BrIfXsgt64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXsgteq64(
-            &mut self,
-            _operands: &carried::BrIfXsgteq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugt64(
-            &mut self,
-            _operands: &carried::BrIfXugt64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BrIfXugteq64(
-            &mut self,
-            _operands: &carried::BrIfXugteq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8U32O32(
-            &mut self,
-            _operands: &carried::XLoad8U32O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8S32O32(
-            &mut self,
-            _operands: &carried::XLoad8S32O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32O32(
-            &mut self,
-            _operands: &carried::XLoad16LeU32O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32O32(
-            &mut self,
-            _operands: &carried::XLoad16LeS32O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeO32(
-            &mut self,
-            _operands: &carried::XLoad32LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad64LeO32(
-            &mut self,
-            _operands: &carried::XLoad64LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore8O32(
-            &mut self,
-            _operands: &carried::XStore8O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore16LeO32(
-            &mut self,
-            _operands: &carried::XStore16LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore32LeO32(
-            &mut self,
-            _operands: &carried::XStore32LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore64LeO32(
-            &mut self,
-            _operands: &carried::XStore64LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8U32Z(
-            &mut self,
-            _operands: &carried::XLoad8U32Z<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8S32Z(
-            &mut self,
-            _operands: &carried::XLoad8S32Z<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32Z(
-            &mut self,
-            _operands: &carried::XLoad16LeU32Z<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32Z(
-            &mut self,
-            _operands: &carried::XLoad16LeS32Z<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeZ(
-            &mut self,
-            _operands: &carried::XLoad32LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad64LeZ(
-            &mut self,
-            _operands: &carried::XLoad64LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore8Z(
-            &mut self,
-            _operands: &carried::XStore8Z<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore16LeZ(
-            &mut self,
-            _operands: &carried::XStore16LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore32LeZ(
-            &mut self,
-            _operands: &carried::XStore32LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore64LeZ(
-            &mut self,
-            _operands: &carried::XStore64LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8U32G32(
-            &mut self,
-            _operands: &carried::XLoad8U32G32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8S32G32(
-            &mut self,
-            _operands: &carried::XLoad8S32G32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32G32(
-            &mut self,
-            _operands: &carried::XLoad16LeU32G32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32G32(
-            &mut self,
-            _operands: &carried::XLoad16LeS32G32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeG32(
-            &mut self,
-            _operands: &carried::XLoad32LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad64LeG32(
-            &mut self,
-            _operands: &carried::XLoad64LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore8G32(
-            &mut self,
-            _operands: &carried::XStore8G32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore16LeG32(
-            &mut self,
-            _operands: &carried::XStore16LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore32LeG32(
-            &mut self,
-            _operands: &carried::XStore32LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore64LeG32(
-            &mut self,
-            _operands: &carried::XStore64LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8U32G32Bne(
-            &mut self,
-            _operands: &carried::XLoad8U32G32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8S32G32Bne(
-            &mut self,
-            _operands: &carried::XLoad8S32G32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32G32Bne(
-            &mut self,
-            _operands: &carried::XLoad16LeU32G32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32G32Bne(
-            &mut self,
-            _operands: &carried::XLoad16LeS32G32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeG32Bne(
-            &mut self,
-            _operands: &carried::XLoad32LeG32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad64LeG32Bne(
-            &mut self,
-            _operands: &carried::XLoad64LeG32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore8G32Bne(
-            &mut self,
-            _operands: &carried::XStore8G32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore16LeG32Bne(
-            &mut self,
-            _operands: &carried::XStore16LeG32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore32LeG32Bne(
-            &mut self,
-            _operands: &carried::XStore32LeG32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore64LeG32Bne(
-            &mut self,
-            _operands: &carried::XStore64LeG32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PushFrame(
-            &mut self,
-            _operands: &carried::PushFrame<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PopFrame(
-            &mut self,
-            _operands: &carried::PopFrame<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PushFrameSave(
-            &mut self,
-            _operands: &carried::PushFrameSave<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PopFrameRestore(
-            &mut self,
-            _operands: &carried::PopFrameRestore<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_StackAlloc32(
-            &mut self,
-            _operands: &carried::StackAlloc32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_StackFree32(
-            &mut self,
-            _operands: &carried::StackFree32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Zext8(&mut self, _operands: &carried::Zext8<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Zext16(
-            &mut self,
-            _operands: &carried::Zext16<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Zext32(
-            &mut self,
-            _operands: &carried::Zext32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Sext8(&mut self, _operands: &carried::Sext8<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Sext16(
-            &mut self,
-            _operands: &carried::Sext16<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Sext32(
-            &mut self,
-            _operands: &carried::Sext32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XAbs32(
-            &mut self,
-            _operands: &carried::XAbs32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XAbs64(
-            &mut self,
-            _operands: &carried::XAbs64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XDiv32S(
-            &mut self,
-            _operands: &carried::XDiv32S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XDiv64S(
-            &mut self,
-            _operands: &carried::XDiv64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XDiv32U(
-            &mut self,
-            _operands: &carried::XDiv32U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XDiv64U(
-            &mut self,
-            _operands: &carried::XDiv64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XRem32S(
-            &mut self,
-            _operands: &carried::XRem32S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XRem64S(
-            &mut self,
-            _operands: &carried::XRem64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XRem32U(
-            &mut self,
-            _operands: &carried::XRem32U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XRem64U(
-            &mut self,
-            _operands: &carried::XRem64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XBand32(
-            &mut self,
-            _operands: &carried::XBand32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xband32S8(
-            &mut self,
-            _operands: &carried::Xband32S8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xband32S32(
-            &mut self,
-            _operands: &carried::Xband32S32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XBand64(
-            &mut self,
-            _operands: &carried::XBand64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xband64S8(
-            &mut self,
-            _operands: &carried::Xband64S8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xband64S32(
-            &mut self,
-            _operands: &carried::Xband64S32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XBor32(
-            &mut self,
-            _operands: &carried::XBor32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbor32S8(
-            &mut self,
-            _operands: &carried::Xbor32S8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbor32S32(
-            &mut self,
-            _operands: &carried::Xbor32S32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XBor64(
-            &mut self,
-            _operands: &carried::XBor64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbor64S8(
-            &mut self,
-            _operands: &carried::Xbor64S8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbor64S32(
-            &mut self,
-            _operands: &carried::Xbor64S32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XBxor32(
-            &mut self,
-            _operands: &carried::XBxor32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbxor32S8(
-            &mut self,
-            _operands: &carried::Xbxor32S8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbxor32S32(
-            &mut self,
-            _operands: &carried::Xbxor32S32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XBxor64(
-            &mut self,
-            _operands: &carried::XBxor64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbxor64S8(
-            &mut self,
-            _operands: &carried::Xbxor64S8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbxor64S32(
-            &mut self,
-            _operands: &carried::Xbxor64S32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XBnot32(
-            &mut self,
-            _operands: &carried::XBnot32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XBnot64(
-            &mut self,
-            _operands: &carried::XBnot64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmin32U(
-            &mut self,
-            _operands: &carried::Xmin32U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmin32S(
-            &mut self,
-            _operands: &carried::Xmin32S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmax32U(
-            &mut self,
-            _operands: &carried::Xmax32U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmax32S(
-            &mut self,
-            _operands: &carried::Xmax32S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmin64U(
-            &mut self,
-            _operands: &carried::Xmin64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmin64S(
-            &mut self,
-            _operands: &carried::Xmin64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmax64U(
-            &mut self,
-            _operands: &carried::Xmax64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xmax64S(
-            &mut self,
-            _operands: &carried::Xmax64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XSelect32(
-            &mut self,
-            _operands: &carried::XSelect32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XSelect64(
-            &mut self,
-            _operands: &carried::XSelect64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Trap(&mut self, _operands: &carried::Trap<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_CallIndirectHost(
-            &mut self,
-            _operands: &carried::CallIndirectHost<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xpcadd(
-            &mut self,
-            _operands: &carried::Xpcadd<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XmovFp(
-            &mut self,
-            _operands: &carried::XmovFp<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XmovLr(
-            &mut self,
-            _operands: &carried::XmovLr<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Bswap16(
-            &mut self,
-            _operands: &carried::Bswap16<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Bswap32(
-            &mut self,
-            _operands: &carried::Bswap32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Bswap64(
-            &mut self,
-            _operands: &carried::Bswap64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xadd32UoverflowTrap(
-            &mut self,
-            _operands: &carried::Xadd32UoverflowTrap<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xadd64UoverflowTrap(
-            &mut self,
-            _operands: &carried::Xadd64UoverflowTrap<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XMulHi64S(
-            &mut self,
-            _operands: &carried::XMulHi64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XMulHi64U(
-            &mut self,
-            _operands: &carried::XMulHi64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbmask32(
-            &mut self,
-            _operands: &carried::Xbmask32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xbmask64(
-            &mut self,
-            _operands: &carried::Xbmask64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16BeU32O32(
-            &mut self,
-            _operands: &carried::XLoad16BeU32O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16BeS32O32(
-            &mut self,
-            _operands: &carried::XLoad16BeS32O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32BeO32(
-            &mut self,
-            _operands: &carried::XLoad32BeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad64BeO32(
-            &mut self,
-            _operands: &carried::XLoad64BeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore16BeO32(
-            &mut self,
-            _operands: &carried::XStore16BeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore32BeO32(
-            &mut self,
-            _operands: &carried::XStore32BeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore64BeO32(
-            &mut self,
-            _operands: &carried::XStore64BeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fload32BeO32(
-            &mut self,
-            _operands: &carried::Fload32BeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fload64BeO32(
-            &mut self,
-            _operands: &carried::Fload64BeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fstore32BeO32(
-            &mut self,
-            _operands: &carried::Fstore32BeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fstore64BeO32(
-            &mut self,
-            _operands: &carried::Fstore64BeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fload32LeO32(
-            &mut self,
-            _operands: &carried::Fload32LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fload64LeO32(
-            &mut self,
-            _operands: &carried::Fload64LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fstore32LeO32(
-            &mut self,
-            _operands: &carried::Fstore32LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fstore64LeO32(
-            &mut self,
-            _operands: &carried::Fstore64LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fload32LeZ(
-            &mut self,
-            _operands: &carried::Fload32LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fload64LeZ(
-            &mut self,
-            _operands: &carried::Fload64LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fstore32LeZ(
-            &mut self,
-            _operands: &carried::Fstore32LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fstore64LeZ(
-            &mut self,
-            _operands: &carried::Fstore64LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fload32LeG32(
-            &mut self,
-            _operands: &carried::Fload32LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fload64LeG32(
-            &mut self,
-            _operands: &carried::Fload64LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fstore32LeG32(
-            &mut self,
-            _operands: &carried::Fstore32LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fstore64LeG32(
-            &mut self,
-            _operands: &carried::Fstore64LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VLoad128O32(
-            &mut self,
-            _operands: &carried::VLoad128O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Vstore128LeO32(
-            &mut self,
-            _operands: &carried::Vstore128LeO32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VLoad128Z(
-            &mut self,
-            _operands: &carried::VLoad128Z<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Vstore128LeZ(
-            &mut self,
-            _operands: &carried::Vstore128LeZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VLoad128G32(
-            &mut self,
-            _operands: &carried::VLoad128G32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Vstore128LeG32(
-            &mut self,
-            _operands: &carried::Vstore128LeG32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fmov(&mut self, _operands: &carried::Fmov<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Vmov(&mut self, _operands: &carried::Vmov<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BitcastIntFromFloat32(
-            &mut self,
-            _operands: &carried::BitcastIntFromFloat32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BitcastIntFromFloat64(
-            &mut self,
-            _operands: &carried::BitcastIntFromFloat64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BitcastFloatFromInt32(
-            &mut self,
-            _operands: &carried::BitcastFloatFromInt32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_BitcastFloatFromInt64(
-            &mut self,
-            _operands: &carried::BitcastFloatFromInt64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_FConst32(
-            &mut self,
-            _operands: &carried::FConst32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_FConst64(
-            &mut self,
-            _operands: &carried::FConst64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Feq32(&mut self, _operands: &carried::Feq32<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fneq32(
-            &mut self,
-            _operands: &carried::Fneq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Flt32(&mut self, _operands: &carried::Flt32<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Flteq32(
-            &mut self,
-            _operands: &carried::Flteq32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Feq64(&mut self, _operands: &carried::Feq64<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fneq64(
-            &mut self,
-            _operands: &carried::Fneq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Flt64(&mut self, _operands: &carried::Flt64<'_>) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Flteq64(
-            &mut self,
-            _operands: &carried::Flteq64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_FSelect32(
-            &mut self,
-            _operands: &carried::FSelect32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_FSelect64(
-            &mut self,
-            _operands: &carried::FSelect64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F32FromF64(
-            &mut self,
-            _operands: &carried::F32FromF64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F64FromF32(
-            &mut self,
-            _operands: &carried::F64FromF32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F32FromX32S(
-            &mut self,
-            _operands: &carried::F32FromX32S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F32FromX32U(
-            &mut self,
-            _operands: &carried::F32FromX32U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F32FromX64S(
-            &mut self,
-            _operands: &carried::F32FromX64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F32FromX64U(
-            &mut self,
-            _operands: &carried::F32FromX64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F64FromX32S(
-            &mut self,
-            _operands: &carried::F64FromX32S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F64FromX32U(
-            &mut self,
-            _operands: &carried::F64FromX32U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F64FromX64S(
-            &mut self,
-            _operands: &carried::F64FromX64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_F64FromX64U(
-            &mut self,
-            _operands: &carried::F64FromX64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X32FromF32S(
-            &mut self,
-            _operands: &carried::X32FromF32S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X32FromF32U(
-            &mut self,
-            _operands: &carried::X32FromF32U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X32FromF64S(
-            &mut self,
-            _operands: &carried::X32FromF64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X32FromF64U(
-            &mut self,
-            _operands: &carried::X32FromF64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X64FromF32S(
-            &mut self,
-            _operands: &carried::X64FromF32S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X64FromF32U(
-            &mut self,
-            _operands: &carried::X64FromF32U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X64FromF64S(
-            &mut self,
-            _operands: &carried::X64FromF64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X64FromF64U(
-            &mut self,
-            _operands: &carried::X64FromF64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X32FromF32SSat(
-            &mut self,
-            _operands: &carried::X32FromF32SSat<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X32FromF32USat(
-            &mut self,
-            _operands: &carried::X32FromF32USat<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X32FromF64SSat(
-            &mut self,
-            _operands: &carried::X32FromF64SSat<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X32FromF64USat(
-            &mut self,
-            _operands: &carried::X32FromF64USat<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X64FromF32SSat(
-            &mut self,
-            _operands: &carried::X64FromF32SSat<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X64FromF32USat(
-            &mut self,
-            _operands: &carried::X64FromF32USat<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X64FromF64SSat(
-            &mut self,
-            _operands: &carried::X64FromF64SSat<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_X64FromF64USat(
-            &mut self,
-            _operands: &carried::X64FromF64USat<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_FCopySign32(
-            &mut self,
-            _operands: &carried::FCopySign32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_FCopySign64(
-            &mut self,
-            _operands: &carried::FCopySign64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fadd32(
-            &mut self,
-            _operands: &carried::Fadd32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fsub32(
-            &mut self,
-            _operands: &carried::Fsub32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fmul32(
-            &mut self,
-            _operands: &carried::Fmul32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fdiv32(
-            &mut self,
-            _operands: &carried::Fdiv32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fmaximum32(
-            &mut self,
-            _operands: &carried::Fmaximum32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fminimum32(
-            &mut self,
-            _operands: &carried::Fminimum32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Ftrunc32(
-            &mut self,
-            _operands: &carried::Ftrunc32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Ffloor32(
-            &mut self,
-            _operands: &carried::Ffloor32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fceil32(
-            &mut self,
-            _operands: &carried::Fceil32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fnearest32(
-            &mut self,
-            _operands: &carried::Fnearest32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fsqrt32(
-            &mut self,
-            _operands: &carried::Fsqrt32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fneg32(
-            &mut self,
-            _operands: &carried::Fneg32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fabs32(
-            &mut self,
-            _operands: &carried::Fabs32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fadd64(
-            &mut self,
-            _operands: &carried::Fadd64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fsub64(
-            &mut self,
-            _operands: &carried::Fsub64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fmul64(
-            &mut self,
-            _operands: &carried::Fmul64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fdiv64(
-            &mut self,
-            _operands: &carried::Fdiv64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fmaximum64(
-            &mut self,
-            _operands: &carried::Fmaximum64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fminimum64(
-            &mut self,
-            _operands: &carried::Fminimum64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Ftrunc64(
-            &mut self,
-            _operands: &carried::Ftrunc64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Ffloor64(
-            &mut self,
-            _operands: &carried::Ffloor64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fceil64(
-            &mut self,
-            _operands: &carried::Fceil64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fnearest64(
-            &mut self,
-            _operands: &carried::Fnearest64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fsqrt64(
-            &mut self,
-            _operands: &carried::Fsqrt64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fneg64(
-            &mut self,
-            _operands: &carried::Fneg64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Fabs64(
-            &mut self,
-            _operands: &carried::Fabs64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Vconst128(
-            &mut self,
-            _operands: &carried::Vconst128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VLoad8x8SZ(
-            &mut self,
-            _operands: &carried::VLoad8x8SZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VLoad8x8UZ(
-            &mut self,
-            _operands: &carried::VLoad8x8UZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VLoad16x4LeSZ(
-            &mut self,
-            _operands: &carried::VLoad16x4LeSZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VLoad16x4LeUZ(
-            &mut self,
-            _operands: &carried::VLoad16x4LeUZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VLoad32x2LeSZ(
-            &mut self,
-            _operands: &carried::VLoad32x2LeSZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VLoad32x2LeUZ(
-            &mut self,
-            _operands: &carried::VLoad32x2LeUZ<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XExtractV8x16(
-            &mut self,
-            _operands: &carried::XExtractV8x16<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XExtractV16x8(
-            &mut self,
-            _operands: &carried::XExtractV16x8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XExtractV32x4(
-            &mut self,
-            _operands: &carried::XExtractV32x4<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XExtractV64x2(
-            &mut self,
-            _operands: &carried::XExtractV64x2<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_FExtractV32x4(
-            &mut self,
-            _operands: &carried::FExtractV32x4<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_FExtractV64x2(
-            &mut self,
-            _operands: &carried::FExtractV64x2<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VInsertX8(
-            &mut self,
-            _operands: &carried::VInsertX8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VInsertX16(
-            &mut self,
-            _operands: &carried::VInsertX16<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VInsertX32(
-            &mut self,
-            _operands: &carried::VInsertX32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VInsertX64(
-            &mut self,
-            _operands: &carried::VInsertX64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VInsertF32(
-            &mut self,
-            _operands: &carried::VInsertF32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VInsertF64(
-            &mut self,
-            _operands: &carried::VInsertF64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VShuffle(
-            &mut self,
-            _operands: &carried::VShuffle<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xadd128(
-            &mut self,
-            _operands: &carried::Xadd128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xsub128(
-            &mut self,
-            _operands: &carried::Xsub128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xwidemul64S(
-            &mut self,
-            _operands: &carried::Xwidemul64S<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_Xwidemul64U(
-            &mut self,
-            _operands: &carried::Xwidemul64U<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI8(
-            &mut self,
-            _operands: &carried::AtomicLoadI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI16Little(
-            &mut self,
-            _operands: &carried::AtomicLoadI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI16Big(
-            &mut self,
-            _operands: &carried::AtomicLoadI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI32Little(
-            &mut self,
-            _operands: &carried::AtomicLoadI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI32Big(
-            &mut self,
-            _operands: &carried::AtomicLoadI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI64Little(
-            &mut self,
-            _operands: &carried::AtomicLoadI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicLoadI64Big(
-            &mut self,
-            _operands: &carried::AtomicLoadI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI8(
-            &mut self,
-            _operands: &carried::AtomicStoreI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI16Little(
-            &mut self,
-            _operands: &carried::AtomicStoreI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI16Big(
-            &mut self,
-            _operands: &carried::AtomicStoreI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI32Little(
-            &mut self,
-            _operands: &carried::AtomicStoreI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI32Big(
-            &mut self,
-            _operands: &carried::AtomicStoreI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI64Little(
-            &mut self,
-            _operands: &carried::AtomicStoreI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicStoreI64Big(
-            &mut self,
-            _operands: &carried::AtomicStoreI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI8(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI16Little(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI16Big(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI32Little(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI32Big(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI64Little(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicCompareAndSwapI64Big(
-            &mut self,
-            _operands: &carried::AtomicCompareAndSwapI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAddI8(
-            &mut self,
-            _operands: &carried::AtomicAddI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAddI16Little(
-            &mut self,
-            _operands: &carried::AtomicAddI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAddI16Big(
-            &mut self,
-            _operands: &carried::AtomicAddI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAddI32Little(
-            &mut self,
-            _operands: &carried::AtomicAddI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAddI32Big(
-            &mut self,
-            _operands: &carried::AtomicAddI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAddI64Little(
-            &mut self,
-            _operands: &carried::AtomicAddI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAddI64Big(
-            &mut self,
-            _operands: &carried::AtomicAddI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSubI8(
-            &mut self,
-            _operands: &carried::AtomicSubI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSubI16Little(
-            &mut self,
-            _operands: &carried::AtomicSubI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSubI16Big(
-            &mut self,
-            _operands: &carried::AtomicSubI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSubI32Little(
-            &mut self,
-            _operands: &carried::AtomicSubI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSubI32Big(
-            &mut self,
-            _operands: &carried::AtomicSubI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSubI64Little(
-            &mut self,
-            _operands: &carried::AtomicSubI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSubI64Big(
-            &mut self,
-            _operands: &carried::AtomicSubI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAndI8(
-            &mut self,
-            _operands: &carried::AtomicAndI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAndI16Little(
-            &mut self,
-            _operands: &carried::AtomicAndI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAndI16Big(
-            &mut self,
-            _operands: &carried::AtomicAndI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAndI32Little(
-            &mut self,
-            _operands: &carried::AtomicAndI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAndI32Big(
-            &mut self,
-            _operands: &carried::AtomicAndI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAndI64Little(
-            &mut self,
-            _operands: &carried::AtomicAndI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicAndI64Big(
-            &mut self,
-            _operands: &carried::AtomicAndI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicNandI8(
-            &mut self,
-            _operands: &carried::AtomicNandI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicNandI16Little(
-            &mut self,
-            _operands: &carried::AtomicNandI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicNandI16Big(
-            &mut self,
-            _operands: &carried::AtomicNandI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicNandI32Little(
-            &mut self,
-            _operands: &carried::AtomicNandI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicNandI32Big(
-            &mut self,
-            _operands: &carried::AtomicNandI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicNandI64Little(
-            &mut self,
-            _operands: &carried::AtomicNandI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicNandI64Big(
-            &mut self,
-            _operands: &carried::AtomicNandI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicOrI8(
-            &mut self,
-            _operands: &carried::AtomicOrI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicOrI16Little(
-            &mut self,
-            _operands: &carried::AtomicOrI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicOrI16Big(
-            &mut self,
-            _operands: &carried::AtomicOrI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicOrI32Little(
-            &mut self,
-            _operands: &carried::AtomicOrI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicOrI32Big(
-            &mut self,
-            _operands: &carried::AtomicOrI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicOrI64Little(
-            &mut self,
-            _operands: &carried::AtomicOrI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicOrI64Big(
-            &mut self,
-            _operands: &carried::AtomicOrI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicXorI8(
-            &mut self,
-            _operands: &carried::AtomicXorI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicXorI16Little(
-            &mut self,
-            _operands: &carried::AtomicXorI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicXorI16Big(
-            &mut self,
-            _operands: &carried::AtomicXorI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicXorI32Little(
-            &mut self,
-            _operands: &carried::AtomicXorI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicXorI32Big(
-            &mut self,
-            _operands: &carried::AtomicXorI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicXorI64Little(
-            &mut self,
-            _operands: &carried::AtomicXorI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicXorI64Big(
-            &mut self,
-            _operands: &carried::AtomicXorI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI8(
-            &mut self,
-            _operands: &carried::AtomicExchangeI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI16Little(
-            &mut self,
-            _operands: &carried::AtomicExchangeI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI16Big(
-            &mut self,
-            _operands: &carried::AtomicExchangeI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI32Little(
-            &mut self,
-            _operands: &carried::AtomicExchangeI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI32Big(
-            &mut self,
-            _operands: &carried::AtomicExchangeI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI64Little(
-            &mut self,
-            _operands: &carried::AtomicExchangeI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicExchangeI64Big(
-            &mut self,
-            _operands: &carried::AtomicExchangeI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI8(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI16Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI16Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI32Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI32Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI64Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMinI64Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMinI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI8(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI16Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI16Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI32Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI32Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI64Little(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicSignedMaxI64Big(
-            &mut self,
-            _operands: &carried::AtomicSignedMaxI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI8(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI16Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI16Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI32Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI32Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI64Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMinI64Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMinI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI8(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI16Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI16Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI16Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI16Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI32Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI32Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI32Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI32Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI64Little(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI64Little<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicUnsignedMaxI64Big(
-            &mut self,
-            _operands: &carried::AtomicUnsignedMaxI64Big<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_AtomicFence(
-            &mut self,
-            _operands: &carried::AtomicFence<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorSplat8X128(
-            &mut self,
-            _operands: &carried::VectorSplat8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorLoadX128(
-            &mut self,
-            _operands: &carried::VectorLoadX128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorStoreX128(
-            &mut self,
-            _operands: &carried::VectorStoreX128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorCompareEq8X128(
-            &mut self,
-            _operands: &carried::VectorCompareEq8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorAndX128(
-            &mut self,
-            _operands: &carried::VectorAndX128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorOrX128(
-            &mut self,
-            _operands: &carried::VectorOrX128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorBitmask8X128(
-            &mut self,
-            _operands: &carried::VectorBitmask8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorSwizzle8X128(
-            &mut self,
-            _operands: &carried::VectorSwizzle8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShiftLeft8X128(
-            &mut self,
-            _operands: &carried::VectorShiftLeft8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightUnsigned8X128(
-            &mut self,
-            _operands: &carried::VectorShiftRightUnsigned8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightSigned8X128(
-            &mut self,
-            _operands: &carried::VectorShiftRightSigned8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShuffle8X128(
-            &mut self,
-            _operands: &carried::VectorShuffle8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorCompareSlt8X128(
-            &mut self,
-            _operands: &carried::VectorCompareSlt8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorCompareSlteq8X128(
-            &mut self,
-            _operands: &carried::VectorCompareSlteq8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorCompareUlt8X128(
-            &mut self,
-            _operands: &carried::VectorCompareUlt8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorCompareUlteq8X128(
-            &mut self,
-            _operands: &carried::VectorCompareUlteq8X128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorSplat8X256(
-            &mut self,
-            _operands: &carried::VectorSplat8X256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorLoadX256(
-            &mut self,
-            _operands: &carried::VectorLoadX256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorStoreX256(
-            &mut self,
-            _operands: &carried::VectorStoreX256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorCompareEq8X256(
-            &mut self,
-            _operands: &carried::VectorCompareEq8X256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorAndX256(
-            &mut self,
-            _operands: &carried::VectorAndX256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorOrX256(
-            &mut self,
-            _operands: &carried::VectorOrX256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorBitmask8X256(
-            &mut self,
-            _operands: &carried::VectorBitmask8X256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorSwizzle8X256(
-            &mut self,
-            _operands: &carried::VectorSwizzle8X256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShiftLeft8X256(
-            &mut self,
-            _operands: &carried::VectorShiftLeft8X256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightUnsigned8X256(
-            &mut self,
-            _operands: &carried::VectorShiftRightUnsigned8X256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightSigned8X256(
-            &mut self,
-            _operands: &carried::VectorShiftRightSigned8X256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShuffle8X256(
-            &mut self,
-            _operands: &carried::VectorShuffle8X256<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorSplat8X512(
-            &mut self,
-            _operands: &carried::VectorSplat8X512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorLoadX512(
-            &mut self,
-            _operands: &carried::VectorLoadX512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorStoreX512(
-            &mut self,
-            _operands: &carried::VectorStoreX512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorCompareEq8X512(
-            &mut self,
-            _operands: &carried::VectorCompareEq8X512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorAndX512(
-            &mut self,
-            _operands: &carried::VectorAndX512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorOrX512(
-            &mut self,
-            _operands: &carried::VectorOrX512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorBitmask8X512(
-            &mut self,
-            _operands: &carried::VectorBitmask8X512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorSwizzle8X512(
-            &mut self,
-            _operands: &carried::VectorSwizzle8X512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShiftLeft8X512(
-            &mut self,
-            _operands: &carried::VectorShiftLeft8X512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightUnsigned8X512(
-            &mut self,
-            _operands: &carried::VectorShiftRightUnsigned8X512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShiftRightSigned8X512(
-            &mut self,
-            _operands: &carried::VectorShiftRightSigned8X512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorShuffle8X512(
-            &mut self,
-            _operands: &carried::VectorShuffle8X512<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8U32O64(
-            &mut self,
-            _operands: &carried::XLoad8U32O64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8S32O64(
-            &mut self,
-            _operands: &carried::XLoad8S32O64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32O64(
-            &mut self,
-            _operands: &carried::XLoad16LeU32O64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32O64(
-            &mut self,
-            _operands: &carried::XLoad16LeS32O64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeO64(
-            &mut self,
-            _operands: &carried::XLoad32LeO64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad64LeO64(
-            &mut self,
-            _operands: &carried::XLoad64LeO64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore8O64(
-            &mut self,
-            _operands: &carried::XStore8O64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore16LeO64(
-            &mut self,
-            _operands: &carried::XStore16LeO64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore32LeO64(
-            &mut self,
-            _operands: &carried::XStore32LeO64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore64LeO64(
-            &mut self,
-            _operands: &carried::XStore64LeO64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8U32G64(
-            &mut self,
-            _operands: &carried::XLoad8U32G64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8S32G64(
-            &mut self,
-            _operands: &carried::XLoad8S32G64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32G64(
-            &mut self,
-            _operands: &carried::XLoad16LeU32G64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32G64(
-            &mut self,
-            _operands: &carried::XLoad16LeS32G64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeG64(
-            &mut self,
-            _operands: &carried::XLoad32LeG64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad64LeG64(
-            &mut self,
-            _operands: &carried::XLoad64LeG64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore8G64(
-            &mut self,
-            _operands: &carried::XStore8G64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore16LeG64(
-            &mut self,
-            _operands: &carried::XStore16LeG64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore32LeG64(
-            &mut self,
-            _operands: &carried::XStore32LeG64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore64LeG64(
-            &mut self,
-            _operands: &carried::XStore64LeG64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64O32(
-            &mut self,
-            _operands: &carried::XLoad32LeS64O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64Z(
-            &mut self,
-            _operands: &carried::XLoad32LeS64Z<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64G32(
-            &mut self,
-            _operands: &carried::XLoad32LeS64G32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64G32Bne(
-            &mut self,
-            _operands: &carried::XLoad32LeS64G32Bne<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64O64(
-            &mut self,
-            _operands: &carried::XLoad32LeS64O64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64G64(
-            &mut self,
-            _operands: &carried::XLoad32LeS64G64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32BeS64O32(
-            &mut self,
-            _operands: &carried::XLoad32BeS64O32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_VectorXorX128(
-            &mut self,
-            _operands: &carried::VectorXorX128<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8U32X32(
-            &mut self,
-            _operands: &carried::XLoad8U32X32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8S32X32(
-            &mut self,
-            _operands: &carried::XLoad8S32X32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32X32(
-            &mut self,
-            _operands: &carried::XLoad16LeU32X32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32X32(
-            &mut self,
-            _operands: &carried::XLoad16LeS32X32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeX32(
-            &mut self,
-            _operands: &carried::XLoad32LeX32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad64LeX32(
-            &mut self,
-            _operands: &carried::XLoad64LeX32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64X32(
-            &mut self,
-            _operands: &carried::XLoad32LeS64X32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore8X32(
-            &mut self,
-            _operands: &carried::XStore8X32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore16LeX32(
-            &mut self,
-            _operands: &carried::XStore16LeX32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore32LeX32(
-            &mut self,
-            _operands: &carried::XStore32LeX32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore64LeX32(
-            &mut self,
-            _operands: &carried::XStore64LeX32<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8U32X64(
-            &mut self,
-            _operands: &carried::XLoad8U32X64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad8S32X64(
-            &mut self,
-            _operands: &carried::XLoad8S32X64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeU32X64(
-            &mut self,
-            _operands: &carried::XLoad16LeU32X64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad16LeS32X64(
-            &mut self,
-            _operands: &carried::XLoad16LeS32X64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeX64(
-            &mut self,
-            _operands: &carried::XLoad32LeX64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad64LeX64(
-            &mut self,
-            _operands: &carried::XLoad64LeX64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XLoad32LeS64X64(
-            &mut self,
-            _operands: &carried::XLoad32LeS64X64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore8X64(
-            &mut self,
-            _operands: &carried::XStore8X64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore16LeX64(
-            &mut self,
-            _operands: &carried::XStore16LeX64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore32LeX64(
-            &mut self,
-            _operands: &carried::XStore32LeX64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XStore64LeX64(
-            &mut self,
-            _operands: &carried::XStore64LeX64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_MemoryCopy(
-            &mut self,
-            _operands: &carried::MemoryCopy<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_MemoryMove(
-            &mut self,
-            _operands: &carried::MemoryMove<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_MemorySet(
-            &mut self,
-            _operands: &carried::MemorySet<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_MemoryCompare(
-            &mut self,
-            _operands: &carried::MemoryCompare<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_MemoryCopy8(
-            &mut self,
-            _operands: &carried::MemoryCopy8<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_MemoryCopy64(
-            &mut self,
-            _operands: &carried::MemoryCopy64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_DataAddress(
-            &mut self,
-            _operands: &carried::DataAddress<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_FunctionAddress(
-            &mut self,
-            _operands: &carried::FunctionAddress<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_EpipeRunHost(
-            &mut self,
-            _operands: &carried::EpipeRunHost<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkRead(
-            &mut self,
-            _operands: &carried::RuntimeWorkRead<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkAbort(
-            &mut self,
-            _operands: &carried::RuntimeWorkAbort<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkWake(
-            &mut self,
-            _operands: &carried::RuntimeWorkWake<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_RuntimeWorkWakeCurrent(
-            &mut self,
-            _operands: &carried::RuntimeWorkWakeCurrent<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad8Abs(
-            &mut self,
-            _operands: &carried::PacketDataLoad8Abs<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad16BeAbs(
-            &mut self,
-            _operands: &carried::PacketDataLoad16BeAbs<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad32BeAbs(
-            &mut self,
-            _operands: &carried::PacketDataLoad32BeAbs<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad8Ind(
-            &mut self,
-            _operands: &carried::PacketDataLoad8Ind<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad16BeInd(
-            &mut self,
-            _operands: &carried::PacketDataLoad16BeInd<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketDataLoad32BeInd(
-            &mut self,
-            _operands: &carried::PacketDataLoad32BeInd<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad8Abs(
-            &mut self,
-            _operands: &carried::PacketMacLoad8Abs<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad16BeAbs(
-            &mut self,
-            _operands: &carried::PacketMacLoad16BeAbs<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad32BeAbs(
-            &mut self,
-            _operands: &carried::PacketMacLoad32BeAbs<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad8Ind(
-            &mut self,
-            _operands: &carried::PacketMacLoad8Ind<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad16BeInd(
-            &mut self,
-            _operands: &carried::PacketMacLoad16BeInd<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketMacLoad32BeInd(
-            &mut self,
-            _operands: &carried::PacketMacLoad32BeInd<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad8Abs(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad8Abs<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad16BeAbs(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad16BeAbs<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad32BeAbs(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad32BeAbs<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad8Ind(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad8Ind<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad16BeInd(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad16BeInd<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketNetworkLoad32BeInd(
-            &mut self,
-            _operands: &carried::PacketNetworkLoad32BeInd<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketDataStart(
-            &mut self,
-            _operands: &carried::PacketDataStart<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketDataEnd(
-            &mut self,
-            _operands: &carried::PacketDataEnd<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_PacketDataRange(
-            &mut self,
-            _operands: &carried::PacketDataRange<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XSpill64(
-            &mut self,
-            _operands: &carried::XSpill64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn emit_XRestore64(
-            &mut self,
-            _operands: &carried::XRestore64<'_>,
-        ) -> Result<()> {
-            bail!(Unsupported, "this machine has answered no row")
-        }
-
-        #[inline]
-        fn select(
-            &self,
-            _selecting: Selecting<'_, '_, Self::Emit>,
-        ) -> Result<usize> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn finish(
-            &self,
-            _finishing: Finishing<'_, Self::Emit>,
-        ) -> Result<usize> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn open(&mut self, _record: u32) -> Result<()> {
-            Ok(())
-        }
-
-        #[inline]
-        fn close(&mut self) -> Result<usize> {
-            Ok(0)
-        }
-
-        #[inline]
-        fn emit_label(&mut self, _labeled: Labeled) -> Result<()> {
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_call_foreign(&mut self, _called: Called) -> Result<()> {
-            Ok(())
-        }
-
-        #[inline]
-        fn emit_trap(&mut self, _trapped: Trapped) -> Result<()> {
-            Ok(())
-        }
-    }
-
-    /// The instructions every judge below walks, and the rows they name.
-    ///
-    /// Chosen for the shapes the record exists for: a row with no operands, a
-    /// row of same-typed registers, the two addressed rows whose adjacent
-    /// `u8` slots mean opposite things, the one row that borrows its
-    /// landings, and the two rows that carry a record and a counter.
-    fn walked() -> ([OpCode<'static>; 17], [Opcode; 17]) {
-        const LANDINGS: [Option<u32>; 3] = [Some(4), Some(9), None];
-
-        (
-            [
-                OpCode::Nop(carried::Nop {}),
-                OpCode::Bswap16(carried::Bswap16 {
-                    into: Banked {
-                        register: Register::R31,
-                        file: IntegerFile,
-                    },
-                    from: Banked {
-                        register: Register::R0,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::XDiv32S(carried::XDiv32S {
-                    into: Banked {
-                        register: Register::R0,
-                        file: IntegerFile,
-                    },
-                    lhs: Banked {
-                        register: Register::R1,
-                        file: IntegerFile,
-                    },
-                    rhs: Banked {
-                        register: Register::R2,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
-                    base: Banked {
-                        register: Register::R7,
-                        file: IntegerFile,
-                    },
-                    displacement: -16,
-                    value: Banked {
-                        register: Register::R3,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::XLoad32LeG32(carried::XLoad32LeG32 {
-                    address: Banked {
-                        register: Register::R4,
-                        file: IntegerFile,
-                    },
-                    bound: Banked {
-                        register: Register::R3,
-                        file: IntegerFile,
-                    },
-                    displacement: 5,
-                    memory: Banked {
-                        register: Register::R2,
-                        file: IntegerFile,
-                    },
-                    value: Banked {
-                        register: Register::R1,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::BrTable32(carried::BrTable32 {
-                    arms: &LANDINGS,
-                    index: Banked {
-                        register: Register::R1,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::MemoryCopy8(carried::MemoryCopy8 {
-                    destination: Banked {
-                        register: Register::R3,
-                        file: IntegerFile,
-                    },
-                    source: Banked {
-                        register: Register::R7,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::MemoryCopy64(carried::MemoryCopy64 {
-                    destination: Banked {
-                        register: Register::R7,
-                        file: IntegerFile,
-                    },
-                    source: Banked {
-                        register: Register::R3,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::DataAddress(carried::DataAddress {
-                    into: Banked {
-                        register: Register::R2,
-                        file: IntegerFile,
-                    },
-                    target_index: 11,
-                    target_offset: 13,
-                }),
-                OpCode::FunctionAddress(carried::FunctionAddress {
-                    into: Banked {
-                        register: Register::R4,
-                        file: IntegerFile,
-                    },
-                    target_index: 17,
-                    target_offset: 19,
-                }),
-                OpCode::EpipeRunHost(carried::EpipeRunHost {
-                    answer: Banked {
-                        register: Register::R0,
-                        file: IntegerFile,
-                    },
-                    return_slot: Banked {
-                        register: Register::R1,
-                        file: IntegerFile,
-                    },
-                    command_pointer: Banked {
-                        register: Register::R2,
-                        file: IntegerFile,
-                    },
-                    command_length: Banked {
-                        register: Register::R3,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::RuntimeWorkRead(carried::RuntimeWorkRead {
-                    answer: Banked {
-                        register: Register::R4,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::RuntimeWorkAbort(carried::RuntimeWorkAbort {
-                    target: Banked {
-                        register: Register::R5,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::RuntimeWorkWake(carried::RuntimeWorkWake {
-                    target: Banked {
-                        register: Register::R6,
-                        file: IntegerFile,
-                    },
-                }),
-                OpCode::RuntimeWorkWakeCurrent(
-                    carried::RuntimeWorkWakeCurrent {},
-                ),
-                OpCode::Call(carried::Call { record: 9 }),
-                OpCode::Trap(carried::Trap { site: 22 }),
-            ],
-            [
-                Opcode::Nop,
-                Opcode::Bswap16,
-                Opcode::XDiv32S,
-                Opcode::XLoad32LeO32,
-                Opcode::XLoad32LeG32,
-                Opcode::BrTable32,
-                Opcode::MemoryCopy8,
-                Opcode::MemoryCopy64,
-                Opcode::DataAddress,
-                Opcode::FunctionAddress,
-                Opcode::EpipeRunHost,
-                Opcode::RuntimeWorkRead,
-                Opcode::RuntimeWorkAbort,
-                Opcode::RuntimeWorkWake,
-                Opcode::RuntimeWorkWakeCurrent,
-                Opcode::Call,
-                Opcode::Trap,
-            ],
-        )
-    }
-
-    /// The entry reaches the row its value names.
-    ///
-    /// A caller holds an instruction as a value and makes one call. It never
-    /// names a row's own method, so it has nowhere to write a branch, and the
-    /// branch it does not write is the one this checks was written correctly
-    /// in the trait's default entry.
-    #[test]
-    fn the_entry_reaches_the_row_the_value_names() {
-        let (instructions, rows) = walked();
-        let mut machine = Naming::default();
-
-        for instruction in &instructions {
-            machine.emit(instruction).unwrap();
-        }
-
-        assert!(answered(Answered {
-            reached: &machine.reached,
-            rows: &rows,
-        }));
-    }
-
-    /// A body that gives up its row is not read as having answered it.
-    ///
-    /// The negative half of the judge above, and the failure a coverage read
-    /// cannot see: this machine implements every row under every name, so
-    /// counting names reads it as complete. What it does not do is answer any
-    /// of them, and the judge says so.
-    #[test]
-    fn a_body_that_gives_up_its_row_is_not_read_as_answering_it() {
-        let (instructions, rows) = walked();
-        let mut machine = Forgetting::default();
-
-        for instruction in &instructions {
-            machine.emit(instruction).unwrap();
-        }
-
-        assert_eq!(machine.reached.len(), rows.len());
-        assert!(!answered(Answered {
-            reached: &machine.reached,
-            rows: &rows,
-        }));
-    }
-
-    /// A body that refuses is not read as having answered.
-    ///
-    /// The second thing the name cannot see. Every method exists, the trait
-    /// is implemented whole, and the machine answers nothing. The judge
-    /// separates it from the machine that answers, and the count of methods
-    /// does not.
-    #[test]
-    fn a_body_that_refuses_is_not_read_as_answering() {
-        let (instructions, rows) = walked();
-        let mut machine = Refusing::default();
-
-        for instruction in &instructions {
-            assert!(machine.emit(instruction).is_err());
-        }
-
-        assert!(machine.reached.is_empty());
-        assert!(!answered(Answered {
-            reached: &machine.reached,
-            rows: &rows,
-        }));
-    }
-
-    /// Two operands of one type reach the method under the names they were
-    /// written with.
-    ///
-    /// `value` and `base` are both `Banked<IntegerFile>` and adjacent, and the
-    /// file they carry cannot tell them apart because a load addresses and
-    /// defines the same file. Written positionally the other way round, the
-    /// call compiled and the machine loaded through the wrong register;
-    /// written as fields, the two spellings are two values, and this checks
-    /// that the difference survives the entry, the distribution and the
-    /// method rather than only the struct.
-    ///
-    /// The two expected spellings are formatted from the very operands that
-    /// were written, so what is asserted is that *this* value arrived under
-    /// *that* name. A rendering spelled out here would be a second statement
-    /// of how a register operand prints, and would turn red for a change to
-    /// the spelling rather than for an operand reaching the wrong name.
-    #[test]
-    fn two_operands_of_one_type_reach_the_method_under_their_own_names() {
-        let addressed = Banked {
-            register: Register::R7,
-            file: IntegerFile,
-        };
-        let defined = Banked {
-            register: Register::R3,
-            file: IntegerFile,
-        };
-        let written = OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
-            base: addressed,
-            displacement: 0,
-            value: defined,
-        });
-        let swapped = OpCode::XLoad32LeO32(carried::XLoad32LeO32 {
-            base: defined,
-            displacement: 0,
-            value: addressed,
-        });
-        let mut machine = Naming::default();
-
-        machine.emit(&written).unwrap();
-        machine.emit(&swapped).unwrap();
-
-        assert_eq!(machine.reached[0].row, machine.reached[1].row);
-        assert_ne!(machine.reached[0].operands, machine.reached[1].operands);
-        assert!(
-            machine.reached[0]
-                .operands
-                .contains(&format!("value: {defined:?}")),
-            "value reached the method as something other than {defined:?}: {}",
-            machine.reached[0].operands,
-        );
-        assert!(
-            machine.reached[0]
-                .operands
-                .contains(&format!("base: {addressed:?}")),
-            "base reached the method as something other than {addressed:?}: {}",
-            machine.reached[0].operands,
-        );
-    }
-
-    /// A borrow and a box reach the row the machine they hold would.
-    ///
-    /// The forwarding bodies have no other caller in this crate, so without
-    /// this the two wrappers are compiled and never asked. Each is entered
-    /// through the trait by name rather than by method syntax, because method
-    /// syntax would reach the held machine directly and judge nothing.
-    #[test]
-    fn a_borrow_and_a_box_reach_the_row_the_machine_they_hold_would() {
-        let (instructions, rows) = walked();
-
-        let mut machine = Naming::default();
-        let mut borrowed = &mut machine;
-        for instruction in &instructions {
-            Emitter::emit(&mut borrowed, instruction).unwrap();
-        }
-        assert!(answered(Answered {
-            reached: &machine.reached,
-            rows: &rows,
-        }));
-
-        let mut boxed = Box::new(Naming::default());
-        for instruction in &instructions {
-            Emitter::emit(&mut boxed, instruction).unwrap();
-        }
-        assert!(answered(Answered {
-            reached: &boxed.reached,
-            rows: &rows,
-        }));
-    }
-
-    /// One register number is one cell per bank, and the directive keeps the
-    /// three apart.
-    ///
-    /// The defect the rebuild closed. [`Emitter::forwarded`] carried a bare
-    /// [`Register`], and the receiving side of it is a machine comparing what
-    /// it was told against the cell it wrote last. That comparison reads
-    /// whatever the directive carries, so with a number alone it answered
-    /// *equal* for the floating cell of register `n` against an integer store
-    /// to register `n`, and the load it then skipped handed back the other
-    /// file's value.
-    ///
-    /// Walked over every register of the file rather than one, and over every
-    /// bank the format names rather than two, so a bank added to
-    /// [`Bank`] is judged here by arriving rather than by anybody
-    /// remembering to come back.
-    #[test]
-    fn one_register_number_is_one_cell_per_bank() {
-        let banks = [Bank::Float, Bank::Integer, Bank::Vector];
-        let mut held = 0_usize;
-
-        for number in 0..=u8::MAX {
-            let Some(register) = Register::named(number) else {
-                continue;
-            };
-            held += 1;
-
-            for (index, bank) in banks.iter().enumerate() {
-                for other in banks.iter().skip(index + 1) {
-                    assert_ne!(
-                        Forwarded {
-                            bank: *bank,
-                            register
-                        },
-                        Forwarded {
-                            bank: *other,
-                            register
-                        },
-                        "the {bank:?} and {other:?} cells of register \
-                         {number} are one value, so a machine comparing what \
-                         it wrote last against what it is told reads them \
-                         alike",
-                    );
-                }
-            }
-
-            assert_eq!(
-                Forwarded {
-                    bank: Bank::Integer,
-                    register
-                },
-                Forwarded {
-                    bank: Bank::Integer,
-                    register
-                },
-                "one cell of the file is not equal to itself, so a machine \
-                 comparing what it wrote last against what it is told never \
-                 forwards at all",
-            );
-        }
-
-        assert_eq!(
-            held,
-            ::polyasm_format::executable::INTEGER_REGISTERS,
-            "the file does not hold the registers this judge walked",
-        );
-    }
-
-    /// Absence is [`None`] and the directive takes it.
-    ///
-    /// What [`Emitter::forwarded`]'s contract rests on: the walk says nothing
-    /// forwards as often as it says something does, so a machine holding one
-    /// field is told to clear it rather than having to notice. A directive
-    /// that could not carry absence would leave the machine guessing, and the
-    /// guess is a load skipped over a register three steps have overwritten.
-    #[test]
-    fn nothing_forwarding_is_a_value_the_directive_carries() {
-        let mut machine = Naming::default();
-        machine.forwarded(None);
-        machine.forwarded(Some(Forwarding {
-            cell: Forwarded {
-                bank: Bank::Integer,
-                register: Register::named(0).unwrap(),
-            },
-            standing: Standing::ThroughNextStep,
-        }));
-        machine.forwarded(None);
-
-        assert!(
-            machine.reached.is_empty(),
-            "a directive that names no row reached a row's method",
-        );
-    }
-
-    /// The positive half: a widened permission is still standing at a step
-    /// the narrow one had already ended at.
-    ///
-    /// Without this the whole statement could be satisfied by a lifetime that
-    /// never outlives anything, and every widening the walk offers would be
-    /// answered by a reload. It is the arm that reaches the 156,422 sites
-    /// adjacency does not.
-    #[test]
-    fn a_widened_window_outlives_the_step_it_was_said_at() {
-        let permission = Forwarding {
-            cell: Forwarded {
-                bank: Bank::Integer,
-                register: Register::named(0).unwrap(),
-            },
-            standing: Standing::UntilCarrierWritten,
-        };
-
-        assert!(
-            permission.stands_after(None),
-            "a widened window ends at a step that overwrites nothing, so it \
-             is the narrow window under another name",
-        );
-        assert!(
-            permission.outlives_one_step(),
-            "the reading of the widened window says it does not outlive one \
-             step, so a consumer asking it forwards nowhere",
-        );
-    }
-
-    /// The negative half: every way a window ends, ends it, and the narrow
-    /// arm ends whatever happens.
-    ///
-    /// Walked over both arms and over every answer the machine can give about
-    /// what it just wrote, so an arm added to [`Standing`] or to
-    /// [`Overwritten`] is judged here by arriving. The expected answer is
-    /// written out arm by arm rather than by calling the thing under judgment,
-    /// which is what makes this a judge and not a restatement.
-    #[test]
-    fn every_way_a_window_ends_ends_it() {
-        let standings = [
-            Standing::ThroughNextStep,
-            Standing::UntilCarrierWritten,
-            Standing::UntilCellWritten,
-        ];
-        let overwrites = [
-            None,
-            Some(Overwritten::Carrier),
-            Some(Overwritten::Cell),
-            Some(Overwritten::Parted),
-        ];
-        let mut judged = 0_usize;
-
-        for standing in standings {
-            for overwritten in overwrites {
-                let permission = Forwarding {
-                    cell: Forwarded {
-                        bank: Bank::Integer,
-                        register: Register::named(1).unwrap(),
-                    },
-                    standing,
-                };
-                let expected = match (standing, overwritten) {
-                    (Standing::ThroughNextStep, _) => false,
-                    (Standing::UntilCarrierWritten, None) => true,
-                    (
-                        Standing::UntilCarrierWritten,
-                        Some(Overwritten::Carrier),
-                    ) => false,
-                    (
-                        Standing::UntilCarrierWritten,
-                        Some(Overwritten::Cell),
-                    ) => false,
-                    (
-                        Standing::UntilCarrierWritten,
-                        Some(Overwritten::Parted),
-                    ) => false,
-                    (Standing::UntilCellWritten, None) => true,
-                    (
-                        Standing::UntilCellWritten,
-                        Some(Overwritten::Carrier),
-                    ) => true,
-                    (Standing::UntilCellWritten, Some(Overwritten::Cell)) => {
-                        false
-                    }
-                    (Standing::UntilCellWritten, Some(Overwritten::Parted)) => {
-                        false
-                    }
-                };
-                judged += 1;
-
-                assert_eq!(
-                    permission.stands_after(overwritten),
-                    expected,
-                    "a {standing:?} window that saw {overwritten:?} written \
-                     stands the other way, so the machine reads a host \
-                     register the walk stopped promising",
-                );
-            }
-        }
-
-        assert_eq!(
-            judged,
-            standings.len() * overwrites.len(),
-            "the judge walked a different number of lifetimes than there are",
-        );
-    }
-
-    /// One cell forwarded two ways is two permissions, over the whole file.
-    ///
-    /// The defect this closes is the one the lifetime exists for. A machine
-    /// holding the cell alone and a lifetime of its own compares what it was
-    /// told against what it holds; with the lifetime outside the value that
-    /// comparison answers *equal* for a permission that ended and one that
-    /// stands, and the load it then skips reads a register the walk stopped
-    /// promising. Carried in the value, the two are never one.
-    #[test]
-    fn one_cell_forwarded_two_ways_is_two_permissions() {
-        let banks = [Bank::Float, Bank::Integer, Bank::Vector];
-        let mut held = 0_usize;
-
-        for number in 0..=u8::MAX {
-            let Some(register) = Register::named(number) else {
-                continue;
-            };
-            held += 1;
-
-            for bank in banks {
-                let cell = Forwarded { bank, register };
-
-                assert_ne!(
-                    Forwarding {
-                        cell,
-                        standing: Standing::ThroughNextStep,
-                    },
-                    Forwarding {
-                        cell,
-                        standing: Standing::UntilCarrierWritten,
-                    },
-                    "the narrow and the widened permission over the {bank:?} \
-                     cell of register {number} are one value, so a machine \
-                     comparing them reads them alike",
-                );
-                assert_eq!(
-                    Forwarding {
-                        cell,
-                        standing: Standing::ThroughNextStep,
-                    },
-                    Forwarding {
-                        cell,
-                        standing: Standing::ThroughNextStep,
-                    },
-                    "one permission is not equal to itself, so a machine \
-                     comparing what it holds against what it is told \
-                     forwards nothing at all",
-                );
-            }
-        }
-
-        assert_eq!(
-            held,
-            ::polyasm_format::executable::INTEGER_REGISTERS,
-            "the file does not hold the registers this judge walked",
-        );
-    }
-
-    /// The two readings of one lifetime cannot part.
-    ///
-    /// [`Forwarding::outlives_one_step`] is derived from
-    /// [`Forwarding::stands_after`] rather than stated beside it, and this is
-    /// what holds the derivation over every arm. Two statements of one
-    /// lifetime standing side by side are the two `bool`s the whole statement
-    /// exists to collapse.
-    #[test]
-    fn the_two_readings_of_one_lifetime_cannot_part() {
-        let standings =
-            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
-        let mut judged = 0_usize;
-
-        for standing in standings {
-            let permission = Forwarding {
-                cell: Forwarded {
-                    bank: Bank::Float,
-                    register: Register::named(2).unwrap(),
-                },
-                standing,
-            };
-            judged += 1;
-
-            assert_eq!(
-                permission.outlives_one_step(),
-                permission.stands_after(None),
-                "the reading and the statement answer differently for a \
-                 {standing:?} window, so a consumer gets whichever half it \
-                 asked about",
-            );
-        }
-
-        assert_eq!(
-            judged,
-            standings.len(),
-            "the judge walked a different number of lifetimes than there are",
-        );
-    }
-
-    /// The positive canary of the landing arm: a transfer that stays inside
-    /// the record costs nothing, under every home.
-    ///
-    /// **The arm the seating was losing on.** Sixty-four transfer rows —
-    /// `Jump`, `BrTable32` and the sixty-two `BrIf*` — land inside the record
-    /// they left, and the allocation stands on both paths, so the seat still
-    /// holds the cell on the other side. Read as [`Leaving::Flow`] they were
-    /// each paid for, and seating seven cells came out at two thousand three
-    /// hundred and fifty fewer file touches against one thousand one hundred
-    /// and forty **more** instructions, with the object grown past the
-    /// unseated arm.
-    ///
-    /// Held under every home, because a landing takes nothing away from any
-    /// of the three and a rule that spared only the housed one would still
-    /// spill a mirror that never moved.
-    #[test]
-    fn a_transfer_that_stays_in_the_record_costs_nothing() {
-        let mut spared = 0_usize;
-        for home in [Home::CellAlone, Home::CellMirrored, Home::Register] {
-            assert_eq!(
-                housed(Housing {
-                    home,
-                    leaving: Some(Leaving::Landing),
-                }),
-                Settled::Stands,
-                "{home:?} was made to pay at a transfer that lands inside \
-                 the record it left, where the seat stands on both paths",
-            );
-            spared += 1;
-        }
-        assert_eq!(spared, 3, "the homes a landing spares are three");
-    }
-
-    /// The negative canary of the landing arm: a landing is not a flow
-    /// ending, and the three that really end a residence still do.
-    ///
-    /// Both halves are load-bearing. Sparing the landing is only right while
-    /// the other three still cost: a rule that spared all four would let a
-    /// callee write the cell behind a seat nobody wrote back. And the two
-    /// names must stay two — they were one once, and that is what made every
-    /// `Jump` of `malloc`'s three hundred and eighteen pay a debt it did not
-    /// owe.
-    #[test]
-    fn a_landing_is_not_a_flow_ending_and_the_other_three_still_end() {
-        let mut owing = 0_usize;
-        for leaving in [Leaving::Flow, Leaving::Indirect, Leaving::Body] {
-            assert_eq!(
-                housed(Housing {
-                    home: Home::Register,
-                    leaving: Some(leaving),
-                }),
-                Settled::EndedOwing,
-                "a housed cell was let go at {leaving:?} without the write \
-                 back, so the next reader reads a number nobody wrote",
-            );
-            owing += 1;
-        }
-        assert_eq!(
-            owing, 3,
-            "three of the four ways out of a residence owe a write back, \
-             and sparing a fourth would let a cell be read stale",
-        );
-        assert_ne!(
-            Leaving::Landing,
-            Leaving::Flow,
-            "a landing inside the record and a departure from it are one \
-             name again, which is the collapse that paid for every transfer",
-        );
-    }
-
-    /// The positive canary of housing: a cell whose register is the
-    /// authoritative one owes a write-back at every way out.
-    ///
-    /// **The whole of what the value is for.** The four hot bodies read
-    /// `0xf0(%rdi)` one thousand nine hundred and ninety-nine times against
-    /// eight writes, and housing that cell removes the reads — but only if
-    /// every way out of the body writes it back. There are three ways out and
-    /// this holds all three, because a machine that wrote back at two of them
-    /// is a machine that is right until the third one runs.
-    #[test]
-    fn a_housed_cell_owes_a_write_back_at_every_way_out() {
-        let mut owed = 0_usize;
-        for leaving in [Leaving::Flow, Leaving::Indirect, Leaving::Body] {
-            assert_eq!(
-                housed(Housing {
-                    home: Home::Register,
-                    leaving: Some(leaving),
-                }),
-                Settled::EndedOwing,
-                "a cell housed in a register was let go at {leaving:?} \
-                 without the write back, so the next reader reads a number \
-                 nobody wrote",
-            );
-            owed += 1;
-        }
-        assert_eq!(owed, 3, "the ways out of a body are three");
-    }
-
-    /// The negative canary of housing: a cell nothing houses owes nothing,
-    /// and a cell nothing carries is a presence and not an ending.
-    ///
-    /// Both halves are load-bearing. The first keeps the write-back from
-    /// being emitted where there is nothing to write. The second is the
-    /// statement the narrow rows needed: `Xacc*` and `Xand*` write the cell
-    /// and choose no host register, and a walk reading that as *a permission
-    /// ended* is what turned four thousand one hundred and sixty fewer
-    /// instructions into six hundred and sixty-three more file reads.
-    #[test]
-    fn a_cell_nothing_houses_owes_nothing_and_no_carrier_is_a_presence() {
-        for home in [Home::CellAlone, Home::CellMirrored] {
-            assert_eq!(
-                housed(Housing {
-                    home,
-                    leaving: None,
-                }),
-                Settled::Stands,
-                "{home:?} was made to emit something where nothing changed",
-            );
-            for leaving in [Leaving::Flow, Leaving::Indirect, Leaving::Body] {
-                assert_eq!(
-                    housed(Housing {
-                        home,
-                        leaving: Some(leaving),
-                    }),
-                    Settled::Ended,
-                    "{home:?} owed a write back at {leaving:?} though the \
-                     cell already holds the value",
-                );
-            }
-        }
-        assert_ne!(
-            Home::CellAlone,
-            Home::CellMirrored,
-            "a row that names no carrier and a row that names one are one \
-             answer, which is the collapse this value exists to end",
-        );
-    }
-
-    /// The positive canary of the reader bound: a leaving whose reader stops
-    /// below the cell forgives the write-back.
-    ///
-    /// **The debt that is owed to nobody.** The six low cells the standing
-    /// image houses are `0x10`, `0x18`, `0x20`, `0x28`, `0x30` and `0x38`,
-    /// which at the file's own stride are `R2` through `R7`, and every one of
-    /// them is written back at every call a seat crosses. A call of two
-    /// arguments names `R0` and `R1` and reads no register above them, so
-    /// each of those six write-backs hands a value to a reader the callee's
-    /// own declaration says is not there.
-    ///
-    /// Held at [`Leaving::Flow`], which is the leaving a call is.
-    #[test]
-    fn a_reader_that_stops_below_the_cell_forgives_the_write_back() {
-        let mut spared = 0_usize;
-        for number in 2..=7_u8 {
-            let (Some(cell), Some(last)) =
-                (Register::named(number), Register::named(1))
-            else {
-                continue;
-            };
-            assert_eq!(
-                owed(Owed {
-                    cell,
-                    housing: Housing {
-                        home: Home::Register,
-                        leaving: Some(Leaving::Flow),
-                    },
-                    reader: Reader::Upto(last),
-                }),
-                Settled::EndedUnread,
-                "the cell of register {number} was written back at a call \
-                 that names no register above the first, so a seat pays a \
-                 debt the callee's declaration says is owed to nobody",
-            );
-            spared += 1;
-        }
-        assert_eq!(
-            spared, 6,
-            "the low cells the standing image houses across a call are six",
-        );
-    }
-
-    /// The negative canary of the reader bound: a reader that names the cell
-    /// still owes, an unbounded one owes everywhere [`housed`] owes, and the
-    /// two endings that emit nothing stay two.
-    ///
-    /// All three halves are load-bearing. The first is what keeps the bound
-    /// from forgiving a debt a callee really collects — a call of two
-    /// arguments reads `R0` and `R1` and a seat holding either owes them.
-    /// The second is what makes adopting the bound free: reached with
-    /// [`Reader::Whole`] this answers [`housed`] arm for arm over the closed
-    /// product, so a machine that cannot name its reader is never made worse
-    /// by asking. The third is the collapse the arm exists against, because
-    /// *the cell is right* and *the cell is wrong and unread* are one
-    /// instruction count and two facts.
-    #[test]
-    fn a_named_cell_still_owes_and_an_unbounded_reader_owes_whole() {
-        let mut owing = 0_usize;
-        for number in 0..=1_u8 {
-            let (Some(cell), Some(last)) =
-                (Register::named(number), Register::named(1))
-            else {
-                continue;
-            };
-            assert_eq!(
-                owed(Owed {
-                    cell,
-                    housing: Housing {
-                        home: Home::Register,
-                        leaving: Some(Leaving::Flow),
-                    },
-                    reader: Reader::Upto(last),
-                }),
-                Settled::EndedOwing,
-                "the cell of register {number} was let go at a call that \
-                 reads it, so the callee takes an argument nobody wrote",
-            );
-            owing += 1;
-        }
-        assert_eq!(
-            owing, 2,
-            "a call bounded at the first register names two of the file",
-        );
-
-        let mut walked = 0_usize;
-        for home in [Home::CellAlone, Home::CellMirrored, Home::Register] {
-            for leaving in [
-                None,
-                Some(Leaving::Landing),
-                Some(Leaving::Flow),
-                Some(Leaving::Indirect),
-                Some(Leaving::Body),
-            ] {
-                let Some(cell) = Register::named(0) else {
-                    continue;
-                };
-                let housing = Housing { home, leaving };
-                assert_eq!(
-                    owed(Owed {
-                        cell,
-                        housing,
-                        reader: Reader::Whole,
-                    }),
-                    housed(housing),
-                    "a machine that cannot name its reader was answered \
-                     differently at {home:?} and {leaving:?}, so asking the \
-                     bound costs it something",
-                );
-                walked += 1;
-            }
-        }
-        assert_eq!(
-            walked, 15,
-            "the judge walked a different closed product than there is",
-        );
-
-        assert_ne!(
-            Settled::Ended,
-            Settled::EndedUnread,
-            "a cell that already holds its value and a cell that holds a \
-             stale one nobody may read are one answer, which is the collapse \
-             this arm exists against",
-        );
-    }
-
-    /// The positive canary of sharing: two permissions opened the same way
-    /// are one slot.
-    #[test]
-    fn two_permissions_opened_the_same_way_share_one_slot() {
-        for opened in [Opened::ByLoad, Opened::ByStore] {
-            assert_eq!(
-                shares(opened, opened),
-                Sharing::One,
-                "two {opened:?} permissions were made to cost two slots",
-            );
-        }
-    }
-
-    /// The negative canary of sharing: a load's permission and a store's may
-    /// never occupy one slot, whichever arrived first.
-    ///
-    /// This is the measured hole, stated. One `Option` held both once and
-    /// every load overwrote a store's window that was still standing: `free`
-    /// gained a hundred and fourteen file reads, `malloc` four hundred and
-    /// four, the object five hundred and forty-eight thousand eight hundred
-    /// and sixty-four bytes. Held in both orders, because a machine that kept
-    /// them apart in one order and not the other has the same hole.
-    #[test]
-    fn a_loads_permission_and_a_stores_never_share_a_slot() {
-        let mut parted = 0_usize;
-        for (lhs, rhs) in [
-            (Opened::ByLoad, Opened::ByStore),
-            (Opened::ByStore, Opened::ByLoad),
-        ] {
-            assert_eq!(
-                shares(lhs, rhs),
-                Sharing::Two,
-                "a {lhs:?} permission and a {rhs:?} one were given one slot, \
-                 so the later overwrites a window that is still standing",
-            );
-            parted += 1;
-        }
-        assert_eq!(
-            parted, 2,
-            "the two orders the hole can be entered from are two",
-        );
-    }
-
-    /// The positive canary of the loaded arm: a value that arrives without a
-    /// writer outlives a write of a carrier it never rested on.
-    ///
-    /// This is the whole of what [`Standing::UntilCellWritten`] buys, and it
-    /// is the one answer neither arm above can give. Twelve hundred cells of
-    /// the guest's allocator — nine hundred and forty-five of `malloc`, two
-    /// hundred and sixty-five of `free` — are read with no step of their
-    /// record having written them, so no carrier stands behind them; under
-    /// either arm above the first carrier write ends a window that never
-    /// rested on one, and the count of windows closed over those cells was
-    /// zero.
-    ///
-    /// Held at both distances, because the gain is not the widening past the
-    /// step directed next — [`Standing::UntilCarrierWritten`] already has
-    /// that — but the carrier write, and that is asked at both.
-    #[test]
-    fn a_value_that_arrives_unwritten_outlives_a_carrier_it_never_had() {
-        let permission = Forwarding {
-            cell: Forwarded {
-                bank: Bank::Integer,
-                register: Register::named(7).unwrap(),
-            },
-            standing: Standing::UntilCellWritten,
-        };
-
-        for reaching in [Reaching::Next, Reaching::Beyond] {
-            assert_eq!(
-                permission.stands(Asked {
-                    reaching,
-                    serving: Serving::Reader,
-                    overwritten: Some(Overwritten::Carrier),
-                }),
-                Worth::Taken,
-                "a value nothing wrote ended at a carrier write, so the \
-                 twelve hundred cells that arrive loaded close no window",
-            );
-        }
-    }
-
-    /// The negative canary of the loaded arm: the write that does end it is
-    /// the write of the cell, and the register-less spelling is that write.
-    ///
-    /// **Why this pair is not the pair that was already refused.** A machine
-    /// was told once to record a carrier at every load and it was measured a
-    /// loss — `free` gained a hundred and fourteen file reads and `malloc`
-    /// four hundred and four — because one `Option<Held>` was made to hold
-    /// both a store's window and a load's, and the load overwrote the store.
-    /// This is the other statement: the loaded value gets an arm of its own,
-    /// so nothing a store holds is displaced, and the arm ends on the two
-    /// endings a cell without a carrier actually has.
-    ///
-    /// The register-less write is one of them and needs no word of its own.
-    /// A `subq $imm,disp(%rdi)` writes the cell and chooses no host register,
-    /// which is [`Overwritten::Cell`] exactly as it already stands — and this
-    /// arm is what makes `Cell` and `Carrier` two answers instead of one.
-    #[test]
-    fn the_loaded_arm_ends_on_the_cell_and_on_every_flow_ending() {
-        let permission = Forwarding {
-            cell: Forwarded {
-                bank: Bank::Integer,
-                register: Register::named(7).unwrap(),
-            },
-            standing: Standing::UntilCellWritten,
-        };
-
-        for ending in [Overwritten::Cell, Overwritten::Parted] {
-            for reaching in [Reaching::Next, Reaching::Beyond] {
-                assert_eq!(
-                    permission.stands(Asked {
-                        reaching,
-                        serving: Serving::Reader,
-                        overwritten: Some(ending),
-                    }),
-                    Worth::Declined,
-                    "a value nothing wrote outlived {ending:?}, so the \
-                     machine reads a cell the walk stopped promising",
-                );
-            }
-        }
-
-        assert_eq!(
-            permission.stands(Asked {
-                reaching: Reaching::Beyond,
-                serving: Serving::Crossed,
-                overwritten: None,
-            }),
-            Worth::Declined,
-            "a step the run merely crosses took a permission that is not \
-             its to take, which is the cost the loaded arm must not reopen",
-        );
-    }
-
-    /// Every situation a step can ask from, walked, with the answer written
-    /// out arm by arm.
-    ///
-    /// The twenty-four are the closed product of [`Reaching`], [`Serving`],
-    /// [`Overwritten`]'s three answers and [`Standing`]'s two arms, and this
-    /// is the table the whole permission is. What it holds still is the one
-    /// thing a reading of it cannot: that the two arms of [`Standing`] part
-    /// in **two** of the twenty-four and answer alike in the other
-    /// twenty-two, so a site that reads a refusal as *the lifetime ended*
-    /// reads twenty-two refusals that the lifetime had nothing to do with.
-    #[test]
-    fn every_situation_a_step_can_ask_from_answers_once() {
-        let standings = [
-            Standing::ThroughNextStep,
-            Standing::UntilCarrierWritten,
-            Standing::UntilCellWritten,
-        ];
-        let reaches = [Reaching::Next, Reaching::Beyond];
-        let directions = [Serving::Reader, Serving::Crossed];
-        let overwrites = [
-            None,
-            Some(Overwritten::Carrier),
-            Some(Overwritten::Cell),
-            Some(Overwritten::Parted),
-        ];
-        let mut judged = 0_usize;
-        let mut parted = 0_usize;
-        let mut carried = 0_usize;
-
-        for reaching in reaches {
-            for serving in directions {
-                for overwritten in overwrites {
-                    let asked = Asked {
-                        reaching,
-                        serving,
-                        overwritten,
-                    };
-                    let narrow = Forwarding {
-                        cell: Forwarded {
-                            bank: Bank::Integer,
-                            register: Register::named(3).unwrap(),
-                        },
-                        standing: Standing::ThroughNextStep,
-                    };
-                    let widened = Forwarding {
-                        cell: narrow.cell,
-                        standing: Standing::UntilCarrierWritten,
-                    };
-                    let loaded = Forwarding {
-                        cell: narrow.cell,
-                        standing: Standing::UntilCellWritten,
-                    };
-                    let expected = match (serving, overwritten, reaching) {
-                        (Serving::Crossed, _, _) => {
-                            [Worth::Declined, Worth::Declined, Worth::Declined]
-                        }
-                        (Serving::Reader, Some(Overwritten::Carrier), _) => {
-                            [Worth::Declined, Worth::Declined, Worth::Taken]
-                        }
-                        (Serving::Reader, Some(_), _) => {
-                            [Worth::Declined, Worth::Declined, Worth::Declined]
-                        }
-                        (Serving::Reader, None, Reaching::Next) => {
-                            [Worth::Taken, Worth::Taken, Worth::Taken]
-                        }
-                        (Serving::Reader, None, Reaching::Beyond) => {
-                            [Worth::Declined, Worth::Taken, Worth::Taken]
-                        }
-                    };
-                    judged += 1;
-                    parted += usize::from(expected[0] != expected[1]);
-                    carried += usize::from(expected[1] != expected[2]);
-
-                    assert_eq!(
-                        [
-                            narrow.stands(asked),
-                            widened.stands(asked),
-                            loaded.stands(asked),
-                        ],
-                        expected,
-                        "{asked:?} is answered the other way, so a machine \
-                         reads a host register the walk stopped promising or \
-                         pays a reload the walk closed",
-                    );
-
-                    for standing in standings {
-                        assert_eq!(
-                            Forwarding {
-                                cell: narrow.cell,
-                                standing,
-                            }
-                            .stands(asked),
-                            match standing {
-                                Standing::ThroughNextStep => expected[0],
-                                Standing::UntilCarrierWritten => expected[1],
-                                Standing::UntilCellWritten => expected[2],
-                            },
-                            "a {standing:?} permission asked {asked:?} \
-                             answers away from the table",
-                        );
-                    }
-                }
-            }
-        }
-
-        assert_eq!(
-            judged,
-            reaches.len() * directions.len() * overwrites.len(),
-            "the judge walked a different number of situations than there \
-             are",
-        );
-        assert_eq!(
-            parted, 1,
-            "the two arms of the lifetime part in a different number of \
-             situations than the one the widening is measured at",
-        );
-        assert_eq!(
-            carried, 2,
-            "the loaded arm parts from the carried one in a different number \
-             of situations than the two carrier writes it is defined by, so \
-             either it ends on a carrier it never rested on or it no longer \
-             reaches the cells that arrive without a writer",
-        );
-    }
-
-    /// The positive canary of the worth: a step the permission was named for
-    /// takes it, under either lifetime.
-    ///
-    /// Without this arm the whole statement could be satisfied by a worth
-    /// that declines everywhere, and every permission the walk names would be
-    /// answered by a reload — which is the 246.86 ns arm and not the 98.81 ns
-    /// one.
-    #[test]
-    fn a_reader_takes_the_permission_it_was_named_for() {
-        let standings =
-            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
-        let mut judged = 0_usize;
-
-        for standing in standings {
-            let permission = Forwarding {
-                cell: Forwarded {
-                    bank: Bank::Integer,
-                    register: Register::named(4).unwrap(),
-                },
-                standing,
-            };
-            judged += 1;
-
-            assert_eq!(
-                permission.worth(Serving::Reader),
-                Worth::Taken,
-                "a {standing:?} permission declines the very step it was \
-                 named for, so the walk names runs nothing takes",
-            );
-        }
-
-        assert_eq!(
-            judged,
-            standings.len(),
-            "the judge walked a different number of lifetimes than there are",
-        );
-    }
-
-    /// The negative canary of the worth, and the hole it closes.
-    ///
-    /// A permission carried past a step that reads nothing of it declines
-    /// **while still standing**. Those two answers to one permission are the
-    /// gap the lifetime alone could not say: [`Forwarding::stands_after`]
-    /// answers *true* here and [`Forwarding::worth`] answers
-    /// [`Worth::Declined`], so neither is derivable from the other and a
-    /// machine holding only the lifetime takes every step of every run the
-    /// walk names.
-    ///
-    /// Walked over every lifetime and every write, because a worth that
-    /// leaked the lifetime would answer [`Worth::Taken`] in exactly the arm
-    /// the widening is measured at.
-    #[test]
-    fn a_crossed_step_declines_while_the_permission_still_stands() {
-        let standings =
-            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
-        let reaches = [Reaching::Next, Reaching::Beyond];
-        let overwrites = [
-            None,
-            Some(Overwritten::Carrier),
-            Some(Overwritten::Cell),
-            Some(Overwritten::Parted),
-        ];
-        let mut judged = 0_usize;
-        let mut standing_yet_declined = 0_usize;
-
-        for standing in standings {
-            let permission = Forwarding {
-                cell: Forwarded {
-                    bank: Bank::Float,
-                    register: Register::named(5).unwrap(),
-                },
-                standing,
-            };
-
-            assert_eq!(
-                permission.worth(Serving::Crossed),
-                Worth::Declined,
-                "a {standing:?} permission is taken at a step that reads \
-                 nothing of it, so the carrier is held for somebody else's \
-                 read",
-            );
-
-            for reaching in reaches {
-                for overwritten in overwrites {
-                    judged += 1;
-
-                    assert_eq!(
-                        permission.stands(Asked {
-                            reaching,
-                            serving: Serving::Crossed,
-                            overwritten,
-                        }),
-                        Worth::Declined,
-                        "a {standing:?} permission crossed at {reaching:?} \
-                         after {overwritten:?} is taken, so the worth is the \
-                         lifetime under another name",
-                    );
-                }
-            }
-
-            standing_yet_declined += usize::from(
-                permission.stands_after(None)
-                    && permission.worth(Serving::Crossed) == Worth::Declined,
-            );
-        }
-
-        assert_eq!(
-            judged,
-            standings.len() * reaches.len() * overwrites.len(),
-            "the judge walked a different number of crossings than there are",
-        );
-        assert_eq!(
-            standing_yet_declined, 1,
-            "no permission both stands and declines, so the two questions are \
-             one question and the walk has nothing to name a run's middle \
-             with",
-        );
-    }
-
-    /// The whole closed product of the four, counted.
-    ///
-    /// The denominator the two canaries above are shares of. Every reading of
-    /// a permission so far has been reported as an arm — *this arm declines,
-    /// that arm stands* — and an arm with no denominator is the shape eleven
-    /// counts went wrong in today. [`Forwarding::stands`] is a walk over a
-    /// closed product of four named sets, so the product has a size and each
-    /// answer has a count, and both are values a reader can hold against a
-    /// machine's own reading.
-    ///
-    /// The number that matters to a machine holding a `bool` where a
-    /// [`Worth`] belongs: taking is a gain in **three** of the twenty-four
-    /// asks. A `bool` that carried the lifetime alone would answer *permitted*
-    /// in four, so the three arms it adds are three arms of held carriers.
-    #[test]
-    fn the_closed_product_of_the_four_is_counted() {
-        let standings =
-            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
-        let directions = [Serving::Reader, Serving::Crossed];
-        let reaches = [Reaching::Next, Reaching::Beyond];
-        let overwrites = [
-            None,
-            Some(Overwritten::Carrier),
-            Some(Overwritten::Cell),
-            Some(Overwritten::Parted),
-        ];
-        let mut asks = 0_usize;
-        let mut taken = 0_usize;
-        let mut lifetime = 0_usize;
-
-        for standing in standings {
-            let permission = Forwarding {
-                cell: Forwarded {
-                    bank: Bank::Integer,
-                    register: Register::named(7).unwrap(),
-                },
-                standing,
-            };
-
-            for serving in directions {
-                for reaching in reaches {
-                    for overwritten in overwrites {
-                        asks += 1;
-                        taken += usize::from(
-                            permission.stands(Asked {
-                                reaching,
-                                serving,
-                                overwritten,
-                            }) == Worth::Taken,
-                        );
-                        lifetime +=
-                            usize::from(permission.stands_after(overwritten));
-                    }
-                }
-            }
-        }
-
-        assert_eq!(
-            asks,
-            standings.len()
-                * directions.len()
-                * reaches.len()
-                * overwrites.len(),
-            "the walk is not the closed product of the four",
-        );
-        assert_eq!(
-            asks, 32,
-            "the closed product of the four is not thirty-two asks",
-        );
-        assert_eq!(
-            taken, 3,
-            "taking the permission is not a gain in three of the asks",
-        );
-        assert_eq!(
-            lifetime, 4,
-            "the lifetime alone does not stand in four of the asks, so the \
-             arms a bool would add are not the ones the machine holds",
-        );
-    }
-
-    /// A cell already holding zeroes above its value folds, and one holding
-    /// anything does not.
-    ///
-    /// **The positive and the negative of the invariant.** Both asks are the
-    /// same fold — a widening write replaced by one that keeps the upper
-    /// half — and the only thing that moves is what stood in that half
-    /// before. Without [`Seating::before`] the two asks are one ask, and its
-    /// answer is whichever the writer of the fold happened to believe.
-    #[test]
-    fn a_cleared_cell_folds_and_a_kept_one_does_not() {
-        assert_eq!(
-            kept(Seating {
-                before: Seated::Cleared,
-                folded: Seated::Kept,
-                standing: Seated::Cleared,
-            }),
-            Kept::Whole,
-            "a cell already holding zeroes parts when the fold keeps them, \
-             so the fold every same-cell accumulate rests on is refused",
-        );
-        assert_eq!(
-            kept(Seating {
-                before: Seated::Kept,
-                folded: Seated::Kept,
-                standing: Seated::Cleared,
-            }),
-            Kept::Parted,
-            "a cell holding anything above its value folds, so a machine \
-             that cannot answer the invariant is granted it anyway",
-        );
-    }
-
-    /// The closed product of the three, counted.
-    ///
-    /// The denominator the pair above is a share of. Eight asks, and the
-    /// fold holds in six of them: the two rows agreeing carries four
-    /// whatever stood before, and a cleared cell carries the two where they
-    /// disagree. The two refusals are the whole of what the invariant buys,
-    /// and a reading that granted them would be granting exactly the fold
-    /// that miscompiles.
-    #[test]
-    fn the_seatings_closed_product_is_counted() {
-        let seatings = [Seated::Cleared, Seated::Kept];
-        let mut asks = 0_usize;
-        let mut whole = 0_usize;
-        let mut parted = 0_usize;
-
-        for before in seatings {
-            for standing in seatings {
-                for folded in seatings {
-                    asks += 1;
-                    match kept(Seating {
-                        before,
-                        folded,
-                        standing,
-                    }) {
-                        Kept::Whole => whole += 1,
-                        Kept::Parted => parted += 1,
-                    }
-                }
-            }
-        }
-
-        assert_eq!(asks, 8, "the closed product of the three is not eight");
-        assert_eq!(whole, 6, "the fold does not hold in six of the asks");
-        assert_eq!(parted, 2, "the fold is not refused in two of the asks");
-    }
-
-    /// An ending that wrote nothing declines, and the absence of an ending
-    /// does not.
-    ///
-    /// **The positive and the negative of the arm that was missing.** Both
-    /// asks are the step directed next with a standing permission, and the
-    /// only thing that moves between them is whether the machine had a word
-    /// for *the window ended and no write ended it*. Without the arm the two
-    /// asks are one ask, and its answer is [`Worth::Taken`] — which is the
-    /// permission a machine hands itself over a value that no longer stands.
-    #[test]
-    fn an_ending_that_wrote_nothing_declines_and_no_ending_does_not() {
-        let permission = Forwarding {
-            cell: Forwarded {
-                bank: Bank::Integer,
-                register: Register::named(5).unwrap(),
-            },
-            standing: Standing::UntilCarrierWritten,
-        };
-        let asking = |overwritten| Asked {
-            reaching: Reaching::Next,
-            serving: Serving::Reader,
-            overwritten,
-        };
-
-        assert_eq!(
-            taken(Taking {
-                asked: asking(None),
-                permission: Some(&permission),
-            }),
-            Worth::Taken,
-            "no ending declines, so the arm names something other than an \
-             ending",
-        );
-        assert_eq!(
-            taken(Taking {
-                asked: asking(Some(Overwritten::Parted)),
-                permission: Some(&permission),
-            }),
-            Worth::Declined,
-            "an ending that wrote nothing is taken, so the seven endings a \
-             machine cannot spell as a write are forwarded over",
-        );
-        assert!(
-            !permission.stands_after(Some(Overwritten::Parted)),
-            "the lifetime outlives an ending that wrote nothing",
-        );
-        assert!(
-            permission.stands_after(None),
-            "the lifetime ends where nothing ended it",
-        );
-    }
-
-    /// The handle answers the statement where a permission stands, and
-    /// declines where none does.
-    ///
-    /// The positive and the negative of [`taken`]. The negative is the half a
-    /// machine holding a `bool` writes for itself: an absent permission is a
-    /// refusal, and a refusal written at the call site is a second statement
-    /// of one rule.
-    #[test]
-    fn the_handle_answers_the_statement_and_declines_an_absence() {
-        let permission = Forwarding {
-            cell: Forwarded {
-                bank: Bank::Integer,
-                register: Register::named(4).unwrap(),
-            },
-            standing: Standing::UntilCarrierWritten,
-        };
-        let served = Asked {
-            reaching: Reaching::Next,
-            serving: Serving::Reader,
-            overwritten: None,
-        };
-
-        assert_eq!(
-            taken(Taking {
-                asked: served,
-                permission: Some(&permission),
-            }),
-            Worth::Taken,
-        );
-        assert_eq!(
-            taken(Taking {
-                asked: served,
-                permission: None,
-            }),
-            Worth::Declined,
-            "an absent permission is taken, so the refusal is written at \
-             every call site instead of here",
-        );
-    }
-
-    /// The handle parts from the lifetime in exactly one arm, and that arm is
-    /// the one a `bool` gets wrong.
-    ///
-    /// The whole reason the handle answers a [`Worth`]. The permission stands
-    /// past the step directed next and the step crossing it gains nothing, so
-    /// a machine reading the lifetime takes a carrier it holds for somebody
-    /// else's read.
-    #[test]
-    fn the_handle_parts_from_the_lifetime_at_the_crossed_step() {
-        let permission = Forwarding {
-            cell: Forwarded {
-                bank: Bank::Integer,
-                register: Register::named(3).unwrap(),
-            },
-            standing: Standing::UntilCarrierWritten,
-        };
-
-        assert!(
-            permission.stands_after(None),
-            "the permission does not stand, so there is no parting to name",
-        );
-        assert_eq!(
-            taken(Taking {
-                asked: Asked {
-                    reaching: Reaching::Next,
-                    serving: Serving::Crossed,
-                    overwritten: None,
-                },
-                permission: Some(&permission),
-            }),
-            Worth::Declined,
-            "the handle answers the lifetime under another name",
-        );
-    }
-
-    /// The closed product the handle walks, counted with the absence in it.
-    ///
-    /// The denominator of the handle itself: every ask of
-    /// [`Forwarding::stands`] taken twice, once with a permission and once
-    /// without. Taking is a gain in three of the forty-eight, and the
-    /// twenty-four the absence adds are all refusals — which is the property
-    /// that lets a caller stop matching the [`Option`] itself.
-    #[test]
-    fn the_handles_closed_product_is_counted() {
-        let standings =
-            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
-        let directions = [Serving::Reader, Serving::Crossed];
-        let reaches = [Reaching::Next, Reaching::Beyond];
-        let overwrites = [
-            None,
-            Some(Overwritten::Carrier),
-            Some(Overwritten::Cell),
-            Some(Overwritten::Parted),
-        ];
-        let mut asks = 0_usize;
-        let mut taken_at = 0_usize;
-        let mut absent_taken = 0_usize;
-
-        for standing in standings {
-            let permission = Forwarding {
-                cell: Forwarded {
-                    bank: Bank::Float,
-                    register: Register::named(2).unwrap(),
-                },
-                standing,
-            };
-
-            for serving in directions {
-                for reaching in reaches {
-                    for overwritten in overwrites {
-                        let asked = Asked {
-                            reaching,
-                            serving,
-                            overwritten,
-                        };
-                        asks += 2;
-                        taken_at += usize::from(
-                            taken(Taking {
-                                asked,
-                                permission: Some(&permission),
-                            }) == Worth::Taken,
-                        );
-                        absent_taken += usize::from(
-                            taken(Taking {
-                                asked,
-                                permission: None,
-                            }) == Worth::Taken,
-                        );
-                    }
-                }
-            }
-        }
-
-        assert_eq!(
-            asks, 64,
-            "the handle's closed product is not sixty-four asks",
-        );
-        assert_eq!(
-            taken_at, 3,
-            "taking a standing permission is not a gain in three of the asks",
-        );
-        assert_eq!(
-            absent_taken, 0,
-            "an absent permission is a gain somewhere, so the absence is a \
-             permission of some third lifetime",
-        );
-    }
-
-    /// The readings of the one statement cannot part from it.
-    ///
-    /// [`Forwarding::stands_after`] and [`Forwarding::worth`] are both
-    /// derived from [`Forwarding::stands`], and this holds each derivation
-    /// over every arm it is defined at. Two spellings of one rule standing
-    /// side by side are the two `bool`s the whole statement exists to
-    /// collapse.
-    #[test]
-    fn the_readings_of_the_one_statement_cannot_part() {
-        let standings =
-            [Standing::ThroughNextStep, Standing::UntilCarrierWritten];
-        let directions = [Serving::Reader, Serving::Crossed];
-        let overwrites = [
-            None,
-            Some(Overwritten::Carrier),
-            Some(Overwritten::Cell),
-            Some(Overwritten::Parted),
-        ];
-        let mut judged = 0_usize;
-
-        for standing in standings {
-            let permission = Forwarding {
-                cell: Forwarded {
-                    bank: Bank::Integer,
-                    register: Register::named(6).unwrap(),
-                },
-                standing,
-            };
-
-            for overwritten in overwrites {
-                judged += 1;
-
-                assert_eq!(
-                    permission.stands_after(overwritten),
-                    permission.stands(Asked {
-                        reaching: Reaching::Beyond,
-                        serving: Serving::Reader,
-                        overwritten,
-                    }) == Worth::Taken,
-                    "the lifetime reading of a {standing:?} permission after \
-                     {overwritten:?} answers away from the statement",
-                );
-            }
-
-            for serving in directions {
-                judged += 1;
-
-                assert_eq!(
-                    permission.worth(serving),
-                    permission.stands(Asked {
-                        reaching: Reaching::Next,
-                        serving,
-                        overwritten: None,
-                    }),
-                    "the worth reading of a {standing:?} permission at \
-                     {serving:?} answers away from the statement",
-                );
-            }
-        }
-
-        assert_eq!(
-            judged,
-            standings.len() * (overwrites.len() + directions.len()),
-            "the judge walked a different number of readings than there are",
-        );
-    }
-}

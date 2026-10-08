@@ -279,7 +279,9 @@ fn main() -> ExitCode {
         Work::Module => kbuild::build(&layout).map(|_| ()),
         Work::Build => build(&layout),
         Work::Vm => guest(&layout, &arguments),
-        Work::Experiment(experiment) => experiment::experiment(&layout, &experiment),
+        Work::Experiment(experiment) => {
+            experiment::experiment(&layout, &experiment)
+        }
     };
     match answer {
         Ok(()) => ExitCode::SUCCESS,

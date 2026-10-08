@@ -6,9 +6,8 @@ use wasm_direct_core::math::{
     weights::Encoding,
 };
 
-/// Explicit architecture/exporter names; no allocation or naming convention is
-/// imposed. A named optional norm is required to exist and have the exact
-/// shape.
+/// Explicit architecture/exporter names, borrowed as given. A named optional
+/// norm exists in the checkpoint with the exact shape.
 pub struct Names<'a> {
     pub query: &'a str,
     pub key: &'a str,
@@ -58,6 +57,7 @@ impl<
     E: Encoding,
 > Layer<'a, WIDTH, HIDDEN, QUERIES, KEYS, HEAD, E>
 {
+    /// Resolves every named matrix and norm with its exact shape.
     pub fn new(
         source: &mut impl Source<'a, Encoding = E>,
         names: &Names<'_>,
@@ -89,9 +89,9 @@ impl<
         })
     }
 
-    /// Borrows the loaded tensors as a mathematical block, without copying any
-    /// checkpoint bytes. Cache state and transcendental policy belong to its
-    /// caller.
+    /// Borrows the loaded tensors as a mathematical block and leaves the
+    /// checkpoint bytes in place. Cache state and transcendental policy belong
+    /// to its caller.
     pub fn block(
         &self,
     ) -> Option<Block<'_, WIDTH, HIDDEN, QUERIES, KEYS, HEAD, E>> {

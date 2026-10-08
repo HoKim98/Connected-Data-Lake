@@ -1,7 +1,7 @@
-use crate::d_event::post_event;
 use crate::d_event::DEventState;
 use crate::d_event::EvType;
 use crate::d_event::Event;
+use crate::d_event::post_event;
 use crate::m_controls::KEY_RSHIFT;
 use crate::platform::DoomPlatform;
 
@@ -20,14 +20,16 @@ impl Default for IInputState {
 }
 
 static SHIFTXFORM: [u8; 128] = [
-    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
-    26, 27, 28, 29, 30, 31, b' ', b'!', b'"', b'#', b'$', b'%', b'&', b'"', b'(', b')', b'*', b'+',
-    b'<', b'_', b'>', b'?', b')', b'!', b'@', b'#', b'$', b'%', b'^', b'&', b'*', b'(', b':', b':',
-    b'<', b'+', b'>', b'?', b'@', b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K',
-    b'L', b'M', b'N', b'O', b'P', b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X', b'Y', b'Z', b'[',
-    b'!', b']', b'"', b'_', b'\'', b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J',
-    b'K', b'L', b'M', b'N', b'O', b'P', b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X', b'Y', b'Z',
-    b'{', b'|', b'}', b'~', 127,
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20,
+    21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, b' ', b'!', b'"', b'#', b'$',
+    b'%', b'&', b'"', b'(', b')', b'*', b'+', b'<', b'_', b'>', b'?', b')',
+    b'!', b'@', b'#', b'$', b'%', b'^', b'&', b'*', b'(', b':', b':', b'<',
+    b'+', b'>', b'?', b'@', b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H',
+    b'I', b'J', b'K', b'L', b'M', b'N', b'O', b'P', b'Q', b'R', b'S', b'T',
+    b'U', b'V', b'W', b'X', b'Y', b'Z', b'[', b'!', b']', b'"', b'_', b'\'',
+    b'A', b'B', b'C', b'D', b'E', b'F', b'G', b'H', b'I', b'J', b'K', b'L',
+    b'M', b'N', b'O', b'P', b'Q', b'R', b'S', b'T', b'U', b'V', b'W', b'X',
+    b'Y', b'Z', b'{', b'|', b'}', b'~', 127,
 ];
 fn translate_key(key: u8) -> u8 {
     key

@@ -197,9 +197,9 @@ fn read_rows(root: &Path) -> Result<BTreeMap<(String, String), Row>> {
         let row = row(&path)?;
         let parts: Vec<_> = row.id.split("::").collect();
         let lane = match parts.first().copied() {
-            Some("polyasm_bench_guest.wasm") => "wasmtime",
+            Some("wasm_direct_example_polyasm_bench_guest.wasm") => "wasmtime",
             Some("libpolyasm_bench_guest.so") => "native",
-            Some("polyasm_bench_guest.poly")
+            Some("wasm_direct_example_polyasm_bench_guest.poly")
                 if parts.last() == Some(&"aot") =>
             {
                 "polytime"
@@ -295,7 +295,7 @@ fn compare(args: &[std::ffi::OsString]) -> Result<()> {
 }
 
 fn run() -> Result<()> {
-    let args: Vec<_> = example_runner::arguments()
+    let args: Vec<_> = wasm_direct_example_base::arguments()
         .into_iter()
         .map(std::ffi::OsString::from)
         .collect();

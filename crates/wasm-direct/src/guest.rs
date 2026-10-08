@@ -7,13 +7,13 @@ use std::{
 use tempfile::TempDir;
 use wasm_direct_core::{dylib, result::Result};
 
-use crate::watcher::validate_filename;
+use crate::watcher::module_type;
 
 /// Dispatches one module kind to the engine that runs it.
 ///
-/// Every subcommand that loads a guest reaches the same three engines, and a
-/// fourth engine must not mean editing three files. The arms are expressions,
-/// so an asynchronous caller and a blocking one share this one table.
+/// Every subcommand that loads a guest reaches the same three engines, so a
+/// fourth engine means one edit here. The arms are expressions, so an
+/// asynchronous caller and a blocking one share this one table.
 pub(crate) macro dispatch(
     $ty:expr,
     $native:expr,
@@ -41,55 +41,59 @@ pub(crate) macro dispatch(
     }
 }
 
-/// Opens one native module, and refuses what this process cannot enter.
-///
-/// A build that links the PolyASM engine asks it, because an object that
-/// reaches guest memory is an image that engine emitted and a guest of one is
-/// entered through its lane alone. What is asked is what the object imports,
-/// and the loader's own refusal is answered with every name behind it.
-///
-/// # Safety
-///
-/// The obligation is
-/// [`dylib::native::NativeWorkModule::new`]'s: opening a library runs its
-/// initialization routines, which is conceptually a call of an unknown foreign
-/// function, and unloading it runs its termination routines.
-#[cfg(feature = "dylib-polytime")]
-pub(crate) unsafe fn open_native(
-    object: &Path,
-) -> Result<dylib::native::NativeWorkModule> {
-    // SAFETY: the obligation is forwarded whole to this caller.
-    unsafe { ::wasm_direct_dylib_polytime::open_native(object) }
-}
-
-/// Opens one native module, because this build emits no image to mistake for
-/// one.
-///
-/// The question above is asked through the PolyASM engine, which is what reads
-/// what an object addresses and what it imports. A build that links none
-/// leaves the loader as the only answer.
-///
-/// # Safety
-///
-/// The obligation is the other arm's.
-#[cfg(not(feature = "dylib-polytime"))]
-pub(crate) unsafe fn open_native(
-    object: &Path,
-) -> Result<dylib::native::NativeWorkModule> {
-    let path: ::wasm_direct_core::path::PathBuf =
-        object.to_path_buf().try_into()?;
-    // SAFETY: the obligation is forwarded whole to this caller.
-    unsafe { dylib::native::NativeWorkModule::new(&path) }
+cfg_select! {
+    feature = "dylib-polytime" => {
+        /// Opens one native module that this process can enter.
+        ///
+        /// A build that links the PolyASM engine asks it, because an object
+        /// that reaches guest memory is an image that engine emitted and a
+        /// guest of one is entered through its lane alone. What is asked is
+        /// what the object imports, and the loader's own error comes back with
+        /// every name behind it.
+        ///
+        /// # Safety
+        ///
+        /// The obligation is
+        /// [`dylib::native::NativeWorkModule::new`]'s: opening a library runs
+        /// its initialization routines, which is conceptually a call of an
+        /// unknown foreign function, and unloading it runs its termination
+        /// routines.
+        pub(crate) unsafe fn open_native(
+            object: &Path,
+        ) -> Result<dylib::native::NativeWorkModule> {
+            // SAFETY: the obligation is forwarded whole to this caller.
+            unsafe { ::wasm_direct_dylib_polytime::open_native(object) }
+        }
+    },
+    _ => {
+        /// Opens one native module, because this build emits no image to
+        /// mistake for one.
+        ///
+        /// The question above is asked through the PolyASM engine, which is
+        /// what reads what an object addresses and what it imports. A build
+        /// that links none leaves the loader as the only answer.
+        ///
+        /// # Safety
+        ///
+        /// The obligation is the other arm's.
+        pub(crate) unsafe fn open_native(
+            object: &Path,
+        ) -> Result<dylib::native::NativeWorkModule> {
+            let path: ::wasm_direct_core::path::PathBuf =
+                object.to_path_buf().try_into()?;
+            // SAFETY: the obligation is forwarded whole to this caller.
+            unsafe { dylib::native::NativeWorkModule::new(&path) }
+        }
+    },
 }
 
 /// Answers whether one path is an image emitted beside a container this
 /// request already names.
 ///
 /// A request that names both a container and the image an earlier `build`
-/// left beside it names one guest twice, and the image is the copy this run
-/// did not write. It is passed over rather than entered, so the container is
-/// what the lane emits from and the stale image is never what a number is
-/// reported off.
+/// left beside it names one guest twice, and the image is a copy another run
+/// wrote. It is passed over rather than entered, so the container is what the
+/// lane emits from and every number comes from the image this run emits.
 ///
 /// An image handed on its own is a different thing and is passed to the
 /// engine: nothing here would then be run at all, and a caller that meant the
@@ -124,14 +128,21 @@ pub(crate) struct Build<'a> {
 }
 
 impl Build<'_> {
-    /// Compiles every requested package and collects each artifact produced.
+    /// Compiles every requested package into `files` when the request names
+    /// no file, and collects each artifact produced.
     ///
     /// The returned guard owns the disposable directory when no explicit one
     /// is asked for, so the caller keeps the artifacts alive by holding it.
-    pub(crate) fn run(
+    /// Files handed in directly name their artifacts, so a request with files
+    /// returns at once.
+    pub(crate) fn compile(
         &self,
         files: &mut Vec<PathBuf>,
     ) -> Result<Option<TempDir>> {
+        if !files.is_empty() {
+            return Ok(None);
+        }
+
         // create an artifact directory
         let mut temp = None;
         let dir = match self.artifact_dir {
@@ -181,7 +192,7 @@ impl Build<'_> {
         for entry in fs::read_dir(dir)? {
             let entry = entry?;
             let path = entry.path();
-            if validate_filename(&path).is_some() {
+            if module_type(&path).is_some() {
                 files.push(path)
             }
         }

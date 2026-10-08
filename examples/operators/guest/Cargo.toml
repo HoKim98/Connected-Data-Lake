@@ -1,8 +1,8 @@
 [package]
-name = "operators-guest"
-version.workspace = true
+name = "wasm-direct-example-operators-guest"
 edition.workspace = true
 license.workspace = true
+version.workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]

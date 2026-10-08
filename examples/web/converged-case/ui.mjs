@@ -17,22 +17,20 @@ function describe(){const d=selected();$('data-info').textContent=`Ready · ${d.
 $('dataset').onchange=describe;
 $('next').onclick=()=>{page++;render();};$('previous').onclick=()=>{page--;render();};
 $('run').onclick=async()=>{
- $('run').disabled=true;$('dataset').disabled=true;$('operation').disabled=true;window.caseObservation=null;$('download').hidden=true;$('execution-info').textContent='Search in progress.';$('verification-info').textContent='';records=[];page=0;render();$('result-info').textContent='';$('status').textContent='Reading selected snapshot and searching on its holder…';
+ $('run').disabled=true;$('dataset').disabled=true;$('operation').disabled=true;$('download').hidden=true;$('execution-info').textContent='Search in progress.';$('digest-info').textContent='';records=[];page=0;render();$('result-info').textContent='';$('status').textContent='Reading selected snapshot and searching on its holder…';
  try{
   const d=selected(),params=new URLSearchParams({dataset:d.id,version:d.version,operation:$('operation').value,target:'native-rust'});
   const result=await (await response('/api/query?'+params,{method:'POST'})).json();
-  $('status').textContent='Receiving and verifying every result byte…';
+  $('status').textContent='Receiving every result byte and matching its SHA-256…';
   const data=await (await response(result.download)).arrayBuffer();
   const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',data))].map(x=>x.toString(16).padStart(2,'0')).join('');
   if(data.byteLength!==result.result.bytes||digest!==result.result.sha256)throw Error('Incomplete or changed result; do not use this download.');
   const text=new TextDecoder('utf-8',{fatal:true}).decode(data);records=text.match(/[^\n]*\n|[^\n]+$/g)??[];
   if(records.length!==result.result.records)throw Error('Result record count mismatch');
   page=0;render();$('result-info').textContent=`${records.length.toLocaleString()} matching records · ${data.byteLength.toLocaleString()} result bytes received from ${d.bytes.toLocaleString()} input bytes.`;
-  $('execution-info').textContent=`${d.name}. ${result.execution}. Policy: ${result.policy.id}.`;$('verification-info').textContent=`Verified result SHA-256: ${digest}. Searched input SHA-256: ${d.sha256}.`;$('download').href=result.download;$('download').hidden=false;
-  $('status').textContent='Complete result received and verified';
-  // Read-only result observations for functional browser verification.
-  window.caseObservation={datasetId:d.id,bytes:data.byteLength,sha256:digest,records:records.length,complete:true};
- }catch(e){$('status').textContent=`Search failed: ${e.message}`;window.caseObservation={complete:false,error:e.message};}
+  $('execution-info').textContent=`${d.name}. ${result.execution}. Policy: ${result.policy.id}.`;$('digest-info').textContent=`Result SHA-256: ${digest}. Searched input SHA-256: ${d.sha256}.`;$('download').href=result.download;$('download').hidden=false;
+  $('status').textContent='Complete result received; its SHA-256 matches';
+ }catch(e){$('status').textContent=`Search failed: ${e.message}`;}
  finally{$('run').disabled=false;$('dataset').disabled=false;$('operation').disabled=false;}
 };
 try{

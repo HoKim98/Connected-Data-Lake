@@ -1,25 +1,29 @@
 //! What a special line does when something crosses it or a player uses it.
 //!
-//! Vanilla wrote this twice, as two 300-line `switch` statements (`P_CrossSpecialLine` for the
-//! lines you walk over, `P_UseSpecialLine` for switches and doors). Both are the same handful of
-//! effects (open a door, lower a floor, start a platform, ...) chosen by the line's special
-//! number, so here the special number is looked up in a table of [`LineEffect`]s and the two
-//! callers only differ in what they do around the effect.
+//! Vanilla wrote this twice, as two 300-line `switch` statements
+//! (`P_CrossSpecialLine` for the lines you walk over, `P_UseSpecialLine` for
+//! switches and doors). Both are the same handful of effects (open a door,
+//! lower a floor, start a platform, ...) chosen by the line's special
+//! number, so here the special number is looked up in a table of
+//! [`LineEffect`]s and the two callers only differ in what they do around the
+//! effect.
 
 use crate::g_game::{exit_level, secret_exit_level};
 use crate::game_state::GameState;
-use crate::p_ceilng::{ceiling_crush_stop, do_ceiling, CeilingE};
-use crate::p_doors::{do_door, do_locked_door, ev_vertical_door, VldoorE};
-use crate::p_floor::{build_stairs, do_floor, FloorE, StairE};
-use crate::p_lights::{light_turn_on, start_light_strobing, turn_tag_lights_off};
+use crate::p_ceilng::{CeilingE, ceiling_crush_stop, do_ceiling};
+use crate::p_doors::{VldoorE, do_door, do_locked_door, ev_vertical_door};
+use crate::p_floor::{FloorE, StairE, build_stairs, do_floor};
+use crate::p_lights::{
+    light_turn_on, start_light_strobing, turn_tag_lights_off,
+};
 use crate::p_mobj::MobjId;
-use crate::p_plats::{do_plat, stop_plat, PlattypeE};
+use crate::p_plats::{PlattypeE, do_plat, stop_plat};
 use crate::p_setup::LineId;
 use crate::p_spec::do_donut;
 use crate::p_telept::teleport;
 
 /// One thing a special line can do.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum LineEffect {
     Door(VldoorE),
     /// A door that needs a key the toucher has.
@@ -28,7 +32,8 @@ pub enum LineEffect {
     ManualDoor,
     Floor(FloorE),
     Ceiling(CeilingE),
-    /// A platform, and the height it raises by (for the change-texture platforms).
+    /// A platform, and the height it raises by (for the change-texture
+    /// platforms).
     Plat(PlattypeE, i32),
     Stairs(StairE),
     Donut,
@@ -46,9 +51,16 @@ pub enum LineEffect {
 }
 
 impl LineEffect {
-    /// Does the effect. `true` if it did something (a door that is already moving, a floor
-    /// already at its destination and so on make it `false`), which is when a switch flips.
-    pub fn run(self, state: &mut GameState, line: LineId, side: i32, thing: MobjId) -> bool {
+    /// Does the effect. `true` if it did something (a door that is already
+    /// moving, a floor already at its destination and so on make it
+    /// `false`), which is when a switch flips.
+    pub fn run(
+        self,
+        state: &mut GameState,
+        line: LineId,
+        side: i32,
+        thing: MobjId,
+    ) -> bool {
         let tag = i32::from(state.world.p_setup.line(line).tag);
         match self {
             Self::Door(kind) => do_door(state, line, kind),
@@ -91,7 +103,11 @@ impl LineEffect {
                 true
             }
             Self::CrushStop => {
-                ceiling_crush_stop(&mut state.world.p_ceilng, &state.world.p_tick, tag);
+                ceiling_crush_stop(
+                    &mut state.world.p_ceilng,
+                    &state.world.p_tick,
+                    tag,
+                );
                 true
             }
             Self::Teleport => teleport(state, line, side, thing),
@@ -119,13 +135,17 @@ impl LineEffect {
 /// What happens when a thing walks over a line with a given special.
 pub struct WalkRule {
     pub effects: &'static [LineEffect],
-    /// The line loses its special afterwards (it works once), whatever the effect did.
+    /// The line loses its special afterwards (it works once), whatever the
+    /// effect did.
     pub clears: bool,
     /// Only monsters and other non-players set it off.
     pub monsters_only: bool,
 }
 
-const fn walk(effects: &'static [LineEffect], clears: bool) -> Option<WalkRule> {
+const fn walk(
+    effects: &'static [LineEffect],
+    clears: bool,
+) -> Option<WalkRule> {
     Some(WalkRule {
         effects,
         clears,
@@ -133,7 +153,10 @@ const fn walk(effects: &'static [LineEffect], clears: bool) -> Option<WalkRule> 
     })
 }
 
-const fn monsters_walk(effects: &'static [LineEffect], clears: bool) -> Option<WalkRule> {
+const fn monsters_walk(
+    effects: &'static [LineEffect],
+    clears: bool,
+) -> Option<WalkRule> {
     Some(WalkRule {
         effects,
         clears,
@@ -141,8 +164,8 @@ const fn monsters_walk(effects: &'static [LineEffect], clears: bool) -> Option<W
     })
 }
 
-/// The rule for a line special that is triggered by walking over the line (the `W1` and `WR`
-/// lines of the Doom specials list), if it is one.
+/// The rule for a line special that is triggered by walking over the line (the
+/// `W1` and `WR` lines of the Doom specials list), if it is one.
 pub const fn walk_rule(special: i16) -> Option<WalkRule> {
     use LineEffect::*;
     match special {
@@ -249,8 +272,8 @@ const fn repeatable(effect: LineEffect) -> Option<UseRule> {
     })
 }
 
-/// The rule for a line special that a player triggers by using the line (the `S1`, `SR`, `D1` and
-/// `DR` lines of the Doom specials list), if it is one.
+/// The rule for a line special that a player triggers by using the line (the
+/// `S1`, `SR`, `D1` and `DR` lines of the Doom specials list), if it is one.
 pub const fn use_rule(special: i16) -> Option<UseRule> {
     use LineEffect::*;
     match special {

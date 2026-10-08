@@ -1,3 +1,6 @@
+//! Opens the Polyverse window that draws the pulse shader.
+
+/// Runs the pulse shader in the Polyverse window until it closes.
 fn main() -> std::io::Result<()> {
-    example_runner::gui::run("pulse")
+    wasm_direct_example_base::gui::run("pulse")
 }

@@ -1,7 +1,7 @@
 use crate::game_state::GameState;
 use crate::index::ToIndex;
-use crate::m_fixed::Fixed;
 use crate::m_fixed::FRACUNIT;
+use crate::m_fixed::Fixed;
 use crate::m_fixed::INT_MAX;
 use crate::p_map::p_change_sector;
 use crate::p_mobj::LineFlags;
@@ -14,6 +14,8 @@ use crate::p_mobj::SectorSpecial;
 use crate::p_mobj::ThinkerFn;
 use crate::p_setup::LineId;
 use crate::p_setup::SectorId;
+use crate::p_spec::FloorId;
+use crate::p_spec::FloorMove;
 use crate::p_spec::find_highest_floor_surrounding;
 use crate::p_spec::find_lowest_ceiling_surrounding;
 use crate::p_spec::find_lowest_floor_surrounding;
@@ -21,19 +23,18 @@ use crate::p_spec::find_next_highest_floor;
 use crate::p_spec::get_sector;
 use crate::p_spec::get_side;
 use crate::p_spec::two_sided;
-use crate::p_spec::FloorId;
-use crate::p_spec::FloorMove;
 use crate::p_spec::{find_sector_from_line_tag, sectors_with_line_tag};
 
-use crate::p_tick::add_thinker;
-use crate::p_tick::remove_thinker;
+pub use crate::consts::p_floor::FLOORSPEED;
 use crate::p_tick::ThinkerKind;
 use crate::p_tick::ThinkerPayload;
-use crate::s_sound::s_start_sound;
+use crate::p_tick::add_thinker;
+use crate::p_tick::remove_thinker;
 use crate::s_sound::SoundOrigin;
+use crate::s_sound::s_start_sound;
 use crate::sounds::SfxName;
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum FloorE {
     LowerFloor,
     LowerFloorToLowest,
@@ -49,18 +50,17 @@ pub enum FloorE {
     DonutRaise,
     RaiseFloor512,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum StairE {
     Build8,
     Turbo16,
 }
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum ResultE {
     Ok,
     Crushed,
     Pastdest,
 }
-pub const FLOORSPEED: Fixed = FRACUNIT;
 fn change_sector(state: &mut GameState, sector: SectorId, crush: bool) -> bool {
     p_change_sector(state, sector, crush)
 }
@@ -76,44 +76,56 @@ pub fn move_plane(
     match floor_or_ceiling {
         Plane::Floor => match direction {
             Direction::Down => {
-                if state.world.p_setup.sector_mut(sector).floorheight - speed < dest {
-                    let lastpos = state.world.p_setup.sector_mut(sector).floorheight;
+                if state.world.p_setup.sector_mut(sector).floorheight - speed
+                    < dest
+                {
+                    let lastpos =
+                        state.world.p_setup.sector_mut(sector).floorheight;
                     state.world.p_setup.sector_mut(sector).floorheight = dest;
                     let flag: bool = change_sector(state, sector, crush);
                     if flag {
-                        state.world.p_setup.sector_mut(sector).floorheight = lastpos;
+                        state.world.p_setup.sector_mut(sector).floorheight =
+                            lastpos;
                         change_sector(state, sector, crush);
                     }
                     return ResultE::Pastdest;
                 }
-                let lastpos = state.world.p_setup.sector_mut(sector).floorheight;
+                let lastpos =
+                    state.world.p_setup.sector_mut(sector).floorheight;
                 state.world.p_setup.sector_mut(sector).floorheight -= speed;
                 let flag: bool = change_sector(state, sector, crush);
                 if flag {
-                    state.world.p_setup.sector_mut(sector).floorheight = lastpos;
+                    state.world.p_setup.sector_mut(sector).floorheight =
+                        lastpos;
                     change_sector(state, sector, crush);
                     return ResultE::Crushed;
                 }
             }
             Direction::Up => {
-                if state.world.p_setup.sector_mut(sector).floorheight + speed > dest {
-                    let lastpos = state.world.p_setup.sector_mut(sector).floorheight;
+                if state.world.p_setup.sector_mut(sector).floorheight + speed
+                    > dest
+                {
+                    let lastpos =
+                        state.world.p_setup.sector_mut(sector).floorheight;
                     state.world.p_setup.sector_mut(sector).floorheight = dest;
                     let flag: bool = change_sector(state, sector, crush);
                     if flag {
-                        state.world.p_setup.sector_mut(sector).floorheight = lastpos;
+                        state.world.p_setup.sector_mut(sector).floorheight =
+                            lastpos;
                         change_sector(state, sector, crush);
                     }
                     return ResultE::Pastdest;
                 }
-                let lastpos = state.world.p_setup.sector_mut(sector).floorheight;
+                let lastpos =
+                    state.world.p_setup.sector_mut(sector).floorheight;
                 state.world.p_setup.sector_mut(sector).floorheight += speed;
                 let flag: bool = change_sector(state, sector, crush);
                 if flag {
                     if crush {
                         return ResultE::Crushed;
                     }
-                    state.world.p_setup.sector_mut(sector).floorheight = lastpos;
+                    state.world.p_setup.sector_mut(sector).floorheight =
+                        lastpos;
                     change_sector(state, sector, crush);
                     return ResultE::Crushed;
                 }
@@ -122,35 +134,45 @@ pub fn move_plane(
         },
         Plane::Ceiling => match direction {
             Direction::Down => {
-                if state.world.p_setup.sector_mut(sector).ceilingheight - speed < dest {
-                    let lastpos = state.world.p_setup.sector_mut(sector).ceilingheight;
+                if state.world.p_setup.sector_mut(sector).ceilingheight - speed
+                    < dest
+                {
+                    let lastpos =
+                        state.world.p_setup.sector_mut(sector).ceilingheight;
                     state.world.p_setup.sector_mut(sector).ceilingheight = dest;
                     let flag: bool = change_sector(state, sector, crush);
                     if flag {
-                        state.world.p_setup.sector_mut(sector).ceilingheight = lastpos;
+                        state.world.p_setup.sector_mut(sector).ceilingheight =
+                            lastpos;
                         change_sector(state, sector, crush);
                     }
                     return ResultE::Pastdest;
                 }
-                let lastpos = state.world.p_setup.sector_mut(sector).ceilingheight;
+                let lastpos =
+                    state.world.p_setup.sector_mut(sector).ceilingheight;
                 state.world.p_setup.sector_mut(sector).ceilingheight -= speed;
                 let flag: bool = change_sector(state, sector, crush);
                 if flag {
                     if crush {
                         return ResultE::Crushed;
                     }
-                    state.world.p_setup.sector_mut(sector).ceilingheight = lastpos;
+                    state.world.p_setup.sector_mut(sector).ceilingheight =
+                        lastpos;
                     change_sector(state, sector, crush);
                     return ResultE::Crushed;
                 }
             }
             Direction::Up => {
-                if state.world.p_setup.sector_mut(sector).ceilingheight + speed > dest {
-                    let lastpos = state.world.p_setup.sector_mut(sector).ceilingheight;
+                if state.world.p_setup.sector_mut(sector).ceilingheight + speed
+                    > dest
+                {
+                    let lastpos =
+                        state.world.p_setup.sector_mut(sector).ceilingheight;
                     state.world.p_setup.sector_mut(sector).ceilingheight = dest;
                     let flag: bool = change_sector(state, sector, crush);
                     if flag {
-                        state.world.p_setup.sector_mut(sector).ceilingheight = lastpos;
+                        state.world.p_setup.sector_mut(sector).ceilingheight =
+                            lastpos;
                         change_sector(state, sector, crush);
                     }
                     return ResultE::Pastdest;
@@ -179,7 +201,11 @@ pub fn move_floor(state: &mut GameState, id: FloorId) {
         floor.direction,
     );
     if state.world.p_tick.leveltime & 7 == 0 {
-        s_start_sound(state, SoundOrigin::Sector(floor.sector), SfxName::Stnmov);
+        s_start_sound(
+            state,
+            SoundOrigin::Sector(floor.sector),
+            SfxName::Stnmov,
+        );
     }
     if res == ResultE::Pastdest {
         let sec = state.world.p_setup.sector_mut(floor.sector);
@@ -189,7 +215,9 @@ pub fn move_floor(state: &mut GameState, id: FloorId) {
                 sec.special = floor.newspecial as i16;
                 sec.floorpic = floor.texture;
             }
-        } else if floor.direction == Direction::Down && floor.kind == FloorE::LowerAndChange {
+        } else if floor.direction == Direction::Down
+            && floor.kind == FloorE::LowerAndChange
+        {
             sec.special = floor.newspecial as i16;
             sec.floorpic = floor.texture;
         }
@@ -218,8 +246,8 @@ fn aim_floor(
     floor.floordestheight = destination;
 }
 
-/// Aims the floor at the lowest ceiling around the sector, but not above its own ceiling, less
-/// `undershoot` (a crusher stops 8 units short).
+/// Aims the floor at the lowest ceiling around the sector, but not above its
+/// own ceiling, less `undershoot` (a crusher stops 8 units short).
 fn raise_to_lowest_ceiling(
     state: &mut GameState,
     floor: &mut FloorMove,
@@ -227,7 +255,8 @@ fn raise_to_lowest_ceiling(
     undershoot: Fixed,
 ) {
     let ceilingheight = state.world.p_setup.sector_mut(sec).ceilingheight;
-    let lowest_ceiling = find_lowest_ceiling_surrounding(&mut state.world.p_setup, sec);
+    let lowest_ceiling =
+        find_lowest_ceiling_surrounding(&mut state.world.p_setup, sec);
     aim_floor(
         floor,
         sec,
@@ -237,18 +266,27 @@ fn raise_to_lowest_ceiling(
     );
 }
 
-/// The smallest lower texture height on the sides of the sector's two-sided lines.
-fn min_lower_texture_height(state: &mut GameState, sector: SectorId, linecount: i32) -> Fixed {
+/// The smallest lower texture height on the sides of the sector's two-sided
+/// lines.
+fn min_lower_texture_height(
+    state: &mut GameState,
+    sector: SectorId,
+    linecount: i32,
+) -> Fixed {
     let mut minsize: Fixed = Fixed(INT_MAX);
     for i in 0..linecount {
         if two_sided(&mut state.world.p_setup, sector, i) {
             for side_index in 0..2_i32 {
-                let side = get_side(&mut state.world.p_setup, sector, i, side_index);
-                let bottomtexture = state.world.p_setup.side_mut(side).bottomtexture;
+                let side =
+                    get_side(&mut state.world.p_setup, sector, i, side_index);
+                let bottomtexture =
+                    state.world.p_setup.side_mut(side).bottomtexture;
                 if i32::from(bottomtexture) >= 0
-                    && state.render.r_data.textureheight[bottomtexture.idx()] < minsize
+                    && state.render.r_data.textureheight[bottomtexture.idx()]
+                        < minsize
                 {
-                    minsize = state.render.r_data.textureheight[bottomtexture.idx()];
+                    minsize =
+                        state.render.r_data.textureheight[bottomtexture.idx()];
                 }
             }
         }
@@ -256,8 +294,8 @@ fn min_lower_texture_height(state: &mut GameState, sector: SectorId, linecount: 
     minsize
 }
 
-/// Gives the floor the texture and special of the first neighbouring sector whose floor is at
-/// the height it is lowering to.
+/// Gives the floor the texture and special of the first neighbouring sector
+/// whose floor is at the height it is lowering to.
 fn take_neighbour_floor_texture(
     state: &mut GameState,
     floor: &mut FloorMove,
@@ -287,8 +325,14 @@ fn take_neighbour_floor_texture(
     }
 }
 
-/// The floor mover for `floortype` on sector `sec` (the `line`'s tag selected it).
-fn plan_floor(state: &mut GameState, line: LineId, sec: SectorId, floortype: FloorE) -> FloorMove {
+/// The floor mover for `floortype` on sector `sec` (the `line`'s tag selected
+/// it).
+fn plan_floor(
+    state: &mut GameState,
+    line: LineId,
+    sec: SectorId,
+    floortype: FloorE,
+) -> FloorMove {
     let mut floor = FloorMove::default();
     floor.thinker.function = ThinkerFn::Floor(move_floor);
     floor.kind = floortype;
@@ -299,15 +343,30 @@ fn plan_floor(state: &mut GameState, line: LineId, sec: SectorId, floortype: Flo
     };
     match floortype {
         FloorE::LowerFloor => {
-            let destination = find_highest_floor_surrounding(&mut state.world.p_setup, sec);
-            aim_floor(&mut floor, sec, Direction::Down, FLOORSPEED, destination);
+            let destination =
+                find_highest_floor_surrounding(&mut state.world.p_setup, sec);
+            aim_floor(
+                &mut floor,
+                sec,
+                Direction::Down,
+                FLOORSPEED,
+                destination,
+            );
         }
         FloorE::LowerFloorToLowest => {
-            let destination = find_lowest_floor_surrounding(&mut state.world.p_setup, sec);
-            aim_floor(&mut floor, sec, Direction::Down, FLOORSPEED, destination);
+            let destination =
+                find_lowest_floor_surrounding(&mut state.world.p_setup, sec);
+            aim_floor(
+                &mut floor,
+                sec,
+                Direction::Down,
+                FLOORSPEED,
+                destination,
+            );
         }
         FloorE::TurboLower => {
-            let mut destination = find_highest_floor_surrounding(&mut state.world.p_setup, sec);
+            let mut destination =
+                find_highest_floor_surrounding(&mut state.world.p_setup, sec);
             if destination != floorheight {
                 destination += 8 * FRACUNIT;
             }
@@ -323,13 +382,29 @@ fn plan_floor(state: &mut GameState, line: LineId, sec: SectorId, floortype: Flo
             floor.crush = true;
             raise_to_lowest_ceiling(state, &mut floor, sec, 8 * FRACUNIT);
         }
-        FloorE::RaiseFloor => raise_to_lowest_ceiling(state, &mut floor, sec, Fixed::ZERO),
+        FloorE::RaiseFloor => {
+            raise_to_lowest_ceiling(state, &mut floor, sec, Fixed::ZERO)
+        }
         FloorE::RaiseFloorTurbo => {
-            let destination = find_next_highest_floor(&mut state.world.p_setup, sec, floorheight);
-            aim_floor(&mut floor, sec, Direction::Up, FLOORSPEED * 4, destination);
+            let destination = find_next_highest_floor(
+                &mut state.world.p_setup,
+                sec,
+                floorheight,
+            );
+            aim_floor(
+                &mut floor,
+                sec,
+                Direction::Up,
+                FLOORSPEED * 4,
+                destination,
+            );
         }
         FloorE::RaiseFloorToNearest => {
-            let destination = find_next_highest_floor(&mut state.world.p_setup, sec, floorheight);
+            let destination = find_next_highest_floor(
+                &mut state.world.p_setup,
+                sec,
+                floorheight,
+            );
             aim_floor(&mut floor, sec, Direction::Up, FLOORSPEED, destination);
         }
         FloorE::RaiseFloor24 => {
@@ -353,12 +428,20 @@ fn plan_floor(state: &mut GameState, line: LineId, sec: SectorId, floortype: Flo
             s.special = front_special;
         }
         FloorE::RaiseToTexture => {
-            let destination = floorheight + min_lower_texture_height(state, sec, linecount);
+            let destination =
+                floorheight + min_lower_texture_height(state, sec, linecount);
             aim_floor(&mut floor, sec, Direction::Up, FLOORSPEED, destination);
         }
         FloorE::LowerAndChange => {
-            let destination = find_lowest_floor_surrounding(&mut state.world.p_setup, sec);
-            aim_floor(&mut floor, sec, Direction::Down, FLOORSPEED, destination);
+            let destination =
+                find_lowest_floor_surrounding(&mut state.world.p_setup, sec);
+            aim_floor(
+                &mut floor,
+                sec,
+                Direction::Down,
+                FLOORSPEED,
+                destination,
+            );
             take_neighbour_floor_texture(state, &mut floor, sec, linecount);
         }
         FloorE::DonutRaise => {}
@@ -366,7 +449,11 @@ fn plan_floor(state: &mut GameState, line: LineId, sec: SectorId, floortype: Flo
     floor
 }
 
-pub fn do_floor(state: &mut GameState, line: LineId, floortype: FloorE) -> bool {
+pub fn do_floor(
+    state: &mut GameState,
+    line: LineId,
+    floortype: FloorE,
+) -> bool {
     let mut rtn = false;
     for sec in sectors_with_line_tag(&state.world.p_setup, line) {
         if state.world.p_setup.sector_mut(sec).specialdata.is_some() {
@@ -380,7 +467,8 @@ pub fn do_floor(state: &mut GameState, line: LineId, floortype: FloorE) -> bool 
             ThinkerPayload::Floor(floor_arena_id),
             ThinkerKind::Floor,
         );
-        state.world.p_setup.sector_mut(sec).specialdata = Some(SectorSpecial::Floor(floor_id));
+        state.world.p_setup.sector_mut(sec).specialdata =
+            Some(SectorSpecial::Floor(floor_id));
     }
     rtn
 }
@@ -445,14 +533,19 @@ pub fn build_stairs(
                             .expect("a two-sided line has a back sector");
                         let (back_pic, back_free) = {
                             let tsec = p_setup.sector_mut(back_id);
-                            (i32::from(tsec.floorpic), tsec.specialdata.is_none())
+                            (
+                                i32::from(tsec.floorpic),
+                                tsec.specialdata.is_none(),
+                            )
                         };
                         if back_pic == texture {
                             height += stairsize;
                             if back_free {
                                 sec = back_id;
                                 secnum = back_id.0 as i32;
-                                spawn_stair(p_setup, p_spec, p_tick, sec, speed, height);
+                                spawn_stair(
+                                    p_setup, p_spec, p_tick, sec, speed, height,
+                                );
                                 found = true;
                                 break;
                             }

@@ -14,7 +14,7 @@
 //! switches, phis, and calls. A callee is either a body the same module defines
 //! (which becomes a record, reached directly), or a declaration naming a
 //! registered host operation, which becomes one import however many call sites
-//! name it. Anything else is refused, because a
+//! name it. Anything else is stopped, because a
 //! frontend that guesses is worse than one that says no.
 //!
 //! Errors are `wasm_direct_core`'s, and every tuning choice is a flag on
@@ -22,7 +22,7 @@
 //! here prints; anything said would be said through `tracing`, behind the
 //! `tracing` and `tracing-debug` features.
 
-#![feature(const_trait_impl, f16, f128)]
+#![feature(const_trait_impl, f16, f128, macro_attr)]
 
 pub mod analysis;
 mod consts;
@@ -66,7 +66,9 @@ use self::{
     lower::{Callee, Environment, Lowering, LoweringInput, Placed},
     options::LlvmFrontendOptions,
 };
-use crate::consts::{ANONYMOUS_FUNCTION_PREFIX, ANONYMOUS_GLOBAL_PREFIX};
+use crate::consts::{
+    ANONYMOUS_FUNCTION_PREFIX, ANONYMOUS_GLOBAL_PREFIX, RUST_HEAP_ENTRIES,
+};
 use crate::lower::BasicOperand;
 
 /// The LLVM implementation of the source-to-PolyASM boundary.
@@ -104,12 +106,11 @@ impl LlvmFrontend {
     ///
     /// [`Frontend::translate`] is this, copied into a caller's buffer; a
     /// caller that wants to size its own buffer asks here first.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "llvm_image",
-        level = tracing::Level::INFO,
-        skip(self, source),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     pub fn image(&self, source: &[u8]) -> Result<Vec<u8>> {
         let context = Context::create();
         let buffer = MemoryBuffer::create_from_memory_range_copy(
@@ -118,7 +119,7 @@ impl LlvmFrontend {
         );
         let module = match context.create_module_from_ir(buffer) {
             Err(error) => {
-                bail!(InvalidData, "LLVM refused the module: {error}")
+                bail!(InvalidData, "LLVM stopped the module: {error}")
             }
             Ok(module) => module,
         };
@@ -147,12 +148,11 @@ impl LlvmFrontend {
     /// change how wide a pointer is and would let a cost model that knows
     /// about vector units rewrite scalar work into shapes this frontend has
     /// no spelling for.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "llvm_machine",
-        level = tracing::Level::INFO,
-        skip(self, triple),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     fn machine(&self, triple: &TargetTriple) -> Result<TargetMachine> {
         Target::initialize_x86(&InitializationConfig::default());
         Target::initialize_webassembly(&InitializationConfig::default());
@@ -179,12 +179,11 @@ impl LlvmFrontend {
         }
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "llvm_optimize",
-        level = tracing::Level::INFO,
-        skip(self, module, machine),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     /// Runs the LLVM pipeline this frontend is tuned for.
     ///
     /// The pipeline is named by the options rather than fixed, because which
@@ -209,17 +208,16 @@ impl LlvmFrontend {
         passes.set_call_graph_profile(false);
         let pipeline = self.options.pipeline();
         if let Err(error) = module.run_passes(&pipeline, machine, passes) {
-            bail!(InvalidData, "LLVM refused {pipeline}: {error}");
+            bail!(InvalidData, "LLVM stopped {pipeline}: {error}");
         }
         Ok(())
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "llvm_assemble",
-        level = tracing::Level::INFO,
-        skip(self, module),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     /// Turns one optimized module into a finished PolyASM container.
     ///
     /// Everything that must agree across the whole image is decided here (which
@@ -232,7 +230,7 @@ impl LlvmFrontend {
     /// once under each name, which is what makes both answerable.
     ///
     /// The record is kept so every call to it still resolves, and its body is
-    /// a refusal so that entering it stops, and never answers wrongly. The
+    /// a stop so that entering it stops, and never answers wrongly. The
     /// name is said here and the count below, because a trap nobody counted is
     /// the one thing that makes this worse than not building.
     fn assemble(&self, module: &Module<'_>) -> Result<Vec<u8>> {
@@ -292,7 +290,8 @@ impl LlvmFrontend {
                 || names_memory_move(llvm.as_str())
                 || names_memory_set(llvm.as_str())
                 || names_memory_compare(llvm.as_str())
-                || ::polyasm_format::library::instruction(llvm.as_str()).is_some()
+                || ::polyasm_format::library::instruction(llvm.as_str())
+                    .is_some()
                 || llvm.starts_with("llvm.")
                 || (reachable.is_none() && !is_named(module, &llvm))
             {
@@ -303,7 +302,10 @@ impl LlvmFrontend {
         }
         for (alias, aliasee) in &aliased {
             let record = alias.clone();
-            if reachable.as_ref().is_some_and(|held| !held.contains(&record)) {
+            if reachable
+                .as_ref()
+                .is_some_and(|held| !held.contains(&record))
+            {
                 continue;
             }
             if bodies.contains_key(&record) {
@@ -427,8 +429,7 @@ impl LlvmFrontend {
                     let emitted = match selected {
                         Ok(emitted) => emitted,
                         Err(_error) if self.options.stub_unlowerable => {
-                            #[cfg(feature = "tracing")]
-                            ::tracing::warn!(
+                            ::wasm_direct_core::tracing::warn!(
                                 "stubbed {name}, which this cannot spell: \
                                  {_error}"
                             );
@@ -475,8 +476,7 @@ impl LlvmFrontend {
                 }
             }
         }
-        #[cfg(feature = "tracing")]
-        ::tracing::info!(
+        ::wasm_direct_core::tracing::info!(
             "stubbed {} of {} records: {stubbed:?}",
             stubbed.len(),
             records.len()
@@ -622,7 +622,7 @@ impl LlvmFrontend {
     /// this lane's demo places six hundred and twenty thousand bytes of data
     /// and the flag's default names sixty-five thousand, so the interpreter
     /// allocated sixteen pages, was handed an image thirty times that, and
-    /// refused every name asked of it while the machine ran the same image
+    /// stopped every name asked of it while the machine ran the same image
     /// happily, because the machine never allocates from the header.
     ///
     /// So the extent is asked for rather than assumed, from the one pass that
@@ -686,7 +686,7 @@ impl LlvmFrontend {
     /// image defines with the operations it imports, so the record standing
     /// first is whichever name sorts first and is as likely to be an import as
     /// a body. An entry naming an import is an entry naming nothing to enter:
-    /// `polyasm-format`'s own reader refuses such an image with `InvalidEntry`
+    /// `polyasm-format`'s own reader stops such an image with `InvalidEntry`
     /// before it verifies a single record, which is what this lane's container
     /// answered for every name asked of it through the interpreter while the
     /// machine ran the same image happily, because the machine never reads the
@@ -743,16 +743,15 @@ impl Frontend for LlvmFrontend {
         Some("llvm-ir")
     }
 
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "llvm_translate",
-        level = tracing::Level::INFO,
-        skip(self, source),
+        level = Level::INFO,
         err(Display),
-    ))]
+    )]
     /// Translates one module into the caller's buffer.
     ///
     /// The buffer is the caller's so that a frontend can run where nothing
-    /// allocates; a buffer too small is refused rather than truncated, because
+    /// allocates; a buffer too small is stopped rather than truncated, because
     /// a truncated image would decode as a shorter one.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
@@ -776,13 +775,13 @@ impl Frontend for LlvmFrontend {
 /// free, and the last attempt promises none at all, which is the frame doing
 /// all of the holding. The first attempt is the fast one and is what nearly
 /// every body answers on; a body that needs the last one is slow rather than
-/// refused, which is the trade this exists to make.
-/// Refuses a table of names the reader of this container would refuse.
+/// stopped, which is the trade this exists to make.
+/// Stops a table of names the reader of this container would stop.
 ///
 /// `polyasm-format` reads a name table as a strictly ascending run: a name is
 /// non-empty, carries no interior NUL, and stands above the name before it,
 /// because that is what lets a loader find one by bisection rather than by a
-/// walk. A table that breaks the run is refused whole, with the one category
+/// walk. A table that breaks the run is stopped whole, with the one category
 /// `InvalidSection` and no coordinate at all, and the linker above it narrows
 /// that to `InvalidModule` and drops even the category. So an image whose
 /// names are out of order says nothing about which two names are the pair,
@@ -791,7 +790,7 @@ impl Frontend for LlvmFrontend {
 /// name, for as long as the interpreter has been asked one.
 ///
 /// Asked here, at the one place the table is finished and before anything is
-/// encoded, the refusal names the two names that are out of order and which
+/// encoded, the stop names the two names that are out of order and which
 /// table they are in, which is the difference between a container to fix and
 /// a container to guess about.
 fn ascending<'a>(
@@ -828,7 +827,7 @@ fn select<'ctx>(
     environment: &Environment<'_>,
 ) -> Result<Emitted> {
     let step = usize::from(environment.options.scratch_registers);
-    let mut refused = None;
+    let mut stopped = None;
     for attempt in 0..consts::PLAN_ATTEMPTS {
         let narrowing = attempt.saturating_mul(step);
         let selected = Lowering::new(LoweringInput {
@@ -852,10 +851,10 @@ fn select<'ctx>(
                 };
             }
             Ok((body, _)) => return body.finish(),
-            Err(error) => refused = Some(error),
+            Err(error) => stopped = Some(error),
         }
     }
-    match refused {
+    match stopped {
         None => bail!(InvalidInput, "no plan is ever tried for a body"),
         Some(error) => Err(error),
     }
@@ -955,7 +954,7 @@ fn reachable_symbols(
             alias = LLVMGetNextGlobalAlias(alias);
         }
         while let Some(value) = pending.pop() {
-            if value.is_null() || !visited.insert(value as usize) {
+            if value.is_null() || !visited.insert(value.addr()) {
                 continue;
             }
             match LLVMGetValueKind(value) {
@@ -995,8 +994,10 @@ fn reachable_symbols(
                             )),
                         }
                     }
-                    for operand in 0..LLVMGetNumOperands(value) {
-                        pending.push(LLVMGetOperand(value, operand as u32));
+                    let operands =
+                        u32::try_from(LLVMGetNumOperands(value)).unwrap_or(0);
+                    for operand in 0..operands {
+                        pending.push(LLVMGetOperand(value, operand));
                     }
                 }
                 LLVMValueKind::LLVMConstantExprValueKind
@@ -1004,8 +1005,10 @@ fn reachable_symbols(
                 | LLVMValueKind::LLVMConstantStructValueKind
                 | LLVMValueKind::LLVMConstantVectorValueKind
                 | LLVMValueKind::LLVMBlockAddressValueKind => {
-                    for operand in 0..LLVMGetNumOperands(value) {
-                        pending.push(LLVMGetOperand(value, operand as u32));
+                    let operands =
+                        u32::try_from(LLVMGetNumOperands(value)).unwrap_or(0);
+                    for operand in 0..operands {
+                        pending.push(LLVMGetOperand(value, operand));
                     }
                 }
                 _ => {}
@@ -1168,10 +1171,12 @@ pub(crate) fn forwarded_runs(module: &Module<'_>) -> BTreeMap<String, Run> {
                     stands_for.insert(instruction.as_value_ref(), index);
                 }
                 InstructionOpcode::Call => {
-                    let arity = instruction.get_num_operands().saturating_sub(1);
-                    let Some(BasicValueEnum::PointerValue(callee)) = instruction
-                        .basic_operand(arity)
-                        .and_then(|operand| operand.value())
+                    let arity =
+                        instruction.get_num_operands().saturating_sub(1);
+                    let Some(BasicValueEnum::PointerValue(callee)) =
+                        instruction
+                            .basic_operand(arity)
+                            .and_then(|operand| operand.value())
                     else {
                         continue 'functions;
                     };
@@ -1193,15 +1198,18 @@ pub(crate) fn forwarded_runs(module: &Module<'_>) -> BTreeMap<String, Run> {
                             continue 'functions;
                         };
                         let held = value.as_value_ref();
-                        let index = usize::try_from(place).unwrap_or(usize::MAX);
+                        let index =
+                            usize::try_from(place).unwrap_or(usize::MAX);
                         match stands_for.get(&held) {
                             Some(&parameter) if parameter == index => {}
                             Some(_) => continue 'functions,
                             // SAFETY: the operand is a live value of this
                             // module, asked only whether it is a constant.
                             None if index >= parameters.len()
-                                && !unsafe { ::llvm_sys::core::LLVMIsAConstant(held) }
-                                    .is_null() => {}
+                                && !unsafe {
+                                    ::llvm_sys::core::LLVMIsAConstant(held)
+                                }
+                                .is_null() => {}
                             None => continue 'functions,
                         }
                     }
@@ -1226,7 +1234,10 @@ pub(crate) fn forwarded_runs(module: &Module<'_>) -> BTreeMap<String, Run> {
             }
         }
         if let Some((run, _)) = found {
-            runs.insert(function.get_name().to_string_lossy().into_owned(), run);
+            runs.insert(
+                function.get_name().to_string_lossy().into_owned(),
+                run,
+            );
         }
     }
     runs
@@ -1368,12 +1379,6 @@ fn imported_name(
     format!("{module_name}::{import}")
 }
 
-/// Symbol suffixes of rustc's global allocator entry points: `__rust_alloc(bytes,
-/// align)`, `__rust_alloc_zeroed(bytes, align)`, `__rust_realloc(pointer, bytes,
-/// align, new_bytes)` and `__rust_dealloc(pointer, bytes, align)`, which Box,
-/// Vec and String take and release their heap bytes through.
-const RUST_HEAP_ENTRIES: [&str; 4] = ["__rust_alloc", "__rust_alloc_zeroed", "__rust_realloc", "__rust_dealloc"];
-
 /// Keeps every heap entry a call of its own record: the image's lifecycle
 /// release and rustc's global allocator entry points. A runtime that holds
 /// guest bytes elsewhere (an accelerator copy) learns at each release that
@@ -1384,13 +1389,15 @@ fn keep_heap_release(module: &Module<'_>, options: &LlvmFrontendOptions) {
     use ::inkwell::attributes::{Attribute, AttributeLoc};
 
     let inline = Attribute::get_named_enum_kind_id("alwaysinline");
-    let kept = module
-        .get_context()
-        .create_enum_attribute(Attribute::get_named_enum_kind_id("noinline"), 0);
+    let kept = module.get_context().create_enum_attribute(
+        Attribute::get_named_enum_kind_id("noinline"),
+        0,
+    );
     for function in module.get_functions() {
         let name = function.get_name().to_string_lossy();
         if function.count_basic_blocks() != 0
-            && (name == options.heap_dealloc.as_str() || RUST_HEAP_ENTRIES.iter().any(|entry| name.ends_with(entry)))
+            && (name == options.heap_dealloc.as_str()
+                || RUST_HEAP_ENTRIES.iter().any(|entry| name.ends_with(entry)))
         {
             function.remove_enum_attribute(AttributeLoc::Function, inline);
             function.add_attribute(AttributeLoc::Function, kept);
@@ -1435,12 +1442,12 @@ fn dedicated_callee(name: &str) -> Option<Callee> {
 ///
 /// An LLVM intrinsic is never a host operation, so none of them is an import;
 /// this names the ones the selection also has a spelling for, which is what
-/// keeps a body that uses one from being refused.
+/// keeps a body that uses one from being stopped.
 ///
 /// An intrinsic the lowering open-codes is never a record and never a host
 /// operation, so the declaration LLVM keeps for it is not an import. This is
 /// the same list `Lowering::intrinsic` selects from; anything absent here
-/// falls through to ordinary callee resolution and is refused by name.
+/// falls through to ordinary callee resolution and is stopped by name.
 pub fn is_open_coded(name: &str) -> bool {
     if lower::packet::recognizes(name) {
         return true;
@@ -1504,7 +1511,7 @@ pub fn is_reserved(name: &str) -> bool {
 /// emits.
 ///
 /// The record carries local linkage and no bytes. Import linkage is what a
-/// name reached outside the image takes, and the wire format refuses it on a
+/// name reached outside the image takes, and the wire format stops it on a
 /// data record for the reason it should: a boundary is not brought in from
 /// anywhere, it is placed, and the linker recognizes it by this name.
 pub fn is_heap_boundary(name: &str) -> bool {
@@ -1633,7 +1640,7 @@ fn aggregate_element<'ctx>(
 /// argument apart into bits before doing anything with it, so carrying it in
 /// the integer bank hands them exactly what they read. What this does not claim
 /// is arithmetic, no PolyASM instruction adds two of these, and one that tried
-/// would be refused where the instruction is selected, not here.
+/// would be stopped where the instruction is selected, not here.
 pub(crate) fn is_narrow_float(float: &::inkwell::types::FloatType<'_>) -> bool {
     use ::llvm_sys::LLVMTypeKind;
 
@@ -1721,12 +1728,14 @@ fn scalar(
         Some(BasicTypeEnum::FloatType(float)) => {
             use ::llvm_sys::LLVMTypeKind;
             match float_kind(&float) {
-                LLVMTypeKind::LLVMHalfTypeKind | LLVMTypeKind::LLVMBFloatTypeKind => {
-                    Ok(ScalarType::I16)
-                }
+                LLVMTypeKind::LLVMHalfTypeKind
+                | LLVMTypeKind::LLVMBFloatTypeKind => Ok(ScalarType::I16),
                 LLVMTypeKind::LLVMFloatTypeKind => Ok(ScalarType::F32),
                 LLVMTypeKind::LLVMDoubleTypeKind => Ok(ScalarType::F64),
-                kind => bail!(Unsupported, "no PolyASM scalar for floating type {kind:?}"),
+                kind => bail!(
+                    Unsupported,
+                    "no PolyASM scalar for floating type {kind:?}"
+                ),
             }
         }
         Some(other) => bail!(Unsupported, "no PolyASM scalar for {other:?}"),
@@ -1757,7 +1766,7 @@ fn pointer_width(
 ///
 /// A struct's fields are written where the layout puts them, so the padding
 /// between them is the target's and not zero by luck. What this cannot spell
-/// (an address, a vector, an array of anything wider than a byte) is refused
+/// (an address, a vector, an array of anything wider than a byte) is stopped
 /// rather than filled in with zeros, because a data object that is quietly the
 /// wrong bytes is worse than an image that does not build.
 ///
@@ -1783,13 +1792,13 @@ fn constant_bytes(
 /// Writes one constant into a data object at the layout's offsets.
 ///
 /// Padding is the target's rather than zero by luck, and anything this
-/// cannot spell is refused rather than filled in, because a data object that
+/// cannot spell is stopped rather than filled in, because a data object that
 /// is quietly the wrong bytes is worse than an image that does not build.
 ///
 /// A byte array has a shorter spelling and is taken whole. Any other array is
 /// its elements one after another at the stride the layout gives them, and each
 /// element goes through this same function, which is what lets a table of
-/// addresses carry its relocations rather than be refused for not being text.
+/// addresses carry its relocations rather than be stopped for not being text.
 ///
 /// What kind of constant an array is gets asked before it is read as text,
 /// and the asking cannot be done with either of the two obvious questions.
@@ -1802,7 +1811,7 @@ fn constant_bytes(
 /// boolean and the accessor answers a pointer and a length that belong to
 /// neither. The copy that follows then reads memory the array never owned,
 /// which is a segmentation fault in the middle of writing a data object, with
-/// no refusal and nothing said.
+/// no stop and nothing said.
 ///
 /// `LLVMIsAConstantDataArray` is the one question that is safe to ask from
 /// outside: it answers null for anything else rather than reading the value
@@ -1811,7 +1820,7 @@ fn constant_bytes(
 /// A named pointer is the symbol itself. An unnamed one is a constant
 /// expression LLVM folded (a field's address, or one past a table), and what it
 /// folded to is a symbol and a displacement, which is the pair a relocation
-/// carries. Reading only the name would refuse every initializer that
+/// carries. Reading only the name would stop every initializer that
 /// points into something at a displacement.
 ///
 /// A fold that reached no symbol is a literal address and is written as one,

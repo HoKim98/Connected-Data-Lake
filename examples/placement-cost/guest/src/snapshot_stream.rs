@@ -220,7 +220,7 @@ mod tests {
     use super::*;
     use crate::engine::{self, Store};
     fn root() -> std::path::PathBuf {
-        let p = example_runner::temporary_root().join(format!(
+        let p = wasm_direct_example_base::temporary_root().join(format!(
             "snapshot-stream-{}-{}",
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)

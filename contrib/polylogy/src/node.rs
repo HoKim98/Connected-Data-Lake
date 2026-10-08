@@ -38,7 +38,7 @@ use crate::{Fault, Result, peers::Peer, settings::Settings};
 
 /// Which graph a call reads.
 #[derive(
-    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
+    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Scope {
@@ -50,7 +50,7 @@ pub enum Scope {
 }
 
 /// What the graph of one call holds.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct GraphQuery {
     pub scope: Scope,
@@ -61,14 +61,14 @@ pub struct GraphQuery {
 }
 
 /// This machine's observation with its availability.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Local {
     pub status: Status,
     pub graph: Graph,
 }
 
 /// One peer of a cluster read and what it answered.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PeerState {
     pub peer: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -78,7 +78,7 @@ pub struct PeerState {
 }
 
 /// The merged graph and where each machine is served.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Cluster {
     pub graph: Graph,
     pub summary: Summary,
@@ -89,7 +89,7 @@ pub struct Cluster {
 }
 
 /// A placement request.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PlaceRequest {
     pub demand: Demand,
@@ -103,7 +103,7 @@ pub struct PlaceRequest {
 }
 
 /// The answer to a placement request.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct PlaceAnswer {
     pub range: KRange,
     pub free: Vec<String>,
@@ -114,7 +114,7 @@ pub struct PlaceAnswer {
 }
 
 /// A lease request: the control request plus where to place it.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct LeaseRequest {
     #[serde(flatten)]
@@ -124,7 +124,7 @@ pub struct LeaseRequest {
 }
 
 /// One calibration sample of a path class.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Sample {
     pub class: String,
@@ -135,7 +135,7 @@ pub struct Sample {
 
 /// A calibration request: samples, measured edges and the global terms, and
 /// tools whose standard output carries one sample per line.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct CalibrateRequest {
     /// Starts from an empty calibration.
@@ -150,7 +150,7 @@ pub struct CalibrateRequest {
 }
 
 /// One measuring tool.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Measure {
     pub tool: String,
@@ -158,7 +158,7 @@ pub struct Measure {
 }
 
 /// A VM request: start with a spec, or stop.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VmRequest {
     pub lease: String,
@@ -167,7 +167,7 @@ pub struct VmRequest {
 }
 
 /// A launch request, on this machine or on the machine a peer serves.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WorkRequest {
     #[serde(flatten)]
@@ -178,7 +178,7 @@ pub struct WorkRequest {
 }
 
 /// One launch on file with whether its cgroup still holds processes.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct Work {
     pub started: Started,
     pub procs: Vec<u32>,
@@ -245,7 +245,11 @@ impl Node {
     /// installs it at the grant.
     pub async fn classes(&self) -> Vec<AcceleratorClass> {
         let mut classes = status::classes(self.settings.state()).await;
-        classes.retain(|known| self.extra_classes.iter().all(|class| class.name != known.name));
+        classes.retain(|known| {
+            self.extra_classes
+                .iter()
+                .all(|class| class.name != known.name)
+        });
         classes.extend(self.extra_classes.iter().cloned());
         classes
     }
@@ -343,7 +347,9 @@ impl Node {
             kubernetes: section("kubernetes")
                 .map(::serde_json::from_value)
                 .transpose()?,
-            paths: section("paths").map(::serde_json::from_value).transpose()?,
+            paths: section("paths")
+                .map(::serde_json::from_value)
+                .transpose()?,
             network: if network {
                 Some(match section("snmp") {
                     Some(snmp) => ::serde_json::from_value(snmp)?,
@@ -592,7 +598,7 @@ impl Node {
         self.ledger().release(lease).await
     }
 
-    /// Applies actions in order and stops at the first refusal.
+    /// Applies actions in order and stops at the first failure.
     pub async fn act(&self, actions: &[Action]) -> Result<Vec<Value>> {
         let mut outcomes = Vec::new();
         for action in actions {

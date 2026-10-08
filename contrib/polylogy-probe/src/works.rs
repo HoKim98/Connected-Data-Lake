@@ -8,12 +8,10 @@ use polylogy_graph::AcceleratorClass;
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::{builtins, error::bail, export, result::Result};
 
-use crate::{discover, fragment, kube, route, status as availability, sysfs, tool};
-
-const CONFIG: &str = "/etc/polylogy/config.json";
-/// The bytes one read of standard input asks for.
-const CHUNK: u64 = 1 << 16;
-const STATE: &str = "/run/polylogy";
+use crate::{
+    consts::works::{CHUNK, CONFIG, STATE},
+    discover, fragment, kube, route, status as availability, sysfs, tool,
+};
 
 /// The request every work reads; each field is optional.
 #[derive(Clone, Debug, Default, Deserialize)]
@@ -141,10 +139,13 @@ pub async fn discover() -> Result<()> {
             scratch: sysfs::join(&state, "proc"),
             poll_ms: 20,
         },
-        kubernetes: names("kubernetes").then(|| request.kubernetes.clone().unwrap_or_default()),
-        paths: names("paths").then(|| request.paths.clone().unwrap_or_default()),
+        kubernetes: names("kubernetes")
+            .then(|| request.kubernetes.clone().unwrap_or_default()),
+        paths: names("paths")
+            .then(|| request.paths.clone().unwrap_or_default()),
         #[cfg(feature = "snmp")]
-        network: names("network").then(|| request.snmp.clone().unwrap_or_default()),
+        network: names("network")
+            .then(|| request.snmp.clone().unwrap_or_default()),
     };
     let (graph, report) = discover::reach(&observation, &reach).await;
     if request.report {
@@ -183,8 +184,14 @@ pub async fn status() -> Result<()> {
     let observation = discover::observe().await?;
     let mut graph = fragment::build(&observation);
     let open_probe = request.open_probe.unwrap_or(true);
-    let status =
-        availability::status(&observation, &classes, &leases, open_probe, &mut graph).await;
+    let status = availability::status(
+        &observation,
+        &classes,
+        &leases,
+        open_probe,
+        &mut graph,
+    )
+    .await;
     write_stdout(&StatusAnswer { status, graph }).await
 }
 

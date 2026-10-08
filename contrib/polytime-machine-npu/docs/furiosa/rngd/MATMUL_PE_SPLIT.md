@@ -2,10 +2,10 @@
 
 `contrib/polytime-machine-npu/src/compiler/native_matmul.rs::Placement`는 `CLUSTER`(fused PE 4)와 `SINGLE`(1)을 제공하고 `MatmulPlan::default()`는 `CLUSTER`다. Prologue는 공급 식과 같은 lead window를 frame `WINDOW`에 둔다([PE_FUSED_PLACEMENT.md](PE_FUSED_PLACEMENT.md)). `globalize`는 slot p≥1에 쓰는 lead SCM 주소(`<0x1000_0000`)에 window를 더하고 HBM 주소는 그대로 둔다.
 
-| 대상 | slot p descriptor |
-|---|---|
-| weight | source `W + (panel + 128p)·stride`, destination local `0x1001_0000` |
-| input | source 같은 input row, destination local `0x1000_0000` |
+| 대상   | slot p descriptor                                                         |
+| ------ | ------------------------------------------------------------------------- |
+| weight | source `W + (panel + 128p)·stride`, destination local `0x1001_0000`       |
+| input  | source 같은 input row, destination local `0x1000_0000`                    |
 | gather | source local `0x1002_0000`, destination lead SCM packet row `(4j+p)·1024` |
 
 한 panel은 `active·128` channel이다. 128-row sub-panel이 PE마다 하나씩 들어가고, 64 channel 이하 tail은 channel group 0만 싣는 PE 0 sub-panel이다. 64 초과 128 미만 tail과 정렬 조건 밖의 weight는 lead PE 하나가 packed panel로 계산한다. 쉬는 PE와 빈 row의 DMA slot은 `0xffffffff`이고 그 EXEC 결과는 SRAM에 남아 packing 단계가 건너뛴다. 단일 PE 배치는 같은 image에서 slot 1..3을 비운다.

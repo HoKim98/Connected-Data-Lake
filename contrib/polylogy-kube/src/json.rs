@@ -17,7 +17,10 @@ pub fn at<'a>(value: &'a Value, path: &[&str]) -> Option<&'a Value> {
 }
 
 /// The value at a field path, mutable.
-pub fn at_mut<'a>(value: &'a mut Value, path: &[&str]) -> Option<&'a mut Value> {
+pub fn at_mut<'a>(
+    value: &'a mut Value,
+    path: &[&str],
+) -> Option<&'a mut Value> {
     let mut cursor = value;
     for field in path {
         cursor = cursor.as_object_mut()?.get_mut(*field)?;
@@ -179,7 +182,9 @@ pub fn set_condition(
     let previous = condition(object, kind).cloned();
     let transition = match &previous {
         Some(previous) if text(previous, &["status"]) == status => {
-            str_at(previous, &["lastTransitionTime"]).unwrap_or(now).to_string()
+            str_at(previous, &["lastTransitionTime"])
+                .unwrap_or(now)
+                .to_string()
         }
         _ => now.to_string(),
     };
@@ -196,7 +201,10 @@ pub fn set_condition(
     if let Some(previous) = &previous
         && let Some(probe) = str_at(previous, &["lastProbeTime"])
     {
-        entry.insert("lastProbeTime".to_string(), Value::String(probe.to_string()));
+        entry.insert(
+            "lastProbeTime".to_string(),
+            Value::String(probe.to_string()),
+        );
     }
     let status_map = object_mut(object, &["status"]);
     let conditions = status_map

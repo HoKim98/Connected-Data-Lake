@@ -54,7 +54,7 @@ macro_rules! define_values {
 }
 
 /// A target-independent PolyASM runtime value.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Value {
     bits: u64,
     ty: ValueType,

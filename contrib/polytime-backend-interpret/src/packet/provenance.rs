@@ -21,9 +21,10 @@ use ::polytime_core::{
 use ::wasm_direct_core::error::{bail, error};
 
 use crate::address::{Indexed, Offset};
+use crate::global::NO_PROVENANCE;
 
 /// One live contiguous allocation; fragments do not participate.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Window {
     context: ContextAddress,
     identity: Identity,
@@ -49,7 +50,7 @@ impl Window {
 }
 
 /// An original boundary, or a bounded derivative of that same pointer.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Pointer {
     window: Window,
     address: u64,
@@ -57,10 +58,10 @@ pub(crate) struct Pointer {
 }
 
 /// A complete provenance snapshot, independent of its register location.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Snapshot {
     pub(crate) pointer: Option<Pointer>,
-    predicate: Option<Predicate>,
+    pub(crate) predicate: Option<Predicate>,
 }
 
 /// Operand provenance captured before an instruction changes registers.
@@ -77,8 +78,6 @@ pub(crate) struct Operands {
     registers: [Option<Register>; SCHEMA_SLOTS],
     values: [Snapshot; SCHEMA_SLOTS],
 }
-
-static NO_PROVENANCE: Snapshot = Snapshot { pointer: None, predicate: None };
 
 impl core::ops::Index<usize> for Captured {
     type Output = Snapshot;
@@ -102,8 +101,8 @@ impl core::ops::Index<usize> for Captured {
 }
 
 /// The exact boundary check that produced one canonical boolean.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Predicate {
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) struct Predicate {
     start: Pointer,
     end: Pointer,
     length: u32,
@@ -202,11 +201,11 @@ impl State {
         };
         match written(step.opcode) {
             Written::One(_) => {
-                if step.opcode.banks().slots()[0] == Some(Bank::Integer) {
-                    if let Some(register) = step.regs[0] {
-                        self.registers[usize::from(register.number())] =
-                            Snapshot::default();
-                    }
+                if step.opcode.banks().slots()[0] == Some(Bank::Integer)
+                    && let Some(register) = step.regs[0]
+                {
+                    self.registers[usize::from(register.number())] =
+                        Snapshot::default();
                 }
             }
             Written::Halves { .. } => {
@@ -255,14 +254,13 @@ impl State {
                 Direction::Read => {
                     if access.width == Span::Eight
                         && step.opcode.banks().slots()[0] == Some(Bank::Integer)
+                        && let Some(register) = step.regs[0]
                     {
-                        if let Some(register) = step.regs[0] {
-                            self.registers[usize::from(register.number())] =
-                                self.memory_values
-                                    .get(&address)
-                                    .copied()
-                                    .unwrap_or_default();
-                        }
+                        self.registers[usize::from(register.number())] = self
+                            .memory_values
+                            .get(&address)
+                            .copied()
+                            .unwrap_or_default();
                     }
                 }
                 Direction::Write => {
@@ -288,34 +286,30 @@ impl State {
             }
             return Ok(before);
         }
-        if let Some(run) = step.opcode.run() {
-            if run.destination == Some(Direction::Write) {
-                let address = value(step.regs[0])?;
-                let length = match run.extent {
-                    RunExtent::Counted => value(step.regs[2])?,
-                    RunExtent::Fixed(span) => u64::from(span.bytes()),
-                };
-                let mut moved = Vec::new();
-                if run.source == Some(Direction::Read) {
-                    let source = value(step.regs[1])?;
-                    for (&spill, &pointer) in &self.memory_values {
-                        if let Some(offset) = spill.checked_sub(source) {
-                            if offset
-                                .checked_add(8)
-                                .is_some_and(|end| end <= length)
-                            {
-                                if let Some(destination) =
-                                    address.checked_add(offset)
-                                {
-                                    moved.push((destination, pointer));
-                                }
-                            }
-                        }
+        if let Some(run) = step.opcode.run()
+            && run.destination == Some(Direction::Write)
+        {
+            let address = value(step.regs[0])?;
+            let length = match run.extent {
+                RunExtent::Counted => value(step.regs[2])?,
+                RunExtent::Fixed(span) => u64::from(span.bytes()),
+            };
+            let mut moved = Vec::new();
+            if run.source == Some(Direction::Read) {
+                let source = value(step.regs[1])?;
+                for (&spill, &pointer) in &self.memory_values {
+                    if let Some(offset) = spill.checked_sub(source)
+                        && offset
+                            .checked_add(8)
+                            .is_some_and(|end| end <= length)
+                        && let Some(destination) = address.checked_add(offset)
+                    {
+                        moved.push((destination, pointer));
                     }
                 }
-                self.invalidate(Range { address, length });
-                self.memory_values.extend(moved);
             }
+            self.invalidate(Range { address, length });
+            self.memory_values.extend(moved);
         }
         if let Some(access) = step.opcode.access() {
             if access
@@ -362,7 +356,7 @@ impl State {
                 ordinal += 1;
                 match movement.direction {
                     Frame::Reserve => {
-                        let address = stack.wrapping_add(displacement as u64);
+                        let address = stack.wrapping_add_signed(displacement);
                         self.invalidate(Range { address, length: 8 });
                         let snapshot =
                             self.registers[usize::from(register.number())];
@@ -373,7 +367,7 @@ impl State {
                     Frame::Release => {
                         let address = stack
                             .wrapping_add(u64::from(movement.framed.bytes))
-                            .wrapping_add(displacement as u64);
+                            .wrapping_add_signed(displacement);
                         self.registers[usize::from(register.number())] = self
                             .memory_values
                             .get(&address)
@@ -407,7 +401,8 @@ impl State {
                 let offset = if step.opcode == Opcode::Xadd64 {
                     value(step.regs[2])?
                 } else {
-                    ::polytime_backend_jit::walk::immediate_of(step) as u64
+                    ::polytime_backend_jit::walk::immediate_of(step)
+                        .cast_unsigned()
                 };
                 if let (Some(register), Some(mut pointer)) =
                     (step.regs[0], held(step.regs[1]).pointer)
@@ -433,22 +428,19 @@ impl State {
                     held(step.regs[1]).pointer,
                     held(step.regs[2]).pointer,
                     held(step.regs[3]).pointer,
-                ) {
-                    if let Some(address) = value(step.regs[1])?
-                        .checked_mul(value(step.regs[2])?)
-                        .and_then(|offset| pointer.address.checked_add(offset))
-                        .filter(|address| {
-                            *address >= pointer.window.start
-                                && *address <= pointer.window.end
-                        })
-                    {
-                        pointer.address = address;
-                        self.registers[usize::from(register.number())] =
-                            Snapshot {
-                                pointer: Some(pointer),
-                                predicate: None,
-                            };
-                    }
+                ) && let Some(address) = value(step.regs[1])?
+                    .checked_mul(value(step.regs[2])?)
+                    .and_then(|offset| pointer.address.checked_add(offset))
+                    .filter(|address| {
+                        *address >= pointer.window.start
+                            && *address <= pointer.window.end
+                    })
+                {
+                    pointer.address = address;
+                    self.registers[usize::from(register.number())] = Snapshot {
+                        pointer: Some(pointer),
+                        predicate: None,
+                    };
                 }
             }
             Opcode::Call1 | Opcode::Call2 | Opcode::Call3 | Opcode::Call4 => {

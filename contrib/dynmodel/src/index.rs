@@ -1,4 +1,4 @@
-//! A bounded index of validated Safetensors descriptors.
+//! A bounded index of checked Safetensors descriptors.
 
 use crate::{
     json::{Cursor, Text},
@@ -9,7 +9,7 @@ use wasm_direct_core::math::{
     weights::{Dtype, Encoding},
 };
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct Entry<'a, const RANK: usize> {
     name: Text<'a>,
     dimensions: [usize; RANK],
@@ -41,7 +41,7 @@ fn metadata<const CAPACITY: usize>(cursor: &mut Cursor<'_>) -> Option<()> {
         if keys[..count]
             .iter()
             .flatten()
-            .any(|old: &Text<'_>| old.same(&key))
+            .any(|old: &Text<'_>| *old == key)
         {
             return None;
         }
@@ -162,7 +162,7 @@ impl<'a, const TENSORS: usize, const RANK: usize> Index<'a, TENSORS, RANK> {
                     if entries[..len]
                         .iter()
                         .flatten()
-                        .any(|old| old.name.same(&name))
+                        .any(|old| old.name == name)
                     {
                         return None;
                     }
@@ -198,10 +198,12 @@ impl<'a, const TENSORS: usize, const RANK: usize> Index<'a, TENSORS, RANK> {
         Some(Self { entries, data, len })
     }
 
+    /// The number of tensors.
     pub fn len(&self) -> usize {
         self.len
     }
 
+    /// Whether the index holds zero tensors.
     pub fn is_empty(&self) -> bool {
         self.len == ZERO
     }

@@ -1,6 +1,22 @@
-#![feature(auto_traits, const_convert, const_destruct, const_trait_impl)]
+//! The PolyASM bytecode model: modules, functions and instructions read
+//! from and written to `.poly`, with the compiler property API.
+
+#![feature(
+    auto_traits,
+    const_convert,
+    const_destruct,
+    const_trait_impl,
+    macro_attr
+)]
 #![cfg_attr(target_abi = "polyasm", feature(lang_items, rustc_attrs))]
-#![cfg_attr(target_abi = "polyasm", allow(internal_features))]
+#![cfg_attr(
+    target_abi = "polyasm",
+    allow(
+        internal_features,
+        reason = "the PolyASM target declares the lang items and diagnostic \
+                  items its compiler reads"
+    )
+)]
 #![no_std]
 
 extern crate alloc;
@@ -23,6 +39,7 @@ pub mod property;
 mod register;
 mod verify;
 
+/// The result every PolyASM boundary answers with.
 pub mod result {
     /// The result every PolyASM boundary answers with.
     ///

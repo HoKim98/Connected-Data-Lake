@@ -1,6 +1,7 @@
-//! The core of the module is identical to the ones included with fio,
-//! read those. You cannot use `register_ioengine()` and `unregister_ioengine()`
-//! for external modules, they should be gotten through `dlsym()`
+//! The core of the module is identical to the ones included with fio, so
+//! read those. An external module reaches `fio` through `dlsym()`, and
+//! `register_ioengine()` with `unregister_ioengine()` stay with the built-in
+//! ones.
 
 #![feature(const_convert)]
 #![feature(const_default)]
@@ -11,6 +12,8 @@
 #![no_std]
 
 extern crate alloc;
+
+mod consts;
 
 use alloc::boxed::Box;
 use core::{
@@ -23,22 +26,10 @@ use core::{
 
 pub use fio_sys::*;
 
+use crate::consts::IOENGINE_ABI_VERSION;
+
 /// A wrapped IO error code.
 pub type Error = i32;
-
-/// The engine ABI revision `fio` refuses an engine for disagreeing with.
-///
-/// `fio` publishes it as an unsigned number and reads it back from an engine
-/// in a signed field, so the two widths meet here and the narrowing answers.
-/// A revision that did not fit would otherwise be handed to `fio` as some
-/// other revision, and the engine it loaded would be one built against
-/// headers it never saw.
-const IOENGINE_ABI_VERSION: Error = match Error::try_from(FIO_IOOPS_VERSION) {
-    Ok(version) => version,
-    Err(_) => {
-        panic!("the engine ABI revision outgrew the field `fio` reads it in")
-    }
-};
 
 #[inline]
 const fn from_os_error<E>(ret: Error) -> Result<(), E>
@@ -75,15 +66,12 @@ where
 }
 
 /// A generic fio IO engine options.
-#[allow(unused_variables)]
 pub trait IoEngineOptions: 'static {
     /// Command-line arguments.
     const OPTIONS: &'static [fio_option];
 }
 
 /// A generic fio IO engine.
-#[allow(clippy::missing_safety_doc)]
-#[allow(unused_variables)]
 pub trait IoEngine: Sync + 'static {
     /// Target flags
     const FLAGS: fio_ioengine_flags::Type;
@@ -116,8 +104,11 @@ pub trait IoEngine: Sync + 'static {
 }
 
 /// A generic fio IO engine instance.
-#[allow(clippy::missing_safety_doc)]
-#[allow(unused_variables)]
+#[allow(
+    unused_variables,
+    reason = "the default hooks leave their arguments to the engines that \
+              override them"
+)]
 pub trait IoEngineInstance: 'static {
     /// Target error
     type Error: From<Error> + Into<Error>;
@@ -275,7 +266,6 @@ pub trait IoEngineInstance: 'static {
 }
 
 /// Auto-derived trait of [`IoEngine`].
-#[allow(clippy::missing_safety_doc)]
 pub trait IoEngineExt: IoEngine + Sized {
     /// A target [`ioengine_ops`] to be exported.
     const IOENGINE: ioengine_ops = {
@@ -498,6 +488,10 @@ pub trait IoEngineExt: IoEngine + Sized {
         ) -> i32 {
             into_os_error_with_val(unsafe {
                 const _: () = assert!(size_of::<u32>() <= size_of::<usize>());
+                #[allow(
+                    clippy::as_conversions,
+                    reason = "the assertion above holds every `u32` in `usize`"
+                )]
                 let zones = slice::from_raw_parts_mut(zones, nr_zones as usize);
 
                 let this = LOCAL_ENGINE.cast::<T>().as_mut_unchecked();

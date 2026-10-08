@@ -2,30 +2,19 @@
 #![feature(generic_const_exprs)]
 #![expect(incomplete_features, reason = "cross-crate tensor const expressions")]
 
-#[allow(unused_attributes, unfulfilled_lint_expectations)]
-#[path = "attention.rs"]
+extern crate alloc;
+
 mod attention;
-#[allow(unused_attributes, unfulfilled_lint_expectations)]
-#[path = "bench.rs"]
-mod benchmark;
+mod bench;
+mod consts;
 #[cfg(feature = "example-gpu")]
-#[allow(unused_attributes)]
-#[path = "gpu.rs"]
 mod gpu;
-#[allow(unused_attributes, unfulfilled_lint_expectations)]
-#[path = "import.rs"]
 mod import;
-#[allow(unused_attributes, unfulfilled_lint_expectations)]
-#[path = "neural.rs"]
 mod neural;
 #[cfg(feature = "example-polytime")]
-#[allow(dead_code, unused_attributes)]
-#[path = "polytime.rs"]
 mod polytime;
-extern crate alloc;
-#[allow(unused_attributes)]
-#[path = "rtl.rs"]
 mod rtl;
+
 use alloc::{string::String, vec::Vec};
 use math::{decoder::Math, elementary::Portable};
 use wasm_direct_core::error::ErrorKind;
@@ -34,9 +23,10 @@ use wasm_direct_core::{path::PathBuf, result::Result};
 
 async fn execute(arguments: &[&str]) -> Result<()> {
     use dynmodel::consts::{
-        QWEN_GENERATION_CAPACITY, QWEN_RMS_EPSILON, QWEN_ROPE_BASE, QWEN_SMALL_HEAD,
-        QWEN_SMALL_HIDDEN, QWEN_SMALL_KEYS, QWEN_SMALL_LAYERS, QWEN_SMALL_QUERIES,
-        QWEN_SMALL_VOCABULARY, QWEN_SMALL_WIDTH, QWEN_STOP_TOKEN,
+        QWEN_GENERATION_CAPACITY, QWEN_RMS_EPSILON, QWEN_ROPE_BASE,
+        QWEN_SMALL_HEAD, QWEN_SMALL_HIDDEN, QWEN_SMALL_KEYS, QWEN_SMALL_LAYERS,
+        QWEN_SMALL_QUERIES, QWEN_SMALL_VOCABULARY, QWEN_SMALL_WIDTH,
+        QWEN_STOP_TOKEN,
     };
     use math::consts::*;
     let invalid =
@@ -470,7 +460,7 @@ async fn execute(arguments: &[&str]) -> Result<()> {
     }
     let exp = |value| Portable.exp(value);
     if arguments.is_empty() {
-        let measurements = benchmark::run().await.map_err(|_| invalid())?;
+        let measurements = bench::run().await.map_err(|_| invalid())?;
         if !measurements.iter().all(|sample| {
             sample.is_some_and(|sample| {
                 !sample.name.is_empty()
@@ -524,7 +514,7 @@ async fn execute(arguments: &[&str]) -> Result<()> {
 
 fn main() -> Result<()> {
     use clap::Parser;
-    let args = example_runner::Arguments::parse();
+    let args = wasm_direct_example_base::Arguments::parse();
     let arguments: Vec<_> = args.arguments.iter().map(String::as_str).collect();
     wasm_direct_core::try_block_on(execute(&arguments))
 }

@@ -12,7 +12,7 @@ use std::num::NonZeroU32;
 use std::num::NonZeroU64;
 use wasm_direct_core::{RuntimeBuilder, default::TryDefault};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct FloatValue {
     register: Register,
     value: f32,
@@ -105,7 +105,8 @@ impl Options {
         if self.invocation_options() {
             bail!(
                 InvalidInput,
-                "compute invocation inputs and expectations belong to run or bench"
+                "compute invocation inputs and expectations belong to run or \
+                 bench"
             )
         }
         let mut machine = NativeMachine::default();
@@ -182,7 +183,8 @@ impl Options {
         {
             bail!(
                 InvalidInput,
-                "PolyASM compute artifacts need a fixed one-dimensional workgroup of at most 256 invocations"
+                "PolyASM compute artifacts need a fixed one-dimensional \
+                 workgroup of at most 256 invocations"
             )
         }
         let artifact = polytime_machine_shader::ComputeShader {
@@ -292,7 +294,8 @@ impl Options {
                     if actual != value {
                         bail!(
                             InvalidData,
-                            "shader returned {register:?}={actual}, expected {value}"
+                            "shader returned {register:?}={actual}, expected \
+                             {value}"
                         )
                     }
                 }
@@ -303,13 +306,13 @@ impl Options {
                     if actual != value {
                         bail!(
                             InvalidData,
-                            "shader returned floating {register:?}={actual}, expected {value}"
+                            "shader returned floating {register:?}={actual}, \
+                             expected {value}"
                         )
                     }
                 }
             }
-            #[cfg(feature = "tracing")]
-            tracing::info!(
+            ::wasm_direct_core::tracing::info!(
                 invocations = outputs.len(),
                 r0 = outputs[0].integer[Register::R0],
                 "wgpu compute completed and read back"
@@ -329,12 +332,12 @@ fn complete(engine: &Engine) -> Result<()> {
 }
 
 #[cfg(feature = "polyverse")]
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Copy, Clone, Debug, ValueEnum)]
 enum GuiEngine {
     Polyverse,
 }
 #[cfg(feature = "polyverse")]
-#[derive(Clone, Copy, Debug, Default, ValueEnum)]
+#[derive(Copy, Clone, Debug, Default, ValueEnum)]
 enum GuiColor {
     #[default]
     Luminance,
@@ -393,7 +396,8 @@ impl Gui {
         {
             bail!(
                 InvalidInput,
-                "GUI presentation options require --gui or --gui-engine polyverse"
+                "GUI presentation options require --gui or --gui-engine \
+                 polyverse"
             )
         }
         Ok(())
@@ -461,8 +465,10 @@ impl Gui {
         };
         match session.status() {
             polyverse::window::Status::Closed { frames } if frames > 0 => {
-                #[cfg(feature = "tracing")]
-                tracing::info!(frames, "Polyverse presentation completed");
+                ::wasm_direct_core::tracing::info!(
+                    frames,
+                    "Polyverse presentation completed"
+                );
                 Ok(())
             }
             status => bail!(

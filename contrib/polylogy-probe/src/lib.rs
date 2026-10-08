@@ -23,6 +23,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod config;
+mod consts;
 pub mod discover;
 pub mod fragment;
 pub mod kernel;

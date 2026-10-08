@@ -1,8 +1,9 @@
-//! Read-only Linux PCI configuration contracts. BARs are never programmed.
+//! PCI addresses and identities as Linux sysfs publishes them, read only.
 
 use core::{fmt, str::FromStr};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A PCI function address: domain, bus, device and function.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Address {
     pub domain: u16,
     pub bus: u8,
@@ -11,6 +12,8 @@ pub struct Address {
 }
 
 impl Address {
+    /// Builds an address; `None` when the device number passes 31 or the
+    /// function number passes 7.
     pub const fn new(
         domain: u16,
         bus: u8,
@@ -28,16 +31,19 @@ impl Address {
         })
     }
 
+    /// The device number on the bus.
     pub const fn device(self) -> u8 {
         self.device
     }
 
+    /// The function number of the device.
     pub const fn function(self) -> u8 {
         self.function
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The parse error of a text other than `DDDD:BB:SS.F`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct InvalidAddress;
 
 impl FromStr for Address {
@@ -80,7 +86,7 @@ impl fmt::Display for Address {
 
 /// Header data available even when an unprivileged config read stops at 64
 /// bytes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Identity {
     pub vendor: u16,
     pub device: u16,

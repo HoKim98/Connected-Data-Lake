@@ -7,16 +7,14 @@ use wasm_direct_core::{
     builtins, error::ErrorKind, fd::IntoRawFd, fs::FileOptions, path::PathBuf,
 };
 
-use crate::fault::{Result, bail};
+pub use crate::consts::vfio::DRIVER;
 use crate::{
     action::{Action, Outcome},
     attr,
     config::Config,
+    fault::{Result, bail},
     pci::{self, Binding},
 };
-
-/// The PCI driver of VFIO.
-pub const DRIVER: &str = "vfio-pci";
 
 /// The IOMMU group of a function.
 pub async fn group(config: &Config, function: &str) -> Result<Option<String>> {

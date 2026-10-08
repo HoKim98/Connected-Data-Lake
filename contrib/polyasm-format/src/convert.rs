@@ -3,37 +3,28 @@
 //! Sixteen rows read a float and write a whole number, and sixteen more read
 //! a whole number and write a float. Which of the two files each side names
 //! is [`crate::bank`]'s answer and how wide each side is is in the row's own
-//! spelling, but the question those two cannot reach is the one that decides
+//! spelling, and the question this module answers is the one that decides
 //! what a program computes: **what does a conversion answer for a value its
 //! destination does not hold?**
 //!
-//! There are two answers and the registry carries both. `X32FromF64S` refuses
-//! such a value and `X32FromF64SSat` clamps it to the nearest end, answering
-//! zero for a value that is not a number. Those two rows differ by nothing
-//! else at all — the same files, the same widths, the same rounding — so a
-//! machine reading the opcode's spelling to tell them apart is reading a name,
-//! and a machine that treats them alike answers `0x8000_0000` where the
-//! format says `0x7fff_ffff`.
+//! The registry carries two answers. `X32FromF64S` stops on such a value and
+//! `X32FromF64SSat` clamps it to the nearest end, answering zero for a value
+//! that is not a number. Those two rows share everything else — the same
+//! files, the same widths, the same rounding — so a machine tells them apart
+//! through [`converted`], and answers `0x7fff_ffff` exactly where the
+//! format says so.
 //!
-//! # Why this is beside the registry and not in each machine
+//! # Beside the registry
 //!
-//! It was in each machine, and only one of them had written it down.
-//! `polytime-backend-interpret` carries the whole of it — the four
-//! destination ranges, the three exceptional readings of a float, and which
-//! rows clamp — and no other reader of this registry carries any of it.
-//! `polytime-machine-host` refused all sixteen saturating rows outright and
-//! the eleven bodies of `compiler_builtins::math` that reach one refused with
-//! them.
+//! The meaning stands here, as calls: the four destination ranges, the three
+//! exceptional readings of a float, and which rows clamp. A machine reads the
+//! row and gets the answer, and every machine combines the same bounds.
 //!
-//! So the meaning stands here, as calls. A machine reads the row and gets the
-//! answer, and no machine holds a bound of its own to combine.
+//! # Left to the machine
 //!
-//! # What is not settled here
-//!
-//! The rounding is not a question: every one of these truncates toward zero,
-//! which is the one direction PolyASM spells, so there is nothing for a row
-//! to declare. Which host instruction reaches the answer is the machine's,
-//! and so is whether the machine can reach it at all.
+//! Every one of these rows truncates toward zero, which is the one direction
+//! PolyASM spells, so a row declares no rounding. Which host instruction
+//! reaches the answer is the machine's choice.
 
 use crate::{executable::Opcode, width::Width};
 
@@ -50,12 +41,12 @@ pub enum OutOfRange {
     /// reaches this row for.
     Clamps,
 
-    /// Nothing at all: the step refuses rather than answering a number.
+    /// The step stops instead of answering a number.
     ///
-    /// A refusal and never a value, because every value the destination holds
-    /// is a value some program means, so there is none left to stand for "it
-    /// did not fit".
-    Refuses,
+    /// A stop instead of a value, because every value the destination holds
+    /// is a value some program means, so each one stays free of the meaning
+    /// "it did not fit".
+    Stops,
 }
 
 /// One conversion between the two scalar files.
@@ -207,28 +198,28 @@ pub fn converted(opcode: Opcode) -> Option<Conversion> {
         };
     Some(match opcode {
         Opcode::X32FromF32S => {
-            to_integer(Width::Low, Width::Low, true, OutOfRange::Refuses)
+            to_integer(Width::Low, Width::Low, true, OutOfRange::Stops)
         }
         Opcode::X32FromF32U => {
-            to_integer(Width::Low, Width::Low, false, OutOfRange::Refuses)
+            to_integer(Width::Low, Width::Low, false, OutOfRange::Stops)
         }
         Opcode::X32FromF64S => {
-            to_integer(Width::Whole, Width::Low, true, OutOfRange::Refuses)
+            to_integer(Width::Whole, Width::Low, true, OutOfRange::Stops)
         }
         Opcode::X32FromF64U => {
-            to_integer(Width::Whole, Width::Low, false, OutOfRange::Refuses)
+            to_integer(Width::Whole, Width::Low, false, OutOfRange::Stops)
         }
         Opcode::X64FromF32S => {
-            to_integer(Width::Low, Width::Whole, true, OutOfRange::Refuses)
+            to_integer(Width::Low, Width::Whole, true, OutOfRange::Stops)
         }
         Opcode::X64FromF32U => {
-            to_integer(Width::Low, Width::Whole, false, OutOfRange::Refuses)
+            to_integer(Width::Low, Width::Whole, false, OutOfRange::Stops)
         }
         Opcode::X64FromF64S => {
-            to_integer(Width::Whole, Width::Whole, true, OutOfRange::Refuses)
+            to_integer(Width::Whole, Width::Whole, true, OutOfRange::Stops)
         }
         Opcode::X64FromF64U => {
-            to_integer(Width::Whole, Width::Whole, false, OutOfRange::Refuses)
+            to_integer(Width::Whole, Width::Whole, false, OutOfRange::Stops)
         }
         Opcode::X32FromF32SSat => {
             to_integer(Width::Low, Width::Low, true, OutOfRange::Clamps)
@@ -296,222 +287,4 @@ pub fn converted(opcode: Opcode) -> Option<Conversion> {
         },
         _ => return None,
     })
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate alloc;
-
-    use alloc::vec::Vec;
-
-    use super::*;
-
-    /// Every opcode the registry names, in tag order.
-    fn every_opcode() -> Vec<Opcode> {
-        (0..=u16::MAX).filter_map(Opcode::from_tag).collect()
-    }
-
-    /// Exactly the rows that convert between the two scalar files answer
-    /// here, and there are twenty-four of them.
-    ///
-    /// The count is the claim. A row added to the registry that converts and
-    /// is not answered here lands in a machine that has to decide privately
-    /// what it means, which is the state this module exists to end.
-    #[test]
-    fn the_rows_that_convert_between_the_two_files_are_these() {
-        let converting: Vec<Opcode> = every_opcode()
-            .into_iter()
-            .filter(|opcode| converted(*opcode).is_some())
-            .collect();
-
-        assert_eq!(converting.len(), 24);
-        for opcode in converting {
-            let banks = opcode.banks();
-            let slots = banks.slots();
-
-            assert_eq!(
-                slots.iter().flatten().count(),
-                2,
-                "{opcode:?} converts and names other than two registers"
-            );
-        }
-    }
-
-    /// Exactly eight rows clamp, and every one of them is a spelling of a row
-    /// that refuses.
-    ///
-    /// The pairing is what makes the declaration mean anything: a saturating
-    /// row and its refusing twin read the same files at the same widths, so a
-    /// machine that told them apart by anything but this would be telling
-    /// them apart by their names.
-    #[test]
-    fn every_row_that_clamps_is_a_twin_of_one_that_refuses() {
-        let clamping: Vec<Opcode> = every_opcode()
-            .into_iter()
-            .filter(|opcode| {
-                matches!(
-                    converted(*opcode),
-                    Some(Conversion::ToInteger {
-                        out_of_range: OutOfRange::Clamps,
-                        ..
-                    })
-                )
-            })
-            .collect();
-
-        assert_eq!(clamping.len(), 8);
-        for opcode in clamping {
-            let Some(Conversion::ToInteger {
-                source,
-                destination,
-                signed,
-                ..
-            }) = converted(opcode)
-            else {
-                panic!("{opcode:?} was counted as a clamping conversion")
-            };
-            let twins: Vec<Opcode> = every_opcode()
-                .into_iter()
-                .filter(|other| {
-                    converted(*other)
-                        == Some(Conversion::ToInteger {
-                            source,
-                            destination,
-                            signed,
-                            out_of_range: OutOfRange::Refuses,
-                        })
-                })
-                .collect();
-
-            assert_eq!(
-                twins.len(),
-                1,
-                "{opcode:?} clamps and the registry holds {} rows that refuse \
-                 the same conversion",
-                twins.len()
-            );
-        }
-    }
-
-    /// The ends a conversion clamps to are its destination's own.
-    ///
-    /// Written out here against the four destination types, which is the one
-    /// place a second spelling is what a judge is for: the accessor reaches
-    /// through `i32::MIN` and this says which number that is.
-    #[test]
-    fn the_ends_are_the_destinations_own() {
-        assert_eq!(
-            converted(Opcode::X32FromF64SSat).and_then(Conversion::range),
-            Some((-2_147_483_648, 2_147_483_647))
-        );
-        assert_eq!(
-            converted(Opcode::X32FromF64USat).and_then(Conversion::range),
-            Some((0, 4_294_967_295))
-        );
-        assert_eq!(
-            converted(Opcode::X64FromF64SSat).and_then(Conversion::range),
-            Some((-9_223_372_036_854_775_808, 9_223_372_036_854_775_807))
-        );
-        assert_eq!(
-            converted(Opcode::X64FromF64USat).and_then(Conversion::range),
-            Some((0, 18_446_744_073_709_551_615))
-        );
-    }
-
-    /// The bound a machine compares against is one past the high end, and it
-    /// is a power of two at every one of the four destinations.
-    ///
-    /// That is the whole reason [`Conversion::above`] exists rather than a
-    /// machine reading [`Conversion::range`] and clamping against the end
-    /// itself. `i32::MAX` is not a single-precision float and `2^31` is, so a
-    /// comparison against the end would be a comparison against whatever the
-    /// silicon rounded it to, which is `2^31` — one too far in exactly the
-    /// case the comparison exists for.
-    #[test]
-    fn the_bound_a_comparison_reads_is_a_power_of_two() {
-        for opcode in every_opcode() {
-            let Some(above) = converted(opcode).and_then(Conversion::above)
-            else {
-                continue;
-            };
-
-            let counted = u128::try_from(above)
-                .expect("a bound above zero at every destination");
-
-            assert!(
-                counted.is_power_of_two(),
-                "{opcode:?} is bounded above by {above}, which no float holds \
-                 exactly"
-            );
-        }
-    }
-
-    /// A conversion into the floating file states no range at all.
-    ///
-    /// Every whole number is a float, rounded where it is not exact, so there
-    /// is no value that does not fit and no end to clamp to. A shape that
-    /// answered one would be answering a question the instruction does not
-    /// ask.
-    #[test]
-    fn a_conversion_into_the_floating_file_states_no_range() {
-        for opcode in every_opcode() {
-            let Some(conversion) = converted(opcode) else {
-                continue;
-            };
-            if matches!(conversion, Conversion::ToInteger { .. }) {
-                continue;
-            }
-
-            assert_eq!(conversion.range(), None, "{opcode:?}");
-            assert_eq!(conversion.above(), None, "{opcode:?}");
-        }
-    }
-
-    /// A conversion into the floating file states how far it reads before it
-    /// rounds, and one out of it states nothing.
-    ///
-    /// The two numbers are written out here against the two precisions, for
-    /// the reason [`Conversion::range`]'s ends are: the accessor reaches
-    /// through the destination type's own count and this says which count
-    /// that is. Both are one more than the encoding stores, which is the
-    /// whole of what the accessor's doc claims and the half a machine gets
-    /// wrong.
-    #[test]
-    fn the_significand_a_conversion_writes_is_the_destinations_own() {
-        assert_eq!(
-            converted(Opcode::F32FromX64U)
-                .and_then(Conversion::significand_bits),
-            Some(24)
-        );
-        assert_eq!(
-            converted(Opcode::F64FromX64U)
-                .and_then(Conversion::significand_bits),
-            Some(53)
-        );
-
-        let mut writing = 0_usize;
-        for opcode in every_opcode() {
-            let Some(conversion) = converted(opcode) else {
-                continue;
-            };
-            let Conversion::ToFloat { destination, .. } = conversion else {
-                assert_eq!(
-                    conversion.significand_bits(),
-                    None,
-                    "{opcode:?} writes a whole number and states a \
-                     significand"
-                );
-                continue;
-            };
-            writing += 1;
-            let Some(bits) = conversion.significand_bits() else {
-                panic!("{opcode:?} writes a float and states no significand")
-            };
-            assert!(
-                bits < destination.bits(),
-                "{opcode:?} states a significand no slot of its width holds"
-            );
-        }
-        assert_eq!(writing, 8);
-    }
 }

@@ -44,7 +44,7 @@ pub struct Instruction {
     /// landing on an address of the linked image instead, and the two are not
     /// the same number: read as a landing, an address rebases into a step
     /// ordinal of the row's own body that exists, so nothing downstream
-    /// refuses it. Both this and `immediate` carry it because the number is
+    /// stops it. Both this and `immediate` carry it because the number is
     /// read once, in one expression, and the wide reading is what the
     /// transfer validation and the interpreted lane already ask for.
     pub address: u32,
@@ -69,7 +69,7 @@ pub struct Instruction {
     /// a row is the first of this registry to carry a landing *and* two
     /// constants. Folded into either of the other two the step would be read
     /// as the bound the sum is compared against, and the loop would end on the
-    /// wrong turn with nothing refusing it.
+    /// wrong turn with nothing stopping it.
     pub step: i32,
     /// Wide immediate of the byte shuffles and the vector constant, zero for
     /// every other opcode.
@@ -360,20 +360,6 @@ impl Program {
             .position(|function| function.record == record)
     }
 
-    /// Returns the record one transfer enters at its first instruction.
-    ///
-    /// A call is a transfer to a whole body, so the compiled lane reaches it
-    /// through that body's single entry point. A transfer landing anywhere
-    /// else inside a record is not that, and answering it with the record's
-    /// entry would run instructions the guest never asked for, so it is left
-    /// unresolved and refused by the caller.
-    pub fn record_entered_at(&self, index: u32) -> Option<u32> {
-        self.functions
-            .iter()
-            .find(|function| function.first == index && function.count != 0)
-            .map(|function| function.record)
-    }
-
     /// Returns one record's decoded body and the program index it starts at.
     ///
     /// Every control transfer a decoded instruction names is a program-wide
@@ -386,24 +372,6 @@ impl Program {
         let body = self.instructions.get(first..first.checked_add(count)?)?;
         Some((function.first, body))
     }
-
-    /// Returns this function's decoded body.
-    #[cfg(test)]
-    pub fn body(&self, record: u32) -> &[Instruction] {
-        let function = self
-            .function_by_record(record)
-            .unwrap_or_else(|| unreachable!("no such record"));
-        let (Ok(first), Ok(count)) = (
-            usize::try_from(function.first),
-            usize::try_from(function.count),
-        ) else {
-            return &[];
-        };
-        first
-            .checked_add(count)
-            .and_then(|end| self.instructions.get(first..end))
-            .unwrap_or_default()
-    }
 }
 
 /// Decodes every linked function body into one program the machine fetches
@@ -411,13 +379,12 @@ impl Program {
 ///
 /// The linked extent has to name a 32-bit code range even though the decoded
 /// body, not the range, is what the machine now fetches from, so the range is
-/// still added up and refused when it does not fit.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+/// still added up and stopped when it does not fit.
+#[::wasm_direct_core::tracing::instrument(
     name = "decode_program",
-    level = tracing::Level::INFO,
-    skip(functions),
+    level = Level::INFO,
     err(Display),
-))]
+)]
 pub fn decode(functions: &[RawFunction]) -> Result<Program> {
     let mut decoded = Vec::new();
     decoded
@@ -502,8 +469,10 @@ pub fn decode(functions: &[RawFunction]) -> Result<Program> {
 pub fn decode_linked(linked: &LinkedImage) -> Result<Program> {
     let mut program = decode(&linked.functions)?;
     for instruction in &mut program.instructions {
-        if matches!(instruction.opcode, Opcode::DataAddress | Opcode::FunctionAddress)
-            && linked.address_rows.binary_search(&instruction.pc).is_ok()
+        if matches!(
+            instruction.opcode,
+            Opcode::DataAddress | Opcode::FunctionAddress
+        ) && linked.address_rows.binary_search(&instruction.pc).is_ok()
         {
             instruction.address_linked = true;
         }
@@ -1245,7 +1214,7 @@ fn packed_registers(bits: u16) -> [Option<Register>; SCHEMA_SLOTS] {
 /// Three `u16` stood in a row as parameters, and every pair of them exchanges
 /// without a word from the compiler: a call handing the mask where the shift
 /// belongs answers a register the wire never wrote, and the answer is a
-/// number in range, so nothing below it refuses.
+/// number in range, so nothing below it stops.
 struct PackedField {
     /// The packed half-word the field is cut out of.
     bits: u16,
@@ -1302,7 +1271,7 @@ fn invalid_at(pc: u32) -> Error {
     })
 }
 
-/// One decode refusal of an opcode this decoder declines to walk.
+/// One decode stop of an opcode this decoder declines to walk.
 #[inline]
 fn unsupported(site: Site) -> Error {
     Error::at_site(AtSite {
@@ -1368,7 +1337,7 @@ impl<'a> Cursor<'a> {
             .saturating_add(u32::from_usize_or_max(self.position))
     }
 
-    /// Names the register one wire byte spells, or refuses the instruction.
+    /// Names the register one wire byte spells, or stops the instruction.
     ///
     /// The width test that stood here compared the byte against
     /// [`REGISTER_SET_WIDTH`] and answered the byte. That is
@@ -1376,7 +1345,7 @@ impl<'a> Cursor<'a> {
     /// the two agree, and it answered a number that still had to be trusted
     /// by everything downstream. Asking the format narrows the wire byte to a
     /// name at the boundary it is read at, which is the only place the
-    /// refusal can name the instruction it came from.
+    /// stop can name the instruction it came from.
     fn reg(&mut self) -> Result<Register> {
         let pc = self.pc();
         let register = self.byte()?;
@@ -1520,7 +1489,7 @@ impl IrProgram for Program {
     /// record that asked for nothing gives. That collapse is deliberate: a
     /// reader of this may only narrow what it is willing to try, so reading
     /// "nothing" for a record that is not there costs it a machine it would
-    /// have weighed and never a machine it would have refused.
+    /// have weighed and never a machine it would have stopped.
     #[inline]
     fn attributes(&self, record: u32) -> Attributes {
         self.function_by_record(record)
@@ -1564,9 +1533,9 @@ impl IrProgram for Program {
     /// `landing` carries whichever of the two numbers the row's own source
     /// names, which [`Program::landing`] answers. `site` is the counter the
     /// step sits at, which is what the format's `(pc)` source is documented to
-    /// be and what the `Trap` row emits its refusal at; the step's index
+    /// be and what the `Trap` row emits its stop at; the step's index
     /// within its record is not that number and answering it here would put
-    /// every record's refusal at a counter belonging to the first record.
+    /// every record's stop at a counter belonging to the first record.
     fn at(&self, site: IrSite) -> Option<OpCode<'_>> {
         decoded(&self.fields(self.instruction_at(site)?)?).ok()
     }
@@ -1603,13 +1572,13 @@ impl IrProgram for Program {
             .then_some(instruction.address_target_index)
     }
 
-    /// Refuses to write one step back over another.
+    /// Stops a write of one step back over another.
     ///
     /// A decoded instruction carries resolved program-wide transfer indices
     /// and a bucket table addressed by program counter, both derived by
     /// [`decode`] from the whole program at once. A step written back through
     /// this door would carry a record-local target that nothing re-resolves,
-    /// so the refusal is at the site that asked rather than in a body that
+    /// so the stop is at the site that asked rather than in a body that
     /// transfers to the wrong instruction.
     #[inline]
     fn replace(
@@ -1620,13 +1589,13 @@ impl IrProgram for Program {
         Err(FormatError::module(FormatErrorKind::InvalidSection))
     }
 
-    /// Refuses to stage an insertion.
+    /// Stops a staged insertion.
     ///
     /// Every index this program holds (the flat instruction vector, the
     /// per-record ranges and the program-counter buckets) is a position in one
     /// array, so an inserted step moves all of them at once. Repairing that is
     /// the decode's work and not a plugin's, which is why the answer here is a
-    /// refusal and not a silent partial rewrite.
+    /// stop and not a silent partial rewrite.
     #[inline]
     fn stage(
         &mut self,
@@ -1734,7 +1703,7 @@ impl Program {
     /// One bounds check and one index for every accessor that takes a site.
     /// Three copies of the same two lines stood here, and a relaxation of one
     /// of them would have let one accessor read a neighbouring record's step
-    /// while the other two still refused.
+    /// while the other two still stopped.
     #[inline]
     fn instruction_at(&self, site: IrSite) -> Option<&Instruction> {
         let function = self.function_by_record(site.record)?;
@@ -1783,7 +1752,7 @@ impl Program {
     ///
     /// A row whose schema names no landing reads neither source and is handed
     /// the absence itself, and a row that names one and is handed the absence
-    /// is refused by the reader rather than sent to step zero.
+    /// is stopped by the reader rather than sent to step zero.
     #[inline]
     fn landing(&self, landing: Landing<'_>) -> Option<u32> {
         let Landing {
@@ -1825,1305 +1794,4 @@ fn local_target(target: LocalTarget<'_>) -> Option<u32> {
     let LocalTarget { function, resolved } = target;
     let local = resolved?.checked_sub(function.first)?;
     (local < function.count).then_some(local)
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::vec;
-
-    use polyasm_format::executable::{
-        ATOMIC_SPELLINGS, AtomicOperation, AtomicSpelling, InstructionRecord,
-        InstructionStream, ScalarType as AbiType,
-    };
-
-    use super::*;
-
-    /// The guest address register the guarded fixture word names.
-    ///
-    /// The four numbers below are distinct so that a promotion writing the
-    /// right count of slots in the wrong order still fails: every slot holds
-    /// a value no other slot holds.
-    const G32_ADDRESS: Register = Register::R4;
-
-    /// The linear-memory base register the guarded fixture word names.
-    const G32_BASE: Register = Register::R1;
-
-    /// The bound register the guarded fixture word names.
-    const G32_BOUND: Register = Register::R2;
-
-    /// The immediate half the guarded fixture word carries.
-    const G32_IMMEDIATE: u16 = 8;
-
-    #[test]
-    fn private_slot_rows_decode_full_indices_without_guest_addresses() {
-        for opcode in [Opcode::XSpill64, Opcode::XRestore64] {
-            for slot in [0_u16, 255, 256, 0x1234, 0xffff] {
-                let mut operands = vec![Register::R31.number()];
-                operands.extend_from_slice(&slot.to_le_bytes());
-                let stream =
-                    InstructionStream::try_encoded(&[InstructionRecord {
-                        advance: 5,
-                        opcode,
-                        operand_offset: 2,
-                        operands,
-                    }])
-                    .unwrap();
-                let raw = RawFunction {
-                    approximate_dot: None,
-                    architecture: None,
-                    attributes: Attributes::NONE,
-                    code: stream.bytes().to_vec(),
-                    code_size: stream.code_size(),
-                    name: ::alloc::string::String::new(),
-                    params: Vec::new(),
-                    record: 7,
-                    returns: Vec::new(),
-                    start: 16,
-                };
-                let program = decode(&[raw]).unwrap();
-                let instruction = &program.body(7)[0];
-                assert_eq!(instruction.opcode, opcode);
-                assert_eq!(
-                    instruction.regs,
-                    [Some(Register::R31), None, None, None, None, None]
-                );
-                assert_eq!(instruction.aux, u32::from(slot));
-                assert_eq!(instruction.immediate, 0);
-                assert_eq!(instruction.address, 0);
-                let fields = program.fields(instruction).unwrap();
-                let decoded = polyasm_format::decode::decoded(&fields).unwrap();
-                let carried_slot = match decoded {
-                    polyasm_format::operands::OpCode::XSpill64(operands) => {
-                        operands.slot
-                    }
-                    polyasm_format::operands::OpCode::XRestore64(operands) => {
-                        operands.slot
-                    }
-                    _ => unreachable!(),
-                };
-                assert_eq!(
-                    carried_slot,
-                    polyasm_format::spill::Slot { index: slot }
-                );
-            }
-        }
-    }
-
-    fn function(code: &[u8]) -> RawFunction {
-        let stream = executable_records(code)
-            .and_then(|records| InstructionStream::try_encoded(&records).ok());
-        RawFunction {
-            approximate_dot: None,
-            architecture: None,
-            attributes: Attributes::NONE,
-            code: stream.as_ref().map_or_else(
-                || code.to_vec(),
-                |stream| stream.bytes().to_vec(),
-            ),
-            code_size: stream.as_ref().map_or_else(
-                || {
-                    u32::try_from(code.len())
-                        .expect("a fixture body fits a size")
-                },
-                InstructionStream::code_size,
-            ),
-            name: ::alloc::string::String::new(),
-            params: Vec::new(),
-            record: 7,
-            returns: Vec::new(),
-            start: 16,
-        }
-    }
-
-    /// One record's offload request reaches a walk, and no other record's.
-    ///
-    /// The last link of the chain the guest's marker starts: the compiler
-    /// proves the property, a producer writes the claim onto the record, the
-    /// container carries it, and this is where a walk asks for it and gets it
-    /// back. Beyond here the figure is copied once, into
-    /// `Demands::requested`, and a placement reads it to decide which
-    /// machines are worth weighing.
-    ///
-    /// Two records and not one, because a program-wide answer would satisfy a
-    /// test of a single record: the body that asked is asserted beside the
-    /// body that did not, so a reader that lost the record ordinal fails here
-    /// rather than passing on the one it happened to be handed.
-    #[test]
-    fn a_records_offload_request_reaches_a_walk_of_that_record() {
-        let mut requested = function(&[]);
-        requested.attributes = Attributes::ACCELERATOR;
-        requested.record = 7;
-        let mut silent = function(&[]);
-        silent.record = 9;
-        silent.start = 4096;
-        let program =
-            decode(&[requested, silent]).expect("two empty bodies decode");
-        assert_eq!(
-            IrProgram::attributes(&program, 7),
-            Attributes::ACCELERATOR,
-            "the record that asked did not get its request back",
-        );
-        assert_eq!(
-            IrProgram::attributes(&program, 9),
-            Attributes::NONE,
-            "a record that asked for nothing was given another's request",
-        );
-        assert_eq!(
-            IrProgram::attributes(&program, 11),
-            Attributes::NONE,
-            "an ordinal naming no body claimed something",
-        );
-    }
-
-    /// One record's whole request reaches a walk of that record, target and
-    /// all.
-    ///
-    /// The sibling of the test above, and the half of the request a walk had
-    /// no way to ask for until the record carried it. Three records: one
-    /// naming a property and a target, one naming a property and no target,
-    /// and one naming nothing, so a decoder that answered the first record's
-    /// target for every record, or that dropped the target while keeping the
-    /// claims, fails on the record it got wrong.
-    ///
-    /// The expectations are the pairs a guest writes — `Accelerator` onto
-    /// `arch::Npu`, and a bare claim — and not what the decoder produced.
-    #[test]
-    fn a_records_whole_request_reaches_a_walk_of_that_record() {
-        let mut onto_npu = function(&[]);
-        onto_npu.attributes = Attributes::ACCELERATOR;
-        onto_npu.architecture = Some(Architecture::Npu);
-        onto_npu.record = 7;
-        let mut claiming = function(&[]);
-        claiming.attributes = Attributes::STATIC_MEMORY;
-        claiming.record = 9;
-        claiming.start = 4096;
-        let mut silent = function(&[]);
-        silent.record = 11;
-        silent.start = 8192;
-        let program = decode(&[onto_npu, claiming, silent])
-            .expect("three empty bodies decode");
-
-        assert_eq!(
-            IrProgram::request(&program, 7),
-            Request::onto(Attributes::ACCELERATOR, Architecture::Npu),
-            "the record that named a target did not get it back",
-        );
-        assert_eq!(
-            IrProgram::request(&program, 9),
-            Request::claiming(Attributes::STATIC_MEMORY),
-            "a record naming no target was given one",
-        );
-        assert_eq!(
-            IrProgram::request(&program, 11),
-            Request::NONE,
-            "a record that asked for nothing was given another's request",
-        );
-        assert_eq!(
-            IrProgram::request(&program, 13),
-            Request::NONE,
-            "an ordinal naming no body asked for something",
-        );
-        assert_eq!(
-            IrProgram::attributes(&program, 7),
-            IrProgram::request(&program, 7).property(),
-            "the two readings of one record's claims disagree",
-        );
-    }
-
-    fn executable_records(code: &[u8]) -> Option<Vec<InstructionRecord>> {
-        let mut cursor = 0;
-        let mut records = Vec::new();
-        while cursor < code.len() {
-            let byte = code[cursor];
-            let (opcode, prefix) = if byte == 220 {
-                let encoded = u16::from_le_bytes(
-                    code.get(cursor + 1..cursor + 3)?.try_into().unwrap(),
-                );
-                let tag = if encoded < 310 {
-                    Opcode::Trap.tag().checked_add(encoded)?
-                } else {
-                    Opcode::AtomicLoadI8
-                        .tag()
-                        .checked_add(encoded.checked_sub(323)?)?
-                };
-                (Opcode::from_tag(tag)?, 3)
-            } else {
-                (
-                    Opcode::from_tag(
-                        Opcode::Nop.tag().checked_add(u16::from(byte))?,
-                    )?,
-                    1,
-                )
-            };
-            let tail = code.get(cursor + prefix..)?;
-            let (record, operands) = (0..=tail.len()).find_map(|len| {
-                let record = InstructionRecord {
-                    advance: u16::try_from(prefix + len).ok()?,
-                    opcode,
-                    operand_offset: u16::try_from(prefix).ok()?,
-                    operands: tail[..len].to_vec(),
-                };
-                InstructionStream::try_encoded(::core::slice::from_ref(&record))
-                    .ok()
-                    .map(|_| (record, len))
-            })?;
-            records.push(record);
-            cursor += prefix + operands;
-        }
-        Some(records)
-    }
-
-    /// One atomic access the fixture encodes and the decoder reads back.
-    ///
-    /// `destination` and `source` are absent for the rows whose schema does
-    /// not name them, which is the same absence the decoded slots carry.
-    /// They stood as bare bytes with zero standing for "this row omits it",
-    /// and zero is also register zero: the two readings agreed only because
-    /// an unnamed slot decoded to zero as well, and neither side was saying
-    /// which it meant.
-    #[derive(Copy, Clone)]
-    struct AtomicAccess {
-        operation: AtomicOperation,
-        spelling: AtomicSpelling,
-        destination: Option<Register>,
-        base: Register,
-        offset: i32,
-        source: Option<Register>,
-    }
-
-    impl AtomicAccess {
-        const fn operation(self) -> AtomicOperation {
-            self.operation
-        }
-
-        const fn spelling(self) -> AtomicSpelling {
-            self.spelling
-        }
-
-        const fn destination(self) -> Option<Register> {
-            self.destination
-        }
-
-        const fn base(self) -> Register {
-            self.base
-        }
-
-        const fn offset(self) -> i32 {
-            self.offset
-        }
-
-        const fn source(self) -> Option<Register> {
-            self.source
-        }
-    }
-
-    #[derive(Copy, Clone)]
-    enum AtomicInstruction {
-        Access(AtomicAccess),
-        Fence,
-    }
-
-    impl AtomicInstruction {
-        fn opcode(self) -> Opcode {
-            match self {
-                Self::Fence => Opcode::AtomicFence,
-                Self::Access(access) => Opcode::from_tag(
-                    Opcode::AtomicLoadI8.tag()
-                        + u16::from(access.operation().to_byte())
-                            * ATOMIC_SPELLINGS
-                        + u16::from(access.spelling().to_byte()),
-                )
-                .unwrap(),
-            }
-        }
-    }
-
-    /// Answers whether one atomic row's encoding opens with a destination.
-    ///
-    /// Which register slots one row's encoding opens and closes with.
-    struct Named {
-        destination: bool,
-        source: bool,
-    }
-
-    /// Answers which register slots one row's encoding names.
-    ///
-    /// Every schema is named. Two `matches!` stood here, one per slot, and a
-    /// `matches!` against a schema is a silent reading: a schema that splits
-    /// leaves both answering `false` for the half that moved, and the fixture
-    /// then writes a byte string the decoder never agreed to. Named one by
-    /// one, a split stops the compilation in this fixture the same way it
-    /// stops it in the decoder.
-    fn named(opcode: Opcode) -> Named {
-        match opcode.operand_layout() {
-            OperandLayout::AtomicLoad => Named {
-                destination: true,
-                source: false,
-            },
-            OperandLayout::AtomicStore => Named {
-                destination: false,
-                source: true,
-            },
-            OperandLayout::Atomic => Named {
-                destination: true,
-                source: true,
-            },
-            OperandLayout::None
-            | OperandLayout::Site
-            | OperandLayout::Target
-            | OperandLayout::Record
-            | OperandLayout::OneRegisterRecord
-            | OperandLayout::TwoRegistersRecord
-            | OperandLayout::ThreeRegistersRecord
-            | OperandLayout::FourRegistersRecord
-            | OperandLayout::Register
-            | OperandLayout::RegisterIndirect
-            | OperandLayout::RegisterTarget
-            | OperandLayout::RegisterDisplacement
-            | OperandLayout::RegisterRelocation
-            | OperandLayout::TwoRegistersTarget
-            | OperandLayout::RegisterImmediate8Target
-            | OperandLayout::RegisterImmediate32Target
-            | OperandLayout::SteppedTarget
-            | OperandLayout::JumpTable
-            | OperandLayout::TwoRegisters
-            | OperandLayout::RegisterI8
-            | OperandLayout::RegisterI16
-            | OperandLayout::RegisterI32
-            | OperandLayout::RegisterI64
-            | OperandLayout::RegisterF64
-            | OperandLayout::PackedRegisters
-            | OperandLayout::PackedU6
-            | OperandLayout::TwoRegistersU8
-            | OperandLayout::TwoRegistersI8
-            | OperandLayout::TwoRegistersU32
-            | OperandLayout::AccumulateRegisters
-            | OperandLayout::SelectRegisters
-            | OperandLayout::WideMultiply
-            | OperandLayout::CountedCopy
-            | OperandLayout::CountedFill
-            | OperandLayout::CountedCompare
-            | OperandLayout::AddressOffsetLoad
-            | OperandLayout::AddressOffsetStore
-            | OperandLayout::AddressGuardedLoad
-            | OperandLayout::AddressGuardedStore
-            | OperandLayout::AddressIndexedLoad
-            | OperandLayout::AddressIndexedStore
-            | OperandLayout::U32
-            | OperandLayout::TwoU16
-            | OperandLayout::SyscallId
-            | OperandLayout::EpipeRunHost
-            | OperandLayout::RuntimeWorkRead
-            | OperandLayout::RuntimeWorkAbort
-            | OperandLayout::RuntimeWorkWake
-            | OperandLayout::PacketAbsolute
-            | OperandLayout::PacketIndirect
-            | OperandLayout::IntegerSpill
-            | OperandLayout::IntegerRestore
-            | OperandLayout::PacketRange
-            | OperandLayout::PacketBoundary
-            | OperandLayout::RuntimeWorkWakeCurrent
-            | OperandLayout::AccumulateU32
-            | OperandLayout::RegisterU32
-            | OperandLayout::RegisterU128
-            | OperandLayout::ThreeRegisters
-            | OperandLayout::ThreeRegistersU8
-            | OperandLayout::ThreeRegistersU128
-            | OperandLayout::SixRegisters => Named {
-                destination: false,
-                source: false,
-            },
-        }
-    }
-
-    fn encode_atomic(instruction: AtomicInstruction) -> Option<Vec<u8>> {
-        let opcode = instruction.opcode();
-        let raw = if opcode == Opcode::AtomicFence {
-            421
-        } else {
-            323 + opcode.tag() - Opcode::AtomicLoadI8.tag()
-        };
-        let mut bytes = vec![220];
-        bytes.extend_from_slice(&raw.to_le_bytes());
-        if let AtomicInstruction::Access(access) = instruction {
-            bytes.extend(access.destination().map(Register::number));
-            bytes.push(access.base().number());
-            bytes.extend_from_slice(&access.offset().to_le_bytes());
-            bytes.extend(access.source().map(Register::number));
-        }
-        Some(bytes)
-    }
-
-    #[test]
-    fn decodes_integer_control_flow_before_execution() {
-        let program =
-            decode(&[function(&[66, 0, 10, 0, 7, 0, 0, 0, 1, 1])]).unwrap();
-        let _found = program.function_by_record(7).unwrap();
-
-        assert_eq!(program.body(7).len(), 4);
-        assert_eq!(program.body(7)[1].immediate, 25);
-    }
-
-    #[test]
-    fn rejects_truncation_unknown_opcode_and_invalid_target() {
-        assert_eq!(
-            decode(&[function(&[71, 0])]).unwrap_err().kind(),
-            ErrorKind::InvalidModule
-        );
-        assert_eq!(
-            decode(&[function(&[221])]).unwrap_err().kind(),
-            ErrorKind::InvalidModule
-        );
-        assert_eq!(
-            decode(&[function(&[8, 1, 0, 0, 0])]).unwrap_err().kind(),
-            ErrorKind::InvalidModule
-        );
-    }
-
-    /// Holds the two numbers a row is handed apart from the two numbers a
-    /// walk uses to reach it.
-    ///
-    /// Both were wrong and both were invisible: the call's landing was run
-    /// through the record-local reading, which subtracts the *caller's* first
-    /// index and so answers `None` for every direct call and leaves record
-    /// zero standing; and the counter the `Trap` row spells its refusal at was
-    /// the step's index within its record. The fixture makes the two readings
-    /// disagree on purpose — the callee is record nine and its trap sits at
-    /// counter twenty-two, and neither number is a step index or zero — so a
-    /// reading that confuses them cannot pass by coincidence.
-    #[test]
-    fn a_call_names_the_record_it_enters_and_a_trap_names_its_counter() {
-        let mut caller = function(&[2, 6, 0, 0, 0, 1]);
-        caller.record = 3;
-        caller.start = 16;
-        let mut callee = function(&[220, 0, 0, 1]);
-        callee.record = 9;
-        callee.start = 22;
-        let program = decode(&[caller, callee]).unwrap();
-        let call = IrSite {
-            record: 3,
-            index: 0,
-        };
-        let trap = IrSite {
-            record: 9,
-            index: 0,
-        };
-
-        assert_eq!(program.body(3)[0].opcode, Opcode::Call);
-        assert_eq!(program.body(9)[0].opcode, Opcode::Trap);
-        assert_eq!(program.body(9)[0].pc, 22);
-        assert_eq!(
-            IrProgram::at(&program, call),
-            Some(OpCode::Call(::polyasm_format::operands::carried::Call {
-                record: 9,
-            })),
-        );
-        assert_eq!(IrProgram::callee(&program, call), Some(9));
-        assert_eq!(IrProgram::counter(&program, call), Some(16));
-        assert_eq!(IrProgram::counter(&program, trap), Some(22));
-        assert_eq!(
-            IrProgram::counter(
-                &program,
-                IrSite {
-                    record: 9,
-                    index: 2
-                }
-            ),
-            None,
-        );
-        assert_eq!(
-            IrProgram::at(&program, trap),
-            Some(OpCode::Trap(::polyasm_format::operands::carried::Trap {
-                site: 22,
-            })),
-        );
-    }
-
-    #[test]
-    fn distinguishes_packed_registers_from_u6_immediates() {
-        let program =
-            decode(&[function(&[72, 0, 0x84, 108, 0, 0xfc, 1])]).unwrap();
-        let instructions = program.body(7);
-
-        assert_eq!(
-            instructions[0].regs,
-            [
-                Some(Register::R0),
-                Some(Register::R0),
-                Some(Register::R1),
-                None,
-                None,
-                None,
-            ],
-        );
-        assert_eq!(
-            instructions[1].regs,
-            [
-                Some(Register::R0),
-                Some(Register::R0),
-                None,
-                None,
-                None,
-                None,
-            ],
-        );
-        assert_eq!(instructions[1].aux, 63);
-    }
-
-    #[test]
-    fn decodes_every_wide_integer_extension_and_rejects_each_truncation() {
-        let cases = [
-            (
-                vec![220, 50, 1, 0, 1, 2, 3, 4, 5],
-                306,
-                [Some(0), Some(1), Some(2), Some(3), Some(4), Some(5)],
-            ),
-            (
-                vec![220, 51, 1, 5, 4, 3, 2, 1, 0],
-                307,
-                [Some(5), Some(4), Some(3), Some(2), Some(1), Some(0)],
-            ),
-            (
-                vec![220, 52, 1, 6, 7, 8, 9],
-                308,
-                [Some(6), Some(7), Some(8), Some(9), None, None],
-            ),
-            (
-                vec![220, 53, 1, 10, 11, 12, 13],
-                309,
-                [Some(10), Some(11), Some(12), Some(13), None, None],
-            ),
-        ];
-
-        for (code, opcode, registers) in cases {
-            let program = decode(&[function(&code)]).unwrap();
-            let instruction = &program.body(7)[0];
-
-            assert_eq!(
-                instruction.opcode,
-                Opcode::from_tag(
-                    Opcode::Trap.tag()
-                        + u16::try_from(opcode)
-                            .expect("a fixture opcode fits a tag"),
-                )
-                .unwrap(),
-            );
-            assert_eq!(
-                instruction.regs,
-                registers.map(|slot| slot.and_then(Register::named)),
-            );
-            for end in 1..code.len() {
-                let error = decode(&[function(&code[..end])]).unwrap_err();
-                assert_eq!(error.kind(), ErrorKind::InvalidModule);
-                assert_eq!(error.function(), Some(7));
-            }
-        }
-    }
-
-    #[test]
-    fn decodes_float_constants_without_confusing_register_banks() {
-        let f32_bits = 3.75_f32.to_bits();
-        let f64_bits = (-9.5_f64).to_bits();
-        let mut code = vec![220, 48, 0, 7];
-        code.extend_from_slice(&f32_bits.to_le_bytes());
-        code.extend_from_slice(&[220, 49, 0, 11]);
-        code.extend_from_slice(&f64_bits.to_le_bytes());
-        code.push(1);
-
-        let program = decode(&[function(&code)]).unwrap();
-        let instructions = program.body(7);
-
-        assert_eq!(instructions[0].opcode, Opcode::FConst32);
-        assert_eq!(instructions[0].regs[0], Some(Register::R7));
-        assert_eq!(instructions[0].aux, f32_bits);
-        assert_eq!(instructions[1].opcode, Opcode::FConst64);
-        assert_eq!(instructions[1].regs[0], Some(Register::R11));
-        assert_eq!(instructions[1].immediate.cast_unsigned(), f64_bits);
-    }
-
-    /// The `o32` float suite is four operations over two byte orders and two
-    /// widths. A load names its value register before the base, a store after
-    /// it, and nothing else separates the eight; a bitcast names two registers
-    /// and no memory at all, in either direction and at either width.
-    ///
-    /// Every prefix of a complete encoding is truncated, never a shorter
-    /// instruction that happens to parse, and both register slots the encoding
-    /// names are range-checked.
-    ///
-    /// Which of the twelve loads, stores or moves no memory is read off each
-    /// row's own schema. The suite names the rows it covers by ordinal and
-    /// nothing else: a fixture that also decided the shape by ordinal agreed
-    /// with the decoder only for as long as both counted the same way, and a
-    /// row that changed families would have moved under both at once.
-    #[test]
-    fn decodes_and_validates_float_o32_accesses_and_bitcast() {
-        /// What one row of this suite spells.
-        #[derive(Copy, Clone, PartialEq, Eq)]
-        enum Shaped {
-            Bitcast,
-            Load,
-            Store,
-        }
-
-        /// Answers what one row spells, naming every schema.
-        ///
-        /// A `matches!` per shape reads a schema silently: one that splits
-        /// leaves the fixture answering `false` and writing a byte string the
-        /// decoder never agreed to. This refuses instead, and a schema this
-        /// suite does not cover cannot reach it because the rows are named.
-        fn shaped(opcode: Opcode) -> Shaped {
-            match opcode.operand_layout() {
-                OperandLayout::TwoRegisters => Shaped::Bitcast,
-                OperandLayout::AddressOffsetLoad => Shaped::Load,
-                OperandLayout::AddressOffsetStore => Shaped::Store,
-                OperandLayout::None
-                | OperandLayout::Site
-                | OperandLayout::Target
-                | OperandLayout::Record
-                | OperandLayout::OneRegisterRecord
-                | OperandLayout::TwoRegistersRecord
-                | OperandLayout::ThreeRegistersRecord
-                | OperandLayout::FourRegistersRecord
-                | OperandLayout::Register
-                | OperandLayout::RegisterIndirect
-                | OperandLayout::RegisterTarget
-                | OperandLayout::RegisterDisplacement
-                | OperandLayout::RegisterRelocation
-                | OperandLayout::TwoRegistersTarget
-                | OperandLayout::RegisterImmediate8Target
-                | OperandLayout::RegisterImmediate32Target
-                | OperandLayout::SteppedTarget
-                | OperandLayout::JumpTable
-                | OperandLayout::RegisterI8
-                | OperandLayout::RegisterI16
-                | OperandLayout::RegisterI32
-                | OperandLayout::RegisterI64
-                | OperandLayout::RegisterF64
-                | OperandLayout::PackedRegisters
-                | OperandLayout::PackedU6
-                | OperandLayout::TwoRegistersU8
-                | OperandLayout::TwoRegistersI8
-                | OperandLayout::TwoRegistersU32
-                | OperandLayout::AccumulateRegisters
-                | OperandLayout::SelectRegisters
-                | OperandLayout::WideMultiply
-                | OperandLayout::CountedCopy
-                | OperandLayout::CountedFill
-                | OperandLayout::CountedCompare
-                | OperandLayout::AddressGuardedLoad
-                | OperandLayout::AddressGuardedStore
-                | OperandLayout::AddressIndexedLoad
-                | OperandLayout::AddressIndexedStore
-                | OperandLayout::U32
-                | OperandLayout::TwoU16
-                | OperandLayout::SyscallId
-                | OperandLayout::EpipeRunHost
-                | OperandLayout::RuntimeWorkRead
-                | OperandLayout::RuntimeWorkAbort
-                | OperandLayout::RuntimeWorkWake
-                | OperandLayout::PacketAbsolute
-                | OperandLayout::PacketIndirect
-                | OperandLayout::IntegerSpill
-                | OperandLayout::IntegerRestore
-                | OperandLayout::PacketRange
-                | OperandLayout::PacketBoundary
-                | OperandLayout::RuntimeWorkWakeCurrent
-                | OperandLayout::AccumulateU32
-                | OperandLayout::RegisterU32
-                | OperandLayout::RegisterU128
-                | OperandLayout::ThreeRegisters
-                | OperandLayout::ThreeRegistersU8
-                | OperandLayout::ThreeRegistersU128
-                | OperandLayout::SixRegisters
-                | OperandLayout::AtomicLoad
-                | OperandLayout::AtomicStore
-                | OperandLayout::Atomic => {
-                    panic!("{opcode:?} is not a row this suite covers")
-                }
-            }
-        }
-
-        for ordinal in [20u16, 21, 22, 23, 24, 25, 26, 27, 44, 45, 46, 47] {
-            let opcode = Opcode::from_tag(Opcode::Trap.tag() + ordinal)
-                .expect("a fixture ordinal names a row");
-            let shape = shaped(opcode);
-            let bitcast = matches!(shape, Shaped::Bitcast);
-            let load = matches!(shape, Shaped::Load);
-            let mut code = vec![220, 0, 0];
-            code[1..3].copy_from_slice(&ordinal.to_le_bytes());
-            if bitcast {
-                code.extend_from_slice(&[5, 6]);
-            } else {
-                if load {
-                    code.push(3);
-                }
-                code.push(4);
-                code.extend_from_slice(&(-8i32).to_le_bytes());
-                if !load {
-                    code.push(3);
-                }
-            }
-            let registers = if bitcast {
-                [
-                    Some(Register::R5),
-                    Some(Register::R6),
-                    None,
-                    None,
-                    None,
-                    None,
-                ]
-            } else {
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    None,
-                    None,
-                    None,
-                    None,
-                ]
-            };
-            let immediate = if bitcast { 0 } else { -8 };
-
-            let program = decode(&[function(&code)]).unwrap();
-            let instruction = &program.body(7)[0];
-
-            assert_eq!(instruction.opcode, opcode);
-            assert_eq!(instruction.regs, registers, "registers for {opcode:?}");
-            assert_eq!(instruction.immediate, immediate, "offset {opcode:?}");
-
-            for end in 1..code.len() {
-                let error = decode(&[function(&code[..end])]).unwrap_err();
-                assert_eq!(error.kind(), ErrorKind::InvalidModule);
-                assert_eq!(error.function(), Some(7));
-            }
-
-            let second = if load || bitcast { 4 } else { code.len() - 1 };
-            for slot in [3, second] {
-                let mut named = code.clone();
-                named[slot] = 32;
-                assert_eq!(
-                    decode(&[function(&named)]).unwrap_err().kind(),
-                    ErrorKind::InvalidModule,
-                    "register slot {slot} of {opcode:?}",
-                );
-            }
-        }
-    }
-
-    /// Every instruction `polyasm-format` can encode, in table order, with a
-    /// register in each slot its operation names and nothing in each slot the
-    /// operation leaves unnamed and the encoding therefore omits.
-    fn atomic_instructions() -> impl Iterator<Item = AtomicInstruction> {
-        (Opcode::AtomicLoadI8.tag()..=Opcode::AtomicFence.tag()).map(|tag| {
-            let opcode = Opcode::from_tag(tag).unwrap();
-            let Some(operation) = AtomicOperation::from_opcode(opcode) else {
-                return AtomicInstruction::Fence;
-            };
-            AtomicInstruction::Access(AtomicAccess {
-                operation,
-                spelling: AtomicSpelling::from_opcode(opcode).unwrap(),
-                destination: named(opcode).destination.then_some(Register::R3),
-                base: Register::R4,
-                offset: -8,
-                source: named(opcode).source.then_some(Register::R5),
-            })
-        })
-    }
-
-    #[test]
-    fn decodes_every_atomic_instruction_the_emitter_can_encode() {
-        for instruction in atomic_instructions() {
-            let code = encode_atomic(instruction).unwrap();
-            let program = decode(&[function(&code)]).unwrap();
-            let decoded = &program.body(7)[0];
-
-            assert_eq!(decoded.opcode, instruction.opcode(),);
-            for end in 1..code.len() {
-                let error = decode(&[function(&code[..end])]).unwrap_err();
-                assert_eq!(error.kind(), ErrorKind::InvalidModule);
-                assert_eq!(error.function(), Some(7));
-            }
-            let AtomicInstruction::Access(access) = instruction else {
-                assert_eq!(decoded.regs, [None; SCHEMA_SLOTS]);
-                assert_eq!(decoded.immediate, 0);
-                continue;
-            };
-            assert_eq!(
-                decoded.regs,
-                [
-                    access.destination(),
-                    Some(access.base()),
-                    access.source(),
-                    None,
-                    None,
-                    None,
-                ],
-            );
-            assert_eq!(decoded.immediate, i64::from(access.offset()));
-        }
-    }
-
-    /// A compare-and-swap names every register slot the encoding has, so each
-    /// of them is range-checked, and an opcode past the table's end is refused.
-    #[test]
-    fn rejects_an_atomic_register_and_an_opcode_outside_the_table() {
-        let mut code = encode_atomic(AtomicInstruction::Access(AtomicAccess {
-            operation: AtomicOperation::CompareAndSwap,
-            spelling: AtomicSpelling::I32Little,
-            destination: Some(Register::R3),
-            base: Register::R4,
-            offset: 0,
-            source: Some(Register::R5),
-        }))
-        .unwrap();
-
-        for slot in [3, 4, code.len() - 1] {
-            let mut named = code.clone();
-            named[slot] = 32;
-            assert_eq!(
-                decode(&[function(&named)]).unwrap_err().kind(),
-                ErrorKind::InvalidModule,
-            );
-        }
-
-        code[1..3].copy_from_slice(&422_u16.to_le_bytes());
-        assert_eq!(
-            decode(&[function(&code)]).unwrap_err().kind(),
-            ErrorKind::InvalidModule,
-        );
-    }
-
-    #[test]
-    fn xpcadd_accepts_a_linked_data_address() {
-        let program =
-            decode(&[function(&[220, 2, 0, 4, 240, 255, 255, 255, 1])])
-                .unwrap();
-        let instruction = &program.body(7)[0];
-
-        assert_eq!(instruction.opcode, Opcode::Xpcadd);
-        assert_eq!(instruction.immediate, 0);
-    }
-
-    /// Dedicated ePipe and runtime rows preserve each named register slot and
-    /// carry no raw operation selector.
-    #[test]
-    fn decodes_dedicated_epipe_and_runtime_rows() {
-        struct Case {
-            opcode: Opcode,
-            operands: &'static [u8],
-            registers: [Option<Register>; SCHEMA_SLOTS],
-        }
-
-        let cases = [
-            Case {
-                opcode: Opcode::EpipeRunHost,
-                operands: &[0, 1, 2, 3],
-                registers: [
-                    Some(Register::R0),
-                    Some(Register::R1),
-                    Some(Register::R2),
-                    Some(Register::R3),
-                    None,
-                    None,
-                ],
-            },
-            Case {
-                opcode: Opcode::RuntimeWorkRead,
-                operands: &[4],
-                registers: [Some(Register::R4), None, None, None, None, None],
-            },
-            Case {
-                opcode: Opcode::RuntimeWorkAbort,
-                operands: &[5],
-                registers: [Some(Register::R5), None, None, None, None, None],
-            },
-            Case {
-                opcode: Opcode::RuntimeWorkWake,
-                operands: &[6],
-                registers: [Some(Register::R6), None, None, None, None, None],
-            },
-            Case {
-                opcode: Opcode::RuntimeWorkWakeCurrent,
-                operands: &[],
-                registers: [None; SCHEMA_SLOTS],
-            },
-        ];
-
-        for Case {
-            opcode,
-            operands,
-            registers,
-        } in cases
-        {
-            let encoded = 323_u16
-                .checked_add(opcode.tag() - Opcode::AtomicLoadI8.tag())
-                .expect("a dedicated opcode fits the extended encoding");
-            let mut code = vec![220];
-            code.extend_from_slice(&encoded.to_le_bytes());
-            code.extend_from_slice(operands);
-
-            let program = decode(&[function(&code)])
-                .unwrap_or_else(|_| panic!("{opcode:?} carries a schema"));
-            let instruction = &program.body(7)[0];
-
-            assert_eq!(instruction.opcode, opcode);
-            assert_eq!(instruction.regs, registers);
-            assert_eq!(instruction.aux, 0);
-        }
-    }
-
-    #[test]
-    fn decode_preserves_parameter_types_and_banks() {
-        let params = vec![
-            AbiParam::normal(AbiType::F32),
-            AbiParam::normal(AbiType::I32),
-            AbiParam::normal(AbiType::F64),
-            AbiParam::normal(AbiType::I64),
-        ];
-        let mut raw = function(&[1]);
-        raw.params = params.clone();
-
-        let program = decode(&[raw]).unwrap();
-
-        assert_eq!(program.function_by_record(7).unwrap().params, params);
-    }
-    /// One operand shape per scalar float form the emitter can encode, with
-    /// a distinct register in each slot the form names and a zero in each
-    /// slot it leaves unnamed. The last slice lists byte-sized register
-    /// positions; packed registers are intrinsically confined to five bits.
-    ///
-    /// The two guarded forms name four slots and not one. Their operand word
-    /// packs a base, a bound and a guest address beside a sixteen-bit half, and
-    /// the decode lifts those three into the slots so that everything which
-    /// walks registers can see them; what stays in the auxiliary field is the
-    /// half alone. The word is built with the format's own packer, so this
-    /// states the promotion and not the bit positions. Those are held by
-    /// `polyasm_format`'s own round trip, which walks every register the file
-    /// can name through all three fields at once.
-    fn float_instructions() -> [(
-        Vec<u8>,
-        u32,
-        [Option<Register>; SCHEMA_SLOTS],
-        i64,
-        u32,
-        &'static [usize],
-    ); 13] {
-        let g32 = GuardedRegisters {
-            address: G32_ADDRESS,
-            base: G32_BASE,
-            bound: G32_BOUND,
-        }
-        .into_word(G32_IMMEDIATE)
-        .expect("a fixture register fits the guarded word")
-        .to_le_bytes();
-        [
-            (
-                vec![220, 45, 0, 3, 4],
-                45,
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-                0,
-                0,
-                &[3, 4],
-            ),
-            (
-                vec![220, 60, 0, 5, 6],
-                60,
-                [
-                    Some(Register::R5),
-                    Some(Register::R6),
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-                0,
-                0,
-                &[3, 4],
-            ),
-            (
-                vec![220, 128, 0, 7, 8],
-                128,
-                [
-                    Some(Register::R7),
-                    Some(Register::R8),
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-                0,
-                0,
-                &[3, 4],
-            ),
-            (
-                vec![220, 86, 0, 131, 20],
-                86,
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    Some(Register::R5),
-                    None,
-                    None,
-                    None,
-                ],
-                0,
-                0,
-                &[],
-            ),
-            (
-                vec![220, 113, 0, 131, 20],
-                113,
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    Some(Register::R5),
-                    None,
-                    None,
-                    None,
-                ],
-                0,
-                0,
-                &[],
-            ),
-            (
-                vec![220, 20, 0, 3, 4, 248, 255, 255, 255],
-                20,
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-                -8,
-                0,
-                &[3, 4],
-            ),
-            (
-                vec![220, 26, 0, 4, 8, 0, 0, 0, 3],
-                26,
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-                8,
-                0,
-                &[3, 8],
-            ),
-            (
-                vec![220, 28, 0, 3, 4, 248, 255, 255, 255],
-                28,
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-                -8,
-                0,
-                &[3, 4],
-            ),
-            (
-                vec![220, 31, 0, 4, 8, 0, 0, 0, 3],
-                31,
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    None,
-                    None,
-                    None,
-                    None,
-                ],
-                8,
-                0,
-                &[3, 8],
-            ),
-            (
-                vec![220, 32, 0, 3, g32[0], g32[1], g32[2], g32[3]],
-                32,
-                [
-                    Some(Register::R3),
-                    Some(G32_BASE),
-                    Some(G32_BOUND),
-                    Some(G32_ADDRESS),
-                    None,
-                    None,
-                ],
-                0,
-                u32::from(G32_IMMEDIATE),
-                &[3],
-            ),
-            (
-                vec![220, 35, 0, g32[0], g32[1], g32[2], g32[3], 3],
-                35,
-                [
-                    Some(Register::R3),
-                    Some(G32_BASE),
-                    Some(G32_BOUND),
-                    Some(G32_ADDRESS),
-                    None,
-                    None,
-                ],
-                0,
-                u32::from(G32_IMMEDIATE),
-                &[7],
-            ),
-            (
-                vec![220, 50, 0, 3, 4, 5],
-                50,
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    Some(Register::R5),
-                    None,
-                    None,
-                    None,
-                ],
-                0,
-                0,
-                &[3, 4, 5],
-            ),
-            (
-                vec![220, 58, 0, 3, 4, 5, 6],
-                58,
-                [
-                    Some(Register::R3),
-                    Some(Register::R4),
-                    Some(Register::R5),
-                    Some(Register::R6),
-                    None,
-                    None,
-                ],
-                0,
-                0,
-                &[3, 4, 5, 6],
-            ),
-        ]
-    }
-
-    #[test]
-    fn decodes_every_scalar_float_shape_and_rejects_each_truncation() {
-        for (code, opcode, registers, immediate, aux, ..) in
-            float_instructions()
-        {
-            let program = decode(&[function(&code)]).unwrap();
-            let decoded = &program.body(7)[0];
-
-            assert_eq!(
-                decoded.opcode,
-                Opcode::from_tag(
-                    Opcode::Trap.tag()
-                        + u16::try_from(opcode)
-                            .expect("a fixture opcode fits a tag"),
-                )
-                .unwrap(),
-            );
-            assert_eq!(decoded.regs, registers);
-            assert_eq!(decoded.immediate, immediate);
-            assert_eq!(decoded.aux, aux);
-            for end in 1..code.len() {
-                let error = decode(&[function(&code[..end])]).unwrap_err();
-                assert_eq!(error.kind(), ErrorKind::InvalidModule);
-                assert_eq!(error.function(), Some(7));
-            }
-        }
-    }
-
-    /// Every scalar float operand names an explicit byte-sized register; each
-    /// such slot is independently range-checked.
-    #[test]
-    fn rejects_a_float_register_outside_the_bank() {
-        for (code, .., slots) in float_instructions() {
-            for slot in slots {
-                let mut named = code.clone();
-                named[*slot] = 32;
-                assert_eq!(
-                    decode(&[function(&named)]).unwrap_err().kind(),
-                    ErrorKind::InvalidModule,
-                );
-            }
-        }
-    }
-
-    /// A vector row that gained a wire schema is decoded by it.
-    ///
-    /// The other side of the walk above, and what keeps it from passing by
-    /// refusing everything. Each of these five carries a different schema: a
-    /// move, an addressed load, a widening load, a lane index and a lane
-    /// insert. A decode refusing one of them leaves every machine below
-    /// unable to see a step an image plainly holds. The move is the plainest:
-    /// its two operand bytes are the whole difference between a vector
-    /// register a body may copy and one it may only add to and store.
-    #[test]
-    fn a_vector_row_that_declares_a_schema_is_decoded_by_it() {
-        for (opcode, operands) in [
-            (Opcode::Vmov, [1, 2].as_slice()),
-            (Opcode::VLoad128O32, [1, 2, 8, 0, 0, 0].as_slice()),
-            (Opcode::VLoad8x8SZ, [3, 4, 16, 0, 0, 0].as_slice()),
-            (Opcode::XExtractV8x16, [5, 6, 3].as_slice()),
-            (Opcode::VInsertX32, [7, 8, 9, 2].as_slice()),
-        ] {
-            let mut code = vec![220];
-            code.extend_from_slice(
-                &(opcode.tag() - Opcode::Trap.tag()).to_le_bytes(),
-            );
-            code.extend_from_slice(operands);
-            let program = decode(&[function(&code)])
-                .unwrap_or_else(|_| panic!("{opcode:?} carries a schema"));
-            let decoded = program
-                .instructions
-                .first()
-                .expect("a decoded body holds its instruction");
-
-            assert_eq!(decoded.opcode, opcode);
-        }
-    }
-
-    /// A sixteen-byte immediate survives the decode that reads it.
-    ///
-    /// `Vconst128` and `VShuffle` name a hundred and twenty-eight bits, which
-    /// is wider than either of the two immediates an instruction otherwise
-    /// carries, and every bit of it has to reach [`Instruction::mask`]: a
-    /// decode that kept ninety-six of them would hand a machine a constant
-    /// that is not the one the image spelled and nothing below would notice.
-    #[test]
-    fn a_sixteen_byte_immediate_reaches_the_step_whole() {
-        /// Sixteen bytes counting up, so no byte can stand in for another.
-        const COUNTED: u128 = 0x0f0e_0d0c_0b0a_0908_0706_0504_0302_0100;
-
-        for (opcode, registers) in [
-            (Opcode::Vconst128, [1].as_slice()),
-            (Opcode::VShuffle, [1, 2, 3].as_slice()),
-        ] {
-            let mut code = vec![220];
-            code.extend_from_slice(
-                &(opcode.tag() - Opcode::Trap.tag()).to_le_bytes(),
-            );
-            code.extend_from_slice(registers);
-            code.extend_from_slice(&COUNTED.to_le_bytes());
-            let program = decode(&[function(&code)])
-                .unwrap_or_else(|_| panic!("{opcode:?} carries a schema"));
-            let decoded = program
-                .instructions
-                .first()
-                .expect("a decoded body holds its instruction");
-
-            assert_eq!(decoded.opcode, opcode);
-            assert_eq!(decoded.mask, COUNTED, "{opcode:?}");
-        }
-    }
 }

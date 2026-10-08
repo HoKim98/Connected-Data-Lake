@@ -8,22 +8,14 @@
 
 use alloc::vec::Vec;
 
+use crate::consts::config::{
+    CAP_PCIE, DVSEC_VENDOR_CXL, EXT_ACS, EXT_AER, EXT_DPC, EXT_DSN, EXT_DVSEC,
+    EXT_SRIOV,
+};
 use serde::{Deserialize, Serialize};
 
-/// Standard capability id of the PCI Express capability.
-const CAP_PCIE: u8 = 0x10;
-/// Extended capability ids.
-const EXT_AER: u16 = 0x0001;
-const EXT_DSN: u16 = 0x0003;
-const EXT_ACS: u16 = 0x000d;
-const EXT_SRIOV: u16 = 0x0010;
-const EXT_DPC: u16 = 0x001d;
-const EXT_DVSEC: u16 = 0x0023;
-/// The DVSEC vendor id the CXL specification assigns.
-const DVSEC_VENDOR_CXL: u16 = 0x1e98;
-
 /// The role a PCI Express capability reports for its function.
-#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PortType {
     Endpoint,
@@ -68,7 +60,7 @@ impl PortType {
 }
 
 /// The PCI Express capability.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Pcie {
     /// Offset of the capability in configuration space.
     pub offset: u16,
@@ -96,7 +88,7 @@ pub struct Pcie {
 /// words. Bit 0 source requester-ID guard (SV), 1 translation blocking,
 /// 2 P2P request redirect, 3 P2P completion redirect, 4 upstream forwarding,
 /// 5 P2P egress control, 6 direct translated P2P.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Acs {
     pub offset: u16,
     pub capability: u16,
@@ -104,13 +96,13 @@ pub struct Acs {
 }
 
 impl Acs {
+    pub const COMPLETION_REDIRECT: u16 = 1 << 3;
+    pub const DIRECT_TRANSLATED: u16 = 1 << 6;
+    pub const EGRESS_CONTROL: u16 = 1 << 5;
+    pub const REQUEST_REDIRECT: u16 = 1 << 2;
     pub const SOURCE_GUARD: u16 = 1 << 0;
     pub const TRANSLATION_BLOCKING: u16 = 1 << 1;
-    pub const REQUEST_REDIRECT: u16 = 1 << 2;
-    pub const COMPLETION_REDIRECT: u16 = 1 << 3;
     pub const UPSTREAM_FORWARDING: u16 = 1 << 4;
-    pub const EGRESS_CONTROL: u16 = 1 << 5;
-    pub const DIRECT_TRANSLATED: u16 = 1 << 6;
 
     /// Answers whether peer requests between functions below this port turn
     /// up to the root complex.
@@ -125,7 +117,7 @@ impl Acs {
 }
 
 /// The Downstream Port Containment capability.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Dpc {
     pub offset: u16,
     pub capability: u16,
@@ -142,7 +134,7 @@ impl Dpc {
 }
 
 /// The Advanced Error Reporting capability.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Aer {
     pub offset: u16,
     pub uncorrectable_status: u32,
@@ -155,12 +147,16 @@ pub struct Aer {
 impl Aer {
     /// Unmasked uncorrectable errors the severity register marks fatal.
     pub const fn fatal(&self) -> u32 {
-        self.uncorrectable_status & !self.uncorrectable_mask & self.uncorrectable_severity
+        self.uncorrectable_status
+            & !self.uncorrectable_mask
+            & self.uncorrectable_severity
     }
 
     /// Unmasked uncorrectable errors the severity register marks non-fatal.
     pub const fn nonfatal(&self) -> u32 {
-        self.uncorrectable_status & !self.uncorrectable_mask & !self.uncorrectable_severity
+        self.uncorrectable_status
+            & !self.uncorrectable_mask
+            & !self.uncorrectable_severity
     }
 
     /// Unmasked correctable errors.
@@ -170,7 +166,7 @@ impl Aer {
 }
 
 /// One capability header: its id, its offset and its list.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Capability {
     pub id: u16,
     pub offset: u16,
@@ -178,7 +174,7 @@ pub struct Capability {
 }
 
 /// Everything the capability walk finds in one function's config space.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Capabilities {
     /// Bytes of configuration space the reader received.
     pub size: u32,
@@ -239,7 +235,8 @@ impl Capabilities {
         let mut seen = 0;
         while at >= 0x40 && seen < 48 {
             seen += 1;
-            let (Some(id), Some(next)) = (byte(bytes, at), byte(bytes, at + 1)) else {
+            let (Some(id), Some(next)) = (byte(bytes, at), byte(bytes, at + 1))
+            else {
                 break;
             };
             self.list.push(Capability {
@@ -284,7 +281,9 @@ impl Capabilities {
         let mut seen = 0;
         while at >= 0x100 && seen < 256 {
             seen += 1;
-            let Some(header) = dword(bytes, at) else { break };
+            let Some(header) = dword(bytes, at) else {
+                break;
+            };
             if header == 0 || header == u32::MAX {
                 break;
             }
@@ -336,7 +335,9 @@ impl Capabilities {
                         })
                     })();
                 }
-                EXT_DVSEC if word(bytes, at + 0x04) == Some(DVSEC_VENDOR_CXL) => {
+                EXT_DVSEC
+                    if word(bytes, at + 0x04) == Some(DVSEC_VENDOR_CXL) =>
+                {
                     self.cxl.push(offset_u16(at));
                 }
                 _ => {}

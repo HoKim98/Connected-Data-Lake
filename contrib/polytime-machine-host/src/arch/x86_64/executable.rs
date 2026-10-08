@@ -10,7 +10,10 @@ use crate::{
 };
 use alloc::vec::Vec;
 use polytime_core::Result;
-use wasm_direct_core::error::{bail, error};
+use wasm_direct_core::{
+    error::{bail, error},
+    primitive::U64Primitive,
+};
 
 impl super::Machine<'_> {
     pub(crate) fn executable(plan: &Plan) -> Result<Vec<u8>> {
@@ -115,7 +118,7 @@ impl super::Machine<'_> {
         let mut addresses = Vec::new();
         for (record, offset) in &placements {
             let native =
-                crate::sys::linux::executable::TEXT_ADDRESS + *offset as u64;
+                crate::sys::linux::executable::TEXT_ADDRESS + offset.to_u64();
             let guest = plan
                 .function_entries
                 .iter()
@@ -192,7 +195,7 @@ impl super::Machine<'_> {
             }),
         })?;
         self.assembler.immediate_quadword(ImmediateQuadword {
-            value: startup.layout.register_file as i64,
+            value: startup.layout.register_file.cast_signed(),
         })?;
         self.assembler.rex(Rex {
             size: OperandSize::Quadword,
@@ -206,7 +209,7 @@ impl super::Machine<'_> {
             }),
         })?;
         self.assembler.immediate_quadword(ImmediateQuadword {
-            value: startup.layout.linear_memory as i64,
+            value: startup.layout.linear_memory.cast_signed(),
         })?;
         self.assembler.byte(Byte { value: 0xe8 })?;
         let call = self.assembler.pending()?;
@@ -242,7 +245,7 @@ impl super::Machine<'_> {
             }),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: crate::sys::linux::executable::TRAPPED as i32,
+            value: i32::from(crate::sys::linux::executable::TRAPPED),
         })?;
         self.assembler.byte(Byte {
             value: Primary::LoadImmediateIntoRegister.folded(Folded {
@@ -250,7 +253,7 @@ impl super::Machine<'_> {
             }),
         })?;
         self.assembler.immediate_doubleword(ImmediateDoubleword {
-            value: crate::sys::linux::executable::EXIT_X86_64 as i32,
+            value: i32::from(crate::sys::linux::executable::EXIT_X86_64),
         })?;
         self.assembler.byte(Byte { value: 0x0f })?;
         self.assembler.byte(Byte { value: 0x05 })

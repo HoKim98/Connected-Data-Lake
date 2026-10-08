@@ -3,38 +3,26 @@
 //! # Building
 //!
 //! This crate binds `fio`'s engine ABI through `fio-sys`, whose build script
-//! generates the bindings from `fio`'s own headers. It answers
-//! "`fio` source code not found" and stops where it locates no source tree,
-//! so `FIO_SRC` names one for a build that has it elsewhere.
-//!
-//! Two things are needed and only one of them was written down. This tree
-//! carries `fio`'s sources at `3rd/fio`, so naming them is the first:
+//! generates the bindings from `fio`'s own headers. `FIO_SRC` names the `fio`
+//! source tree, which this repository carries at `3rd/fio`, and
+//! `LIBCLANG_PATH` names a `libclang` that reads an implicit function
+//! declaration as a warning:
 //!
 //! ```sh
-//! FIO_SRC=$PWD/3rd/fio LIBCLANG_PATH=/usr/lib/llvm-18/lib cargo check -p wasm-direct-fio
+//! FIO_SRC=$PWD/3rd/fio LIBCLANG_PATH=/usr/lib/llvm-18/lib \
+//!     cargo check -p wasm-direct-fio
 //! ```
 //!
-//! The second is that `LIBCLANG_PATH`. `bindgen` loads the newest `libclang`
-//! it finds, and `fio`'s `arch/arch.h` reaches `atomic_load_explicit` and the
-//! memory orders beside it without including `<stdatomic.h>`: every one of
-//! `fio`'s own translation units reaches `os/os.h` first, which includes it
-//! for them, and this header set does not. A `libclang` that answers an
-//! implicit function declaration as a warning parses that anyway; one that
-//! answers it as an error refuses the whole file, and the newest one on a
-//! host is usually the second kind. Naming `<stdatomic.h>` ahead of the
-//! headers does not answer it, through the build script or through
-//! `BINDGEN_EXTRA_CLANG_ARGS`; naming the older `libclang` does, and the same
-//! headers parse under that `clang` driver directly.
-//!
-//! So this crate is not one a host cannot build. It is one that no build in
-//! this tree names those two things for, which is a different fact and the
-//! reason nothing here judges it: `cargo check --workspace` reaches it with
-//! neither set and stops at the build script, so the Rust below has never
-//! been read by anything but a build that was told where to look.
+//! `fio`'s `arch/arch.h` reaches `atomic_load_explicit` and the memory orders
+//! beside it through `os/os.h`, which every `fio` translation unit includes
+//! first and this header set skips. The `libclang` of LLVM 18 parses the
+//! headers as they stand, and the newer ones stop at that declaration.
 
 #![feature(const_convert)]
 #![feature(const_default)]
 #![feature(const_trait_impl)]
+
+mod consts;
 
 use std::{
     ffi::CStr, mem, pin::Pin, ptr, task::Poll, thread::yield_now, time::Instant,
@@ -65,32 +53,20 @@ use wasm_direct_core::{
     },
 };
 
-/// The io engine can define its own options within the io engine source.
-/// The option member must not be at offset 0, due to the way fio parses
-/// the given option. Just add a padding pointer unless the io engine has
-/// something usable.
+use crate::consts::{MAX_IODEPTH, NSID_DISPLACEMENT};
+
+/// The options this engine reads from a `fio` job.
+///
+/// `fio` reads an option at offset 0 as an absent one, so a padding pointer
+/// leads the block and every option stands past it.
 #[derive(Clone, Debug)]
 #[repr(C)]
-struct WasmDirectOptions {
-    __pad: *const (), // avoid ->off1 of fio_option becomes 0
-    nsid: u32,
+pub(crate) struct WasmDirectOptions {
+    /// Keeps `off1` of every option above 0.
+    __pad: *const (),
+    /// The NVMe namespace the engine drives.
+    pub(crate) nsid: u32,
 }
-
-/// Where the namespace field stands inside the option block `fio` fills.
-///
-/// `fio` reads an option's destination as a displacement from the block's own
-/// start and carries it in four bytes, while the language answers a
-/// displacement as a `usize`. The narrowing answers rather than truncating,
-/// and it answers here, in a constant, so an option block that outgrew four
-/// bytes stops this crate from building instead of handing `fio` a
-/// displacement into somewhere else.
-const NSID_DISPLACEMENT: u32 =
-    match u32::try_from(mem::offset_of!(WasmDirectOptions, nsid)) {
-        Ok(displacement) => displacement,
-        Err(_) => panic!(
-            "the option block outgrew the displacement `fio` reads it by"
-        ),
-    };
 
 impl IoEngineOptions for WasmDirectOptions {
     const OPTIONS: &'static [fio_option] = {
@@ -137,8 +113,6 @@ impl IoEngine for WasmDirect {
     const NAME: &'static CStr = c"wasm-direct";
 
     fn new(td: &mut thread_data) -> Result<Self> {
-        const MAX_IODEPTH: u16 = (u16::MAX >> 1).next_power_of_two();
-
         // SAFETY: Valid `fd`
         let &WasmDirectOptions { __pad: _, nsid } =
             unsafe { Self::options(td) };
@@ -151,7 +125,7 @@ impl IoEngine for WasmDirect {
             str::from_utf8_unchecked(CStr::from_ptr(o.filename).to_bytes())
         };
 
-        // validate options
+        // Clamp the options
         let nsid = nsid.max(1);
         if o.iodepth > u32::from(MAX_IODEPTH) {
             bail!(InvalidInput, "too large iodepth (must be <= {MAX_IODEPTH})")
@@ -374,17 +348,12 @@ impl Drop for WasmDirectInstance {
     }
 }
 
-#[expect(
-    unused_variables,
-    reason = "the engine answers fio's callbacks from its own queue, so the \
-              thread and unit records it is handed are not read"
-)]
 impl IoEngineInstance for WasmDirectInstance {
     type Error = Error;
 
     fn queue(
         &mut self,
-        td: &mut thread_data,
+        _td: &mut thread_data,
         io_u: &mut io_u,
     ) -> fio_q_status::Type {
         // load the DMA I/O buffer
@@ -431,10 +400,10 @@ impl IoEngineInstance for WasmDirectInstance {
 
             // submit an entry
             // SAFETY: Valid I/O parameters and queue size
-            let index = unsafe {
+            unsafe {
                 self.queue
-                    .request_io_unchecked(opcode, cid, nsid, lba, nlb, addr)
-            };
+                    .request_io_unchecked(opcode, cid, nsid, lba, nlb, addr);
+            }
 
             // next
             // SAFETY: Valid memory space
@@ -476,7 +445,7 @@ impl IoEngineInstance for WasmDirectInstance {
     /// job's timeout means.
     fn get_events(
         &mut self,
-        td: &mut thread_data,
+        _td: &mut thread_data,
         min: u32,
         max: u32,
         t: Option<&timespec>,
@@ -546,15 +515,15 @@ impl IoEngineInstance for WasmDirectInstance {
     }
 
     #[inline]
-    fn event(&mut self, td: &mut thread_data, event: i32) -> *mut io_u {
+    fn event(&mut self, _td: &mut thread_data, event: i32) -> *mut io_u {
         self.cq.get(event)
     }
 
     #[inline]
     fn open_file(
         &mut self,
-        td: &mut thread_data,
-        f: &mut fio_file,
+        _td: &mut thread_data,
+        _f: &mut fio_file,
     ) -> Result<()> {
         Ok(())
     }
@@ -562,8 +531,8 @@ impl IoEngineInstance for WasmDirectInstance {
     #[inline]
     fn close_file(
         &mut self,
-        td: &mut thread_data,
-        f: &mut fio_file,
+        _td: &mut thread_data,
+        _f: &mut fio_file,
     ) -> Result<()> {
         Ok(())
     }
@@ -571,8 +540,8 @@ impl IoEngineInstance for WasmDirectInstance {
     #[inline]
     fn invalidate(
         &mut self,
-        td: &mut thread_data,
-        f: &mut fio_file,
+        _td: &mut thread_data,
+        _f: &mut fio_file,
     ) -> Result<()> {
         Ok(())
     }
@@ -591,7 +560,6 @@ impl IoEngineInstance for WasmDirectInstance {
         debug_assert!(paged_block_size.strict_mul(iodepth) <= size);
 
         // create a DMA I/O buffer
-        let id = ptr::from_ref(td).expose_provenance();
         let size = size.next_power_of_two();
         let mut iobuf = self.rt.block_on(async {
             let buf = DMABuf::anonymous(size)?;
@@ -616,7 +584,7 @@ impl IoEngineInstance for WasmDirectInstance {
     }
 }
 
-/// Note that the structure is exported, so that fio can get it via
-/// dlsym(..., "ioengine"); for (and only for) external engines.
-#[unsafe(no_mangle)]
-static mut ioengine: ioengine_ops = <WasmDirect as IoEngineExt>::IOENGINE;
+/// The engine table `fio` looks up as `dlsym(..., "ioengine")`, the symbol
+/// every external engine exports.
+#[unsafe(export_name = "ioengine")]
+static mut IOENGINE: ioengine_ops = <WasmDirect as IoEngineExt>::IOENGINE;

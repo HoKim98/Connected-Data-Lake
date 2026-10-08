@@ -52,7 +52,7 @@ impl<'a, S: Source<'a>, const BYTES: usize> Source<'a>
         name: &str,
     ) -> Option<Payload<'a, RANK, Self::Encoding>> {
         let mut buffer = Name::<BYTES> {
-            bytes: [ZERO as u8; BYTES],
+            bytes: [MODEL_NAME_FILL; BYTES],
             len: ZERO,
         };
         write!(&mut buffer, "{QWEN_LAYER_PREFIX}{}.{name}", self.index).ok()?;

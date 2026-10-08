@@ -28,8 +28,8 @@ pub type ShaderEmitter = ShaderMachine;
 /// A typed PolyASM record compiler for portable WGSL.
 ///
 /// Records are ordinary WGSL functions. There is no bytecode dispatch loop
-/// inside a shader. General control flow and unsupported scalar widths
-/// are refused at emission until their target semantics are implemented.
+/// inside a shader. General control flow and scalar widths outside WGSL
+/// end with an error at emission.
 pub struct ShaderMachine {
     body: String,
     floating: [u64; 32],
@@ -140,15 +140,14 @@ impl ShaderMachine {
         if self.opened.is_some() || !self.records.contains(&fragment.record) {
             return Err(Error::from_kind(ErrorKind::InvalidInput));
         }
-        if let FragmentColor::Rgba(returned) = fragment.color {
-            if returned.horizontal == returned.vertical
+        if let FragmentColor::Rgba(returned) = fragment.color
+            && (returned.horizontal == returned.vertical
                 || returned.offset.checked_add(16).is_none_or(|end| {
                     usize::try_from(end)
                         .map_or(true, |end| end > self.linear.len())
-                })
-            {
-                return Err(Error::from_kind(ErrorKind::InvalidInput));
-            }
+                }))
+        {
+            return Err(Error::from_kind(ErrorKind::InvalidInput));
         }
         let mut source = self.declarations()?;
         // These ABI registers exist even when a record does not read them.
@@ -199,7 +198,7 @@ impl ShaderMachine {
                         offset / 16, (offset / 4) % 4, (offset % 4) * 8,
                         (offset + 1) / 16, ((offset + 1) / 4) % 4, ((offset + 1) % 4) * 8,
                         (offset + 2) / 16, ((offset + 2) / 4) % 4, ((offset + 2) % 4) * 8,
-                        (offset + 3) / 16, ((offset + 3) / 4) % 4, ((offset + 3) % 4) * 8)
+                        (offset + 3) / 16, offset.div_ceil(4) % 4, ((offset + 3) % 4) * 8)
                         .map_err(|_| Error::from_kind(ErrorKind::OutOfMemory))?;
                 }
                 color.push(')');

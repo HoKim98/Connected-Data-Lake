@@ -1,18 +1,19 @@
 //! FP32 packets for the RNGD vector arithmetic engine.
 
-use crate::compiler::isa::{DirectDmaDescriptor, FpClusterSource, MainSfrImage};
+use crate::compiler::isa::{
+    DirectDmaDescriptor, FpClusterSource, MainSfrImage,
+};
+pub use crate::consts::compiler::device_vector::{
+    FP32_LANES_PER_PACKET, PACKET_BYTES, PHYSICAL_SLICES,
+};
 
-pub const PHYSICAL_SLICES: u64 = 64;
-pub const FP32_LANES_PER_PACKET: u64 = 4;
-pub const PACKET_BYTES: u64 = 32;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum UnaryOperation {
     Sqrt,
     Exp,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BinaryOperation {
     Add,
     Mul,
@@ -32,7 +33,7 @@ impl BinaryOperation {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BinaryFormat {
     F32,
     Bf16,
@@ -59,12 +60,16 @@ pub struct NativeFp32UnaryConfiguration {
     pub dma: [DirectDmaDescriptor; 3],
 }
 
-pub fn configuration(operation: UnaryOperation, input: u64, output: u64)
-    -> Result<NativeFp32UnaryConfiguration, String>
-{
+pub fn configuration(
+    operation: UnaryOperation,
+    input: u64,
+    output: u64,
+) -> Result<NativeFp32UnaryConfiguration, String> {
     let mut main = MainSfrImage::zeroed();
     main.set_u32(0x0c, 0x80)?;
-    for offset in 0x10..0x18 { main.set_u8(offset, 0xff)?; }
+    for offset in 0x10..0x18 {
+        main.set_u8(offset, 0xff)?;
+    }
     main.set_u8(0x1c, 8)?;
     for axis in 0..8 {
         main.set_u16(0x20 + axis * 2, if axis == 0 { 4 } else { 1 })?;
@@ -77,43 +82,60 @@ pub fn configuration(operation: UnaryOperation, input: u64, output: u64)
     main.set_u8(0x80, 10)?;
     main.set_u32(0x108, 0x1000)?;
     main.set_u16(0x10c, 0x2020)?;
-    for axis in 0..8 { main.set_u16(0x110 + axis * 2, 1)?; }
+    for axis in 0..8 {
+        main.set_u16(0x110 + axis * 2, 1)?;
+    }
     main.set_i32(0x120, 32)?;
-    for offset in 0x140..0x160 { main.set_u8(offset, 0xff)?; }
+    for offset in 0x140..0x160 {
+        main.set_u8(offset, 0xff)?;
+    }
     main.set_u16(0x160, 0x1005)?;
     main.set_u8(0x164, 0xff)?;
     main.set_u32(0x1c8, 0x50000)?;
     for (offset, route) in [
-        (0x20, 0x600000), (0xa0, 0x50000),
-        (0x108, 0x600000), (0x1c8, 0x4000),
+        (0x20, 0x600000),
+        (0xa0, 0x50000),
+        (0x108, 0x600000),
+        (0x1c8, 0x4000),
     ] {
         main.set_u32(0x230 + offset, route)?;
     }
     use FpClusterSource::{Hang, ToClusterIo, ToExp, ToFpu};
     let (sources, mode_offset, mode) = match operation {
-        UnaryOperation::Sqrt => ([Hang, ToClusterIo, Hang, Hang, Hang, ToFpu], 0x360, 2),
-        UnaryOperation::Exp => ([Hang, Hang, ToClusterIo, Hang, Hang, ToExp], 0x378, 1),
+        UnaryOperation::Sqrt => {
+            ([Hang, ToClusterIo, Hang, Hang, Hang, ToFpu], 0x360, 2)
+        }
+        UnaryOperation::Exp => {
+            ([Hang, Hang, ToClusterIo, Hang, Hang, ToExp], 0x378, 1)
+        }
     };
     main.set_fp_sources(sources)?;
     main.set_u32(mode_offset, 0xf0000100 | mode)?;
-    let dma = [(input, 0x10000000), (output, 0x10001000),
-        (0x10001000, output)].map(|(source_base, destination_base)| {
-        DirectDmaDescriptor {
-            source_base,
-            destination_base,
-            source_limits: [1; 8],
-            destination_limits: [1; 8],
-            source_strides: [32, 0, 0, 0, 0, 0, 0, 0],
-            destination_strides: [32, 0, 0, 0, 0, 0, 0, 0],
-        }
+    let dma = [
+        (input, 0x10000000),
+        (output, 0x10001000),
+        (0x10001000, output),
+    ]
+    .map(|(source_base, destination_base)| DirectDmaDescriptor {
+        source_base,
+        destination_base,
+        source_limits: [1; 8],
+        destination_limits: [1; 8],
+        source_strides: [32, 0, 0, 0, 0, 0, 0, 0],
+        destination_strides: [32, 0, 0, 0, 0, 0, 0, 0],
     });
-    Ok(NativeFp32UnaryConfiguration { main_sfr: main, dma })
+    Ok(NativeFp32UnaryConfiguration {
+        main_sfr: main,
+        dma,
+    })
 }
 
 /// Distribute one four-lane packet to each physical slice and gather results.
-pub fn array_configuration(operation: UnaryOperation, input: u64, output: u64)
-    -> Result<NativeFp32UnaryConfiguration, String>
-{
+pub fn array_configuration(
+    operation: UnaryOperation,
+    input: u64,
+    output: u64,
+) -> Result<NativeFp32UnaryConfiguration, String> {
     let mut configuration = configuration(operation, input, output)?;
     for (index, dma) in configuration.dma.iter_mut().enumerate() {
         dma.source_limits[1] = PHYSICAL_SLICES as u16;
@@ -130,19 +152,33 @@ pub fn array_configuration(operation: UnaryOperation, input: u64, output: u64)
 }
 
 /// Combine the stream with row zero of each slice's vector register file.
-pub fn binary_configuration(operation: BinaryOperation, format: BinaryFormat,
-    lhs: u64, rhs: u64, output: u64) -> Result<NativeBinaryConfiguration, String>
-{
+pub fn binary_configuration(
+    operation: BinaryOperation,
+    format: BinaryFormat,
+    lhs: u64,
+    rhs: u64,
+    output: u64,
+) -> Result<NativeBinaryConfiguration, String> {
     let base = array_configuration(UnaryOperation::Sqrt, lhs, output)?;
     let mut main = base.main_sfr;
     main.set_u32(0x360, 0)?;
     use FpClusterSource::{Hang, ToClusterIo, ToFma, ToFpu, ToMul0};
     let (sources, mode_offset, mode) = match operation {
-        BinaryOperation::Add => ([ToClusterIo, Hang, Hang, Hang, Hang, ToFma], 0x340, 1),
-        BinaryOperation::Mul => ([Hang, Hang, Hang, ToClusterIo, Hang, ToMul0], 0x380, 1),
-        BinaryOperation::Sub => ([ToClusterIo, Hang, Hang, Hang, Hang, ToFma], 0x340, 2),
-        BinaryOperation::Div => ([Hang, ToClusterIo, Hang, Hang, Hang, ToFpu], 0x360, 1),
-        BinaryOperation::SigmoidMul => ([Hang, ToClusterIo, Hang, ToFpu, Hang, ToMul0], 0x380, 1),
+        BinaryOperation::Add => {
+            ([ToClusterIo, Hang, Hang, Hang, Hang, ToFma], 0x340, 1)
+        }
+        BinaryOperation::Mul => {
+            ([Hang, Hang, Hang, ToClusterIo, Hang, ToMul0], 0x380, 1)
+        }
+        BinaryOperation::Sub => {
+            ([ToClusterIo, Hang, Hang, Hang, Hang, ToFma], 0x340, 2)
+        }
+        BinaryOperation::Div => {
+            ([Hang, ToClusterIo, Hang, Hang, Hang, ToFpu], 0x360, 1)
+        }
+        BinaryOperation::SigmoidMul => {
+            ([Hang, ToClusterIo, Hang, ToFpu, Hang, ToMul0], 0x380, 1)
+        }
     };
     main.set_fp_sources(sources)?;
     // The VRF supplies the right operand through rhs_or_rf. Scalar register
@@ -170,8 +206,12 @@ pub fn binary_configuration(operation: BinaryOperation, format: BinaryFormat,
         main.set_u32(0x360, 0xf0000106)?;
         main.set_u32(0x364, 0)?;
     }
-    if matches!(format, BinaryFormat::Bf16 | BinaryFormat::F32ToBf16
-        | BinaryFormat::F32Bf16ToBf16) {
+    if matches!(
+        format,
+        BinaryFormat::Bf16
+            | BinaryFormat::F32ToBf16
+            | BinaryFormat::F32Bf16ToBf16
+    ) {
         if matches!(operation, BinaryOperation::Mul | BinaryOperation::Div) {
             main.set_u16(0x1c2, 0x16)?;
             main.set_u8(0x100, 0)?;
@@ -193,7 +233,8 @@ pub fn binary_configuration(operation: BinaryOperation, format: BinaryFormat,
         source_strides: [32, 0, 32, 0, 0, 0, 0, 0],
         destination_strides: [32, 32, 0x40_0000, 0, 0, 0, 0, 0],
     };
-    for limits in [&mut rhs_dma.source_limits, &mut rhs_dma.destination_limits] {
+    for limits in [&mut rhs_dma.source_limits, &mut rhs_dma.destination_limits]
+    {
         limits[1] = 8;
         limits[2] = PHYSICAL_SLICES as u16;
     }
@@ -214,16 +255,24 @@ pub fn binary_configuration(operation: BinaryOperation, format: BinaryFormat,
 
 /// The arithmetic unit takes its right operand from its scalar SRAM word.
 /// The caller supplies that word immediately before publishing the SFR image.
-pub fn scalar_configuration(operation: BinaryOperation, format: BinaryFormat,
-    input: u64, output: u64) -> Result<NativeBinaryConfiguration, String>
-{
-    let mut configuration = binary_configuration(operation, format, input, 0, output)?;
+pub fn scalar_configuration(
+    operation: BinaryOperation,
+    format: BinaryFormat,
+    input: u64,
+    output: u64,
+) -> Result<NativeBinaryConfiguration, String> {
+    let mut configuration =
+        binary_configuration(operation, format, input, 0, output)?;
     let mode = match operation {
         BinaryOperation::Sub => 2,
         _ => 1,
     };
-    configuration.main_sfr.set_u32(operation.mode_offset(), 0xf0000100 | mode)?;
-    configuration.main_sfr.set_u32(operation.mode_offset() + 4, 0)?;
+    configuration
+        .main_sfr
+        .set_u32(operation.mode_offset(), 0xf0000100 | mode)?;
+    configuration
+        .main_sfr
+        .set_u32(operation.mode_offset() + 4, 0)?;
     // Immediate operands use scalar SRAM with every VRF reader set to Nop.
     for offset in 0x448..0x528 {
         configuration.main_sfr.set_u8(offset, 0)?;
@@ -233,19 +282,22 @@ pub fn scalar_configuration(operation: BinaryOperation, format: BinaryFormat,
 
 /// Read four live FP32 values from each contiguous sixteen-byte source window.
 /// Each DMA packet also reads the following sixteen bytes; the caller supplies
-/// a complete trailing source window. Result packets retain their staged layout.
-pub fn contiguous_f32_input_configuration(operation: BinaryOperation,
-    format: BinaryFormat, scalar: bool, lhs: u64, rhs: u64, output: u64)
-    -> Result<NativeBinaryConfiguration, String>
-{
+/// a complete trailing source window. Result packets retain their staged
+/// layout.
+pub fn contiguous_f32_input_configuration(
+    operation: BinaryOperation,
+    format: BinaryFormat,
+    scalar: bool,
+    lhs: u64,
+    rhs: u64,
+    output: u64,
+) -> Result<NativeBinaryConfiguration, String> {
     let mut configuration = if scalar {
         scalar_configuration(operation, format, lhs, output)?
     } else {
         binary_configuration(operation, format, lhs, rhs, output)?
     };
-    configuration.dma[0].source_strides[1] =
-        (FP32_LANES_PER_PACKET * 4) as i32;
-    configuration.dma[1].source_strides[2] =
-        (FP32_LANES_PER_PACKET * 4) as i32;
+    configuration.dma[0].source_strides[1] = (FP32_LANES_PER_PACKET * 4) as i32;
+    configuration.dma[1].source_strides[2] = (FP32_LANES_PER_PACKET * 4) as i32;
     Ok(configuration)
 }

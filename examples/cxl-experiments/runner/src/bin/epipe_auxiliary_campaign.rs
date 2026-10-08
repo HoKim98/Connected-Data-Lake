@@ -541,7 +541,7 @@ const PROCESS_TERM_GRACE: Duration = Duration::from_secs(1);
 const PROCESS_KILL_GRACE: Duration = Duration::from_secs(2);
 const PROCESS_CLEANUP_POLL: Duration = Duration::from_millis(10);
 
-#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Phase {
     Profile,
     Futex,
@@ -599,7 +599,7 @@ fn overall_evidence_class(
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Fold {
     Fnv,
     Crc32c,
@@ -622,7 +622,7 @@ impl Fold {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Arm {
     Guest,
     Host,
@@ -798,8 +798,8 @@ fn parse_final_contract(text: &str) -> AppResult<BTreeMap<String, String>> {
         let value = if let Some(variable) =
             value.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
         {
-            resolved =
-                example_runner::setting(variable).map_err(|e| e.to_string())?;
+            resolved = wasm_direct_example_base::setting(variable)
+                .map_err(|e| e.to_string())?;
             resolved.as_str()
         } else {
             value
@@ -2561,9 +2561,9 @@ fn canonical_command_stdout(
     label: &str,
 ) -> AppResult<String> {
     let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
-    let stdout = example_runner::temporary_root()
+    let stdout = wasm_direct_example_base::temporary_root()
         .join(format!("epipe-{label}-{nonce}.stdout"));
-    let stderr = example_runner::temporary_root()
+    let stderr = wasm_direct_example_base::temporary_root()
         .join(format!("epipe-{label}-{nonce}.stderr"));
     let mut command = Command::new(program);
     command
@@ -2989,10 +2989,10 @@ fn configure_canonical_toolchain_environment(
 ) -> AppResult<()> {
     clear_codegen_override_environment(command);
     let mut paths = vec![toolchain.sysroot.join("bin")];
-    paths.extend(example_runner::split_paths(
-        &example_runner::setting_os("PATH").ok_or("PATH is unset")?,
+    paths.extend(wasm_direct_example_base::split_paths(
+        &wasm_direct_example_base::setting_os("PATH").ok_or("PATH is unset")?,
     ));
-    let path = example_runner::join_paths(paths)
+    let path = wasm_direct_example_base::join_paths(paths)
         .map_err(|e| format!("construct canonical toolchain PATH: {e}"))?;
     command
         .env("PATH", path)
@@ -3021,9 +3021,9 @@ fn locked_cargo_metadata(
     }
     toolchain.validate()?;
     let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
-    let stdout = example_runner::temporary_root()
+    let stdout = wasm_direct_example_base::temporary_root()
         .join(format!("epipe-metadata-{nonce}.json"));
-    let stderr = example_runner::temporary_root()
+    let stderr = wasm_direct_example_base::temporary_root()
         .join(format!("epipe-metadata-{nonce}.stderr"));
     let mut command = Command::new(&toolchain.cargo_pinned.executable_path);
     command
@@ -3420,7 +3420,7 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
     let repo = match one("repo") {
         Some(path) => PathBuf::from(path),
         None => discover_workspace_root(
-            &example_runner::working_directory()
+            &wasm_direct_example_base::working_directory()
                 .map_err(|e| format!("read current directory: {e}"))?,
         )?,
     }
@@ -3587,7 +3587,7 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
     };
     let source_scopes = normalize_scopes("source-scope", default_source_scopes);
     let lock_scopes = normalize_scopes("lock-scope", default_lock_scopes);
-    let self_executable = example_runner::current_executable()
+    let self_executable = wasm_direct_example_base::current_executable()
         .map_err(|e| format!("locate auxiliary executable: {e}"))?;
     let mut config = Config {
         repo,
@@ -4262,7 +4262,8 @@ fn validate_config(config: &mut Config) -> AppResult<()> {
             validate_cgroup_v2_memory_environment()?;
         }
         if requested.contains(&Phase::Futex) {
-            if example_runner::OS != "linux" || example_runner::ARCH != "x86_64"
+            if wasm_direct_example_base::OS != "linux"
+                || wasm_direct_example_base::ARCH != "x86_64"
             {
                 return Err("futex phase supports and validates the Linux x86_64 futex and futex_waitv syscall set; time64 is native on this ABI".into());
             }
@@ -4479,13 +4480,15 @@ fn require_command(path: &Path, option: &str) -> AppResult<()> {
     if path.components().count() > 1 {
         return require_file(Some(path), option);
     }
-    let Some(paths) = example_runner::setting_os("PATH") else {
+    let Some(paths) = wasm_direct_example_base::setting_os("PATH") else {
         return Err(format!(
             "PATH is unset; cannot resolve {option}={}",
             path.display()
         ));
     };
-    if example_runner::split_paths(&paths).any(|dir| dir.join(path).is_file()) {
+    if wasm_direct_example_base::split_paths(&paths)
+        .any(|dir| dir.join(path).is_file())
+    {
         Ok(())
     } else {
         Err(format!(
@@ -4701,7 +4704,7 @@ impl ProcessGroupPopulation {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct ProcProcessIdentity {
     pid: i32,
     parent: i32,
@@ -6489,7 +6492,7 @@ fn write_provenance_start(config: &Config, path: &Path) -> AppResult<()> {
     writeln!(
         out,
         "command_line={}",
-        example_runner::arguments()
+        wasm_direct_example_base::arguments()
             .into_iter()
             .collect::<Vec<_>>()
             .join("\u{1f}")
@@ -6626,8 +6629,10 @@ fn append_provenance(path: &Path, entries: &[(&str, String)]) -> AppResult<()> {
 }
 
 fn main() {
-    let args: Vec<String> =
-        example_runner::arguments().into_iter().skip(1).collect();
+    let args: Vec<String> = wasm_direct_example_base::arguments()
+        .into_iter()
+        .skip(1)
+        .collect();
     let result = match args.first().map(String::as_str) {
         Some("__profile-arm") => hidden_profile_arm(&args[1..]),
         Some("__epipe-pair") => hidden_epipe_pair(&args[1..]),
@@ -6775,9 +6780,10 @@ fn hidden_memory_control_split(args: &[String]) -> AppResult<()> {
     if bytes < 2 || hold_ms == 0 {
         return Err("split memory control requires at least two bytes and a positive hold".into());
     }
-    let executable = example_runner::current_executable().map_err(|error| {
-        format!("locate memory control executable: {error}")
-    })?;
+    let executable =
+        wasm_direct_example_base::current_executable().map_err(|error| {
+            format!("locate memory control executable: {error}")
+        })?;
     let left = bytes / 2;
     let right = bytes - left;
     let spawn = |size: u64| {
@@ -6983,9 +6989,9 @@ fn hidden_supervisor_probe(args: &[String]) -> AppResult<()> {
 
 fn hidden_supervisor_self_test() -> AppResult<()> {
     enable_child_subreaper()?;
-    let executable = example_runner::current_executable()
+    let executable = wasm_direct_example_base::current_executable()
         .map_err(|e| format!("locate supervisor test executable: {e}"))?;
-    let directory = example_runner::temporary_root().join(format!(
+    let directory = wasm_direct_example_base::temporary_root().join(format!(
         "epipe-supervisor-self-test-{}-{}",
         ::std::process::id(),
         utc_unix_ns()
@@ -8128,9 +8134,9 @@ fn replay_sweep_semantics(config: &Config) -> AppResult<(usize, usize)> {
         return Err("sweep run replay cardinality differs".into());
     }
     let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
-    let summary_replay = example_runner::temporary_root()
+    let summary_replay = wasm_direct_example_base::temporary_root()
         .join(format!("epipe-aux-summary-replay-{nonce}.csv"));
-    let host_replay = example_runner::temporary_root()
+    let host_replay = wasm_direct_example_base::temporary_root()
         .join(format!("epipe-aux-host-replay-{nonce}.csv"));
     let replay_result = (|| -> AppResult<(usize, usize)> {
         let mut summary =
@@ -10013,7 +10019,7 @@ fn is_codegen_override_environment_key(key: &OsStr) -> bool {
 }
 
 fn ambient_codegen_overrides() -> Vec<(OsString, OsString)> {
-    let mut overrides: Vec<_> = example_runner::environment()
+    let mut overrides: Vec<_> = wasm_direct_example_base::environment()
         .filter(|(key, _)| is_codegen_override_environment_key(key))
         .collect();
     overrides.sort_by(|(left, _), (right, _)| {
@@ -10060,7 +10066,7 @@ fn external_cargo_config_candidates(
         }
         ancestor = directory.parent();
     }
-    let cargo_home = match example_runner::setting_os("CARGO_HOME") {
+    let cargo_home = match wasm_direct_example_base::setting_os("CARGO_HOME") {
         Some(path) => {
             let path = PathBuf::from(path);
             if path.is_absolute() {
@@ -10070,7 +10076,7 @@ fn external_cargo_config_candidates(
             }
         }
         None => PathBuf::from(
-            example_runner::setting_os("HOME")
+            wasm_direct_example_base::setting_os("HOME")
                 .ok_or("HOME and CARGO_HOME are both unset")?,
         )
         .join(".cargo"),
@@ -10727,7 +10733,7 @@ fn fresh_build_owned_artifacts(
         .arg(&target)
         .args([
             "--package",
-            "cxl-experiments",
+            "wasm-direct-example-cxl-experiments",
             "--bin",
             "exp-epipe-auxiliary",
             "--bin",
@@ -18488,7 +18494,7 @@ mod tests {
     static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
     fn temp_path(label: &str) -> PathBuf {
-        example_runner::temporary_root().join(format!(
+        wasm_direct_example_base::temporary_root().join(format!(
             "epipe-auxiliary-test-{}-{}-{label}",
             ::std::process::id(),
             NEXT_TEMP.fetch_add(1, AtomicOrdering::Relaxed)
@@ -19571,9 +19577,14 @@ mod tests {
     #[test]
     fn landlock_scope_launcher_enforces_direct_cgroup_file_write_control() {
         const CHILD_MODE: &str = "EPIPE_TEST_LANDLOCK_SCOPE_CHILD";
-        if example_runner::setting(CHILD_MODE).ok().as_deref() == Some("1") {
+        if wasm_direct_example_base::setting(CHILD_MODE)
+            .ok()
+            .as_deref()
+            == Some("1")
+        {
             let expected = PathBuf::from(
-                example_runner::setting("EPIPE_TEST_EXPECTED_SCOPE").unwrap(),
+                wasm_direct_example_base::setting("EPIPE_TEST_EXPECTED_SCOPE")
+                    .unwrap(),
             );
             let observed = parse_unified_cgroup_path(
                 &fs::read_to_string("/proc/self/cgroup").unwrap(),
@@ -19581,7 +19592,8 @@ mod tests {
             .unwrap();
             assert_eq!(observed, expected);
             let probe = PathBuf::from(
-                example_runner::setting("EPIPE_TEST_ALLOWED_PROBE").unwrap(),
+                wasm_direct_example_base::setting("EPIPE_TEST_ALLOWED_PROBE")
+                    .unwrap(),
             );
             fs::write(&probe, b"allowed\n").unwrap();
             let uid = unsafe { ::libc::geteuid() };
@@ -19598,15 +19610,18 @@ mod tests {
             let options = BTreeMap::from([
                 (
                     "completion-barrier".into(),
-                    example_runner::setting("EPIPE_TEST_COMPLETION").unwrap(),
+                    wasm_direct_example_base::setting("EPIPE_TEST_COMPLETION")
+                        .unwrap(),
                 ),
                 (
                     "release-barrier".into(),
-                    example_runner::setting("EPIPE_TEST_RELEASE").unwrap(),
+                    wasm_direct_example_base::setting("EPIPE_TEST_RELEASE")
+                        .unwrap(),
                 ),
                 (
                     "barrier-token".into(),
-                    example_runner::setting("EPIPE_TEST_TOKEN").unwrap(),
+                    wasm_direct_example_base::setting("EPIPE_TEST_TOKEN")
+                        .unwrap(),
                 ),
                 ("barrier-timeout-ms".into(), "5000".into()),
             ]);
@@ -19649,7 +19664,7 @@ mod tests {
             .arg(format!("--unit={}", scope.unit))
             .arg("--property=MemoryAccounting=yes")
             .arg("--")
-            .arg(example_runner::current_executable().unwrap())
+            .arg(wasm_direct_example_base::current_executable().unwrap())
             .args([
                 "--exact",
                 "tests::landlock_scope_launcher_enforces_direct_cgroup_file_write_control",
@@ -21031,7 +21046,7 @@ mod tests {
     #[test]
     fn locked_metadata_closure_is_reachable_and_avoids_whole_wasmtime_tree() {
         let repo = discover_workspace_root(
-            &example_runner::working_directory().unwrap(),
+            &wasm_direct_example_base::working_directory().unwrap(),
         )
         .unwrap();
         let toolchain = ToolchainIdentity::capture(&repo).unwrap();
@@ -21310,7 +21325,7 @@ mod tests {
             format!(
                 "{}: {}\n",
                 fake.display(),
-                example_runner::working_directory()
+                wasm_direct_example_base::working_directory()
                     .unwrap()
                     .join("examples/cxl-experiments/runner/src/bin/epipe_auxiliary_campaign.rs")
                     .display()

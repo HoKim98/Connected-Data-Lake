@@ -10,12 +10,12 @@ default = ["wasmtime"]
 # draws on `wasm-direct-core` through the per-functionality features
 # listed under `[dependencies]`, and `clap` is pinned to its own `std`
 # outright.  The `wasm-direct-core` `std` suite is never forwarded.
-std = []
 polyasm = [
     "dep:polyasm",
     "dep:polytime",
     "dep:wasm-direct-dylib-polytime",
 ]
+std = []
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]

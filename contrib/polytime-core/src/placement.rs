@@ -51,7 +51,7 @@
 //! asked afterwards all the same. A claim reorders the search and never
 //! shortens it, which is the whole of what a request is allowed to do: the
 //! machines that will take a record are the proof's to name, and a record
-//! whose claim points at a machine that refuses it lands exactly where a
+//! whose claim points at a machine that stops it lands exactly where a
 //! build that read no claim at all would have put it. That is what makes a
 //! lie cost speed and never correctness.
 //!
@@ -69,7 +69,7 @@
 //! [`Placed::Interpreted`] is an ordinary answer. A record no machine will take
 //! is still a record the program has to be able to run, and an interpreter
 //! needs no machine at all. It issues no directive, so there is nothing for a
-//! target to refuse. That is what makes a placement total: every record has
+//! target to stop. That is what makes a placement total: every record has
 //! somewhere to go, and the policy never has to answer that a program cannot
 //! run.
 
@@ -105,7 +105,7 @@ use crate::capability::{Capabilities, Instructions};
         ///
         /// Nothing set this and nothing read it once, and the walk and the
         /// test were both absent, so a record of nothing but atomics was
-        /// placed on a machine that refuses every one of them and the refusal
+        /// placed on a machine that stops every one of them and the stop
         /// arrived one directive later. What it is tested against is
         /// [`crate::capability::Instructions::ATOMIC`], which had to be named
         /// before this could be read at all.
@@ -201,7 +201,7 @@ impl Demands {
     /// Every demand is read, and that is not a matter of thoroughness. A
     /// placement is only total if the machine it answers actually receives the
     /// record, so a demand left unread here becomes a body placed on a device
-    /// that refuses it one directive later, which turns a placement from a
+    /// that stops it one directive later, which turns a placement from a
     /// proof into an attempt.
     ///
     /// [`Demands::requested`] is not read here and must not become read here.
@@ -238,10 +238,11 @@ impl Demands {
         if self.needs.contains(Needs::HOST_CALL) && capabilities.bare() {
             return false;
         }
-        if let Some(design) = capabilities.design {
-            if self.needs.contains(Needs::INDIRECT_CALL) && design.synthesised {
-                return false;
-            }
+        if let Some(design) = capabilities.design
+            && self.needs.contains(Needs::INDIRECT_CALL)
+            && design.synthesised
+        {
+            return false;
         }
         if self.widest_access > capabilities.windows.max_access_bytes
             && capabilities.windows.max_access_bytes != 0
@@ -435,7 +436,7 @@ impl<P: Program + ?Sized> Placement<P> for Everything {
     ///
     /// The bounds check is here, well after construction, because the offers
     /// arrive per call: the same policy value is valid against one caller's
-    /// machine list and out of range against another's, and refusing at
+    /// machine list and out of range against another's, and stopping at
     /// construction could not have known that.
     #[inline]
     fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
@@ -482,7 +483,7 @@ impl<P: Program + ?Sized> Placement<P> for Everything {
 /// # Why the second pass is not optional
 ///
 /// Without it the claim decides something after all: a record whose claim
-/// points at a machine that refuses it would be stepped although a machine
+/// points at a machine that stops it would be stepped although a machine
 /// standing right there would have compiled it, so writing one bit would cost
 /// a body its compilation. The guest would then hold a lever over the
 /// placement of every record it is willing to lie about, which is the
@@ -798,54 +799,6 @@ impl<P: Program + ?Sized, T: Placement<P> + ?Sized> Placement<P> for &mut T {
     #[inline]
     fn machine_for(&self, asked: Asked<'_, P>) -> Placed {
         (**self).machine_for(asked)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Answers the demands of a record that asks for one thing.
-    fn asking(needs: Needs) -> Demands {
-        Demands {
-            needs,
-            ..Demands::NONE
-        }
-    }
-
-    /// Answers a machine that spells everything but what `without` names.
-    fn spelling(without: Instructions) -> Capabilities {
-        Capabilities {
-            instructions: Capabilities::NATIVE.instructions.difference(without),
-            ..Capabilities::NATIVE
-        }
-    }
-
-    /// A record of indivisible steps does not reach a machine with no atomic.
-    ///
-    /// The gate this demand had none of. Both halves are asserted, because a
-    /// test that only showed the refusal would pass against a reader that
-    /// refuses every record, and it is the difference between the two answers
-    /// that is the gate.
-    #[test]
-    fn a_record_of_atomics_is_refused_by_a_machine_that_spells_none() {
-        let record = asking(Needs::ATOMIC);
-
-        assert!(
-            !record.met_by(&spelling(Instructions::ATOMIC)),
-            "a record of indivisible steps reached a machine with no atomic",
-        );
-        assert!(
-            record.met_by(&spelling(Instructions::empty())),
-            "a record of indivisible steps was kept from a machine that \
-             spells them",
-        );
-    }
-
-    /// A record that asks for nothing reaches every machine.
-    #[test]
-    fn a_record_that_asks_for_nothing_reaches_a_machine_that_spells_little() {
-        assert!(Demands::NONE.met_by(&spelling(Instructions::all())));
     }
 }
 

@@ -10,27 +10,30 @@
 //!   step with the mailbox clock moved to the next tic boundary, so every step
 //!   runs one tic and renders it (DOOM's `-singletics` mode). The run ends 2100
 //!   tics past the boot gametic (`-polydoom-tics N` sets another count).
-//! - W2 timedemo (`-polydoom-bench w2`): `-timedemo demo1` to its end, with
-//!   the mailbox clock on the wall clock since boot every step, as the native
-//!   bench and the unpaced `polydoom/play` set it, so DOOM's own
-//!   `timed N gametics in M realtics` line counts real time.
+//! - W2 timedemo (`-polydoom-bench w2`): `-timedemo demo1` to its end, with the
+//!   mailbox clock on the wall clock since boot every step, as the native bench
+//!   and the unpaced `polydoom/play` set it, so DOOM's own `timed N gametics in
+//!   M realtics` line counts real time.
 //!
 //! The timed region holds the frame entries and the clock arithmetic (W2
 //! adds one wall clock reading per step): console text, the frame file and
-//! every other host call come after it.
-//! The final frame lands in `RUN/w1-final.frame` or `RUN/w2-final.frame`
-//! in the `RUN/frame` layout (65032 bytes).
+//! every other host call come after it. The result lines `polydoom-bench: w0
+//! ...` and `polydoom-bench: w1|w2 ...` go to stdout, and the final frame
+//! lands in `RUN/w1-final.frame` or `RUN/w2-final.frame` in the `RUN/frame`
+//! layout (65032 bytes).
 
-use alloc::{string::String, vec::Vec};
+use alloc::{format, string::String, vec::Vec};
 
+use polydoom_pure::W1_TICS;
 use wasm_direct_core::{
     error::bail,
     export,
     fs::{self, File},
     path::PathBuf,
     primitive::{SignedPrimitive, SplitPrimitive, U64Primitive},
-    print,
+    print::STDOUT,
     result::Result,
+    tracing::{error, info, warn},
 };
 
 use crate::{
@@ -43,9 +46,6 @@ use crate::{
     protocol::ARGS_FILE,
     wall_ns,
 };
-
-/// W1 runs this many tics unless `-polydoom-tics N` names another count.
-const W1_TICS: u32 = 2100;
 
 /// Wall clock in microseconds.
 async fn wall_us() -> Result<i64> {
@@ -80,6 +80,8 @@ async fn save_frame(name: &str, image: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The work `polydoom/bench`: W0, then W1 or W2 as `-polydoom-bench`
+/// names it, with the result lines on stdout and the final frame in `RUN`.
 #[export(namespace = "polydoom", name = "bench")]
 pub async fn bench() -> Result<()> {
     // Arguments.
@@ -91,7 +93,7 @@ pub async fn bench() -> Result<()> {
     let mode = mode.unwrap_or_else(|| String::from("w1"));
     let w2 = mode.eq_ignore_ascii_case("w2");
     let launch = Launch::parse(&doom_text);
-    print::println!("polydoom-bench: mode {} args [{}]", mode, doom_text);
+    info!("polydoom-bench: mode {mode} args [{doom_text}]");
 
     // The IWAD, read once; PWADs and demo files staged for boot.
     let mut wad: Vec<u8> = Vec::new();
@@ -106,16 +108,11 @@ pub async fn bench() -> Result<()> {
                 }
             }
             Err(error) if index == 0 => {
-                print::println!(
-                    "polydoom-bench: IWAD {} failed to load ({})",
-                    name,
-                    error
-                );
+                error!("polydoom-bench: IWAD {name} failed to load ({error})");
                 return Err(error);
             }
-            Err(_) => print::println!(
-                "polydoom-bench: {} stays unloaded, DOOM reads the lump",
-                name
+            Err(_) => warn!(
+                "polydoom-bench: {name} stays unloaded, DOOM reads the lump"
             ),
         }
     }
@@ -140,13 +137,12 @@ pub async fn bench() -> Result<()> {
     let boot = boot_marked(mailbox_ptr);
     let boot_us = wall_us().await? - boot_start;
     drain_all_console(&mut mailbox).await;
-    print::println!(
-        "polydoom-bench: w0 wad_bytes {} wad_read_us {} boot_us {} boot {}",
-        wad.len(),
-        read_us,
-        boot_us,
-        boot
+    let line = format!(
+        "polydoom-bench: w0 wad_bytes {} wad_read_us {read_us} boot_us \
+         {boot_us} boot {boot}\n",
+        wad.len()
     );
+    STDOUT.write(line.as_bytes()).await?;
     if boot != 0 {
         bail!(InvalidData);
     }
@@ -197,26 +193,20 @@ pub async fn bench() -> Result<()> {
     let last_gametic = mailbox.gametic;
     let tics = last_gametic.wrapping_sub(first_gametic);
     let label = if w2 { "w2" } else { "w1" };
-    print::println!(
-        "polydoom-bench: {} steps {} tics {} first_gametic {} last_gametic {} \
-loop_us {} status {}",
-        label,
-        steps,
-        tics,
-        first_gametic,
-        last_gametic,
-        loop_us,
-        status
+    let line = format!(
+        "polydoom-bench: {label} steps {steps} tics {tics} first_gametic \
+         {first_gametic} last_gametic {last_gametic} loop_us {loop_us} status \
+         {status}\n"
     );
+    STDOUT.write(line.as_bytes()).await?;
     let name = if w2 {
         "w2-final.frame"
     } else {
         "w1-final.frame"
     };
     let saved = save_frame(name, mailbox.frame_image()).await;
-    print::println!(
-        "polydoom-bench: frame {} seq {} gametic {} saved {}",
-        name,
+    info!(
+        "polydoom-bench: frame {name} seq {} gametic {} saved {}",
         mailbox.frame_seq,
         mailbox.frame_tic,
         saved.is_ok()

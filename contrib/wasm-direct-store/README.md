@@ -10,11 +10,11 @@ and, with `std`, for the host.
 `Volume::new(root, data)` pairs the Filesystem rooted at `root` with the host
 data path `data` it stands for:
 
-| Path | Filesystem name | Reads | Writes |
-|---|---|---|---|
-| `data/x/y` | `x/y` | the Filesystem file | the Filesystem file |
-| `/etc/x` (absolute) | `host/etc/x` | import the host file, then read | write, then export to the host path |
-| `x/y` (relative) | `repository/x/y` | import the host file, then read | write, then export to the host path |
+| Path                | Filesystem name  | Reads                           | Writes                              |
+| ------------------- | ---------------- | ------------------------------- | ----------------------------------- |
+| `data/x/y`          | `x/y`            | the Filesystem file             | the Filesystem file                 |
+| `/etc/x` (absolute) | `host/etc/x`     | import the host file, then read | write, then export to the host path |
+| `x/y` (relative)    | `repository/x/y` | import the host file, then read | write, then export to the host path |
 
 `read`, `read_range`, `read_json`, `metadata`, `list`, `write_atomic`,
 `remove` and `rename` take paths in this form; `name(path)` answers the

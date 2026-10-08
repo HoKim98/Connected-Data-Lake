@@ -9,11 +9,10 @@ use super::{
     map_system_error, write_pointer, write_u32,
 };
 use crate::LinkedData;
-
-const BPF_MAP_CREATE: usize = 0;
-const BPF_MAP_LOOKUP_ELEM: usize = 1;
-const BPF_MAP_UPDATE_ELEM: usize = 2;
-const BPF_MAP_TYPE_ARRAY: u32 = 2;
+use crate::consts::sys::linux::data::{
+    BPF_MAP_CREATE, BPF_MAP_LOOKUP_ELEM, BPF_MAP_TYPE_ARRAY,
+    BPF_MAP_UPDATE_ELEM,
+};
 
 /// Replacement bytes for the one complete linked-data allocation.
 pub struct DataUpdate<'a> {
@@ -43,7 +42,11 @@ impl DataMap {
         write_u32(Write32 {
             buffer: &mut attribute,
             offset: 8,
-            value: data.bytes.len() as u32,
+            value: u32::try_from(data.bytes.len()).map_err(|_| {
+                ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::InvalidInput,
+                )
+            })?,
         })?;
         write_u32(Write32 {
             buffer: &mut attribute,
@@ -82,7 +85,7 @@ impl DataMap {
         write_u32(Write32 {
             buffer: &mut attribute,
             offset: 0,
-            value: self.descriptor.as_raw_fd() as u32,
+            value: self.descriptor.as_raw_fd().cast_unsigned(),
         })?;
         write_pointer(WritePointer {
             buffer: &mut attribute,
@@ -120,7 +123,7 @@ impl DataMap {
         write_u32(Write32 {
             buffer: &mut attribute,
             offset: 0,
-            value: self.descriptor.as_raw_fd() as u32,
+            value: self.descriptor.as_raw_fd().cast_unsigned(),
         })?;
         write_pointer(WritePointer {
             buffer: &mut attribute,

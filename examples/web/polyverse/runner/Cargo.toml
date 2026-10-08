@@ -1,10 +1,11 @@
 [package]
-name = "polyverse-web-runner"
-version.workspace = true
+name = "wasm-direct-example-web-polyverse"
 edition.workspace = true
+version.workspace = true
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "std", "help"] }
-example-runner = { workspace = true, features = ["gui"] }
-example-web = { path = "../../base" }
-guest = { package = "polyverse-web-guest", path = "../guest" }
+clap = { workspace = true, features = ["derive", "env", "help", "std"] }
+wasm-direct-core = { workspace = true }
+wasm-direct-example-base = { workspace = true, features = ["gui"] }
+wasm-direct-example-web = { workspace = true }
+wasm-direct-example-web-polyverse-guest = { workspace = true }

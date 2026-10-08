@@ -14,17 +14,17 @@ Source matmul은 BF16 `X[M,K]`와 `W[N,K]`에서 `Y[M,N]`을 산출한다. `Matm
 
 `native_matmul/select.rs::find_leaves`는 loop counter의 곱셈·덧셈 위치로 역할을 정한다: 출력 주소는 row counter를 곱하고 channel counter를 더하며, input 주소는 row counter를, weight 주소는 channel counter를 곱한다. 비교 명령이 counter와 bound 인수를 묶는다. 6-인수와 8-인수(strided) 함수 모두 register 배치·명령 순서·unroll 폭과 독립으로 같은 선택 결과를 낸다. `native_codegen::find_matmul_functions`의 고정 형상 결과도 합친다.
 
-| source leaf (`guest/src/serving.rs`) | 호출 위치 | M×N×K | 자체 body |
-|---|---|---|---|
-| `matmul_f32` Q/K/V | `project_with_bias` ← `pre_attention_separate` | T×896/128×896 | stationary wide, 16 ch/slice |
-| `matmul_f32` O, gate | `post_attention` | T×896×896, T×4864×896 | stationary wide, panel 4096 channel |
-| `matmul_bf16` up | `post_attention` | T×4864×896 | stationary wide BF16, 32 ch/slice |
-| `matmul_f32` down | `post_attention` | T×896×4864 | stationary long, MAC row 4 × part 4 |
-| `matmul_bf16` LM head | `last_tokenwise` | tokens×151936×896 | stationary wide BF16, panel 8192 channel |
-| `matmul_f32` score | `attention_separate` | 7×A×64 | G1, 동적 packed key |
-| `matmul_bf16` P·V | `attention_separate` | 7×64×A | G1, PE 0 channel group 0 |
-| `matmul_strided_f32` | `project_batch` ← `pre_attention` | T×896/128×896, stride 1024 | stationary wide, 2048B stride 제자리 DMA |
-| `project_f32` | `rms_inverse` | 1×1×896 | `matrix_idiom` → `native_matrix` |
+| source leaf           | 호출 위치                                      | M×N×K                      | 자체 body                                |
+| --------------------- | ---------------------------------------------- | -------------------------- | ---------------------------------------- |
+| `matmul_f32` Q/K/V    | `project_with_bias` ← `pre_attention_separate` | T×896/128×896              | stationary wide, 16 ch/slice             |
+| `matmul_f32` O, gate  | `post_attention`                               | T×896×896, T×4864×896      | stationary wide, panel 4096 channel      |
+| `matmul_bf16` up      | `post_attention`                               | T×4864×896                 | stationary wide BF16, 32 ch/slice        |
+| `matmul_f32` down     | `post_attention`                               | T×896×4864                 | stationary long, MAC row 4 × part 4      |
+| `matmul_bf16` LM head | `last_tokenwise`                               | tokens×151936×896          | stationary wide BF16, panel 8192 channel |
+| `matmul_f32` score    | `attention_separate`                           | 7×A×64                     | G1, 동적 packed key                      |
+| `matmul_bf16` P·V     | `attention_separate`                           | 7×64×A                     | G1, PE 0 channel group 0                 |
+| `matmul_strided_f32`  | `project_batch` ← `pre_attention`              | T×896/128×896, stride 1024 | stationary wide, 2048B stride 제자리 DMA |
+| `project_f32`         | `rms_inverse`                                  | 1×1×896                    | `matrix_idiom` → `native_matrix`         |
 
 ```sh
 rg -n 'GROUPS|struct Tile|fn find_leaves|fn emit_resident|fn resident_block|Placement|pack_row' contrib/polytime-machine-npu/src/compiler/native_matmul*
@@ -34,13 +34,13 @@ rg -n 'GROUPS|struct Tile|fn find_leaves|fn emit_resident|fn resident_block|Plac
 
 표는 활성 limits를 표시한다. 그 밖의 limits는 1, strides는 0이다. TRF fetch stride는 byte, DPE register stride는 BF16 register index다. 공통 offset은 [SFR_FIELDS.md](SFR_FIELDS.md), bank 행은 [TRF_DPE_ROWS.md](TRF_DPE_ROWS.md)에 있다.
 
-| 원본 연산 | TRF fetch limits / byte strides | network flits / words | DPE limits / register strides |
-|---|---|---|---|
-| first Q | [2,4,7,8] / [8,1024,16,128] | 448 / 8 | [4,4,7,14] / [32,8,128,0] |
-| first K | [14,8] / [8,128] | 128 / 14 | [4,56] / [64,1] |
-| mid MLP | [2,2,7,8] / [8,1024,16,128] | 896 / 4 | [4,2,7,4,19] / [16,8,256,64,0] |
-| last head | [2,2,7,8] / [8,1024,16,128] | 896 / 4 | [4,2,7,4,32] / [16,8,256,64,0] |
-| last down | [4,2,5,8,8] / [8,10240,32,1280,160] | 640 / 4 | [2,5,16,8,7] / [16,32,0,160,0] |
+| 원본 연산 | TRF fetch limits / byte strides     | network flits / words | DPE limits / register strides  |
+| --------- | ----------------------------------- | --------------------- | ------------------------------ |
+| first Q   | [2,4,7,8] / [8,1024,16,128]         | 448 / 8               | [4,4,7,14] / [32,8,128,0]      |
+| first K   | [14,8] / [8,128]                    | 128 / 14              | [4,56] / [64,1]                |
+| mid MLP   | [2,2,7,8] / [8,1024,16,128]         | 896 / 4               | [4,2,7,4,19] / [16,8,256,64,0] |
+| last head | [2,2,7,8] / [8,1024,16,128]         | 896 / 4               | [4,2,7,4,32] / [16,8,256,64,0] |
+| last down | [4,2,5,8,8] / [8,10240,32,1280,160] | 640 / 4               | [2,5,16,8,7] / [16,32,0,160,0] |
 
 TRF Sub `+0x80`의 bits2..5는 `mac_rows`, bits28..39는 `row_count`다. 표의 연산은 모두 MAC rows8을 사용하고 row count는 56,16,112,112,80이다. First Q DPE `acc_info=0x10040007`, last head는 `0x1004001c`다. 후자는 acc limit28, acc cols4, acc reset0, acc major1을 담는다.
 

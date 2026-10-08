@@ -4,10 +4,10 @@
 
 use alloc::{format, string::String, vec::Vec};
 
-use crate::fault::{Result, bail};
 use crate::{
     attr,
     config::Config,
+    fault::{Result, bail},
     process::{self, Exit},
 };
 

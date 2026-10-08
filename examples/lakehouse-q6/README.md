@@ -22,7 +22,7 @@ The guest's `works` feature publishes the deployment pods' steps as wasm-direct 
 
 ```sh
 CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
-cargo +polyasm-stage1-current build --release --lib -p lakehouse-q6-guest --features works \
+cargo +polyasm-stage1-current build --release --lib -p wasm-direct-example-lakehouse-q6-guest --features works \
     --target polyasm32-unknown-unknown -Zbuild-std=core,alloc
 ```
 
@@ -77,13 +77,13 @@ runner selects `q6-fs` as `q-6-fs`.
 cargo build --release -p polytime-frontend-llvm --features std,tracing --bin polyasm-llvm-emit
 POLYASM_LLVM_EMITTER=$PWD/target/release/polyasm-llvm-emit \
 CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=llvm \
-cargo +polyasm-stage1-current build --release --lib -p lakehouse-q6-guest --features fs \
+cargo +polyasm-stage1-current build --release --lib -p wasm-direct-example-lakehouse-q6-guest --features fs \
     --target polyasm32-unknown-unknown -Zbuild-std=core,alloc
-cd /mnt/build/q6/volume && wasm-direct run --namespace lakehouse --name generate lakehouse_q6_guest.poly
+cd /mnt/build/q6/volume && wasm-direct run --namespace lakehouse --name generate wasm_direct_example_lakehouse_q6_guest.poly
 echo '{"volume":"/mnt/build/q6/volume","root":"/mnt/build/q6/root"}' |
-    wasm-direct run --edma-kind io-uring --namespace lakehouse --name import-fs lakehouse_q6_guest.poly
+    wasm-direct run --edma-kind io-uring --namespace lakehouse --name import-fs wasm_direct_example_lakehouse_q6_guest.poly
 echo '{"root":"/mnt/build/q6/root","directory":"lakehouse","arrow":"/mnt/build/q6/volume/lakehouse"}' |
-    wasm-direct run --edma-kind io-uring --namespace lakehouse --name q-6-fs lakehouse_q6_guest.poly
+    wasm-direct run --edma-kind io-uring --namespace lakehouse --name q-6-fs wasm_direct_example_lakehouse_q6_guest.poly
 ```
 
 ## Resident Q6 route (`gateway-fs`)
@@ -103,9 +103,9 @@ a query leaves out drop their buffers.
 
 ```sh
 CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
-cargo +polyasm-stage1-current build --release --lib -p lakehouse-q6-guest --features gateway-fs \
+cargo +polyasm-stage1-current build --release --lib -p wasm-direct-example-lakehouse-q6-guest --features gateway-fs \
     --target polyasm32-unknown-unknown -Zbuild-std=core,alloc
-cp lakehouse_q6_guest.poly serve/ && wasm-direct gateway --edma-kind io-uring --watcher-dir serve \
+cp wasm_direct_example_lakehouse_q6_guest.poly serve/ && wasm-direct gateway --edma-kind io-uring --watcher-dir serve \
     --addr 127.0.0.1:9000 --max-local-threads 1
 curl 'http://127.0.0.1:9000/q6-fs?root=/mnt/build/q6/root&directory=lakehouse'
 ```
@@ -128,12 +128,12 @@ A2 the runtime with `Q6Scan` (`benchmarks/q6-host-arm-*`):
   (LLVM) and 5.1 s (Cranelift) from the image's open on its own thread; a
   call ahead of its end runs the guest body.
 - The cold read of 50 files takes 45–48 ms on both lanes once released column
-  buffers return to use (`3rd/contrib/dlmalloc`, a request of a heap page or
+  buffers return to use (`3rd/dlmalloc-rs`, a request of a heap page or
   more through the bins; `benchmarks/dlmalloc-page-reuse-*`).
 - The LLVM-lane guest body of `q6_scan` runs as `optnone` code: the PolyASM
   rustc marks every marked callee `noinline` and `optnone`
   (`compiler/rustc_codegen_llvm/src/attributes.rs::preserve_polyasm_callable`
-  of `3rd/contrib/rust`), so its loop keeps every value in frame slots and
+  of `3rd/rust`), so its loop keeps every value in frame slots and
   copies each column value through `MemoryCopy`; the Cranelift-lane body is
   the optimized lane scan.
 
@@ -141,8 +141,8 @@ A2 the runtime with `Q6Scan` (`benchmarks/q6-host-arm-*`):
 
 The `npu` feature changes the call site of `scan::q6_scan` to
 `marker::<Accelerator, arch::Npu, _>`; the model code stays the same. The
-callee takes its ten argument words in registers, so a gateway on the LLVM
-AOT emitter (`--polytime-emitter llvm`) serves it through the linear class
+callee takes its ten argument words in registers, so a lane with the linear
+call protocol serves it through the linear class
 (`contrib/polytime-machine-npu/docs/furiosa/rngd/LINEAR_OFFLOAD.md`):
 
 - `contrib/polytime-machine-npu/src/compiler/native_scan.rs` replaces the record with
@@ -159,10 +159,10 @@ AOT emitter (`--polytime-emitter llvm`) serves it through the linear class
 
 ```sh
 CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=-Zcodegen-backend=cranelift \
-cargo +polyasm-stage1-current build --release --lib -p lakehouse-q6-guest --features gateway-fs,npu \
+cargo +polyasm-stage1-current build --release --lib -p wasm-direct-example-lakehouse-q6-guest --features gateway-fs,npu \
     --target polyasm32-unknown-unknown -Zbuild-std=core,alloc
-cargo build --release -p wasm-direct --no-default-features --features npu,runtime-jit,wasm-direct-dylib-polytime/llvm
-cp lakehouse_q6_guest.poly serve/ && wasm-direct gateway --edma-kind io-uring --polytime-emitter llvm \
+cargo build --release -p wasm-direct --no-default-features --features npu,runtime-jit
+cp wasm_direct_example_lakehouse_q6_guest.poly serve/ && wasm-direct gateway --edma-kind io-uring \
     --watcher-dir serve --addr 127.0.0.1:9000 --max-local-threads 1
 ```
 
@@ -171,8 +171,7 @@ The measurements of every placement live in `benchmarks/q6-npu-arm-*`.
 ## Placement A/B (`benchmarks/q6-placement-*`)
 
 Arms A1–A5 serve `/q6-fs` from one gateway build on the NPU node VM (one
-RNGD card from a polylogy claim, `--polytime-emitter llvm`,
-`--max-local-threads 1`, Cranelift-lane guest with `gateway-fs,npu`) over
+RNGD card from a polylogy claim, `--max-local-threads 1`, Cranelift-lane guest with `gateway-fs,npu`) over
 the 50-file set (6.0M rows, 168 MB of Q6 columns) and the same 50 files at
 ten times the rows (60M rows, 1.68 GB). Four alternating blocks × 8 rounds of
 (cold, warm, warm) per size; pass mean [95% interval] in ms, guest-pass

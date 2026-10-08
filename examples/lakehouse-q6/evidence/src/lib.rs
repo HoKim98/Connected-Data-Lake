@@ -34,7 +34,7 @@ pub static FROZEN_ENVIRONMENT_IDENTITIES: std::sync::LazyLock<Vec<(&'static str,
         ("storage_os", "Q6_IDENTITY_STORAGE_OS"),
         ("storage_kernel", "Q6_IDENTITY_STORAGE_KERNEL"),
     ].into_iter().map(|(key, variable)| {
-        let value = example_runner::setting(variable).expect("configure experiment software identities in .env");
+        let value = wasm_direct_example_base::setting(variable).expect("configure experiment software identities in .env");
         (key, &*Box::leak(value.into_boxed_str()))
     }).collect()
 });

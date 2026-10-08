@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -21,36 +21,27 @@ workspace = true
 
 [features]
 default = []
-runtime = ["wasm-direct-core/runtime", "wasm-direct-http/runtime"]
 std = [
     "hex/std",
     "itertools/use_std",
     "jiff/std",
     "ring/std",
-    "tracing?/std",
     "wasm-direct-core/std",
     "wasm-direct-http/std",
 ]
 
 # Tracing
-tracing = [
-    "dep:tracing",
-    "wasm-direct-core/tracing",
-    "wasm-direct-http/tracing",
-]
+tracing = ["wasm-direct-core/tracing", "wasm-direct-http/tracing"]
 
 [dependencies]
-wasm-direct-core = { path = "../wasm-direct-core", features = ["alloc"] }
-wasm-direct-http = { path = "../wasm-direct-http" }
+wasm-direct-core = { workspace = true, features = ["alloc"] }
+wasm-direct-http = { workspace = true }
 
 # Core
 hex = { workspace = true, features = ["alloc"] }
 itertools = { workspace = true, features = ["use_alloc"] }
 jiff = { workspace = true, features = ["alloc"] }
 ring = { workspace = true, features = ["alloc"] }
-
-# Tracing
-tracing = { workspace = true, optional = true }
 
 [target.wasm32-unknown-unknown.dependencies]
 ring = { workspace = true, features = ["less-safe-getrandom-custom-or-rdrand"] }

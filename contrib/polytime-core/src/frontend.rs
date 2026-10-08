@@ -90,7 +90,7 @@ impl Frontend for () {
         None
     }
 
-    /// Answers the empty program rather than refusing, so that a pipeline
+    /// Answers the empty program rather than stopping, so that a pipeline
     /// assembled without a frontend fails where the program is run and not
     /// where it is built, the same choice the backend that reaches nothing
     /// makes.

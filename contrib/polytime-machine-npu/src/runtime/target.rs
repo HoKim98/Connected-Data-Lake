@@ -15,16 +15,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use polylogy_graph::Lease;
 use crate::target::{Attributes, Target};
+use polylogy_graph::Lease;
 
+pub use crate::consts::runtime::target::FIRMWARE_SLOTS;
 use crate::{
     arch::furiosa::{Architecture, rngd},
     pci::Address,
 };
-
-/// The attribute the image loader writes the installed PE task cells into.
-pub const FIRMWARE_SLOTS: &str = "firmware_slots";
 
 fn invalid(message: impl Into<String>) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.into())
@@ -32,14 +30,24 @@ fn invalid(message: impl Into<String>) -> io::Error {
 
 /// The management device directory of the function at `address`, found by
 /// the function name each management device publishes.
-pub fn management_dir(sysfs: &Path, address: &Address) -> io::Result<Option<PathBuf>> {
-    let class = sysfs.join("class").join(Architecture::Rngd.management_class());
-    let Ok(entries) = fs::read_dir(&class) else { return Ok(None) };
+pub(crate) fn management_dir(
+    sysfs: &Path,
+    address: &Address,
+) -> io::Result<Option<PathBuf>> {
+    let class = sysfs
+        .join("class")
+        .join(Architecture::Rngd.management_class());
+    let Ok(entries) = fs::read_dir(&class) else {
+        return Ok(None);
+    };
     for entry in entries {
         let path = entry?.path();
-        let named = fs::read_to_string(path.join(rngd::BUSNAME)).ok()
+        let named = fs::read_to_string(path.join(rngd::BUSNAME))
+            .ok()
             .and_then(|text| text.trim().parse::<Address>().ok());
-        if named.as_ref() == Some(address) { return Ok(Some(path)); }
+        if named.as_ref() == Some(address) {
+            return Ok(Some(path));
+        }
     }
     Ok(None)
 }
@@ -47,39 +55,59 @@ pub fn management_dir(sysfs: &Path, address: &Address) -> io::Result<Option<Path
 /// The management device directory of the function the own module serves as
 /// management index `chip`.
 pub fn chip_dir(sysfs: &Path, chip: u32) -> PathBuf {
-    sysfs.join("class").join(Architecture::Rngd.management_class()).join(format!("rngd!npu{chip}mgmt"))
+    sysfs
+        .join("class")
+        .join(Architecture::Rngd.management_class())
+        .join(format!("rngd!npu{chip}mgmt"))
 }
 
 /// The record attributes `names` under one management device, as text;
-/// an attribute the module leaves empty or does not publish is absent.
+/// the map holds the attributes the module publishes with a value.
 pub fn read_record(dir: &Path, names: &[String]) -> BTreeMap<String, String> {
-    names.iter().filter_map(|name| {
-        let text = fs::read_to_string(dir.join(name)).ok()?;
-        let text = text.trim();
-        (!text.is_empty()).then(|| (name.clone(), text.to_owned()))
-    }).collect()
+    names
+        .iter()
+        .filter_map(|name| {
+            let text = fs::read_to_string(dir.join(name)).ok()?;
+            let text = text.trim();
+            (!text.is_empty()).then(|| (name.clone(), text.to_owned()))
+        })
+        .collect()
 }
 
 /// The target of one or more card records of a class: the architecture's
 /// attributes, then the records joined as the module doc states.
-pub fn of_records(class: &str, records: &[BTreeMap<String, String>]) -> Result<Target, String> {
+pub(crate) fn of_records(
+    class: &str,
+    records: &[BTreeMap<String, String>],
+) -> Result<Target, String> {
     let mut attributes: Attributes = rngd::attributes();
     attributes.insert(String::from("class"), String::from(class));
     for name in ["hbm_bytes", "pe_count"] {
-        let values = records.iter().filter_map(|record| record.get(name))
-            .map(|text| crate::target::number(text)).collect::<Result<Vec<_>, _>>()?;
+        let values = records
+            .iter()
+            .filter_map(|record| record.get(name))
+            .map(|text| crate::target::number(text))
+            .collect::<Result<Vec<_>, _>>()?;
         if let Some(least) = values.into_iter().min() {
             attributes.insert(String::from(name), least.to_string());
         }
     }
-    let mut cells = records.iter().filter_map(|record| record.get(FIRMWARE_SLOTS));
+    let mut cells = records
+        .iter()
+        .filter_map(|record| record.get(FIRMWARE_SLOTS));
     if let Some(first) = cells.next() {
         if cells.any(|other| other != first) {
-            return Err(format!("the cards of one group carry different {FIRMWARE_SLOTS}"));
+            return Err(format!(
+                "the cards of one group carry different {FIRMWARE_SLOTS}"
+            ));
         }
         attributes.insert(String::from(FIRMWARE_SLOTS), first.clone());
     }
-    let windows = records.iter().filter_map(|record| record.get("peer_windows")).cloned().collect::<Vec<_>>();
+    let windows = records
+        .iter()
+        .filter_map(|record| record.get("peer_windows"))
+        .cloned()
+        .collect::<Vec<_>>();
     if !windows.is_empty() {
         attributes.insert(String::from("peer_windows"), windows.join(" "));
     }
@@ -89,7 +117,11 @@ pub fn of_records(class: &str, records: &[BTreeMap<String, String>]) -> Result<T
 /// The target a held lease describes: each card's record as the grant
 /// snapshotted it, refreshed from the card's management device where the
 /// module publishes it now.
-pub fn of_lease(lease: &Lease, sysfs: &Path, names: &[String]) -> io::Result<Target> {
+pub fn of_lease(
+    lease: &Lease,
+    sysfs: &Path,
+    names: &[String],
+) -> io::Result<Target> {
     let mut records = Vec::new();
     let mut devices = lease.devices.iter().collect::<Vec<_>>();
     devices.sort_by_key(|device| device.ordinal);

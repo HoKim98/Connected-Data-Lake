@@ -1,43 +1,45 @@
 use std::{fs, path::PathBuf, process::Command};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut a = example_runner::arguments();
+    let mut a = wasm_direct_example_base::arguments();
     if a.len() == 1 {
-        let executable = match example_runner::setting_os("EXAMPLE_WASM_DIRECT")
-        {
-            Some(path) => PathBuf::from(path),
-            None => {
-                example_runner::build(
-                    "crates/wasm-direct/Cargo.toml",
-                    &["--no-default-features", "--features", "bench"],
-                )?;
-                example_runner::target().join("release/wasm-direct")
-            }
-        };
-        example_runner::build(
+        let executable =
+            match wasm_direct_example_base::setting_os("EXAMPLE_WASM_DIRECT") {
+                Some(path) => PathBuf::from(path),
+                None => {
+                    wasm_direct_example_base::build(
+                        "crates/wasm-direct/Cargo.toml",
+                        &["--no-default-features", "--features", "bench"],
+                    )?;
+                    wasm_direct_example_base::target()
+                        .join("release/wasm-direct")
+                }
+            };
+        wasm_direct_example_base::build(
             "examples/retention-copy/guest/Cargo.toml",
             &["--features", "std"],
         )?;
         a.extend([
             "bench".into(),
             executable.to_string_lossy().into_owned(),
-            example_runner::target()
+            wasm_direct_example_base::target()
                 .join("release/libretention_copy_guest.so")
                 .to_string_lossy()
                 .into_owned(),
-            example_runner::work_dir("retention-copy")?
+            wasm_direct_example_base::work_dir("retention-copy")?
                 .join("output")
                 .to_string_lossy()
                 .into_owned(),
         ]);
     }
     if a.len() != 5 || a[1] != "bench" {
-        return Err("usage: retention-copy-runner bench WASM_DIRECT GUEST_SO NEW_OUTPUT_ROOT".into());
+        return Err("usage: wasm-direct-example-retention-copy bench WASM_DIRECT GUEST_SO NEW_OUTPUT_ROOT".into());
     }
     let root = PathBuf::from(&a[4]);
     fs::create_dir(&root)?;
-    let reps: usize = example_runner::setting("RETENTION_REPETITIONS")
-        .unwrap_or("5".into())
-        .parse()?;
+    let reps: usize =
+        wasm_direct_example_base::setting("RETENTION_REPETITIONS")
+            .unwrap_or("5".into())
+            .parse()?;
     let policies = ["zero", "eager", "smallest", "group"];
     for rep in 0..reps {
         for batch in [8, 16, 32, 64] {

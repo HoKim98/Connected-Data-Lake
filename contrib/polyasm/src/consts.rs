@@ -57,12 +57,7 @@ pub(crate) const EPIPE_PARAMETERS: [ValueType; 3] =
 
 /// Holds the two host-operation parameter lists apart.
 ///
-/// A pair of arity constants stood here, one per family, each held to its
-/// slice by an assertion — needed only because the arity was narrowed to the
-/// width of the instruction's third register slot and written there. Nothing
-/// writes an arity on the wire now, so the arity is the slice's own length
-/// and the two constants are gone. What is left worth checking is that the
-/// two families are not the same list: they are read through one syscall
-/// number, and a change that made them agree would let a caller pass eDMA's
-/// four arguments to an ePipe operation with nothing to object.
+/// The arity of each family is its slice's own length. The two families are
+/// read through one syscall number, so this holds their lists apart: eDMA's
+/// four arguments and ePipe's three.
 const _: () = assert!(EDMA_PARAMETERS.len() != EPIPE_PARAMETERS.len());

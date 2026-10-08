@@ -9,7 +9,10 @@
 use alloc::{string::String, vec::Vec};
 use core::{ffi::c_char, pin::pin};
 
-use crate::fault::{Fault, Result, bail};
+use crate::{
+    consts::attr::{CHUNK, LINK_ROOM},
+    fault::{Fault, Result, bail},
+};
 use wasm_direct_core::{
     builtins,
     error::ErrorKind,
@@ -18,12 +21,6 @@ use wasm_direct_core::{
     futures::StreamExt,
     path::PathBuf,
 };
-
-/// One `pread` asks for this many bytes.
-const CHUNK: u64 = 4096;
-
-/// A symbolic link target starts with this much room and doubles.
-const LINK_ROOM: usize = 256;
 
 /// A byte count as the core operations spell it.
 pub(crate) fn count(len: usize) -> u64 {
@@ -126,7 +123,7 @@ pub async fn write_at(path: &str, offset: u64, value: &[u8]) -> Result<()> {
         Ok(written) => written,
         Err(error) => {
             let words = alloc::format!(
-                "{path} refuses {:?} at {offset}: {error}",
+                "{path} stops {:?} at {offset}: {error}",
                 String::from_utf8_lossy(value)
             );
             return Err(Fault::new(*error.kind(), words));

@@ -1,7 +1,7 @@
 //! BLAS/LAPACK-style host answers of PolyASM's operator rows.
 //!
-//! A compiled lane (LLVM AOT, x86-64, AArch64 and RISC-V machine-host)
-//! answers an operator row by entering its host entry
+//! A compiled lane (x86-64, AArch64 and RISC-V machine-host) answers an
+//! operator row by entering its host entry
 //! `wasm-direct::polytime::operator::<Row>`, and the host entry answers here:
 //! [`execute`] reads the descriptor and runs the row on blocked, vectorised
 //! and threaded kernels. Every output bit equals the reference body in
@@ -29,13 +29,27 @@
 //! | `Compact` | selected bytes of the mask counted per chunk on the worker threads, each chunk writing its run at the offset the counts before it name |
 
 #![allow(
-    unsafe_op_in_unsafe_fn,
     clippy::as_conversions,
-    clippy::missing_safety_doc,
-    clippy::too_many_arguments
+    reason = "a kernel moves numbers between lane widths, and each cast is \
+              the lane conversion the reference body performs"
 )]
-#[allow(unused_imports)]
-use std::{prelude::rust_2024::*, eprintln, format, println, thread_local, vec};
+#![allow(
+    clippy::missing_safety_doc,
+    reason = "every unsafe kernel entry states its contract on the operand \
+              bases the descriptor names, beside the entry that resolves them"
+)]
+#![allow(
+    clippy::too_many_arguments,
+    reason = "a kernel takes the shape of the row it answers as plain \
+              arguments, one per dimension"
+)]
+#![allow(
+    unsafe_op_in_unsafe_fn,
+    reason = "a kernel body is one unsafe region over operand bases the \
+              caller resolved"
+)]
+
+use std::prelude::rust_2024::*;
 
 mod attend;
 mod data;
@@ -89,7 +103,11 @@ pub fn threads() -> usize {
     pool::threads()
 }
 
-unsafe fn answer(operands: &view::Operands, words: &[u64], bases: &[*mut u8; OPERANDS]) -> Option<u64> {
+unsafe fn answer(
+    operands: &view::Operands,
+    words: &[u64],
+    bases: &[*mut u8; OPERANDS],
+) -> Option<u64> {
     unsafe {
         match operands.tag {
             row::GEMM => gemm::gemm(operands, words, bases),

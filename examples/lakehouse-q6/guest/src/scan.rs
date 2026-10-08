@@ -12,7 +12,10 @@
 use polyasm::property::{Accelerator, arch, marker};
 use wasm_direct_core::result::Result;
 
-use crate::{OUTPUT_SCALE, Q6_END_DAY, Q6_START_DAY, decimal_constant, invalid_data, rescale};
+use crate::{
+    OUTPUT_SCALE, Q6_END_DAY, Q6_START_DAY, decimal_constant, invalid_data,
+    rescale,
+};
 
 /// The architecture the call site of [`q6_scan`] names.
 #[cfg(not(feature = "npu"))]
@@ -24,7 +27,7 @@ type Placement = arch::Npu;
 /// rules of `q6_batch`. C layout: [`q6_scan`] reads the first five fields
 /// at offsets 0, 4, 8, 16 and 24.
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Bounds {
     start_day: i32,
     end_day: i32,
@@ -40,16 +43,20 @@ fn narrow(value: i128) -> Result<i64> {
 
 impl Bounds {
     /// The constants for columns at the given decimal scales.
-    pub fn new(discount_scale: i8, quantity_scale: i8, price_scale: i8) -> Result<Self> {
+    pub fn new(
+        discount_scale: i8,
+        quantity_scale: i8,
+        price_scale: i8,
+    ) -> Result<Self> {
         Ok(Self {
             start_day: Q6_START_DAY,
             end_day: Q6_END_DAY,
             discount_low: narrow(decimal_constant(5, discount_scale)? / 100)?,
             discount_high: narrow(decimal_constant(7, discount_scale)? / 100)?,
             quantity_limit: narrow(decimal_constant(24, quantity_scale)?)?,
-            product_scale: price_scale
-                .checked_add(discount_scale)
-                .ok_or_else(|| invalid_data("decimal product scale overflow"))?,
+            product_scale: price_scale.checked_add(discount_scale).ok_or_else(
+                || invalid_data("decimal product scale overflow"),
+            )?,
         })
     }
 }
@@ -70,24 +77,37 @@ pub struct Total {
 /// below the output scale rescales the file total of [`q6_scan`] once,
 /// which equals the sum of the rescaled rows; a larger one rescales each
 /// row, as `q6_batch` does.
-pub fn q6(shipdate: &[u8], discount: &[u8], quantity: &[u8], price: &[u8], bounds: &Bounds) -> Result<i128> {
+pub fn q6(
+    shipdate: &[u8],
+    discount: &[u8],
+    quantity: &[u8],
+    price: &[u8],
+    bounds: &Bounds,
+) -> Result<i128> {
     let (dates, _) = shipdate.as_chunks::<4>();
     let (discounts, _) = discount.as_chunks::<8>();
     let (quantities, _) = quantity.as_chunks::<8>();
     let (prices, _) = price.as_chunks::<8>();
     let rows = dates.len();
-    if discounts.len() != rows || quantities.len() != rows || prices.len() != rows {
+    if discounts.len() != rows
+        || quantities.len() != rows
+        || prices.len() != rows
+    {
         return Err(invalid_data("Q6 columns differ in length"));
     }
     if bounds.product_scale <= OUTPUT_SCALE {
         let mut total = Total::default();
-        marker::<Accelerator, Placement, _>(q6_scan)(dates, discounts, quantities, prices, bounds, &mut total);
+        marker::<Accelerator, Placement, _>(q6_scan)(
+            dates, discounts, quantities, prices, bounds, &mut total,
+        );
         if total.overflow {
             return Err(invalid_data("Q6 revenue overflow"));
         }
         return rescale(total.revenue, bounds.product_scale, OUTPUT_SCALE);
     }
-    sum(dates, discounts, quantities, prices, bounds, |product| rescale(product, bounds.product_scale, OUTPUT_SCALE))
+    sum(dates, discounts, quantities, prices, bounds, |product| {
+        rescale(product, bounds.product_scale, OUTPUT_SCALE)
+    })
 }
 
 /// The sum of `price × discount` over the rows of the four columns that
@@ -103,9 +123,19 @@ pub fn q6_scan(
     bounds: &Bounds,
     total: &mut Total,
 ) {
-    let rows = dates.len().min(discounts.len()).min(quantities.len()).min(prices.len());
-    let days = bounds.end_day.wrapping_sub(bounds.start_day).cast_unsigned();
-    let discounts_span = bounds.discount_high.wrapping_sub(bounds.discount_low).cast_unsigned();
+    let rows = dates
+        .len()
+        .min(discounts.len())
+        .min(quantities.len())
+        .min(prices.len());
+    let days = bounds
+        .end_day
+        .wrapping_sub(bounds.start_day)
+        .cast_unsigned();
+    let discounts_span = bounds
+        .discount_high
+        .wrapping_sub(bounds.discount_low)
+        .cast_unsigned();
     let mut revenue = 0_i128;
     let mut overflow = false;
     for row in 0..rows {
@@ -116,17 +146,23 @@ pub fn q6_scan(
             continue;
         }
         // SAFETY: as above.
-        let discount = i64::from_le_bytes(unsafe { *discounts.get_unchecked(row) });
-        if discount.wrapping_sub(bounds.discount_low).cast_unsigned() > discounts_span {
+        let discount =
+            i64::from_le_bytes(unsafe { *discounts.get_unchecked(row) });
+        if discount.wrapping_sub(bounds.discount_low).cast_unsigned()
+            > discounts_span
+        {
             continue;
         }
         // SAFETY: as above.
-        if i64::from_le_bytes(unsafe { *quantities.get_unchecked(row) }) >= bounds.quantity_limit {
+        if i64::from_le_bytes(unsafe { *quantities.get_unchecked(row) })
+            >= bounds.quantity_limit
+        {
             continue;
         }
         // SAFETY: as above.
         let price = i64::from_le_bytes(unsafe { *prices.get_unchecked(row) });
-        let (sum, carried) = revenue.overflowing_add(i128::from(price) * i128::from(discount));
+        let (sum, carried) =
+            revenue.overflowing_add(i128::from(price) * i128::from(discount));
         revenue = sum;
         overflow |= carried;
     }
@@ -147,9 +183,19 @@ fn sum(
     bounds: &Bounds,
     scale: impl Fn(i128) -> Result<i128>,
 ) -> Result<i128> {
-    let rows = dates.len().min(discounts.len()).min(quantities.len()).min(prices.len());
-    let days = bounds.end_day.wrapping_sub(bounds.start_day).cast_unsigned();
-    let discounts_span = bounds.discount_high.wrapping_sub(bounds.discount_low).cast_unsigned();
+    let rows = dates
+        .len()
+        .min(discounts.len())
+        .min(quantities.len())
+        .min(prices.len());
+    let days = bounds
+        .end_day
+        .wrapping_sub(bounds.start_day)
+        .cast_unsigned();
+    let discounts_span = bounds
+        .discount_high
+        .wrapping_sub(bounds.discount_low)
+        .cast_unsigned();
     let mut total = 0_i128;
     for row in 0..rows {
         // SAFETY: `row` stays below `rows`, the length of the shortest of
@@ -159,12 +205,17 @@ fn sum(
             continue;
         }
         // SAFETY: as above.
-        let discount = i64::from_le_bytes(unsafe { *discounts.get_unchecked(row) });
-        if discount.wrapping_sub(bounds.discount_low).cast_unsigned() > discounts_span {
+        let discount =
+            i64::from_le_bytes(unsafe { *discounts.get_unchecked(row) });
+        if discount.wrapping_sub(bounds.discount_low).cast_unsigned()
+            > discounts_span
+        {
             continue;
         }
         // SAFETY: as above.
-        if i64::from_le_bytes(unsafe { *quantities.get_unchecked(row) }) >= bounds.quantity_limit {
+        if i64::from_le_bytes(unsafe { *quantities.get_unchecked(row) })
+            >= bounds.quantity_limit
+        {
             continue;
         }
         // SAFETY: as above.

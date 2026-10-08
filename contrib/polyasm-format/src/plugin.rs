@@ -1,14 +1,13 @@
 //! Which plugin a guard is.
 //!
-//! A guard names itself so a refusal can say which one refused, and a machine
-//! names the plugins its emission stands on so a chain missing one is refused
+//! A guard names itself so a stop can say which guard stopped, and a machine
+//! names the plugins its emission stands on so a chain missing one stops
 //! where it is assembled. Both questions take the same answer, and it lives
 //! here because `polyasm-format` is where the names this bytecode's tooling
 //! agrees on are declared.
 //!
-//! It is an enum and never a string. A string lets a machine ask for a plugin
-//! spelled a way no plugin answers to, and the mistake surfaces as "nothing
-//! is proven" at run time, where a name the compiler rejects belongs.
+//! It is an enum and never a string, so every plugin a machine asks for is a
+//! name the compiler checks.
 
 /// A guard, by the role it fills.
 ///
@@ -28,9 +27,9 @@
     Debug,
     PartialEq,
     Eq,
-    Hash,
     PartialOrd,
     Ord,
+    Hash,
     ::num_enum::IntoPrimitive,
     ::num_enum::TryFromPrimitive,
     ::num_enum::UnsafeFromPrimitive,
@@ -45,7 +44,7 @@ pub enum Role {
     /// for it declares.
     Cost,
 
-    /// Spends a budget as a body retires its steps and refuses it when the
+    /// Spends a budget as a body retires its steps and stops it when the
     /// budget is gone.
     Fuel,
 
@@ -60,7 +59,7 @@ pub enum Role {
 }
 
 impl Role {
-    /// Answers this role as the word a refusal prints.
+    /// Answers this role as the word a stop prints.
     ///
     /// Lowercase and one word, matching how each plugin crate is named after
     /// the role it fills.
@@ -77,7 +76,7 @@ impl Role {
 }
 
 impl ::core::fmt::Display for Role {
-    /// Prints the word a refusal names, so a message reads the same whether it
+    /// Prints the word a stop names, so a message reads the same whether it
     /// took this role or the string it answers.
     #[inline]
     fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {

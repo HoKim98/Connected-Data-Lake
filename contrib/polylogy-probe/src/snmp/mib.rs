@@ -16,38 +16,15 @@ use super::{
     ber::{Oid, Value},
     client::Session,
 };
+use crate::consts::snmp::mib::{
+    BRIDGE_ADDRESS, BRIDGE_FDB, BRIDGE_PORT, ENTITY, IF_ENTRY, IFX_ENTRY,
+    INET_CIDR_ROUTE, IP_ADDR, IP_NET_TO_MEDIA, IP_NET_TO_PHYSICAL,
+    LLDP_LOC_PORT, LLDP_LOCAL, LLDP_REM, LLDP_REM_MAN_ADDR, QBRIDGE_FDB,
+    QBRIDGE_PVID, QBRIDGE_VLAN_NAME, SYSTEM,
+};
 
 /// SNMPv2-MIB `system`.
-const SYSTEM: &[u32] = &[1, 3, 6, 1, 2, 1, 1];
-/// IF-MIB `ifEntry` and `ifXEntry`.
-const IF_ENTRY: &[u32] = &[1, 3, 6, 1, 2, 1, 2, 2, 1];
-const IFX_ENTRY: &[u32] = &[1, 3, 6, 1, 2, 1, 31, 1, 1, 1];
-/// LLDP-MIB (IEEE 802.1AB) `lldpLocalSystemData`, `lldpLocPortEntry`,
-/// `lldpRemEntry` and `lldpRemManAddrEntry`.
-const LLDP_LOCAL: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 3];
-const LLDP_LOC_PORT: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 3, 7, 1];
-const LLDP_REM: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 4, 1, 1];
-const LLDP_REM_MAN_ADDR: &[u32] = &[1, 0, 8802, 1, 1, 2, 1, 4, 2, 1];
-/// BRIDGE-MIB `dot1dBaseBridgeAddress`, `dot1dBasePortEntry`,
-/// `dot1dTpFdbEntry`.
-const BRIDGE_ADDRESS: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 1, 1];
-const BRIDGE_PORT: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 1, 4, 1];
-const BRIDGE_FDB: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 4, 3, 1];
-/// Q-BRIDGE-MIB `dot1qTpFdbEntry`, `dot1qVlanStaticName`, `dot1qPvid`.
-const QBRIDGE_FDB: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 2, 2, 1];
-const QBRIDGE_VLAN_NAME: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 3, 1, 1];
-const QBRIDGE_PVID: &[u32] = &[1, 3, 6, 1, 2, 1, 17, 7, 1, 4, 5, 1, 1];
-/// ENTITY-MIB `entPhysicalEntry`.
-const ENTITY: &[u32] = &[1, 3, 6, 1, 2, 1, 47, 1, 1, 1, 1];
-/// IP-MIB `ipAdEntry`, `ipNetToMediaEntry`, `ipNetToPhysicalEntry`.
-const IP_ADDR: &[u32] = &[1, 3, 6, 1, 2, 1, 4, 20, 1];
-const IP_NET_TO_MEDIA: &[u32] = &[1, 3, 6, 1, 2, 1, 4, 22, 1];
-const IP_NET_TO_PHYSICAL: &[u32] = &[1, 3, 6, 1, 2, 1, 4, 35, 1];
-/// IP-FORWARD-MIB `inetCidrRouteEntry`.
-const INET_CIDR_ROUTE: &[u32] = &[1, 3, 6, 1, 2, 1, 4, 24, 7, 1];
-
-/// SNMPv2-MIB `system`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct System {
     pub descr: Option<String>,
     pub object_id: Option<String>,
@@ -59,7 +36,7 @@ pub struct System {
 }
 
 /// One IF-MIB row joined with its ifX row.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Interface {
     pub index: u32,
     pub descr: Option<String>,
@@ -75,7 +52,7 @@ pub struct Interface {
 }
 
 /// One LLDP local port.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LldpLocalPort {
     pub number: u32,
     pub id_subtype: Option<i64>,
@@ -84,7 +61,7 @@ pub struct LldpLocalPort {
 }
 
 /// The LLDP identity the agent advertises.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LldpLocal {
     pub chassis_subtype: Option<i64>,
     pub chassis_id: Option<String>,
@@ -93,7 +70,7 @@ pub struct LldpLocal {
 }
 
 /// One LLDP neighbour seen on a local port.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LldpRemote {
     pub local_port: u32,
     pub index: u32,
@@ -109,7 +86,7 @@ pub struct LldpRemote {
 }
 
 /// One forwarding database entry.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct FdbEntry {
     /// The filtering database (VLAN) of a Q-BRIDGE entry.
     pub fdb: Option<u32>,
@@ -122,7 +99,7 @@ pub struct FdbEntry {
 }
 
 /// One ENTITY-MIB physical entity.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Entity {
     pub index: u32,
     pub descr: Option<String>,
@@ -138,7 +115,7 @@ pub struct Entity {
 }
 
 /// One IPv4 address the agent holds.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Address {
     pub address: Ipv4Addr,
     pub if_index: Option<u32>,
@@ -146,7 +123,7 @@ pub struct Address {
 }
 
 /// One IPv4 neighbour the agent resolved.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Neighbour {
     pub if_index: u32,
     pub address: Ipv4Addr,
@@ -154,7 +131,7 @@ pub struct Neighbour {
 }
 
 /// One IPv4 route with a next hop.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Route {
     pub destination: Ipv4Addr,
     pub prefix: u8,
@@ -163,7 +140,7 @@ pub struct Route {
 }
 
 /// Timing of one walk.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct WalkTime {
     pub mib: String,
     pub rows: u64,
@@ -171,7 +148,7 @@ pub struct WalkTime {
 }
 
 /// Everything one agent answers.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Agent {
     pub address: Ipv4Addr,
     pub community: String,
@@ -228,7 +205,11 @@ pub fn mac(bytes: &[u8]) -> String {
 /// stay text and everything else becomes colon hex.
 pub fn id_text(value: &Value) -> Option<String> {
     let bytes = value.as_bytes()?;
-    if !bytes.is_empty() && bytes.iter().all(|byte| byte.is_ascii_graphic() || *byte == b' ') {
+    if !bytes.is_empty()
+        && bytes
+            .iter()
+            .all(|byte| byte.is_ascii_graphic() || *byte == b' ')
+    {
         Some(String::from_utf8_lossy(bytes).to_string())
     } else {
         Some(mac(bytes))
@@ -262,14 +243,20 @@ type Rows = BTreeMap<Vec<u32>, BTreeMap<u32, Value>>;
 fn rows(bindings: Vec<(Oid, Value)>, entry: &Oid) -> Rows {
     let mut out: Rows = BTreeMap::new();
     for (name, value) in bindings {
-        let Some([column, index @ ..]) = name.suffix(entry) else { continue };
-        out.entry(index.to_vec()).or_default().insert(*column, value);
+        let Some([column, index @ ..]) = name.suffix(entry) else {
+            continue;
+        };
+        out.entry(index.to_vec())
+            .or_default()
+            .insert(*column, value);
     }
     out
 }
 
 fn text(row: &BTreeMap<u32, Value>, column: u32) -> Option<String> {
-    row.get(&column).and_then(Value::as_text).filter(|it| !it.is_empty())
+    row.get(&column)
+        .and_then(Value::as_text)
+        .filter(|it| !it.is_empty())
 }
 
 fn int(row: &BTreeMap<u32, Value>, column: u32) -> Option<i64> {
@@ -314,7 +301,10 @@ impl Agent {
     }
 
     /// Walks every MIB of one agent.
-    pub async fn walk(session: &mut Session, address: Ipv4Addr) -> Result<Self> {
+    pub async fn walk(
+        session: &mut Session,
+        address: Ipv4Addr,
+    ) -> Result<Self> {
         let mut agent = Self {
             address,
             community: session.community.clone(),
@@ -324,7 +314,8 @@ impl Agent {
         // SNMPv2-MIB system
         let system = agent.timed(session, "SNMPv2-MIB::system", SYSTEM).await;
         let system = rows(system, &Oid::of(SYSTEM));
-        let scalars = system.get([0u32].as_slice()).cloned().unwrap_or_default();
+        let scalars =
+            system.get([0u32].as_slice()).cloned().unwrap_or_default();
         let scalar = |column: u32| scalars.get(&column).cloned();
         agent.system = System {
             descr: scalar(1).as_ref().and_then(Value::as_text),
@@ -340,10 +331,18 @@ impl Agent {
         };
 
         // IF-MIB
-        let if_rows = rows(agent.timed(session, "IF-MIB::ifTable", IF_ENTRY).await, &Oid::of(IF_ENTRY));
-        let ifx_rows = rows(agent.timed(session, "IF-MIB::ifXTable", IFX_ENTRY).await, &Oid::of(IFX_ENTRY));
+        let if_rows = rows(
+            agent.timed(session, "IF-MIB::ifTable", IF_ENTRY).await,
+            &Oid::of(IF_ENTRY),
+        );
+        let ifx_rows = rows(
+            agent.timed(session, "IF-MIB::ifXTable", IFX_ENTRY).await,
+            &Oid::of(IFX_ENTRY),
+        );
         for (index, row) in &if_rows {
-            let Some(number) = index_u32(index) else { continue };
+            let Some(number) = index_u32(index) else {
+                continue;
+            };
             let ext = ifx_rows.get(index);
             // A Gauge32 at its ceiling names no speed.
             let high = ext
@@ -356,7 +355,8 @@ impl Agent {
                 alias: ext.and_then(|ext| text(ext, 18)),
                 kind: int(row, 3),
                 mtu: int(row, 4),
-                speed_mbps: high.or_else(|| uint(row, 5).map(|bits| bits / 1_000_000)),
+                speed_mbps: high
+                    .or_else(|| uint(row, 5).map(|bits| bits / 1_000_000)),
                 mac: row
                     .get(&6)
                     .and_then(Value::as_bytes)
@@ -368,7 +368,9 @@ impl Agent {
         }
 
         // LLDP-MIB
-        let local = agent.timed(session, "LLDP-MIB::lldpLocalSystemData", LLDP_LOCAL).await;
+        let local = agent
+            .timed(session, "LLDP-MIB::lldpLocalSystemData", LLDP_LOCAL)
+            .await;
         let local_root = Oid::of(LLDP_LOCAL);
         for (name, value) in &local {
             match name.suffix(&local_root) {
@@ -379,7 +381,9 @@ impl Agent {
             }
         }
         for (index, row) in rows(local, &Oid::of(LLDP_LOC_PORT)) {
-            let Some(number) = index_u32(&index) else { continue };
+            let Some(number) = index_u32(&index) else {
+                continue;
+            };
             agent.lldp.ports.push(LldpLocalPort {
                 number,
                 id_subtype: int(&row, 2),
@@ -387,13 +391,23 @@ impl Agent {
                 descr: text(&row, 4),
             });
         }
-        let remote = rows(agent.timed(session, "LLDP-MIB::lldpRemTable", LLDP_REM).await, &Oid::of(LLDP_REM));
-        let man = agent.timed(session, "LLDP-MIB::lldpRemManAddrTable", LLDP_REM_MAN_ADDR).await;
+        let remote = rows(
+            agent
+                .timed(session, "LLDP-MIB::lldpRemTable", LLDP_REM)
+                .await,
+            &Oid::of(LLDP_REM),
+        );
+        let man = agent
+            .timed(session, "LLDP-MIB::lldpRemManAddrTable", LLDP_REM_MAN_ADDR)
+            .await;
         let man_root = Oid::of(LLDP_REM_MAN_ADDR);
-        let mut management: BTreeMap<(u32, u32), Vec<Ipv4Addr>> = BTreeMap::new();
+        let mut management: BTreeMap<(u32, u32), Vec<Ipv4Addr>> =
+            BTreeMap::new();
         for (name, _) in &man {
-            // column . timemark . local port . index . subtype . length . address
-            if let Some([_, _, port, index, 1, 4, a, b, c, d]) = name.suffix(&man_root)
+            // column . timemark . local port . index . subtype . length .
+            // address
+            if let Some([_, _, port, index, 1, 4, a, b, c, d]) =
+                name.suffix(&man_root)
                 && let Some(address) = ipv4(&[*a, *b, *c, *d])
             {
                 let list = management.entry((*port, *index)).or_default();
@@ -403,7 +417,9 @@ impl Agent {
             }
         }
         for (index, row) in remote {
-            let [_, port, number] = index.as_slice() else { continue };
+            let [_, port, number] = index.as_slice() else {
+                continue;
+            };
             agent.neighbours_lldp.push(LldpRemote {
                 local_port: *port,
                 index: *number,
@@ -414,30 +430,58 @@ impl Agent {
                 port_descr: text(&row, 8),
                 system_name: text(&row, 9),
                 system_descr: text(&row, 10),
-                capabilities_enabled: row.get(&12).and_then(Value::as_bytes).map(mac),
-                management: management.remove(&(*port, *number)).unwrap_or_default(),
+                capabilities_enabled: row
+                    .get(&12)
+                    .and_then(Value::as_bytes)
+                    .map(mac),
+                management: management
+                    .remove(&(*port, *number))
+                    .unwrap_or_default(),
             });
         }
 
         // BRIDGE-MIB and Q-BRIDGE-MIB
-        let bridge = agent.timed(session, "BRIDGE-MIB::dot1dBaseBridgeAddress", BRIDGE_ADDRESS).await;
+        let bridge = agent
+            .timed(
+                session,
+                "BRIDGE-MIB::dot1dBaseBridgeAddress",
+                BRIDGE_ADDRESS,
+            )
+            .await;
         agent.bridge_address = bridge
             .first()
             .and_then(|(_, value)| value.as_bytes())
             .filter(|bytes| bytes.len() == 6)
             .map(mac);
-        let ports = rows(agent.timed(session, "BRIDGE-MIB::dot1dBasePortTable", BRIDGE_PORT).await, &Oid::of(BRIDGE_PORT));
+        let ports = rows(
+            agent
+                .timed(session, "BRIDGE-MIB::dot1dBasePortTable", BRIDGE_PORT)
+                .await,
+            &Oid::of(BRIDGE_PORT),
+        );
         let port_if: BTreeMap<u32, u32> = ports
             .iter()
             .filter_map(|(index, row)| {
                 Some((index_u32(index)?, u32::try_from(uint(row, 2)?).ok()?))
             })
             .collect();
-        let qfdb = rows(agent.timed(session, "Q-BRIDGE-MIB::dot1qTpFdbTable", QBRIDGE_FDB).await, &Oid::of(QBRIDGE_FDB));
+        let qfdb = rows(
+            agent
+                .timed(session, "Q-BRIDGE-MIB::dot1qTpFdbTable", QBRIDGE_FDB)
+                .await,
+            &Oid::of(QBRIDGE_FDB),
+        );
         for (index, row) in &qfdb {
-            let [fdb, mac_index @ ..] = index.as_slice() else { continue };
-            let (Some(mac), Some(port)) = (mac_arcs(mac_index), uint(row, 2)) else { continue };
-            let Ok(port) = u32::try_from(port) else { continue };
+            let [fdb, mac_index @ ..] = index.as_slice() else {
+                continue;
+            };
+            let (Some(mac), Some(port)) = (mac_arcs(mac_index), uint(row, 2))
+            else {
+                continue;
+            };
+            let Ok(port) = u32::try_from(port) else {
+                continue;
+            };
             agent.fdb.push(FdbEntry {
                 fdb: Some(*fdb),
                 mac,
@@ -447,10 +491,20 @@ impl Agent {
             });
         }
         if qfdb.is_empty() {
-            let fdb = rows(agent.timed(session, "BRIDGE-MIB::dot1dTpFdbTable", BRIDGE_FDB).await, &Oid::of(BRIDGE_FDB));
+            let fdb = rows(
+                agent
+                    .timed(session, "BRIDGE-MIB::dot1dTpFdbTable", BRIDGE_FDB)
+                    .await,
+                &Oid::of(BRIDGE_FDB),
+            );
             for (index, row) in &fdb {
-                let (Some(mac), Some(port)) = (mac_arcs(index), uint(row, 2)) else { continue };
-                let Ok(port) = u32::try_from(port) else { continue };
+                let (Some(mac), Some(port)) = (mac_arcs(index), uint(row, 2))
+                else {
+                    continue;
+                };
+                let Ok(port) = u32::try_from(port) else {
+                    continue;
+                };
                 agent.fdb.push(FdbEntry {
                     fdb: None,
                     mac,
@@ -461,7 +515,14 @@ impl Agent {
             }
         }
         let vlan_root = Oid::of(QBRIDGE_VLAN_NAME);
-        for (name, value) in agent.timed(session, "Q-BRIDGE-MIB::dot1qVlanStaticName", QBRIDGE_VLAN_NAME).await {
+        for (name, value) in agent
+            .timed(
+                session,
+                "Q-BRIDGE-MIB::dot1qVlanStaticName",
+                QBRIDGE_VLAN_NAME,
+            )
+            .await
+        {
             if let Some([vlan]) = name.suffix(&vlan_root)
                 && let Some(label) = value.as_text()
             {
@@ -469,17 +530,28 @@ impl Agent {
             }
         }
         let pvid_root = Oid::of(QBRIDGE_PVID);
-        for (name, value) in agent.timed(session, "Q-BRIDGE-MIB::dot1qPvid", QBRIDGE_PVID).await {
+        for (name, value) in agent
+            .timed(session, "Q-BRIDGE-MIB::dot1qPvid", QBRIDGE_PVID)
+            .await
+        {
             if let Some([port]) = name.suffix(&pvid_root)
-                && let Some(vlan) = value.as_u64().and_then(|it| u32::try_from(it).ok())
+                && let Some(vlan) =
+                    value.as_u64().and_then(|it| u32::try_from(it).ok())
             {
                 agent.pvids.insert(*port, vlan);
             }
         }
 
         // ENTITY-MIB
-        for (index, row) in rows(agent.timed(session, "ENTITY-MIB::entPhysicalTable", ENTITY).await, &Oid::of(ENTITY)) {
-            let Some(number) = index_u32(&index) else { continue };
+        for (index, row) in rows(
+            agent
+                .timed(session, "ENTITY-MIB::entPhysicalTable", ENTITY)
+                .await,
+            &Oid::of(ENTITY),
+        ) {
+            let Some(number) = index_u32(&index) else {
+                continue;
+            };
             agent.entities.push(Entity {
                 index: number,
                 descr: text(&row, 2),
@@ -496,8 +568,13 @@ impl Agent {
         }
 
         // IP-MIB
-        for (index, row) in rows(agent.timed(session, "IP-MIB::ipAddrTable", IP_ADDR).await, &Oid::of(IP_ADDR)) {
-            let Some(address) = ipv4(&index) else { continue };
+        for (index, row) in rows(
+            agent.timed(session, "IP-MIB::ipAddrTable", IP_ADDR).await,
+            &Oid::of(IP_ADDR),
+        ) {
+            let Some(address) = ipv4(&index) else {
+                continue;
+            };
             agent.addresses.push(Address {
                 address,
                 if_index: uint(&row, 2).and_then(|it| u32::try_from(it).ok()),
@@ -507,10 +584,19 @@ impl Agent {
                     .map(crate::net::prefix_len),
             });
         }
-        let media = rows(agent.timed(session, "IP-MIB::ipNetToMediaTable", IP_NET_TO_MEDIA).await, &Oid::of(IP_NET_TO_MEDIA));
+        let media = rows(
+            agent
+                .timed(session, "IP-MIB::ipNetToMediaTable", IP_NET_TO_MEDIA)
+                .await,
+            &Oid::of(IP_NET_TO_MEDIA),
+        );
         for (index, row) in &media {
-            let [if_index, rest @ ..] = index.as_slice() else { continue };
-            let (Some(address), Some(mac)) = (ipv4(rest), row.get(&2).and_then(Value::as_bytes)) else {
+            let [if_index, rest @ ..] = index.as_slice() else {
+                continue;
+            };
+            let (Some(address), Some(mac)) =
+                (ipv4(rest), row.get(&2).and_then(Value::as_bytes))
+            else {
                 continue;
             };
             if mac.len() == 6 {
@@ -522,11 +608,24 @@ impl Agent {
             }
         }
         if media.is_empty() {
-            let physical = rows(agent.timed(session, "IP-MIB::ipNetToPhysicalTable", IP_NET_TO_PHYSICAL).await, &Oid::of(IP_NET_TO_PHYSICAL));
+            let physical = rows(
+                agent
+                    .timed(
+                        session,
+                        "IP-MIB::ipNetToPhysicalTable",
+                        IP_NET_TO_PHYSICAL,
+                    )
+                    .await,
+                &Oid::of(IP_NET_TO_PHYSICAL),
+            );
             for (index, row) in &physical {
                 // ifIndex . addressType(1) . length(4) . address
-                let [if_index, 1, 4, rest @ ..] = index.as_slice() else { continue };
-                let (Some(address), Some(mac)) = (ipv4(rest), row.get(&4).and_then(Value::as_bytes)) else {
+                let [if_index, 1, 4, rest @ ..] = index.as_slice() else {
+                    continue;
+                };
+                let (Some(address), Some(mac)) =
+                    (ipv4(rest), row.get(&4).and_then(Value::as_bytes))
+                else {
                     continue;
                 };
                 if mac.len() == 6 {
@@ -538,17 +637,37 @@ impl Agent {
                 }
             }
         }
-        let routes = rows(agent.timed(session, "IP-FORWARD-MIB::inetCidrRouteTable", INET_CIDR_ROUTE).await, &Oid::of(INET_CIDR_ROUTE));
+        let routes = rows(
+            agent
+                .timed(
+                    session,
+                    "IP-FORWARD-MIB::inetCidrRouteTable",
+                    INET_CIDR_ROUTE,
+                )
+                .await,
+            &Oid::of(INET_CIDR_ROUTE),
+        );
         for (index, _row) in &routes {
-            // destType(1) . 4 . dest . prefix . policy(oid: len . arcs) . nextHopType(1) . 4 . nextHop
-            let [1, 4, a, b, c, d, prefix, rest @ ..] = index.as_slice() else { continue };
-            let Some(destination) = ipv4(&[*a, *b, *c, *d]) else { continue };
-            let Some((&policy_len, rest)) = rest.split_first() else { continue };
-            let Some(rest) = rest.get(usize::try_from(policy_len).unwrap_or(usize::MAX)..) else {
+            // destType(1) . 4 . dest . prefix . policy(oid: len . arcs) .
+            // nextHopType(1) . 4 . nextHop
+            let [1, 4, a, b, c, d, prefix, rest @ ..] = index.as_slice() else {
+                continue;
+            };
+            let Some(destination) = ipv4(&[*a, *b, *c, *d]) else {
+                continue;
+            };
+            let Some((&policy_len, rest)) = rest.split_first() else {
+                continue;
+            };
+            let Some(rest) =
+                rest.get(usize::try_from(policy_len).unwrap_or(usize::MAX)..)
+            else {
                 continue;
             };
             let [1, 4, e, f, g, h] = rest else { continue };
-            let Some(next_hop) = ipv4(&[*e, *f, *g, *h]) else { continue };
+            let Some(next_hop) = ipv4(&[*e, *f, *g, *h]) else {
+                continue;
+            };
             if next_hop.is_unspecified() {
                 continue;
             }
@@ -556,7 +675,10 @@ impl Agent {
                 destination,
                 prefix: u8::try_from(*prefix).unwrap_or(32),
                 next_hop,
-                if_index: _row.get(&7).and_then(Value::as_u64).and_then(|it| u32::try_from(it).ok()),
+                if_index: _row
+                    .get(&7)
+                    .and_then(Value::as_u64)
+                    .and_then(|it| u32::try_from(it).ok()),
             };
             if !agent.routes.contains(&route) {
                 agent.routes.push(route);
@@ -587,7 +709,11 @@ impl Agent {
             .iter()
             .map(|it| it.address)
             .chain(self.neighbours_ip.iter().map(|it| it.address))
-            .chain(self.neighbours_lldp.iter().flat_map(|it| it.management.iter().copied()))
+            .chain(
+                self.neighbours_lldp
+                    .iter()
+                    .flat_map(|it| it.management.iter().copied()),
+            )
             .chain(self.routes.iter().map(|it| it.next_hop))
         {
             if !out.contains(&address) {

@@ -41,7 +41,7 @@ fn emission(criterion: &mut Criterion) {
         bencher.iter(|| {
             machine.forget();
             black_box(Emitter::open(&mut machine, 0))
-                .expect("a record refused to open");
+                .expect("a record failed to open");
             for step in 0..DIRECTIVES {
                 black_box(Emitter::emit_Xconst64(
                     &mut machine,
@@ -50,19 +50,19 @@ fn emission(criterion: &mut Criterion) {
                         immediate: i64::from(step),
                     },
                 ))
-                .expect("a constant is refused");
+                .expect("a constant failed to emit");
             }
             black_box(Emitter::close(&mut machine))
         })
     });
     group.bench_function("one-arithmetic-directive", |bencher| {
         machine.forget();
-        Emitter::open(&mut machine, 0).expect("a record refused to open");
+        Emitter::open(&mut machine, 0).expect("a record failed to open");
         bencher.iter(|| {
             if machine.instructions().len() + 4 >= SLOTS {
                 machine.forget();
                 Emitter::open(&mut machine, 0)
-                    .expect("a record refused to open");
+                    .expect("a record failed to open");
             }
             black_box(Emitter::emit_Xadd64(
                 &mut machine,
@@ -72,18 +72,18 @@ fn emission(criterion: &mut Criterion) {
                     rhs: integer(Register::R2),
                 }),
             ))
-            .expect("an arithmetic directive is refused")
+            .expect("an arithmetic directive failed to emit")
         });
-        Emitter::close(&mut machine).expect("a record refused to close");
+        Emitter::close(&mut machine).expect("a record failed to close");
     });
     group.bench_function("one-staged-directive", |bencher| {
         machine.forget();
-        Emitter::open(&mut machine, 0).expect("a record refused to open");
+        Emitter::open(&mut machine, 0).expect("a record failed to open");
         bencher.iter(|| {
             if machine.instructions().len() + 4 >= SLOTS {
                 machine.forget();
                 Emitter::open(&mut machine, 0)
-                    .expect("a record refused to open");
+                    .expect("a record failed to open");
             }
             black_box(Emitter::emit_Xsub64(
                 &mut machine,
@@ -93,9 +93,9 @@ fn emission(criterion: &mut Criterion) {
                     rhs: integer(Register::R2),
                 }),
             ))
-            .expect("a staged directive is refused")
+            .expect("a staged directive failed to emit")
         });
-        Emitter::close(&mut machine).expect("a record refused to close");
+        Emitter::close(&mut machine).expect("a record failed to close");
     });
     group.finish()
 }

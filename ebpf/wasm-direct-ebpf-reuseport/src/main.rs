@@ -2,29 +2,21 @@
 //! connection to.
 //!
 //! A `SK_REUSEPORT` program runs when several sockets share one port and the
-//! kernel has to say which of them a connection belongs to. This one admits
-//! TCP and refuses everything else, which is the whole of what it decides.
+//! kernel asks which of them a connection belongs to. This one passes TCP and
+//! drops everything else, which is the whole of what it decides.
 //!
 //! # Where this is built
 //!
-//! Two conditions decide it, and both concern the target rather than the text.
+//! Two conditions decide it, and both concern the target.
 //!
 //! `macros::sk_reuseport`, `programs::SkReuseportContext`, `programs::SK_PASS`
-//! and `programs::SK_DROP`, together with
-//! `helpers::generated::bpf_sk_select_reuseport` and
-//! `maps::ReusePortSockArray` that a selection wants, live only in the
-//! `epheo/aya` fork, on its `BPF_PROG_TYPE_SK_REUSEPORT` branch. Upstream
-//! `aya` carries no `SK_REUSEPORT` program type at all, so the
-//! `[patch.crates-io]` in `../Cargo.toml` points `aya-ebpf` at that fork; with
-//! that patch absent, this program names a set of items nothing in the
-//! resolved graph defines.
+//! and `programs::SK_DROP` live in the `epheo/aya` fork, on its
+//! `BPF_PROG_TYPE_SK_REUSEPORT` branch, and the `[patch.crates-io]` in
+//! `../Cargo.toml` points `aya-ebpf` at that fork.
 //!
-//! Under that sits a second condition that no import settles: this is a
-//! `no_std` binary, and `x86_64-unknown-linux-gnu`'s precompiled `core`
-//! unwinds, so a host build answers "unwinding panics are not supported
-//! without std" before reading a line. That answer names the host as the wrong
-//! target. `ebpf/` therefore stands as its own workspace, excluded from the
-//! outer one, and this program is built for the one target it has:
+//! The program is a `no_std` binary that aborts on panic, so it builds for
+//! its own target, `bpfel-unknown-none`. `ebpf/` therefore stands as its own
+//! workspace, excluded from the outer one:
 //!
 //! ```sh
 //! cd ebpf && cargo build --target bpfel-unknown-none
@@ -32,28 +24,25 @@
 //!
 //! `../.cargo/config.toml` supplies `-Cpanic=abort` and the BTF link flag for
 //! that target, `.cargo/config.toml` beside it compiles `core` from source
-//! (rustup ships none for a tier-3 target), and `build.rs` finds the
-//! `bpf-linker` the object comes out of.
+//! for this tier-3 target, and `build.rs` finds the `bpf-linker` the object
+//! comes out of.
 
 #![no_main]
 #![no_std]
+
+mod consts;
 
 use aya_ebpf::{
     macros::sk_reuseport,
     programs::{SK_DROP, SK_PASS, SkReuseportContext},
 };
 
-/// The protocol number a TCP connection carries.
-const IPPROTO_TCP: u32 = 6;
+use crate::consts::IPPROTO_TCP;
 
 /// Answers whether the reuseport group admits one incoming connection.
 ///
-/// TCP is admitted and everything else refused. Selecting *which* socket of
-/// the group receives an admitted connection is what
-/// `bpf_sk_select_reuseport` and a `ReusePortSockArray` decide, and this
-/// program calls neither: a group whose program selects nothing lets the
-/// kernel choose, which is the behaviour answered here. Nothing in this tree
-/// loads the program yet, so there is no socket array for it to choose from.
+/// TCP passes and everything else drops; the kernel picks the socket of the
+/// group that receives a passed connection.
 #[sk_reuseport]
 pub fn wasm_direct_ebpf_reuseport(ctx: SkReuseportContext) -> u32 {
     if ctx.ip_protocol() == IPPROTO_TCP {
@@ -63,12 +52,13 @@ pub fn wasm_direct_ebpf_reuseport(ctx: SkReuseportContext) -> u32 {
     }
 }
 
-#[cfg(not(test))]
+/// Stops the program on a panic.
 #[panic_handler]
 fn panic(_info: &::core::panic::PanicInfo) -> ! {
     loop {}
 }
 
+/// The license the kernel reads to admit GPL-only helpers.
 #[unsafe(link_section = "license")]
 #[used]
 static LICENSE: [u8; 4] = *b"GPL\0";

@@ -1,47 +1,46 @@
 //! Callable FP32 operations executed by the RNGD vector arithmetic engine.
 
-use crate::compiler::{device::NativeDeviceTask, device_vector,
-    isa::{Condition, Label, RngdAssembler, TucCommand, TucOperand, Width,
-        TUC_YIELD_STACK_BYTES}};
+use crate::compiler::{
+    device::NativeDeviceTask,
+    device_vector,
+    isa::{
+        Condition, Label, RngdAssembler, TUC_YIELD_STACK_BYTES, TucCommand,
+        TucOperand, Width,
+    },
+};
 
+use crate::consts::compiler::native_vector::{
+    FRAME_BYTES, VECTOR_BATCH_ELEMENTS, VECTOR_FRAME_BYTES,
+    VECTOR_OUTPUT_OFFSET,
+};
+pub use crate::consts::compiler::native_vector::{
+    STACK_BYTES, VECTOR_STACK_BYTES, VECTOR_WORKSPACE_BYTES, WORKSPACE_BYTES,
+};
 pub use device_vector::UnaryOperation;
 
-const FRAME_BYTES: usize = 96;
-pub const STACK_BYTES: usize = FRAME_BYTES + TUC_YIELD_STACK_BYTES;
-/// Two 32-byte DMA packets, beginning at a 32-byte-aligned guest address.
-pub const WORKSPACE_BYTES: u64 = 64;
-/// One input and one output packet for each physical vector slice.
-pub const VECTOR_WORKSPACE_BYTES: u64 =
-    2 * device_vector::PHYSICAL_SLICES * device_vector::PACKET_BYTES;
-const VECTOR_BATCH_ELEMENTS: u64 =
-    device_vector::PHYSICAL_SLICES * device_vector::FP32_LANES_PER_PACKET;
-const VECTOR_OUTPUT_OFFSET: u64 = VECTOR_WORKSPACE_BYTES / 2;
-
 /// FP32 byte offsets within the guest register file at X19.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct UnaryArguments {
     pub input_float: u32,
     pub output_float: u32,
 }
 
 /// Pointer and element-count slots in the guest integer register file.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct VectorArguments {
     pub input: u32,
     pub output: u32,
     pub length: u32,
 }
 
-/// Callee-saved registers, current array pointers, and packet counters.
-const VECTOR_FRAME_BYTES: usize = 128;
-pub const VECTOR_STACK_BYTES: usize = VECTOR_FRAME_BYTES + TUC_YIELD_STACK_BYTES;
-
 /// Apply a vector unary operation to contiguous FP32 arrays. Each batch
 /// distributes four source values per packet across the physical slices.
 /// Tail packets carry the remaining source values followed by zero words.
-pub fn emit_vector_callable(operation: UnaryOperation, arguments: VectorArguments,
-    workspace: u64) -> Result<NativeDeviceTask, String>
-{
+pub fn emit_vector_callable(
+    operation: UnaryOperation,
+    arguments: VectorArguments,
+    workspace: u64,
+) -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let returned = a.label();
     let next_packet = a.label();
@@ -94,8 +93,12 @@ pub fn emit_vector_callable(operation: UnaryOperation, arguments: VectorArgument
     a.sub_imm64(6, 6, 1)?;
     a.cmp_imm64(6, 0)?;
     a.b_cond(Condition::Ne, next_input)?;
-    a.add_imm64(2, 2,
-        (device_vector::PACKET_BYTES - device_vector::FP32_LANES_PER_PACKET * 4) as u16)?;
+    a.add_imm64(
+        2,
+        2,
+        (device_vector::PACKET_BYTES - device_vector::FP32_LANES_PER_PACKET * 4)
+            as u16,
+    )?;
     a.mov_imm64(6, device_vector::FP32_LANES_PER_PACKET)?;
     a.bind(next_input)?;
     a.sub_imm64(3, 3, 1)?;
@@ -104,9 +107,11 @@ pub fn emit_vector_callable(operation: UnaryOperation, arguments: VectorArgument
     a.store(Width::Dword, 1, 31, 96)?;
     // The packet workspace uses the firmware's C0 Device mapping.
     a.dsb_sy();
-    append_packet(&mut a,
+    append_packet(
+        &mut a,
         device_vector::array_configuration(operation, 0, VECTOR_OUTPUT_OFFSET)?,
-        returned)?;
+        returned,
+    )?;
     a.dsb_sy();
     a.mov_reg64(1, 22)?;
     a.load(Width::Dword, 2, 31, 104)?;
@@ -122,8 +127,12 @@ pub fn emit_vector_callable(operation: UnaryOperation, arguments: VectorArgument
     a.sub_imm64(6, 6, 1)?;
     a.cmp_imm64(6, 0)?;
     a.b_cond(Condition::Ne, next_output)?;
-    a.add_imm64(1, 1,
-        (device_vector::PACKET_BYTES - device_vector::FP32_LANES_PER_PACKET * 4) as u16)?;
+    a.add_imm64(
+        1,
+        1,
+        (device_vector::PACKET_BYTES - device_vector::FP32_LANES_PER_PACKET * 4)
+            as u16,
+    )?;
     a.mov_imm64(6, device_vector::FP32_LANES_PER_PACKET)?;
     a.bind(next_output)?;
     a.sub_imm64(3, 3, 1)?;
@@ -143,14 +152,19 @@ pub fn emit_vector_callable(operation: UnaryOperation, arguments: VectorArgument
     }
     a.add_imm64(31, 31, VECTOR_FRAME_BYTES as u16)?;
     a.ret(30)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 /// X19 supplies the guest register file; X20 supplies the guest memory base.
 /// The vector engine computes the primitive and control instructions move bits.
-pub fn emit_callable(operation: UnaryOperation, arguments: UnaryArguments,
-    workspace: u64) -> Result<NativeDeviceTask, String>
-{
+pub fn emit_callable(
+    operation: UnaryOperation,
+    arguments: UnaryArguments,
+    workspace: u64,
+) -> Result<NativeDeviceTask, String> {
     let mut a = RngdAssembler::new();
     let returned = a.label();
     a.sub_imm64(31, 31, FRAME_BYTES as u16)?;
@@ -170,7 +184,11 @@ pub fn emit_callable(operation: UnaryOperation, arguments: UnaryArguments,
     }
     // The packet workspace uses the firmware's C0 Device mapping.
     a.dsb_sy();
-    append_packet(&mut a, device_vector::configuration(operation, 0, 32)?, returned)?;
+    append_packet(
+        &mut a,
+        device_vector::configuration(operation, 0, 32)?,
+        returned,
+    )?;
     a.dsb_sy();
     a.load(Width::Word, 2, 22, 0)?;
     a.mov_imm64(1, u64::from(arguments.output_float))?;
@@ -183,26 +201,35 @@ pub fn emit_callable(operation: UnaryOperation, arguments: UnaryArguments,
     }
     a.add_imm64(31, 31, FRAME_BYTES as u16)?;
     a.ret(30)?;
-    Ok(NativeDeviceTask { bytes: a.finish()?, required_load_alignment: 256 })
+    Ok(NativeDeviceTask {
+        bytes: a.finish()?,
+        required_load_alignment: 256,
+    })
 }
 
 /// X21/X22 hold the two HBM packet addresses throughout the queue program.
-fn append_packet(a: &mut RngdAssembler,
+fn append_packet(
+    a: &mut RngdAssembler,
     configuration: device_vector::NativeFp32UnaryConfiguration,
-    returned: Label) -> Result<(), String>
-{
+    returned: Label,
+) -> Result<(), String> {
     let entry = a.label();
     a.b(entry)?;
-    let descriptors = configuration.dma.iter()
+    let descriptors = configuration
+        .dma
+        .iter()
         .map(|dma| a.append_data_aligned(&dma.encode(), 256))
         .collect::<Result<Vec<_>, _>>()?;
     let main = a.append_data_aligned(configuration.main_sfr.bytes(), 16)?;
     a.bind(entry)?;
-    for ((label, descriptor), (pointer, offset)) in descriptors.into_iter()
-        .zip([25, 26, 27]).zip([(21, 16), (22, 16), (22, 24)]) {
+    for ((label, descriptor), (pointer, offset)) in descriptors
+        .into_iter()
+        .zip([25, 26, 27])
+        .zip([(21, 16), (22, 16), (22, 24)])
+    {
         a.adr(descriptor, label)?;
         a.store(Width::Dword, pointer, descriptor, offset)?;
-        clean_range(a, descriptor, 256)?;
+        a.clean_range(descriptor, 256)?;
     }
     a.adr(23, main)?;
     a.mov_imm64(24, 0xff_1000_a500_0000)?;
@@ -213,47 +240,35 @@ fn append_packet(a: &mut RngdAssembler,
     let empty = [imm(0); 4];
     let dma = TucCommand::dma_w([0, 1, 2, 3])?;
     let wait = TucCommand::wait(false, 1, 0);
-    let dma_args = |register| [reg(register), imm(0xffff_ffff),
-        imm(0xffff_ffff), imm(0xffff_ffff)];
+    let dma_args = |register| {
+        [
+            reg(register),
+            imm(0xffff_ffff),
+            imm(0xffff_ffff),
+            imm(0xffff_ffff),
+        ]
+    };
     let commands = [
-        (dma, dma_args(26)), (wait, empty),
-        (dma, dma_args(25)), (wait, empty),
-        (TucCommand::registers(4, [0; 4], false)?,
-            [reg(23), imm(0), imm(0), imm(0)]),
+        (dma, dma_args(26)),
+        (wait, empty),
+        (dma, dma_args(25)),
+        (wait, empty),
+        (
+            TucCommand::registers(4, [0; 4], false)?,
+            [reg(23), imm(0), imm(0), imm(0)],
+        ),
         (TucCommand::execute(false, 0, 0x2b), empty),
         (TucCommand::wait(false, 0, 0), empty),
-        (dma, dma_args(27)), (wait, empty),
+        (dma, dma_args(27)),
+        (wait, empty),
     ];
     a.dsb_sy();
-    a.submit_tuc_batch_with_completion(&commands, 11, [12, 13, 14, 15],
-        Some(returned))
+    a.submit_tuc_batch_with_completion(
+        &commands,
+        11,
+        [12, 13, 14, 15],
+        Some(returned),
+    )
 }
 
 // DMA descriptors reside in the PE image's Normal WB allocation.
-fn clean_range(a: &mut RngdAssembler, address: u8, bytes: u64) -> Result<(), String>
-{
-    a.emit_word(0xd53b_002a); // mrs x10, ctr_el0
-    a.lsr_imm64(10, 10, 16)?;
-    a.mov_imm64(11, 15)?;
-    a.and_reg64(10, 10, 11)?;
-    a.mov_imm64(11, 4)?;
-    a.emit_word(0x9aca_216a); // lslv x10, x11, x10
-    a.sub_imm64(11, 10, 1)?;
-    a.mov_imm64(8, u64::MAX)?;
-    a.eor_reg64(11, 11, 8)?;
-    a.and_reg64(8, address, 11)?;
-    a.mov_imm64(9, bytes)?;
-    a.add_reg64(9, address, 9)?;
-    let next = a.label();
-    let done = a.label();
-    a.dsb_sy();
-    a.bind(next)?;
-    a.cmp_reg64(8, 9)?;
-    a.b_cond(Condition::Cs, done)?;
-    a.dc_cvac(8)?;
-    a.add_reg64(8, 8, 10)?;
-    a.b(next)?;
-    a.bind(done)?;
-    a.dsb_sy();
-    Ok(())
-}

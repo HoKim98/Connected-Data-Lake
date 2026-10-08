@@ -27,5 +27,7 @@ pub fn current() -> Arc<Target> {
 /// Firmware call cells of the current target.
 pub fn firmware() -> Result<FirmwareTable, String> {
     let target = current();
-    target.firmware.clone().ok_or_else(|| format!("target {} names no firmware cells", target.key()))
+    target.firmware.clone().ok_or_else(|| {
+        format!("target {} names no firmware cells", target.key())
+    })
 }

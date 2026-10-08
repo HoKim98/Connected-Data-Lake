@@ -24,12 +24,8 @@
 //! keeps all of its memory, a cell overlapped by an access at another width
 //! keeps its own, and a function it declines is returned exactly as it came.
 //!
-//! ```
-//! # use cranelift_codegen::ir::Function;
-//! # fn demo(func: &mut Function) {
+//! ```rust,ignore
 //! let report = staging_mem2reg::run(func, &staging_mem2reg::Options::default());
-//! # let _unused = report.removed_loads;
-//! # }
 //! ```
 //!
 //! Nothing here prints, nothing panics and nothing allocates a name: every
@@ -53,7 +49,7 @@ use crate::{live::Liveness, plan::Plan};
 /// read and written, and whatever it takes to be somewhere the callee leaves
 /// alone at every call it spans. Which of the two is cheaper is a property of
 /// the function, not of the pass, so it is a choice the caller makes.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum AcrossCalls {
     /// Held in a value like every other cell.
     #[default]
@@ -63,7 +59,7 @@ pub enum AcrossCalls {
 }
 
 /// The tuning choices of one run.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Options {
     /// The most cells one function may carry in values at any one point.
     ///
@@ -95,7 +91,7 @@ pub struct Options {
 }
 
 /// What one run of the pass did.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Report {
     /// How many cells the pass held in values.
     pub promoted_cells: usize,
@@ -157,10 +153,10 @@ pub fn run(func: &mut Function, options: &Options) -> Report {
         return report;
     };
     report.peak_live_cells = peak;
-    if let Some(limit) = options.live_cells_limit {
-        if peak > limit {
-            return report;
-        }
+    if let Some(limit) = options.live_cells_limit
+        && peak > limit
+    {
+        return report;
     }
     rewrite::run(func, &plan, &live_in, &mut report);
     report

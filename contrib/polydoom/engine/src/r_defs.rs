@@ -18,7 +18,7 @@ pub type LightTable = u8;
 // an in-range screen x, is always non-negative even though the base itself
 // may briefly go negative, mirroring the original `lastopening.offset(-start)`
 // pointer arithmetic).
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum ClipArray {
     Openings(isize),
     ScreenHeightArray,
@@ -30,8 +30,12 @@ pub enum ClipArray {
 impl ClipArray {
     pub fn get(self, state: &GameState, x: isize) -> i16 {
         match self {
-            Self::Openings(offset) => state.render.r_plane.openings[(offset + x).idx()],
-            Self::ScreenHeightArray => state.render.r_things.screenheightarray[x.idx()],
+            Self::Openings(offset) => {
+                state.render.r_plane.openings[(offset + x).idx()]
+            }
+            Self::ScreenHeightArray => {
+                state.render.r_things.screenheightarray[x.idx()]
+            }
             Self::NegOneArray => state.render.r_things.negonearray[x.idx()],
             Self::ClipBot => state.render.r_things.clipbot[x.idx()],
             Self::ClipTop => state.render.r_things.cliptop[x.idx()],
@@ -40,16 +44,22 @@ impl ClipArray {
 
     pub fn set(self, state: &mut GameState, x: isize, value: i16) {
         match self {
-            Self::Openings(offset) => state.render.r_plane.openings[(offset + x).idx()] = value,
-            Self::ScreenHeightArray => state.render.r_things.screenheightarray[x.idx()] = value,
-            Self::NegOneArray => state.render.r_things.negonearray[x.idx()] = value,
+            Self::Openings(offset) => {
+                state.render.r_plane.openings[(offset + x).idx()] = value
+            }
+            Self::ScreenHeightArray => {
+                state.render.r_things.screenheightarray[x.idx()] = value
+            }
+            Self::NegOneArray => {
+                state.render.r_things.negonearray[x.idx()] = value
+            }
             Self::ClipBot => state.render.r_things.clipbot[x.idx()] = value,
             Self::ClipTop => state.render.r_things.cliptop[x.idx()] = value,
         }
     }
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Side {
     pub textureoffset: Fixed,
     pub rowoffset: Fixed,
@@ -59,7 +69,7 @@ pub struct Side {
     pub sector: SectorId,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Seg {
     pub v1: VertexId,
     pub v2: VertexId,
@@ -71,7 +81,7 @@ pub struct Seg {
     pub backsector: Option<SectorId>,
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct Node {
     pub x: Fixed,
     pub y: Fixed,
@@ -81,7 +91,7 @@ pub struct Node {
     pub children: [u16; 2],
 }
 
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct DrawSeg {
     pub curline: SegId,
     pub x1: i32,
@@ -98,12 +108,15 @@ pub struct DrawSeg {
 }
 
 impl DrawSeg {
-    /// The clip row below the sprites, present whenever the seg has a bottom silhouette.
+    /// The clip row below the sprites, present whenever the seg has a bottom
+    /// silhouette.
     pub fn sprbottomclip(&self) -> ClipArray {
         self.sprbottomclip
             .expect("a bottom silhouette has a clip row")
     }
-    /// The clip row above the sprites, present whenever the seg has a top silhouette.
+
+    /// The clip row above the sprites, present whenever the seg has a top
+    /// silhouette.
     pub fn sprtopclip(&self) -> ClipArray {
         self.sprtopclip.expect("a top silhouette has a clip row")
     }
@@ -113,7 +126,7 @@ impl DrawSeg {
 /// element at each end (index `x + 1` holds column `x`), because the span
 /// builder deliberately reads/writes columns -1 and 320 (the sentinels around
 /// the plane's real columns).
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct VisPlane {
     pub height: Fixed,
     pub picnum: i32,
@@ -157,9 +170,10 @@ impl VisPlane {
     }
 }
 
-/// A sprite lump's position among the sprite lumps: its lump number minus `firstspritelump`.
-/// It indexes `spritewidth`, `spriteoffset` and `spritetopoffset`.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+/// A sprite lump's position among the sprite lumps: its lump number minus
+/// `firstspritelump`. It indexes `spritewidth`, `spriteoffset` and
+/// `spritetopoffset`.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SpriteLump(pub u16);
 
 impl SpriteLump {
@@ -174,21 +188,22 @@ impl SpriteLump {
 }
 
 /// One picture of a sprite frame: a sprite lump, drawn mirrored or not.
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct SpriteImage {
     pub lump: SpriteLump,
     pub flip: bool,
 }
 
-/// The pictures of one animation frame of a sprite, as `R_InitSprites` collects them from the
-/// lump names (`TROOA1`, `TROOA2A8`, ...).
-#[derive(Copy, Clone)]
+/// The pictures of one animation frame of a sprite, as `R_InitSprites` collects
+/// them from the lump names (`TROOA1`, `TROOA2A8`, ...).
+#[derive(Clone, Copy)]
 pub enum SpriteFrame {
     /// No lump names this frame yet.
     Unset,
     /// One picture, whatever the viewing angle (rotation 0).
     NonRotating(SpriteImage),
-    /// One picture per viewing angle (rotations 1-8); `None` until its lump has been seen.
+    /// One picture per viewing angle (rotations 1-8); `None` until its lump has
+    /// been seen.
     Rotating([Option<SpriteImage>; 8]),
 }
 
@@ -197,14 +212,13 @@ impl SpriteFrame {
         matches!(self, Self::Rotating(_))
     }
 
-    /// The picture seen from `rotation` (0-7, counted from the front; ignored by a frame
-    /// without rotations).
+    /// The picture seen from `rotation` (0-7, counted from the front; ignored
+    /// by a frame without rotations).
     pub fn image(&self, rotation: usize) -> SpriteImage {
         match self {
             Self::NonRotating(image) => *image,
-            Self::Rotating(images) => {
-                images[rotation].expect("a sprite frame with rotations has all eight")
-            }
+            Self::Rotating(images) => images[rotation]
+                .expect("a sprite frame with rotations has all eight"),
             Self::Unset => panic!("sprite frame without pictures"),
         }
     }

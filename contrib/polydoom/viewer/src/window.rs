@@ -1,9 +1,8 @@
 //! Windowed presentation through winit and a wgpu surface (AutoVsync).
 
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::{io::Write, sync::Arc, time::Instant};
+
+use wasm_direct_core::tracing::{info, warn};
 
 use winit::{
     application::ApplicationHandler,
@@ -17,22 +16,22 @@ use winit::{
 
 use crate::{
     Play,
+    consts::window::POLL_INTERVAL,
     frame::Frame,
     gpu::{self, Gpu, Readback, Viewport},
     keys,
     run::{Injector, Session, Shots, Stats},
 };
 
-const POLL_INTERVAL: Duration = Duration::from_millis(2);
-
 /// Why the surface path stopped: `Surface` covers window and surface
-/// creation (the caller then switches to the x11 presenter).
+/// creation (the caller then points to the guest's own X11 client).
 pub enum Failure {
     Surface(String),
     Other(String),
 }
 
 impl Failure {
+    /// The failure as text.
     pub fn into_text(self) -> String {
         match self {
             Self::Surface(text) | Self::Other(text) => text,
@@ -46,6 +45,8 @@ impl From<String> for Failure {
     }
 }
 
+/// Runs the guest and presents every new frame in a winit window, writing
+/// the scheduled shots and the summary line on stdout.
 pub fn run(play: &Play) -> Result<(), Failure> {
     let injector = Injector::parse(&play.inject)?;
     let shots = Shots::new(play.shot_dir.clone(), play.shot_every)?;
@@ -71,10 +72,12 @@ pub fn run(play: &Play) -> Result<(), Failure> {
         return Err(error);
     }
     app.session.exited();
-    println!("{}", app.stats.summary(&app.session, &app.shots, "window"));
-    Ok(())
+    let summary = app.stats.summary(&app.session, &app.shots, "window");
+    writeln!(std::io::stdout().lock(), "{summary}")
+        .map_err(|error| Failure::Other(format!("stdout: {error}")))
 }
 
+/// The window's event handler.
 struct App<'a> {
     play: &'a Play,
     session: Session,
@@ -89,6 +92,7 @@ struct App<'a> {
     error: Option<Failure>,
 }
 
+/// The window, its surface and the GPU stage drawing into it.
 struct Presentation {
     window: Arc<Window>,
     instance: wgpu::Instance,
@@ -101,6 +105,7 @@ struct Presentation {
 }
 
 impl Presentation {
+    /// Opens the surface of `window` and the GPU stage for it.
     fn new(window: Arc<Window>, play: &Play) -> Result<Self, String> {
         let instance = wgpu::Instance::default();
         let surface = instance
@@ -111,7 +116,7 @@ impl Presentation {
             Some(&surface),
             play.fallback_adapter,
         ))?;
-        eprintln!(
+        info!(
             "polydoom-viewer: window adapter {}",
             gpu::describe(&adapter)
         );
@@ -134,7 +139,7 @@ impl Presentation {
         }
         let gpu = Gpu::new(device, queue, configuration.format);
         surface.configure(&gpu.device, &configuration);
-        eprintln!(
+        info!(
             "polydoom-viewer: surface {}x{} {:?} usage {:?}",
             configuration.width,
             configuration.height,
@@ -154,6 +159,7 @@ impl Presentation {
         })
     }
 
+    /// Reconfigures the surface for `size`.
     fn resize(&mut self, size: PhysicalSize<u32>) {
         self.minimized = size.width == 0 || size.height == 0;
         if self.minimized {
@@ -253,19 +259,22 @@ impl Presentation {
 }
 
 impl App<'_> {
+    /// Leaves the event loop with `error`.
     fn fail(&mut self, event_loop: &ActiveEventLoop, error: String) {
         self.error = Some(Failure::Other(error));
         event_loop.exit();
     }
 
+    /// Leaves the event loop with a surface `error`.
     fn fail_surface(&mut self, event_loop: &ActiveEventLoop, error: String) {
         self.error = Some(Failure::Surface(error));
         event_loop.exit();
     }
 
+    /// Appends one key event to the guest's input ring.
     fn send(&mut self, key: u8, pressed: bool) {
         if let Err(error) = self.session.input.push(key, pressed) {
-            eprintln!("polydoom-viewer: input write: {error}");
+            warn!("polydoom-viewer: input write: {error}");
         }
     }
 

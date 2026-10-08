@@ -1,26 +1,16 @@
 [package]
 name = "staging-mem2reg"
-version = "0.1.0"
-edition = "2024"
-rust-version = "1.98"
-license = "Apache-2.0 WITH LLVM-exception"
-description = "Promotion of non-escaping Cranelift stack slots to SSA values"
-keywords = ["cranelift", "mem2reg", "sroa", "compiler", "ssa"]
 categories = ["compilers"]
+description = "Promotion of non-escaping Cranelift stack slots to SSA values"
+edition = "2024"
 include = ["Cargo.toml", "src/**/*.rs"]
+keywords = ["compiler", "cranelift", "mem2reg", "sroa", "ssa"]
+license = "Apache-2.0 WITH LLVM-exception"
+rust-version = "1.98"
+version = "0.1.0"
 
 [lints.clippy]
 as_conversions = "warn"
 
 [dependencies]
-cranelift-codegen = { version = ">=0.132, <0.135", default-features = false, features = [
-    "std",
-] }
-
-[dev-dependencies]
-cranelift-codegen = { version = ">=0.132, <0.135", default-features = false, features = [
-    "std",
-    "x86",
-] }
-cranelift-interpreter = { version = ">=0.132, <0.135" }
-cranelift-reader = { version = ">=0.132, <0.135" }
+cranelift-codegen = { workspace = true, features = ["std"] }

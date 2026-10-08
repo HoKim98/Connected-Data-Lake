@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -34,8 +34,3 @@ wasm-direct-core = { workspace = true, features = [
     "builtins-fs",
     "builtins-socket",
 ] }
-
-[dev-dependencies]
-# The host lib harness links `std`, which owns `panic_impl` and the global
-# allocator; `foreign-lang-items` hands both over to it.
-wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

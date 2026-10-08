@@ -5,10 +5,13 @@ use whisper_rs::{
     WhisperContextParameters, WhisperState,
 };
 
-use crate::segment::{Segment, SpecialTokenIds};
+use crate::{
+    consts::asr::{PREFIX_CPU, PREFIX_GPU},
+    segment::{Segment, SpecialTokenIds},
+};
 
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
+#[cfg_attr(feature = "serde", derive(::serde::Deserialize, ::serde::Serialize))]
 pub struct AutomaticSpeechRecognitionOutput {
     pub segments: Vec<Segment>,
     pub t0: i64,
@@ -21,7 +24,7 @@ impl fmt::Display for AutomaticSpeechRecognitionOutput {
     }
 }
 
-#[derive(Copy, Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default)]
 pub enum AutomaticSpeechRecognitionDevice {
     #[default]
     Cpu,
@@ -32,9 +35,6 @@ impl FromStr for AutomaticSpeechRecognitionDevice {
     type Err = io::Error;
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        const PREFIX_CPU: &str = "cpu";
-        const PREFIX_GPU: &str = "gpu:";
-
         let s = s.trim().to_lowercase();
         if s == PREFIX_CPU {
             Ok(Self::Cpu)
@@ -198,19 +198,14 @@ impl AutomaticSpeechRecognitionBuilder {
         } = options;
 
         // Validate the options
-        if buf_size == 0 {
+        if buf_size < 2 {
             let kind = io::ErrorKind::InvalidInput;
-            let error = "Buffer size cannot be zero";
-            return Err(io::Error::new(kind, error));
-        }
-        if buf_size == 1 {
-            let kind = io::ErrorKind::InvalidInput;
-            let error = "Buffer size cannot be one";
+            let error = "Buffer size takes two chunks or more";
             return Err(io::Error::new(kind, error));
         }
         if chunk_size == 0 {
             let kind = io::ErrorKind::InvalidInput;
-            let error = "Chunk size cannot be zero";
+            let error = "Chunk size takes one sample or more";
             return Err(io::Error::new(kind, error));
         }
         if let Some(language) = language
@@ -222,7 +217,7 @@ impl AutomaticSpeechRecognitionBuilder {
         }
         if min_segment_ms < 0 {
             let kind = io::ErrorKind::InvalidInput;
-            let error = "Minimum segment duration cannot be negative";
+            let error = "Minimum segment duration takes zero or more";
             return Err(io::Error::new(kind, error));
         }
         if sample_rate
@@ -233,22 +228,11 @@ impl AutomaticSpeechRecognitionBuilder {
             return Err(io::Error::new(kind, error));
         }
 
-        // Mute off the logs
-        // NOTE: There is no safe API yet
-        // unsafe {
-        //     unsafe extern "C" fn cb_log_disable(level: GGMLLogLevel)
-
-        //      ::whisper_rs_sys::whisper_log_set() };
+        // Route whisper's logs through the logging hooks
         ::whisper_rs::install_logging_hooks();
 
         // Compile the whisper context parameters
         let parameters = WhisperContextParameters {
-            // dtw_parameters: DtwParameters {
-            //     mode: whisper_rs::DtwMode::ModelPreset {
-            //         model_preset: DtwModelPreset::LargeV3,
-            //     },
-            //     ..Default::default()
-            // },
             dtw_parameters: DtwParameters::default(),
             flash_attn: false,
             gpu_device: device.gpu(),
@@ -275,10 +259,9 @@ impl AutomaticSpeechRecognitionBuilder {
             io::Error::other(error)
         })?;
 
-        #[cfg(target_pointer_width = "64")]
-        let buf_size = buf_size as usize;
-        #[cfg(target_pointer_width = "64")]
-        let chunk_size = chunk_size as usize;
+        let buf_size = usize::try_from(buf_size).map_err(io::Error::other)?;
+        let chunk_size =
+            usize::try_from(chunk_size).map_err(io::Error::other)?;
 
         Ok(AutomaticSpeechRecognition {
             buf_ring: VecDeque::from_iter(vec![
@@ -339,11 +322,10 @@ impl AutomaticSpeechRecognition {
             state,
         } = self;
 
-        #[cfg(target_pointer_width = "64")]
-        let chunk_size = *chunk_size as usize;
-
-        #[cfg(target_pointer_width = "64")]
-        let sample_rate = *sample_rate as usize;
+        let chunk_size =
+            usize::try_from(*chunk_size).map_err(io::Error::other)?;
+        let sample_rate =
+            usize::try_from(*sample_rate).map_err(io::Error::other)?;
 
         // Validate the samples
         let sample_size = samples.len();
@@ -352,32 +334,6 @@ impl AutomaticSpeechRecognition {
             let error = format!("Invalid sample size: {sample_size:?}");
             return Err(io::Error::new(kind, error));
         }
-
-        // // Test VAD
-        // {
-        //     let num_samples = samples.len();
-        //     let num_vad_samples = match num_samples {
-        //         ..40 => {
-        //             offset += samples.len();
-        //             continue;
-        //         }
-        //         40..80 => 40,
-        //         80..120 => 80,
-        //         120.. => 120,
-        //     };
-
-        //     let params = WhisperVadParams::new();
-
-        //     let vad_samples = &samples[num_samples -
-        // num_vad_samples..num_samples];     let segments = vad
-        //         .segments_from_samples(params, samples)
-        //         .expect("failed to detach speech");
-
-        //     if segments.num_segments() == 0 {
-        //         offset += samples.len();
-        //         continue;
-        //     }
-        // }
 
         // Enqueue in the ring buffer
         {
@@ -410,16 +366,14 @@ impl AutomaticSpeechRecognition {
 
         // Collect the metadata
         let sample_ms = sample_rate / 1000;
-        let t0 = (*offset / sample_ms) as i64;
-        let t1 = ((*offset + samples.len()) / sample_ms) as i64;
+        let t0 =
+            i64::try_from(*offset / sample_ms).map_err(io::Error::other)?;
+        let t1 = i64::try_from((*offset + samples.len()) / sample_ms)
+            .map_err(io::Error::other)?;
 
         let params = {
             let mut params =
                 FullParams::new(SamplingStrategy::Greedy { best_of: 0 });
-            // let mut params = FullParams::new(SamplingStrategy::BeamSearch {
-            //     beam_size: 5,
-            //     patience: -1.0,
-            // });
 
             // Disable anything that prints to stdout.
             params.set_debug_mode(false);
@@ -441,21 +395,9 @@ impl AutomaticSpeechRecognition {
             params.set_no_timestamps(false);
             params.set_single_segment(false);
             params.set_suppress_blank(true);
-            // params.set_suppress_nst(true);
 
             // Speaker turn detection
             params.set_tdrz_enable(false);
-
-            // VAD (Voice Activity Detection)
-            // FIXME: Currently in progress
-            // SEE: https://github.com/ggml-org/whisper.cpp/pull/3423
-            // params.set_vad_model_path(Some("../../ggml-silero-v5.1.2.bin"));
-            // params.set_vad_params({
-            //     let mut params = WhisperVadParams::new();
-            //     params.set_min_speech_duration(4000);
-            //     params
-            // });
-            // params.enable_vad(true); // NOTE: Should be enabled after all
 
             params
         };
@@ -467,7 +409,9 @@ impl AutomaticSpeechRecognition {
         })?;
 
         // Split each segment by words
-        let mut segments = Vec::with_capacity(state.full_n_segments() as _);
+        let mut segments = Vec::with_capacity(
+            usize::try_from(state.full_n_segments()).unwrap_or_default(),
+        );
         for segment in state.as_iter() {
             if let Some(segment) = crate::segment::parse_whisper_segment(
                 special_token_ids,

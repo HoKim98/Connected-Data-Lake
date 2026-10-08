@@ -1,14 +1,15 @@
 use std::{fs, path::PathBuf, process::Command};
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a = example_runner::arguments();
+    let a = wasm_direct_example_base::arguments();
     if a.len() != 5 {
         return Err("usage: retention-dataset-runner WASM_DIRECT GUEST_SO INPUT_ROWS NEW_OUTPUT".into());
     }
     let root = PathBuf::from(&a[4]);
     fs::create_dir(&root)?;
-    let reps: usize = example_runner::setting("RETENTION_REPETITIONS")
-        .unwrap_or("3".into())
-        .parse()?;
+    let reps: usize =
+        wasm_direct_example_base::setting("RETENTION_REPETITIONS")
+            .unwrap_or("3".into())
+            .parse()?;
     let policies = ["zero", "eager", "headroom", "group"];
     for rep in 0..reps {
         for batch in [32, 64] {

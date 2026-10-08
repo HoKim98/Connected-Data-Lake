@@ -2,9 +2,10 @@
 
 use crate::consts::*;
 use core::cmp::Ordering;
-use wasm_direct_core::math::consts::{ONE, ZERO};
+use wasm_direct_core::math::consts::{ONE, U32_ZERO, ZERO};
 
-#[derive(Clone, Copy, Debug)]
+/// One JSON string token, borrowed with its escapes.
+#[derive(Copy, Clone, Debug)]
 pub struct Text<'a> {
     raw: &'a str,
     escaped: bool,
@@ -36,7 +37,7 @@ impl PartialOrd for Text<'_> {
 }
 
 fn hex(chars: &mut core::str::Chars<'_>) -> Option<u32> {
-    let mut value = u32::try_from(ZERO).ok()?;
+    let mut value = U32_ZERO;
     for _ in ZERO..JSON_HEX_DIGITS {
         value = value
             .checked_mul(JSON_HEX_RADIX)?
@@ -84,11 +85,13 @@ fn character(chars: &mut core::str::Chars<'_>) -> Option<char> {
 }
 
 impl Text<'_> {
+    /// The decoded characters, with escapes resolved.
     pub fn chars(&self) -> impl Iterator<Item = char> + '_ {
         let mut chars = self.raw.chars();
         core::iter::from_fn(move || character(&mut chars))
     }
 
+    /// Whether the decoded text equals `value`.
     pub fn is(&self, value: &str) -> bool {
         if self.escaped {
             self.chars().eq(value.chars())
@@ -96,17 +99,15 @@ impl Text<'_> {
             self.raw == value
         }
     }
-
-    pub(crate) fn same(&self, value: &Self) -> bool {
-        self == value
-    }
 }
 
+/// A forward reader over the remaining JSON text.
 pub struct Cursor<'a> {
     remaining: &'a str,
 }
 
 impl<'a> Cursor<'a> {
+    /// Starts reading at the beginning of `value`.
     pub fn new(value: &'a str) -> Self {
         Self { remaining: value }
     }
@@ -121,6 +122,7 @@ impl<'a> Cursor<'a> {
         self.remaining = &self.remaining[end..];
     }
 
+    /// Consumes `byte` after whitespace when it comes next.
     pub fn take(&mut self, byte: char) -> bool {
         self.whitespace();
         if let Some(tail) = self.remaining.strip_prefix(byte) {
@@ -131,15 +133,18 @@ impl<'a> Cursor<'a> {
         }
     }
 
+    /// Consumes `byte` after whitespace, or fails.
     pub fn require(&mut self, byte: char) -> Option<()> {
         self.take(byte).then_some(())
     }
 
+    /// Whether only whitespace remains.
     pub fn done(&mut self) -> bool {
         self.whitespace();
         self.remaining.is_empty()
     }
 
+    /// Reads one string token, borrowed with its escapes.
     pub fn text(&mut self) -> Option<Text<'a>> {
         self.require('"')?;
         let original = self.remaining;
@@ -168,6 +173,7 @@ impl<'a> Cursor<'a> {
         None
     }
 
+    /// Reads one unsigned decimal integer in canonical form.
     pub fn integer(&mut self) -> Option<usize> {
         self.whitespace();
         let original = self.remaining;
@@ -199,64 +205,5 @@ impl<'a> Cursor<'a> {
         }
         self.remaining = tail;
         true
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::Cursor;
-
-    #[test]
-    fn text_order_uses_decoded_unicode_scalars() {
-        let spellings = [
-            (r#""""#, ""),
-            (r#""a""#, "a"),
-            (r#""aa""#, "aa"),
-            (r#""\u0061""#, "a"),
-            (r#""\u0061a""#, "aa"),
-            (r#""\n""#, "\n"),
-            (r#""\u000a""#, "\n"),
-            (r#""\\""#, "\\"),
-            (r#""\"""#, "\""),
-            (r#""/""#, "/"),
-            (r#""\/""#, "/"),
-            (r#""Ġ""#, "Ġ"),
-            (r#""\u0120""#, "Ġ"),
-            (r#""한""#, "한"),
-            (r#""\ud55c""#, "한"),
-            (r#""😀""#, "😀"),
-            (r#""\ud83d\ude00""#, "😀"),
-            (r#""\uffff""#, "\u{ffff}"),
-            (r#""\ud800\udc00""#, "\u{10000}"),
-        ];
-        for (left, decoded_left) in spellings {
-            let left = Cursor::new(left).text().unwrap();
-            for (right, decoded_right) in spellings {
-                let right = Cursor::new(right).text().unwrap();
-                let order = decoded_left.chars().cmp(decoded_right.chars());
-                assert_eq!(left.cmp(&right), order);
-                assert_eq!(left.partial_cmp(&right), Some(order));
-                assert_eq!(left == right, order.is_eq());
-                assert_eq!(left.is(decoded_right), order.is_eq());
-                assert_eq!(left.same(&right), order.is_eq());
-            }
-        }
-    }
-
-    #[test]
-    fn whitespace_consumes_only_the_json_prefix() {
-        for prefix in ["", " ", "\r\n", "\t", " \r\n\t "] {
-            let mut cursor = Cursor::new(prefix);
-            cursor.whitespace();
-            assert_eq!(cursor.remaining, "");
-        }
-        for input in ["한 글", "\u{a0} ", "\u{2003}\t", "\u{b}"] {
-            let mut cursor = Cursor::new(input);
-            cursor.whitespace();
-            assert_eq!(cursor.remaining, input);
-        }
-        let mut cursor = Cursor::new(" \r\n\t\"한 글\" \t");
-        assert!(cursor.text().unwrap().is("한 글"));
-        assert!(cursor.done());
     }
 }

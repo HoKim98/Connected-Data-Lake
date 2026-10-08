@@ -1,7 +1,7 @@
 use crate::d_iwad::suggest_game_name;
-use crate::d_mode::game_mission_string;
 use crate::d_mode::GameMission;
 use crate::d_mode::GameMode;
+use crate::d_mode::game_mission_string;
 use crate::fixed_cstr::FixedCStr;
 use crate::i_system::error;
 use crate::index::ToIndex;
@@ -10,10 +10,13 @@ use crate::m_misc::extract_file_base;
 use crate::platform::DoomPlatform;
 use alloc::vec::Vec;
 
+use crate::consts::w_wad::CACHE_PAD;
+pub use crate::consts::w_wad::PROGRAM_PREFIX;
 use crate::filesystem::{DoomFileSystem, FileId};
 
-/// The number of a lump in the loaded WADs (an index into `WWadState::lumpinfo`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+/// The number of a lump in the loaded WADs (an index into
+/// `WWadState::lumpinfo`).
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct LumpNum(pub u32);
 
 impl LumpNum {
@@ -23,9 +26,11 @@ impl LumpNum {
     }
 }
 
-/// The lump `n` places after this one (flats and sprites are stored as consecutive lumps).
+/// The lump `n` places after this one (flats and sprites are stored as
+/// consecutive lumps).
 impl core::ops::Add<i32> for LumpNum {
     type Output = Self;
+
     #[inline]
     fn add(self, n: i32) -> Self {
         Self(self.0.wrapping_add_signed(n))
@@ -35,6 +40,7 @@ impl core::ops::Add<i32> for LumpNum {
 /// The lump `n` places before this one.
 impl core::ops::Sub<i32> for LumpNum {
     type Output = Self;
+
     #[inline]
     fn sub(self, n: i32) -> Self {
         Self(self.0.wrapping_add_signed(-n))
@@ -44,6 +50,7 @@ impl core::ops::Sub<i32> for LumpNum {
 /// How many lumps apart two lump numbers are.
 impl core::ops::Sub for LumpNum {
     type Output = i32;
+
     #[inline]
     fn sub(self, other: Self) -> i32 {
         self.0.wrapping_sub(other.0) as i32
@@ -72,26 +79,25 @@ pub struct LumpInfo {
     pub cache: Option<alloc::rc::Rc<[u8]>>,
     pub next: Option<u32>,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 #[repr(C, packed)]
 pub struct filelump_t {
     pub filepos: i32,
     pub size: i32,
     pub name: FixedCStr<8>,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 #[repr(C, packed)]
 pub struct wadinfo_t {
     pub identification: FixedCStr<4>,
     pub numlumps: i32,
     pub infotableofs: i32,
 }
-#[derive(Copy, Clone)]
+#[derive(Clone, Copy)]
 pub struct UniqueLump {
     pub mission: GameMission,
     pub lumpname: &'static str,
 }
-pub const PROGRAM_PREFIX: FixedCStr<12> = FixedCStr(*b"doomgeneric\0");
 pub fn lump_name_key(s: &[u8]) -> u32 {
     let mut result: u32 = 5381;
     for &b in s.iter().take(8) {
@@ -117,7 +123,8 @@ pub fn w_add_file(
         return None;
     };
     let wad_length = fs.len(wad_file) as u32;
-    let is_wad = filename.len() >= 3 && filename[filename.len() - 3..].eq_ignore_ascii_case("wad");
+    let is_wad = filename.len() >= 3
+        && filename[filename.len() - 3..].eq_ignore_ascii_case("wad");
     let fileinfo: Vec<filelump_t> = if is_wad {
         let mut header_buf = [0u8; ::core::mem::size_of::<wadinfo_t>()];
         fs.read_at(wad_file, 0, &mut header_buf);
@@ -126,12 +133,18 @@ pub fn w_add_file(
             numlumps: le_i32(header_buf, 4),
             infotableofs: le_i32(header_buf, 8),
         };
-        if header.identification.0 != *b"IWAD" && header.identification.0 != *b"PWAD" {
+        if header.identification.0 != *b"IWAD"
+            && header.identification.0 != *b"PWAD"
+        {
             error(&format!(
                 "Wad file {filename} doesn't have IWAD or PWAD id\n",
             ));
         }
-        let mut dir_buf = vec![0u8; header.numlumps.idx() * ::core::mem::size_of::<filelump_t>()];
+        let mut dir_buf = vec![
+            0u8;
+            header.numlumps.idx()
+                * ::core::mem::size_of::<filelump_t>()
+        ];
         fs.read_at(
             wad_file,
             u64::from(header.infotableofs.cast_unsigned()),
@@ -179,7 +192,8 @@ pub fn check_num_for_name(state: &WWadState, name: &str) -> Option<LumpNum> {
             .find(|&i| state.lumpinfo[i].name.eq_str_ignore_ascii_case(name))
             .map(|i| LumpNum(i as u32));
     }
-    let bucket: u32 = lump_name_key(name.as_bytes()).wrapping_rem(state.numlumps);
+    let bucket: u32 =
+        lump_name_key(name.as_bytes()).wrapping_rem(state.numlumps);
     let mut cur = state.lumpbuckets[bucket as usize];
     while let Some(idx) = cur {
         if state.lumpinfo[idx as usize]
@@ -193,8 +207,9 @@ pub fn check_num_for_name(state: &WWadState, name: &str) -> Option<LumpNum> {
     None
 }
 pub fn get_num_for_name(state: &WWadState, name: &str) -> LumpNum {
-    check_num_for_name(state, name)
-        .unwrap_or_else(|| error(&format!("W_GetNumForName: {name} not found!")))
+    check_num_for_name(state, name).unwrap_or_else(|| {
+        error(&format!("W_GetNumForName: {name} not found!"))
+    })
 }
 pub fn lump_length(state: &WWadState, lump: LumpNum) -> i32 {
     if lump.0 >= state.numlumps {
@@ -202,12 +217,18 @@ pub fn lump_length(state: &WWadState, lump: LumpNum) -> i32 {
     }
     state.lumpinfo[lump.index()].size
 }
-pub fn read_lump(state: &WWadState, fs: &dyn DoomFileSystem, lump: LumpNum, dest: &mut [u8]) {
+pub fn read_lump(
+    state: &WWadState,
+    fs: &dyn DoomFileSystem,
+    lump: LumpNum,
+    dest: &mut [u8],
+) {
     if lump.0 >= state.numlumps {
         error(&format!("W_ReadLump: {lump} >= numlumps"));
     }
     let l = &state.lumpinfo[lump.index()];
-    let c = fs.read_at(l.wad_file, u64::from(l.position.cast_unsigned()), dest) as i32;
+    let c = fs.read_at(l.wad_file, u64::from(l.position.cast_unsigned()), dest)
+        as i32;
     if c < l.size {
         error(&format!(
             "W_ReadLump: only read {} of {} on lump {}",
@@ -220,7 +241,6 @@ pub fn lump_bytes(
     w_wad: &mut WWadState,
     lumpnum: LumpNum,
 ) -> alloc::rc::Rc<[u8]> {
-    const CACHE_PAD: usize = 128;
     if lumpnum.0 >= w_wad.numlumps {
         error(&format!("W_CacheLumpNum: {lumpnum} >= numlumps"));
     }
@@ -271,8 +291,9 @@ pub fn generate_lump_buckets(w_wad: &mut WWadState) {
     if w_wad.numlumps > 0 {
         w_wad.lumpbuckets = vec![None; w_wad.numlumps as usize];
         for i in 0..w_wad.numlumps {
-            let bucket: usize = lump_name_key(w_wad.lumpinfo[i as usize].name.as_bytes())
-                .wrapping_rem(w_wad.numlumps) as usize;
+            let bucket: usize =
+                lump_name_key(w_wad.lumpinfo[i as usize].name.as_bytes())
+                    .wrapping_rem(w_wad.numlumps) as usize;
             let old_head = w_wad.lumpbuckets[bucket];
             w_wad.lumpinfo[i as usize].next = old_head;
             w_wad.lumpbuckets[bucket] = Some(i);
@@ -299,15 +320,17 @@ static UNIQUE_LUMPS: [UniqueLump; 4] = [
 ];
 pub fn check_correct_iwad(state: &WWadState, mission: GameMission) {
     for unique in &UNIQUE_LUMPS {
-        if mission != unique.mission && check_num_for_name(state, unique.lumpname).is_some() {
+        if mission != unique.mission
+            && check_num_for_name(state, unique.lumpname).is_some()
+        {
             error(&format!(
-                    "\nYou are trying to use a {} IWAD file with the {}{} binary.\nThis isn't going to work.\nYou probably want to use the {}{} binary.",
-                    suggest_game_name(unique.mission, GameMode::Indetermined),
-                    PROGRAM_PREFIX.as_str(),
-                    game_mission_string(mission),
-                    PROGRAM_PREFIX.as_str(),
-                    game_mission_string(unique.mission),
-                ));
+                "\nYou are trying to use a {} IWAD file with the {}{} binary.\nThis isn't going to work.\nYou probably want to use the {}{} binary.",
+                suggest_game_name(unique.mission, GameMode::Indetermined),
+                PROGRAM_PREFIX.as_str(),
+                game_mission_string(mission),
+                PROGRAM_PREFIX.as_str(),
+                game_mission_string(unique.mission),
+            ));
         }
     }
 }

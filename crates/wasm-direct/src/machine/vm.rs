@@ -9,14 +9,14 @@ use std::{
     num::{NonZeroU16, NonZeroU32},
 };
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum Executor {
     #[default]
     QemuUser,
     QemuSystem,
     Native,
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, ValueEnum)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, ValueEnum)]
 enum BootKind {
     #[default]
     Kernel,
@@ -98,7 +98,8 @@ impl Options {
         if self.machine_executor == Some(Executor::QemuSystem) {
             bail!(
                 InvalidInput,
-                "CPU .poly entries use Linux syscalls; select qemu-user or native"
+                "CPU .poly entries use Linux syscalls; select qemu-user or \
+                 native"
             )
         }
         Ok(())
@@ -153,7 +154,8 @@ impl Options {
         if configured && !target.cpu() && target != Target::Dpu {
             bail!(
                 InvalidInput,
-                "VM and CPU execution options require x86_64, aarch64, rv64 or dpu"
+                "VM and CPU execution options require x86_64, aarch64, rv64 or \
+                 dpu"
             )
         }
         if configured && external_runner {
@@ -167,7 +169,8 @@ impl Options {
         {
             bail!(
                 InvalidInput,
-                "the DPU entry image uses Linux syscalls; select qemu-user or native"
+                "the DPU entry image uses Linux syscalls; select qemu-user or \
+                 native"
             )
         }
         if self.machine_timeout_ms == 0 {
@@ -382,8 +385,12 @@ impl Options {
             if let Some(path) = &self.machine_stdout {
                 std::fs::write(path, &output.stdout)?;
             }
-            #[cfg(feature = "tracing")]
-            tracing::info!(machine = target.name(), ?executor, status = ?output.status, "CPU guest completed");
+            ::wasm_direct_core::tracing::info!(
+                machine = target.name(),
+                ?executor,
+                status = ?output.status,
+                "CPU guest completed",
+            );
         }
         Ok(timings)
     }
@@ -449,7 +456,7 @@ fn validate_elf(elf: Elf<'_>) -> Result<()> {
         bail!(InvalidInput, "CPU ELF header version or size is invalid")
     }
     // ET_EXEC and ET_DYN cover fixed-address and position-independent
-    // process images. Relocatable objects and core dumps are not entries.
+    // process images, the two kinds that carry an entry.
     let kind = u16::from_le_bytes([header[16], header[17]]);
     if !matches!(kind, 2 | 3) {
         bail!(InvalidInput, "CPU ELF input is not an executable image")

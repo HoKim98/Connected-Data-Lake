@@ -69,7 +69,7 @@ RUN apt-get update && apt-get install -y \
 RUN curl --proto '=https' --tlsv1.2 -sSf 'https://sh.rustup.rs' -o '/tmp/rustup.sh' \
     && chmod u+x '/tmp/rustup.sh' \
     && '/tmp/rustup.sh' -y \
-    --component 'clippy,miri,rustfmt' \
+    --component 'clippy,rustfmt' \
     --default-toolchain 'nightly' \
     --profile 'default' \
     --target 'wasm32-wasip2' \

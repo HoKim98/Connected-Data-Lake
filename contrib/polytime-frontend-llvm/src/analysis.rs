@@ -134,12 +134,11 @@ impl ImageShape {
 /// table. Reading the payload as a table directly answers every guest this
 /// lane actually emits with "no section table", so what stood here could read
 /// back the fixtures written beside it and nothing else.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "llvm_shape",
-    level = tracing::Level::INFO,
-    skip(image),
+    level = Level::INFO,
     err(Display),
-))]
+)]
 pub fn shape(image: &[u8]) -> Result<ImageShape> {
     let ExecutableContainer { header, sections } = match container_of(image) {
         Err(error) => bail!(InvalidData, "not a container: {error}"),
@@ -225,10 +224,7 @@ fn classify(shape: &mut RecordShape, frame: Instruction<'_>) {
             shape.stack_allocations += 1;
             if let Some(bytes) = frame.operands().get(..4) {
                 shape.stack_bytes = shape.stack_bytes.saturating_add(
-                    u32::from_le_bytes(match bytes.try_into() {
-                        Err(_) => [0; 4],
-                        Ok(bytes) => bytes,
-                    }),
+                    u32::from_le_bytes(bytes.try_into().unwrap_or_default()),
                 );
             }
         }

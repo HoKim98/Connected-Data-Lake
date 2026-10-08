@@ -1,9 +1,10 @@
 //! Fixed-size arrays indexed by a C-style enum instead of a bare integer.
 //!
-//! The C code indexes tables with enum constants (`weaponowned[wp_shotgun]`); the port kept that
-//! as `weaponowned[WeaponType::Shotgun]`. [`EnumArray`] lets the enum itself be the index
-//! (`weaponowned[WeaponType::Shotgun]`), so a `PowerType` cannot index an ammo table. A plain
-//! `usize` still works for the loops that walk every slot.
+//! The C code indexes tables with enum constants (`weaponowned[wp_shotgun]`);
+//! the port kept that as `weaponowned[WeaponType::Shotgun]`. [`EnumArray`] lets
+//! the enum itself be the index (`weaponowned[WeaponType::Shotgun]`), so a
+//! `PowerType` cannot index an ammo table. A plain `usize` still works for the
+//! loops that walk every slot.
 use core::marker::PhantomData;
 use core::ops::{Index, IndexMut};
 
@@ -49,6 +50,7 @@ impl<K, V, const N: usize> EnumArray<K, V, N> {
 
 impl<K: ArrayIndex, V, const N: usize> Index<K> for EnumArray<K, V, N> {
     type Output = V;
+
     #[inline(always)]
     fn index(&self, key: K) -> &V {
         &self.0[key.slot()]
@@ -64,6 +66,7 @@ impl<K: ArrayIndex, V, const N: usize> IndexMut<K> for EnumArray<K, V, N> {
 
 impl<K, V, const N: usize> Index<usize> for EnumArray<K, V, N> {
     type Output = V;
+
     #[inline(always)]
     fn index(&self, slot: usize) -> &V {
         &self.0[slot]
@@ -78,16 +81,18 @@ impl<K, V, const N: usize> IndexMut<usize> for EnumArray<K, V, N> {
 }
 
 impl<'a, K, V, const N: usize> IntoIterator for &'a EnumArray<K, V, N> {
-    type Item = &'a V;
     type IntoIter = core::slice::Iter<'a, V>;
+    type Item = &'a V;
+
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter()
     }
 }
 
 impl<'a, K, V, const N: usize> IntoIterator for &'a mut EnumArray<K, V, N> {
-    type Item = &'a mut V;
     type IntoIter = core::slice::IterMut<'a, V>;
+    type Item = &'a mut V;
+
     fn into_iter(self) -> Self::IntoIter {
         self.0.iter_mut()
     }
@@ -108,7 +113,9 @@ impl<K, V: PartialEq, const N: usize> PartialEq for EnumArray<K, V, N> {
     }
 }
 
-impl<K, V: core::fmt::Debug, const N: usize> core::fmt::Debug for EnumArray<K, V, N> {
+impl<K, V: core::fmt::Debug, const N: usize> core::fmt::Debug
+    for EnumArray<K, V, N>
+{
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         self.0.fmt(f)
     }

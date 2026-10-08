@@ -3,16 +3,10 @@
 //! The guest carries its own portable scalar multiplication and takes its
 //! entropy from the runtime, so the same code runs on every guest target.
 
+pub use crate::consts::x25519::LEN;
+use crate::consts::x25519::{BASE, MASK, ONE, ZERO};
 /// A field element in radix 2^51.
-type Element = [u64; 5];
-
-const MASK: u64 = (1 << 51) - 1;
-
-const ZERO: Element = [0; 5];
-const ONE: Element = [1, 0, 0, 0, 0];
-
-/// The length of a scalar and of a u-coordinate.
-pub const LEN: usize = 32;
+pub(crate) type Element = [u64; 5];
 
 /// Adds two field elements.
 #[inline]
@@ -274,11 +268,6 @@ pub fn scalar_mul(scalar: &[u8; LEN], point: &[u8; LEN]) -> [u8; LEN] {
 /// Derives the public u-coordinate of a scalar.
 #[inline]
 pub fn public_key(scalar: &[u8; LEN]) -> [u8; LEN] {
-    const BASE: [u8; LEN] = {
-        let mut base = [0; LEN];
-        base[0] = 9;
-        base
-    };
     scalar_mul(scalar, &BASE)
 }
 

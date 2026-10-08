@@ -2,11 +2,11 @@
 
 exact-bucket stage의 stepped trace가 row 출력과 독립인 제어·주소만 담으면 stage는 그 call의 operator row 재생이다(`trace.rs` `ReplayEvent`, `lower/rngd/replay.rs`). 재생 stage는 static TUC command schedule 하나로 compile된다([LOWER_RNGD.md](LOWER_RNGD.md)).
 
-| 단계 | 규칙 |
-|---|---|
+| 단계 | 규칙                                                                                                                                      |
+| ---- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | 주소 | row descriptor의 address word는 invocation word의 port, arena, rewrite 상수에서 센다; arena·상수는 stage 이미지 뒤 linear memory에 놓인다 |
-| 거절 | row 하나라도 unit program이 받지 않는 stage는 CPU body로 돈다(`replay::schedulable`) |
-| 상수 | rewrite가 더한 상수(BF16 단위 행렬)는 arena 뒤 linear memory에 load 때 놓인다 |
+| CPU  | row 하나라도 unit program이 받지 않는 stage는 CPU body로 돈다(`replay::schedulable`)                                                      |
+| 상수 | rewrite가 더한 상수(BF16 단위 행렬)는 arena 뒤 linear memory에 load 때 놓인다                                                             |
 
 `plan`(layout `replay_folds`)의 rewrite는 descriptor만 읽는다.
 
@@ -36,11 +36,11 @@ gateway·stage lowering은 traced plan을 먼저, 그다음 matrix-body rewrite 
 - zeroed allocation을 읽기 전에 row들이 전부 쓰면 영 채움이 빠진다.
 - 겹치거나 이어지는 store는 store 하나로 합쳐진다.
 
-| Qwen2.5-0.5B decode layer (callee 776) | row |
-|---|---|
-| 추적된 event | row 71, store 7 |
+| Qwen2.5-0.5B decode layer (callee 776)    | row             |
+| ----------------------------------------- | --------------- |
+| 추적된 event                              | row 71, store 7 |
 | `plan` + matrix-body rewrite + `schedule` | row 33, store 1 |
-| `plan` + `schedule` | row 30, store 1 |
+| `plan` + `schedule`                       | row 30, store 1 |
 
 host에서 planned step과 추적된 row의 출력 차이는 KV·hidden 출력 relative L2 1.4e-3..1.6e-3, 결과 structure bit 동일이다(`benchmarks/rngd-schedule-*`).
 

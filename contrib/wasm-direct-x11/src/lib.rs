@@ -26,10 +26,12 @@
 //! link.
 //!
 //! Every fallible call answers [`wasm_direct_core::result::Result`], and
-//! every refusal is a [`wasm_direct_core::error::Error`] whose words go to
+//! every failure is a [`wasm_direct_core::error::Error`] whose words go to
 //! the log of `wasm-direct-core`.
 
 #![no_std]
+
+mod consts;
 
 // Connection
 pub mod display;

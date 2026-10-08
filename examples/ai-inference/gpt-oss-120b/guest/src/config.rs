@@ -50,34 +50,57 @@ pub struct Config {
 impl Config {
     /// Reads the fields from a parsed `config.json`.
     pub fn parse(value: &Value) -> Option<Self> {
-        let size = |key: &str| value.get(key).and_then(Value::as_u64).map(|size| size as usize);
-        let real = |value: &Value, key: &str| value.get(key).and_then(Value::as_f64);
+        let size = |key: &str| {
+            value
+                .get(key)
+                .and_then(Value::as_u64)
+                .map(|size| size as usize)
+        };
+        let real =
+            |value: &Value, key: &str| value.get(key).and_then(Value::as_f64);
         let hidden_size = size("hidden_size")?;
         let num_attention_heads = size("num_attention_heads")?;
         let num_hidden_layers = size("num_hidden_layers")?;
-        let rope = value.get("rope_scaling").or_else(|| value.get("rope_parameters"))?;
+        let rope = value
+            .get("rope_scaling")
+            .or_else(|| value.get("rope_parameters"))?;
         let sliding = match value.get("layer_types").and_then(Value::as_array) {
-            Some(types) => types.iter().map(|kind| kind.as_str() == Some("sliding_attention")).collect(),
-            None => (0..num_hidden_layers).map(|layer| layer % 2 == 0).collect(),
+            Some(types) => types
+                .iter()
+                .map(|kind| kind.as_str() == Some("sliding_attention"))
+                .collect(),
+            None => {
+                (0..num_hidden_layers).map(|layer| layer % 2 == 0).collect()
+            }
         };
         Some(Self {
             hidden_size,
             intermediate_size: size("intermediate_size")?,
             num_hidden_layers,
             num_attention_heads,
-            num_key_value_heads: size("num_key_value_heads").unwrap_or(num_attention_heads),
-            head_dim: size("head_dim").unwrap_or(hidden_size / num_attention_heads),
+            num_key_value_heads: size("num_key_value_heads")
+                .unwrap_or(num_attention_heads),
+            head_dim: size("head_dim")
+                .unwrap_or(hidden_size / num_attention_heads),
             num_local_experts: size("num_local_experts")?,
-            num_experts_per_tok: size("num_experts_per_tok").or_else(|| size("experts_per_token"))?,
+            num_experts_per_tok: size("num_experts_per_tok")
+                .or_else(|| size("experts_per_token"))?,
             rms_norm_eps: real(value, "rms_norm_eps")?,
             sliding_window: size("sliding_window").unwrap_or(0),
             sliding,
-            rope_theta: real(value, "rope_theta").or_else(|| real(rope, "rope_theta"))?,
+            rope_theta: real(value, "rope_theta")
+                .or_else(|| real(rope, "rope_theta"))?,
             rope_factor: real(rope, "factor")?,
             rope_beta_fast: real(rope, "beta_fast").unwrap_or(32.0),
             rope_beta_slow: real(rope, "beta_slow").unwrap_or(1.0),
-            rope_original_max_position_embeddings: real(rope, "original_max_position_embeddings")?,
-            rope_truncate: rope.get("truncate").and_then(Value::as_bool).unwrap_or(true),
+            rope_original_max_position_embeddings: real(
+                rope,
+                "original_max_position_embeddings",
+            )?,
+            rope_truncate: rope
+                .get("truncate")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             vocab_size: size("vocab_size")?,
             max_position_embeddings: size("max_position_embeddings")?,
             swiglu_limit: real(value, "swiglu_limit").unwrap_or(7.0),

@@ -20,7 +20,7 @@ use ::core::num::NonZeroU32;
 
 use ::polyasm_format::{
     access::{AddressFamily, GuardedRegisters, access},
-    bank::IntegerFile,
+    bank::{IntegerFile, SCHEMA_SLOTS},
     executable::{
         Opcode, OperandLayout, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
         PACKED_REGISTERS, PACKED_SHIFT_AMOUNT_MASK, TRANSFER_BYTES,
@@ -41,15 +41,6 @@ use crate::{
     consts::{SCRATCH, SIGN_EXTENSION_BYTE},
     rows::flattened_rows,
 };
-
-/// How many registers one instruction's schema can name.
-///
-/// Read off `polyasm-format`'s own bank width rather than restated, because
-/// the widest register schema in the registry is the format's number and a
-/// second spelling of it here would be a second thing to keep in agreement.
-/// The format declares it, so it is taken by its name and never rebuilt out
-/// of a value that happens to carry the width.
-const SCHEMA_SLOTS: usize = ::polyasm_format::bank::SCHEMA_SLOTS;
 
 /// One instruction this machine has decided to write.
 ///
@@ -147,7 +138,7 @@ pub struct Selected {
 
     /// The program counter the guest's own image gave the step.
     ///
-    /// Carried so a refusal can name where in the guest's own body it
+    /// Carried so an error can name where in the guest's own body it
     /// happened rather than in this machine's numbering.
     pub pc: u32,
 }
@@ -189,7 +180,8 @@ impl Default for Selected {
 /// Read from the schema and never from the operands, which is what makes an
 /// instruction's length decidable before the operands are encoded and a
 /// second walk able to reproduce the first walk's offsets. A schema this
-/// machine has no spelling for answers `None`, and the caller refuses.
+/// machine has no spelling for answers `None`, and the caller stops with an
+/// error.
 pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
     Some(match opcode.operand_layout() {
         OperandLayout::None => 0,
@@ -336,9 +328,9 @@ fn word(opcode: Opcode, selected: &Selected) -> Result<u32> {
 ///
 /// `distance` is what a transfer reaches, in bytes, relative to the first byte
 /// of this instruction; it is `None` where the schema names no transfer. This
-/// is where an operand that does not fit its schema is refused, `select` weighs
-/// the opcode and this weighs the operands, because only here is it known what
-/// the encoding has room for.
+/// is where an operand that does not fit its schema ends with an error,
+/// `select` weighs the opcode and this weighs the operands, because only here
+/// is it known what the encoding has room for.
 pub fn encode(
     selected: &Selected,
     distance: Option<i32>,
@@ -1349,7 +1341,8 @@ fn byte(value: u8, at: &mut usize, into: &mut [u8; SCRATCH]) -> Result<()> {
     Ok(())
 }
 
-/// Writes one immediate of `width` bytes, refusing a value that does not fit.
+/// Writes one immediate of `width` bytes, stopping at a value that does not
+/// fit.
 fn immediate(
     opcode: Opcode,
     value: i64,

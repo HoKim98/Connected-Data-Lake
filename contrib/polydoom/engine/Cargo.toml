@@ -5,17 +5,17 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
 # The engine derives from Doom2Rust and the DOOM source, both under the GNU
 # General Public License version 2 alone (`LICENSE`, `README.md`), so this
 # crate carries that license in place of the workspace one.
 license = "GPL-2.0-only"
-readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
-repository = { workspace = true }
-version = { workspace = true }
 
 [lints]
 workspace = true

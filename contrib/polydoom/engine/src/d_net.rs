@@ -1,27 +1,25 @@
 use crate::d_loop::init_net_game;
 use crate::d_loop::register_loop_callbacks;
 use crate::d_loop::start_net_game;
-use crate::d_loop::{LoopInterface, NetConnectData, NetGameSettings};
-use crate::d_main::do_advance_demo;
+use crate::d_loop::{NetConnectData, NetGameSettings};
 use crate::d_main::DMainState;
+use crate::d_main::do_advance_demo;
 use crate::d_mode::skill_from_raw;
 use crate::d_player::PlayerId;
 use crate::d_ticcmd::TicCmd;
+use crate::g_game::GGameState;
 use crate::g_game::check_demo_status;
 use crate::g_game::g_ticker;
-use crate::g_game::GGameState;
 use crate::game_state::Game;
 use crate::index::ToIndex;
 use crate::platform::DoomPlatform;
 use crate::w_wad::check_num_for_name;
 
-use crate::d_main::d_process_events;
+use crate::consts::d_net::DOOM_LOOP_INTERFACE;
 use crate::doomdef::MAXPLAYERS;
-use crate::g_game::g_build_ticcmd;
 use crate::game_state::GameState;
-use crate::m_menu::m_ticker;
-use crate::tables::ANG270;
 use crate::tables::ANG90;
+use crate::tables::ANG270;
 fn player_quit_game(state: &mut GameState, player: PlayerId) {
     state.game.g_game.playeringame[player] = false;
     state.game.g_game.players[state.game.g_game.consoleplayer].message =
@@ -30,7 +28,7 @@ fn player_quit_game(state: &mut GameState, player: PlayerId) {
         check_demo_status(state);
     }
 }
-fn run_tic(state: &mut GameState, cmds: &[TicCmd], ingame: &[bool]) {
+pub(crate) fn run_tic(state: &mut GameState, cmds: &[TicCmd], ingame: &[bool]) {
     for player in PlayerId::all() {
         if !state.game.g_game.demoplayback
             && state.game.g_game.playeringame[player]
@@ -44,12 +42,6 @@ fn run_tic(state: &mut GameState, cmds: &[TicCmd], ingame: &[bool]) {
     }
     g_ticker(state, cmds);
 }
-const DOOM_LOOP_INTERFACE: LoopInterface = LoopInterface {
-    process_events: Some(d_process_events),
-    build_ticcmd: Some(g_build_ticcmd),
-    run_tic: Some(run_tic),
-    run_menu: Some(m_ticker),
-};
 fn load_game_settings(
     d_main: &mut DMainState,
     g_game: &mut GGameState,
@@ -66,9 +58,11 @@ fn load_game_settings(
     d_main.fastparm = settings.fast_monsters != 0;
     d_main.respawnparm = settings.respawn_monsters != 0;
     g_game.timelimit = settings.timelimit;
-    g_game.consoleplayer = PlayerId(settings.consoleplayer.cast_unsigned() as u8);
+    g_game.consoleplayer =
+        PlayerId(settings.consoleplayer.cast_unsigned() as u8);
     if g_game.lowres_turn {
-        doom_println!(platform,
+        doom_println!(
+            platform,
             "NOTE: Turning resolution is reduced; this is probably because there is a client recording a Vanilla demo."
         );
     }
@@ -87,7 +81,8 @@ fn save_game_settings(game: &Game, settings: &mut NetGameSettings) {
     settings.fast_monsters = i32::from(game.d_main.fastparm);
     settings.respawn_monsters = i32::from(game.d_main.respawnparm);
     settings.timelimit = game.g_game.timelimit;
-    settings.lowres_turn = i32::from(game.options.record && !game.options.longtics);
+    settings.lowres_turn =
+        i32::from(game.options.record && !game.options.longtics);
 }
 fn init_connect_data(state: &mut GameState, connect_data: &mut NetConnectData) {
     connect_data.max_players = MAXPLAYERS;
@@ -102,8 +97,10 @@ fn init_connect_data(state: &mut GameState, connect_data: &mut NetConnectData) {
     }
     connect_data.gamemode = state.game.doomstat.gamemode as i32;
     connect_data.gamemission = state.game.doomstat.gamemission as i32;
-    connect_data.lowres_turn = i32::from(state.game.options.record && !state.game.options.longtics);
-    connect_data.is_freedoom = check_num_for_name(&state.assets.w_wad, "FREEDOOM").is_some();
+    connect_data.lowres_turn =
+        i32::from(state.game.options.record && !state.game.options.longtics);
+    connect_data.is_freedoom =
+        check_num_for_name(&state.assets.w_wad, "FREEDOOM").is_some();
 }
 pub fn connect_net_game(state: &mut GameState) {
     let mut connect_data: NetConnectData = NetConnectData {

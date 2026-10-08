@@ -2,9 +2,10 @@
 
 use alloc::{sync::Arc, vec, vec::Vec};
 
-
-use p256::{ecdh::EphemeralSecret, elliptic_curve::sec1::ToEncodedPoint, PublicKey};
-use rand_chacha::{rand_core::SeedableRng, ChaCha20Rng};
+use p256::{
+    PublicKey, ecdh::EphemeralSecret, elliptic_curve::sec1::ToEncodedPoint,
+};
+use rand_chacha::{ChaCha20Rng, rand_core::SeedableRng};
 
 use wasm_direct_core::{
     builtins,
@@ -13,6 +14,13 @@ use wasm_direct_core::{
     result::Result,
 };
 
+use crate::consts::handshake::{
+    AES_128_GCM, CERTIFICATE, CERTIFICATE_REQUEST, CERTIFICATE_SIGNATURE,
+    CHACHA20_POLY1305, CLIENT_HELLO, CLIENT_SIGNATURE_CONTEXT,
+    ECDHE_ECDSA_AES_128_GCM, ECDHE_RSA_AES_128_GCM, ENCRYPTED_EXTENSIONS,
+    FINISHED, KEY_UPDATE, RETRY_REQUEST, SECP256R1, SERVER_HELLO,
+    SIGNATURE_CONTEXT, TRUST_BUNDLE, X25519,
+};
 use crate::{
     client::Credentials,
     identity::Identity,
@@ -21,61 +29,6 @@ use crate::{
     x509::{self, SignatureKind},
     x25519,
 };
-
-/// The trust bundle the checker anchors paths in.
-const TRUST_BUNDLE: &str = "/etc/ssl/certs/ca-certificates.crt";
-
-/// The AES-GCM cipher suite the client offers.
-const AES_128_GCM: u16 = 0x1301;
-
-/// The ChaCha20-Poly1305 cipher suite the client offers.
-const CHACHA20_POLY1305: u16 = 0x1303;
-
-const ECDHE_ECDSA_AES_128_GCM: u16 = 0xc02b;
-const ECDHE_RSA_AES_128_GCM: u16 = 0xc02f;
-
-/// The group whose public value the first ClientHello carries.
-const X25519: u16 = 0x001d;
-
-/// The additional group available after a HelloRetryRequest.
-const SECP256R1: u16 = 0x0017;
-
-/// The handshake message type of a `ClientHello`.
-const CLIENT_HELLO: u8 = 1;
-
-/// The handshake message type of a `ServerHello`.
-const SERVER_HELLO: u8 = 2;
-
-/// The handshake message type of an `EncryptedExtensions`.
-const ENCRYPTED_EXTENSIONS: u8 = 8;
-
-/// The handshake message type of a `Certificate`.
-const CERTIFICATE: u8 = 11;
-
-/// The handshake message type of a `CertificateRequest`.
-const CERTIFICATE_REQUEST: u8 = 13;
-
-/// The handshake message type of a `CertificateSignature`.
-const CERTIFICATE_SIGNATURE: u8 = 15;
-
-/// The handshake message type of a `Finished`.
-const FINISHED: u8 = 20;
-
-/// The handshake message type of a `KeyUpdate`.
-const KEY_UPDATE: u8 = 24;
-
-/// The random a `HelloRetryRequest` carries in place of a server random.
-const RETRY_REQUEST: [u8; 32] = [
-    0xcf, 0x21, 0xad, 0x74, 0xe5, 0x9a, 0x61, 0x11, 0xbe, 0x1d, 0x8c, 0x02,
-    0x1e, 0x65, 0xb8, 0x91, 0xc2, 0xa2, 0x11, 0x16, 0x7a, 0xbb, 0x8c, 0x5e,
-    0x07, 0x9e, 0x09, 0xe2, 0xc8, 0xa8, 0x33, 0x9c,
-];
-
-/// The prefix a `CertificateSignature` signature covers.
-const SIGNATURE_CONTEXT: &[u8] = b"TLS 1.3, server CertificateVerify";
-
-/// The client CertificateSignature context mandated by TLS 1.3.
-const CLIENT_SIGNATURE_CONTEXT: &[u8] = b"TLS 1.3, client CertificateVerify";
 
 /// A protected connection after the handshake completes.
 pub struct Session {
@@ -235,7 +188,10 @@ fn client_hello(
         }
     });
     if body.len() - extensions_start - 2 > usize::from(u16::MAX) {
-        bail!(InvalidData, "the ClientHello extensions exceed their length field");
+        bail!(
+            InvalidData,
+            "the ClientHello extensions exceed their length field"
+        );
     }
 
     let mut message = Vec::with_capacity(body.len() + 4);
@@ -243,7 +199,9 @@ fn client_hello(
     let length = u32::try_from(body.len())
         .ok()
         .filter(|length| *length < 1 << 24)
-        .ok_or_else(|| error!(InvalidData, "the ClientHello exceeds its length field"))?;
+        .ok_or_else(|| {
+            error!(InvalidData, "the ClientHello exceeds its length field")
+        })?;
     message.extend_from_slice(&length.to_be_bytes()[1..]);
     message.extend_from_slice(&body);
     Ok(message)
@@ -269,7 +227,10 @@ enum ServerHello<'a> {
 }
 
 /// Reads the parameters carried by a ServerHello or HelloRetryRequest.
-fn server_hello<'a>(body: &'a [u8], session: &[u8; 32]) -> Result<ServerHello<'a>> {
+fn server_hello<'a>(
+    body: &'a [u8],
+    session: &[u8; 32],
+) -> Result<ServerHello<'a>> {
     let mut reader = Reader::new(body);
     if reader.short()? != 0x0303 {
         bail!(InvalidData, "the ServerHello legacy version is malformed");
@@ -285,12 +246,19 @@ fn server_hello<'a>(body: &'a [u8], session: &[u8; 32]) -> Result<ServerHello<'a
         bail!(InvalidData, "the server chose a compression method");
     }
 
-    let extensions = if reader.remaining() == 0 { &[][..] } else { reader.block16()? };
+    let extensions = if reader.remaining() == 0 {
+        &[][..]
+    } else {
+        reader.block16()?
+    };
     if reader.remaining() != 0 {
         bail!(InvalidData, "the ServerHello has trailing data");
     }
     if matches!(wire_suite, ECDHE_ECDSA_AES_128_GCM | ECDHE_RSA_AES_128_GCM) {
-        if retry || &random[24..] == b"DOWNGRD\x00" || &random[24..] == b"DOWNGRD\x01" {
+        if retry
+            || &random[24..] == b"DOWNGRD\x00"
+            || &random[24..] == b"DOWNGRD\x01"
+        {
             bail!(InvalidData, "the server changed its supported TLS version");
         }
         let mut reader = Reader::new(extensions);
@@ -307,25 +275,40 @@ fn server_hello<'a>(body: &'a [u8], session: &[u8; 32]) -> Result<ServerHello<'a
                 0 if value.is_empty() => {}
                 11 => {
                     let mut points = Reader::new(value);
-                    if !points.block8()?.contains(&0) || points.remaining() != 0 {
-                        bail!(InvalidData, "the server EC point formats are malformed");
+                    if !points.block8()?.contains(&0) || points.remaining() != 0
+                    {
+                        bail!(
+                            InvalidData,
+                            "the server EC point formats are malformed"
+                        );
                     }
                 }
                 16 => {
                     let mut protocols = Reader::new(value);
                     let mut list = Reader::new(protocols.block16()?);
                     if list.block8()? != b"http/1.1"
-                        || list.remaining() != 0 || protocols.remaining() != 0
+                        || list.remaining() != 0
+                        || protocols.remaining() != 0
                     {
-                        bail!(InvalidData, "the server selected another application protocol");
+                        bail!(
+                            InvalidData,
+                            "the server selected another application protocol"
+                        );
                     }
                 }
                 23 if value.is_empty() => extended_master = true,
                 0xff01 if value == [0] => {}
-                _ => bail!(InvalidData, "the TLS 1.2 ServerHello carries extension {kind}"),
+                _ => bail!(
+                    InvalidData,
+                    "the TLS 1.2 ServerHello carries extension {kind}"
+                ),
             }
         }
-        return Ok(ServerHello::Tls12 { suite: wire_suite, random, extended_master });
+        return Ok(ServerHello::Tls12 {
+            suite: wire_suite,
+            random,
+            extended_master,
+        });
     }
     if returned_session != session {
         bail!(InvalidData, "the server did not echo the session");
@@ -342,7 +325,10 @@ fn server_hello<'a>(body: &'a [u8], session: &[u8; 32]) -> Result<ServerHello<'a
         match kind {
             43 => {
                 if version.is_some() || value.len() != 2 {
-                    bail!(InvalidData, "the ServerHello version extension is malformed");
+                    bail!(
+                        InvalidData,
+                        "the ServerHello version extension is malformed"
+                    );
                 }
                 version = Some(Reader::new(value).short()?);
             }
@@ -366,7 +352,10 @@ fn server_hello<'a>(body: &'a [u8], session: &[u8; 32]) -> Result<ServerHello<'a
                     share = Some(value.block16()?);
                 }
                 if value.remaining() != 0 {
-                    bail!(InvalidData, "the ServerHello key share has trailing data");
+                    bail!(
+                        InvalidData,
+                        "the ServerHello key share has trailing data"
+                    );
                 }
             }
             _ => bail!(InvalidData, "the ServerHello carries extension {kind}"),
@@ -377,16 +366,31 @@ fn server_hello<'a>(body: &'a [u8], session: &[u8; 32]) -> Result<ServerHello<'a
     }
     if retry {
         if group.is_none() && cookie.is_none() {
-            bail!(InvalidData, "the retry request leaves the ClientHello unchanged");
+            bail!(
+                InvalidData,
+                "the retry request leaves the ClientHello unchanged"
+            );
         }
         if group.is_some_and(|group| group != SECP256R1) {
             bail!(InvalidData, "the retry request chose an ineligible group");
         }
-        Ok(ServerHello::Retry { suite, group, cookie })
+        Ok(ServerHello::Retry {
+            suite,
+            group,
+            cookie,
+        })
     } else {
-        let group = group.ok_or_else(|| error!(InvalidData, "the server sent no key group"))?;
-        let share = share.ok_or_else(|| error!(InvalidData, "the server sent no key share"))?;
-        Ok(ServerHello::Ready { suite, group, share })
+        let group = group.ok_or_else(|| {
+            error!(InvalidData, "the server sent no key group")
+        })?;
+        let share = share.ok_or_else(|| {
+            error!(InvalidData, "the server sent no key share")
+        })?;
+        Ok(ServerHello::Ready {
+            suite,
+            group,
+            share,
+        })
     }
 }
 
@@ -464,7 +468,10 @@ fn client_signature_message(transcript: &Sum) -> Vec<u8> {
 }
 
 /// Reads whether an initial CertificateRequest accepts the client identity.
-pub(crate) fn certificate_request(body: &[u8], scheme: Option<u16>) -> Result<bool> {
+pub(crate) fn certificate_request(
+    body: &[u8],
+    scheme: Option<u16>,
+) -> Result<bool> {
     let mut reader = Reader::new(body);
     if !reader.block8()?.is_empty() {
         bail!(
@@ -495,13 +502,16 @@ pub(crate) fn certificate_request(body: &[u8], scheme: Option<u16>) -> Result<bo
                     "the CertificateRequest signature list is malformed"
                 );
             }
-            signatures = Some(list.chunks_exact(2).any(|pair| {
+            signatures = Some(list.as_chunks::<2>().0.iter().any(|pair| {
                 Some(u16::from_be_bytes([pair[0], pair[1]])) == scheme
             }));
         }
     }
     signatures.ok_or_else(|| {
-        error!(InvalidData, "the CertificateRequest requires signature algorithms")
+        error!(
+            InvalidData,
+            "the CertificateRequest requires signature algorithms"
+        )
     })
 }
 
@@ -596,6 +606,10 @@ async fn send_plain(fd: RawFd, message: &[u8]) -> Result<()> {
 }
 
 /// Completes a full ECDHE TLS 1.2 exchange selected by the ServerHello.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the exchange continues the ClientHello state these values carry"
+)]
 async fn connect12(
     fd: RawFd,
     host: &str,
@@ -615,7 +629,10 @@ async fn connect12(
         _ => trust_roots().await?,
     };
     let now = builtins::clock::wall_clock_now().await?.as_second();
-    let mut flight = Flight { buffer: pending, offset: 0 };
+    let mut flight = Flight {
+        buffer: pending,
+        offset: 0,
+    };
     let mut chain = Vec::new();
     let mut exchange = None;
     let mut requested_identity = false;
@@ -626,13 +643,20 @@ async fn connect12(
         match kind {
             0 if body.is_empty() => continue,
             CERTIFICATE => {
-                if !chain.is_empty() || exchange.is_some() || requested_identity {
-                    bail!(InvalidData, "the TLS 1.2 Certificate is out of order");
+                if !chain.is_empty() || exchange.is_some() || requested_identity
+                {
+                    bail!(
+                        InvalidData,
+                        "the TLS 1.2 Certificate is out of order"
+                    );
                 }
                 let mut reader = Reader::new(body);
                 let mut list = Reader::new(reader.block24()?);
                 if reader.remaining() != 0 {
-                    bail!(InvalidData, "the TLS 1.2 certificate list has trailing data");
+                    bail!(
+                        InvalidData,
+                        "the TLS 1.2 certificate list has trailing data"
+                    );
                 }
                 while list.remaining() > 0 {
                     let certificate = list.block24()?;
@@ -642,17 +666,27 @@ async fn connect12(
                     chain.push(certificate.to_vec());
                 }
                 if chain.is_empty() {
-                    bail!(PermissionDenied, "the server sent an empty certificate list");
+                    bail!(
+                        PermissionDenied,
+                        "the server sent an empty certificate list"
+                    );
                 }
             }
             12 => {
-                if chain.is_empty() || exchange.is_some() || requested_identity {
-                    bail!(InvalidData, "the TLS 1.2 ServerKeyExchange is out of order");
+                if chain.is_empty() || exchange.is_some() || requested_identity
+                {
+                    bail!(
+                        InvalidData,
+                        "the TLS 1.2 ServerKeyExchange is out of order"
+                    );
                 }
                 let leaf = x509::check_chain(&chain, &roots, host, now)?;
                 let mut reader = Reader::new(body);
                 if reader.byte()? != 3 {
-                    bail!(Unsupported, "the server requires an explicit EC curve");
+                    bail!(
+                        Unsupported,
+                        "the server requires an explicit EC curve"
+                    );
                 }
                 let group = reader.short()?;
                 let peer = reader.block8()?;
@@ -660,15 +694,29 @@ async fn connect12(
                 let signature_scheme = reader.short()?;
                 let signature = reader.block16()?;
                 if reader.remaining() != 0 {
-                    bail!(InvalidData, "the ServerKeyExchange has trailing data");
+                    bail!(
+                        InvalidData,
+                        "the ServerKeyExchange has trailing data"
+                    );
                 }
                 let kind = match (suite, signature_scheme) {
-                    (ECDHE_RSA_AES_128_GCM, 0x0401) => SignatureKind::RsaPkcs1Sha256,
-                    (ECDHE_RSA_AES_128_GCM, 0x0501) => SignatureKind::RsaPkcs1Sha384,
-                    (ECDHE_RSA_AES_128_GCM, 0x0601) => SignatureKind::RsaPkcs1Sha512,
+                    (ECDHE_RSA_AES_128_GCM, 0x0401) => {
+                        SignatureKind::RsaPkcs1Sha256
+                    }
+                    (ECDHE_RSA_AES_128_GCM, 0x0501) => {
+                        SignatureKind::RsaPkcs1Sha384
+                    }
+                    (ECDHE_RSA_AES_128_GCM, 0x0601) => {
+                        SignatureKind::RsaPkcs1Sha512
+                    }
                     (ECDHE_RSA_AES_128_GCM, 0x0804..=0x0806)
-                    | (ECDHE_ECDSA_AES_128_GCM, 0x0403 | 0x0503) => scheme(signature_scheme)?,
-                    _ => bail!(Unsupported, "the server signature differs from its TLS 1.2 suite"),
+                    | (ECDHE_ECDSA_AES_128_GCM, 0x0403 | 0x0503) => {
+                        scheme(signature_scheme)?
+                    }
+                    _ => bail!(
+                        Unsupported,
+                        "the server signature differs from its TLS 1.2 suite"
+                    ),
                 };
                 let mut covered = Vec::with_capacity(64 + parameter_end);
                 covered.extend_from_slice(random);
@@ -679,50 +727,82 @@ async fn connect12(
                 builtins::clock::fill_random(&mut seed).await?;
                 let (public, shared) = match group {
                     X25519 => {
-                        let peer: &[u8; 32] = peer.try_into().map_err(|_| {
-                            error!(InvalidData, "the X25519 share has a wrong length")
-                        })?;
+                        let peer: &[u8; 32] =
+                            peer.try_into().map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "the X25519 share has a wrong length"
+                                )
+                            })?;
                         let shared = x25519::scalar_mul(&seed, peer);
                         if x25519::is_zero(&shared) {
-                            bail!(PermissionDenied, "the key exchange produced no secret");
+                            bail!(
+                                PermissionDenied,
+                                "the key exchange produced no secret"
+                            );
                         }
                         (x25519::public_key(&seed).to_vec(), shared)
                     }
                     SECP256R1 => {
                         if peer.len() != 65 || peer[0] != 4 {
-                            bail!(InvalidData, "the P-256 share requires an uncompressed point");
+                            bail!(
+                                InvalidData,
+                                "the P-256 share requires an uncompressed point"
+                            );
                         }
-                        let peer = PublicKey::from_sec1_bytes(peer).map_err(|_| {
-                            error!(InvalidData, "the server P-256 point is malformed")
-                        })?;
+                        let peer =
+                            PublicKey::from_sec1_bytes(peer).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "the server P-256 point is malformed"
+                                )
+                            })?;
                         let mut rng = ChaCha20Rng::from_seed(seed);
                         let private = EphemeralSecret::random(&mut rng);
-                        let public = private.public_key().to_encoded_point(false).as_bytes().to_vec();
+                        let public = private
+                            .public_key()
+                            .to_encoded_point(false)
+                            .as_bytes()
+                            .to_vec();
                         let secret = private.diffie_hellman(&peer);
                         let mut shared = [0; 32];
                         shared.copy_from_slice(secret.raw_secret_bytes());
                         (public, shared)
                     }
-                    _ => bail!(Unsupported, "the server selected another TLS 1.2 key group"),
+                    _ => bail!(
+                        Unsupported,
+                        "the server selected another TLS 1.2 key group"
+                    ),
                 };
                 exchange = Some((public, shared));
             }
             CERTIFICATE_REQUEST => {
                 if exchange.is_none() || requested_identity {
-                    bail!(InvalidData, "the TLS 1.2 CertificateRequest is out of order");
+                    bail!(
+                        InvalidData,
+                        "the TLS 1.2 CertificateRequest is out of order"
+                    );
                 }
                 let mut reader = Reader::new(body);
                 let types = reader.block8()?;
                 let schemes = reader.block16()?;
                 let mut authorities = Reader::new(reader.block16()?);
-                if types.is_empty() || schemes.is_empty() || schemes.len() % 2 != 0
+                if types.is_empty()
+                    || schemes.is_empty()
+                    || schemes.len() % 2 != 0
                     || reader.remaining() != 0
                 {
-                    bail!(InvalidData, "the TLS 1.2 CertificateRequest is malformed");
+                    bail!(
+                        InvalidData,
+                        "the TLS 1.2 CertificateRequest is malformed"
+                    );
                 }
                 while authorities.remaining() > 0 {
                     if authorities.block16()?.is_empty() {
-                        bail!(InvalidData, "the certificate authority name is empty");
+                        bail!(
+                            InvalidData,
+                            "the certificate authority name is empty"
+                        );
                     }
                 }
                 client_scheme = identity.and_then(|identity| {
@@ -731,15 +811,22 @@ async fn connect12(
                 requested_identity = true;
             }
             14 => {
-                if exchange.is_none() || !body.is_empty()
+                if exchange.is_none()
+                    || !body.is_empty()
                     || flight.offset != flight.buffer.len()
                 {
-                    bail!(InvalidData, "the TLS 1.2 ServerHelloDone is malformed");
+                    bail!(
+                        InvalidData,
+                        "the TLS 1.2 ServerHelloDone is malformed"
+                    );
                 }
                 transcript.extend_from_slice(&message);
                 break;
             }
-            _ => bail!(InvalidData, "the TLS 1.2 server sent message type {kind}"),
+            _ => bail!(
+                InvalidData,
+                "the TLS 1.2 server sent message type {kind}"
+            ),
         }
         transcript.extend_from_slice(&message);
     }
@@ -757,7 +844,9 @@ async fn connect12(
     let length = u8::try_from(public.len())
         .ok()
         .filter(|length| *length < u8::MAX)
-        .ok_or_else(|| error!(InvalidData, "the key share exceeds its length field"))?;
+        .ok_or_else(|| {
+            error!(InvalidData, "the key share exceeds its length field")
+        })?;
     let mut message = vec![16, 0, 0, length + 1, length];
     message.extend_from_slice(&public);
     send_plain(fd, &message).await?;
@@ -765,7 +854,12 @@ async fn connect12(
 
     let mut master = [0; 48];
     if extended_master {
-        schedule::prf12(&shared, b"extended master secret", &schedule::sum(&transcript), &mut master);
+        schedule::prf12(
+            &shared,
+            b"extended master secret",
+            &schedule::sum(&transcript),
+            &mut master,
+        );
     } else {
         let mut seed = Vec::with_capacity(64);
         seed.extend_from_slice(random);
@@ -797,14 +891,22 @@ async fn connect12(
     record::write_record(fd, record::CHANGE_CIPHER_SPEC, &[1], false).await?;
     let mut message = vec![FINISHED, 0, 0, 12];
     let mut closing = [0; 12];
-    schedule::prf12(&master, b"client finished", &schedule::sum(&transcript), &mut closing);
+    schedule::prf12(
+        &master,
+        b"client finished",
+        &schedule::sum(&transcript),
+        &mut closing,
+    );
     message.extend_from_slice(&closing);
     client.send(fd, record::HANDSHAKE, &message).await?;
     transcript.extend_from_slice(&message);
 
     let (kind, body) = record::read_record(fd).await?;
     if kind != record::CHANGE_CIPHER_SPEC || body != [1] {
-        bail!(InvalidData, "the TLS 1.2 server requires ChangeCipherSpec before Finished");
+        bail!(
+            InvalidData,
+            "the TLS 1.2 server requires ChangeCipherSpec before Finished"
+        );
     }
     let mut flight = Flight::new();
     let (kind, message) = match flight.next(fd, &mut server).await {
@@ -816,8 +918,14 @@ async fn connect12(
             return Err(error);
         }
     };
-    schedule::prf12(&master, b"server finished", &schedule::sum(&transcript), &mut closing);
-    if kind != FINISHED || message.get(4..) != Some(closing.as_slice())
+    schedule::prf12(
+        &master,
+        b"server finished",
+        &schedule::sum(&transcript),
+        &mut closing,
+    );
+    if kind != FINISHED
+        || message.get(4..) != Some(closing.as_slice())
         || flight.offset != flight.buffer.len()
     {
         let _ = client.send(fd, record::ALERT, &[2, 51]).await;
@@ -829,8 +937,8 @@ async fn connect12(
 /// Consumes the whole post handshake messages and reports a `KeyUpdate`.
 ///
 /// A session ticket spans one or more records, so the bytes wait in
-/// `pending` until their message is whole. RFC 8446 ends a record at a `KeyUpdate`, so the
-/// record after it uses the next secret.
+/// `pending` until their message is whole. RFC 8446 ends a record at a
+/// `KeyUpdate`, so the record after it uses the next secret.
 pub fn take_key_update(pending: &mut Vec<u8>) -> Result<Option<bool>> {
     let mut offset = 0;
     let mut requested = None;
@@ -849,7 +957,10 @@ pub fn take_key_update(pending: &mut Vec<u8>) -> Result<Option<bool>> {
             requested = Some(match pending[offset + 4] {
                 0 => false,
                 1 => true,
-                _ => bail!(InvalidData, "a KeyUpdate request must be zero or one"),
+                _ => bail!(
+                    InvalidData,
+                    "a KeyUpdate request must be zero or one"
+                ),
             });
         }
         offset += 4 + length;
@@ -870,10 +981,7 @@ pub async fn connect(
     let identity = match credentials {
         Some(credentials) => {
             if credentials.ca_pem.len() > 1024 * 1024 {
-                bail!(
-                    InvalidInput,
-                    "the explicit trust bundle is too large"
-                );
+                bail!(InvalidInput, "the explicit trust bundle is too large");
             }
             if credentials.client_cert_pem.is_empty()
                 != credentials.client_key_pem.is_empty()
@@ -904,9 +1012,13 @@ pub async fn connect(
     let mut p256_private = None;
     let mut retry_suite = None;
 
-    let mut transcript = client_hello(&random, &session, group, &share, host, None)?;
-    for (index, fragment) in transcript.chunks(record::PLAINTEXT_MAX).enumerate() {
-        record::write_record(fd, record::HANDSHAKE, fragment, index == 0).await?;
+    let mut transcript =
+        client_hello(&random, &session, group, &share, host, None)?;
+    for (index, fragment) in
+        transcript.chunks(record::PLAINTEXT_MAX).enumerate()
+    {
+        record::write_record(fd, record::HANDSHAKE, fragment, index == 0)
+            .await?;
     }
 
     let (suite, shared) = loop {
@@ -918,26 +1030,53 @@ pub async fn connect(
                     suffix == b"DOWNGRD\x00" || suffix == b"DOWNGRD\x01"
                 }) {
                     let _ = record::write_record(
-                        fd, record::ALERT, &[2, 47], false,
-                    ).await;
+                        fd,
+                        record::ALERT,
+                        &[2, 47],
+                        false,
+                    )
+                    .await;
                 }
                 return Err(error);
             }
         };
         match hello {
-            ServerHello::Tls12 { suite, random: peer_random, extended_master } => {
+            ServerHello::Tls12 {
+                suite,
+                random: peer_random,
+                extended_master,
+            } => {
                 if retry_suite.is_some() {
-                    bail!(InvalidData, "the server changed the retry TLS version");
+                    bail!(
+                        InvalidData,
+                        "the server changed the retry TLS version"
+                    );
                 }
                 transcript.extend_from_slice(&body);
                 return connect12(
-                    fd, host, credentials, identity.as_ref(), &random,
-                    peer_random, suite, extended_master, transcript, pending,
-                ).await;
+                    fd,
+                    host,
+                    credentials,
+                    identity.as_ref(),
+                    &random,
+                    peer_random,
+                    suite,
+                    extended_master,
+                    transcript,
+                    pending,
+                )
+                .await;
             }
-            ServerHello::Retry { suite, group: selected, cookie } => {
+            ServerHello::Retry {
+                suite,
+                group: selected,
+                cookie,
+            } => {
                 if !pending.is_empty() {
-                    bail!(InvalidData, "the retry request has trailing messages");
+                    bail!(
+                        InvalidData,
+                        "the retry request has trailing messages"
+                    );
                 }
                 if retry_suite.is_some() {
                     bail!(InvalidData, "the server repeated HelloRetryRequest");
@@ -948,52 +1087,97 @@ pub async fn connect(
                     builtins::clock::fill_random(&mut seed).await?;
                     let mut rng = ChaCha20Rng::from_seed(seed);
                     let secret = EphemeralSecret::random(&mut rng);
-                    share = secret.public_key().to_encoded_point(false).as_bytes().to_vec();
+                    share = secret
+                        .public_key()
+                        .to_encoded_point(false)
+                        .as_bytes()
+                        .to_vec();
                     p256_private = Some(secret);
                     group = selected;
                 }
-                let next = client_hello(&random, &session, group, &share, host, cookie)?;
+                let next = client_hello(
+                    &random, &session, group, &share, host, cookie,
+                )?;
                 let first = schedule::sum(&transcript);
                 transcript.clear();
                 transcript.extend_from_slice(&[254, 0, 0, 32]);
                 transcript.extend_from_slice(&first);
                 transcript.extend_from_slice(&body);
                 transcript.extend_from_slice(&next);
-                record::write_record(fd, record::CHANGE_CIPHER_SPEC, &[1], false).await?;
+                record::write_record(
+                    fd,
+                    record::CHANGE_CIPHER_SPEC,
+                    &[1],
+                    false,
+                )
+                .await?;
                 for fragment in next.chunks(record::PLAINTEXT_MAX) {
-                    record::write_record(fd, record::HANDSHAKE, fragment, false).await?;
+                    record::write_record(
+                        fd,
+                        record::HANDSHAKE,
+                        fragment,
+                        false,
+                    )
+                    .await?;
                 }
             }
-            ServerHello::Ready { suite, group: selected, share: peer } => {
+            ServerHello::Ready {
+                suite,
+                group: selected,
+                share: peer,
+            } => {
                 if !pending.is_empty() {
-                    bail!(InvalidData, "the TLS 1.3 ServerHello has trailing messages");
+                    bail!(
+                        InvalidData,
+                        "the TLS 1.3 ServerHello has trailing messages"
+                    );
                 }
                 if retry_suite.is_some_and(|previous| previous != suite) {
-                    bail!(InvalidData, "the server changed the retry cipher suite");
+                    bail!(
+                        InvalidData,
+                        "the server changed the retry cipher suite"
+                    );
                 }
                 if selected != group {
-                    bail!(InvalidData, "the server selected a different key group");
+                    bail!(
+                        InvalidData,
+                        "the server selected a different key group"
+                    );
                 }
                 let shared = match p256_private.as_ref() {
                     Some(private) => {
                         if peer.len() != 65 || peer[0] != 4 {
-                            bail!(InvalidData, "the P-256 share requires an uncompressed point");
+                            bail!(
+                                InvalidData,
+                                "the P-256 share requires an uncompressed point"
+                            );
                         }
-                        let peer = PublicKey::from_sec1_bytes(peer).map_err(|_| {
-                            error!(InvalidData, "the server P-256 point is malformed")
-                        })?;
+                        let peer =
+                            PublicKey::from_sec1_bytes(peer).map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "the server P-256 point is malformed"
+                                )
+                            })?;
                         let secret = private.diffie_hellman(&peer);
                         let mut shared = [0; 32];
                         shared.copy_from_slice(secret.raw_secret_bytes());
                         shared
                     }
                     None => {
-                        let peer: &[u8; 32] = peer.try_into().map_err(|_| {
-                            error!(InvalidData, "the X25519 share has a wrong length")
-                        })?;
+                        let peer: &[u8; 32] =
+                            peer.try_into().map_err(|_| {
+                                error!(
+                                    InvalidData,
+                                    "the X25519 share has a wrong length"
+                                )
+                            })?;
                         let shared = x25519::scalar_mul(&private, peer);
                         if x25519::is_zero(&shared) {
-                            bail!(PermissionDenied, "the key exchange produced no secret");
+                            bail!(
+                                PermissionDenied,
+                                "the key exchange produced no secret"
+                            );
                         }
                         shared
                     }
@@ -1017,7 +1201,8 @@ pub async fn connect(
     let mut server = Protection::new(&server_secret, suite)?;
 
     if retry_suite.is_none() {
-        record::write_record(fd, record::CHANGE_CIPHER_SPEC, &[1], false).await?;
+        record::write_record(fd, record::CHANGE_CIPHER_SPEC, &[1], false)
+            .await?;
     }
 
     let roots = match credentials {
@@ -1124,7 +1309,8 @@ pub async fn connect(
             let body_length = 4_u32 + u32::from(length);
             let mut inspection = vec![CERTIFICATE_SIGNATURE];
             inspection.extend_from_slice(&body_length.to_be_bytes()[1..]);
-            inspection.extend_from_slice(&identity.signature_scheme().to_be_bytes());
+            inspection
+                .extend_from_slice(&identity.signature_scheme().to_be_bytes());
             inspection.extend_from_slice(&length.to_be_bytes());
             inspection.extend_from_slice(&signature);
             send_handshake(fd, &mut client, &inspection).await?;
@@ -1139,8 +1325,9 @@ pub async fn connect(
         schedule::finished_data(&client_secret, &schedule::sum(&transcript));
     let mut finished = Vec::with_capacity(4 + client_finished.len());
     finished.push(FINISHED);
-    let length = u8::try_from(client_finished.len())
-        .map_err(|_| error!(InvalidData, "the Finished data exceeds its length field"))?;
+    let length = u8::try_from(client_finished.len()).map_err(|_| {
+        error!(InvalidData, "the Finished data exceeds its length field")
+    })?;
     finished.extend_from_slice(&[0, 0, length]);
     finished.extend_from_slice(&client_finished);
     client.send(fd, record::HANDSHAKE, &finished).await?;
@@ -1148,15 +1335,13 @@ pub async fn connect(
     let derived =
         schedule::derive_secret(&handshake, "derived", &schedule::sum(&[]));
     let master = schedule::extract(&derived, &ZERO);
-    let client = Protection::new(&schedule::derive_secret(
-        &master,
-        "c ap traffic",
-        &closing,
-    ), suite)?;
-    let server = Protection::new(&schedule::derive_secret(
-        &master,
-        "s ap traffic",
-        &closing,
-    ), suite)?;
+    let client = Protection::new(
+        &schedule::derive_secret(&master, "c ap traffic", &closing),
+        suite,
+    )?;
+    let server = Protection::new(
+        &schedule::derive_secret(&master, "s ap traffic", &closing),
+        suite,
+    )?;
     Ok(Session { client, server })
 }

@@ -13,7 +13,10 @@ use crate::dns::{PORT, answer_length, first_address, nameserver, question};
 
 /// Resolves a name to one IPv4 address, or answers `Ok(None)` when `halt`
 /// ends the lookup first.
-pub(super) async fn resolve(host: &str, halt: &dyn Halt) -> Result<Option<Ipv4Addr>> {
+pub(super) async fn resolve(
+    host: &str,
+    halt: &dyn Halt,
+) -> Result<Option<Ipv4Addr>> {
     if let Ok(address) = host.parse::<Ipv4Addr>() {
         return Ok(Some(address));
     }
@@ -22,7 +25,9 @@ pub(super) async fn resolve(host: &str, halt: &dyn Halt) -> Result<Option<Ipv4Ad
     }
     let resolver = nameserver().await?;
     let (id, message) = question(host).await?;
-    let Some(socket) = connect_halting(SocketAddr::from((resolver, PORT)), halt).await? else {
+    let Some(socket) =
+        connect_halting(SocketAddr::from((resolver, PORT)), halt).await?
+    else {
         return Ok(None);
     };
     let fd = socket.as_raw_fd();

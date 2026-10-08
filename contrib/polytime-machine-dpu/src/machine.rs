@@ -10,16 +10,16 @@
 //!   it takes a record and answers a status. A data-path unit's real interface
 //!   is a descriptor arriving on a queue and a completion being posted
 //!   afterwards, with nobody waiting in between. There is no way in this trait
-//!   to say "this record is what runs when something arrives", so entering is
-//!   refused and the arrangement is left to whatever loads the image.
+//!   to say "this record is what runs when something arrives", so entering ends
+//!   with an error and the arrangement belongs to whatever loads the image.
 //! * **A host call is a bus crossing and the trait models it as a call.**
 //!   Reaching the host is a doorbell write and a completion poll costing
 //!   microseconds, during which the unit should be running one of its other
 //!   threads. Saying so needs a record that can end and resume, and PolyASM
 //!   already has one: [`::polyasm_format::work::Role::Poll`]. So
-//!   [`Emitter::emit_CallIndirectHost`] and every host-runtime role are refused
-//!   here and a record that must reach the host is written as a work's `poll`
-//!   instead. The GPU machine arrives at the same seam from the other
+//!   [`Emitter::emit_CallIndirectHost`] and every host-runtime role end with an
+//!   error here and a record that must reach the host is written as a work's
+//!   `poll` instead. The GPU machine arrives at the same seam from the other
 //!   direction.
 //! * **The window has to be registered and nothing can say that it is.** A
 //!   guest address here is an offset into memory the driver mapped for the bus.
@@ -54,8 +54,8 @@ use wasm_direct_core::{
 };
 
 use crate::{
-    consts::REGISTERS as CONVENTION,
-    emit, float,
+    consts::{FLOAT_REGISTERS, REGISTERS as CONVENTION},
+    emit,
     options::{Configuration, DpuMachineOptions},
     select::{self, Selected},
     sink::Sink,
@@ -238,7 +238,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
     /// Two answers are worth reading twice. `vector128` is false although the
     /// hardware has a vector unit: this machine writes none, and a placement
     /// decision has to read what the machine says rather than what the part
-    /// number implies, or it will place a record that is then refused.
+    /// number implies, so every record it places runs.
     /// `floating` is false for the same reason.
     ///
     /// `ordering` is relaxed, because the unit sees host memory through a bus
@@ -259,12 +259,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
                 Ok(Some(division)) => Banks {
                     floating: Some(u32::from(division)),
                     vector: Some(u32::from(
-                        float::FLOAT_REGISTERS.saturating_sub(division),
+                        FLOAT_REGISTERS.saturating_sub(division),
                     )),
                     vector_over_floating: Some(u32::from(division)),
                 },
                 Ok(None) | Err(_) => Banks {
-                    floating: Some(u32::from(float::FLOAT_REGISTERS)),
+                    floating: Some(u32::from(FLOAT_REGISTERS)),
                     vector: None,
                     vector_over_floating: None,
                 },
@@ -308,7 +308,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
         &mut self.registers
     }
 
-    /// Refuses to run what it wrote.
+    /// Answers an error: the device runs what this machine writes.
     ///
     /// A body here is what runs when a descriptor arrives, not something a
     /// caller enters. Answering a status synchronously would be answering for
@@ -322,7 +322,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Environment
         )
     }
 
-    /// Refuses a host call, which is a bus crossing on this device.
+    /// Answers a host call with an error: on this device it is a bus
+    /// crossing.
     #[inline]
     fn call(&mut self, _calling: Calling<'_>) -> Result<usize> {
         bail!(
@@ -468,12 +469,12 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
     }
 
     #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "dpu_open",
-        level = tracing::Level::INFO,
-        skip(self),
+        level = Level::INFO,
+        fields(record = ?record),
         err(Display),
-    ))]
+    )]
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {
             bail!(InvalidInput, "a record opened while one is already open")
@@ -561,7 +562,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
 
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
-        self.write(|sink, _| emit::trap(sink, trapped.refusal.code()))
+        self.write(|sink, _| emit::trap(sink, trapped.reason.code()))
     }
 
     #[inline]

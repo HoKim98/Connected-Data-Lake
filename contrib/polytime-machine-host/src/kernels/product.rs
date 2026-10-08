@@ -12,10 +12,13 @@
 //! one pass over B ([`product`]); more rows pack B into a panel of binary32
 //! columns that every block of six rows reads from cache ([`packed`]).
 
-#[allow(unused_imports)]
-use std::{prelude::rust_2024::*, eprintln, format, println, thread_local, vec};
+#[cfg(target_arch = "x86_64")]
 use ::wasm_direct_core::math::kernel::code;
+use std::{prelude::rust_2024::*, thread_local};
 
+pub(crate) use crate::consts::kernels::product::BLOCK_ROWS;
+#[cfg(target_arch = "x86_64")]
+use crate::consts::kernels::product::{AHEAD, PANEL_DEPTH, STAGE};
 use crate::kernels::element::{get32, size};
 
 /// The B operand of one product: element `(depth, column)` stands at
@@ -34,7 +37,8 @@ unsafe impl Send for Side {}
 unsafe impl Sync for Side {}
 
 /// How a road walks B.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg(target_arch = "x86_64")]
+#[derive(Clone, Copy, Eq, PartialEq)]
 enum Layout {
     /// Depth contiguous: sixteen columns transposed per tile.
     Columns,
@@ -45,6 +49,7 @@ enum Layout {
 }
 
 impl Side {
+    #[cfg(target_arch = "x86_64")]
     fn layout(&self) -> Layout {
         if self.column_stride == 1 {
             Layout::Rows
@@ -57,21 +62,13 @@ impl Side {
 
     #[inline(always)]
     unsafe fn at(&self, depth: usize, column: usize) -> *const u8 {
-        let offset = depth as isize * self.depth_stride + column as isize * self.column_stride;
+        let offset = depth as isize * self.depth_stride
+            + column as isize * self.column_stride;
         unsafe { self.base.offset(offset * size(self.code) as isize) }
     }
 }
 
-/// How many rows one block of the packed road holds.
-pub(crate) const BLOCK_ROWS: usize = 120;
-/// How many depth steps one panel of the packed road holds.
-const PANEL_DEPTH: usize = 192;
-/// How many bytes ahead of its tile the streaming road asks for each
-/// column's next line.
-const AHEAD: usize = 1024;
-/// How many depth steps of each column the staged road copies at a time.
-const STAGE: usize = 16384;
-
+#[cfg(target_arch = "x86_64")]
 thread_local! {
     /// The staged road's buffer: sixteen columns of [`STAGE`] depth steps.
     static STAGED: ::std::cell::RefCell<Vec<u16>> = const { ::std::cell::RefCell::new(Vec::new()) };
@@ -85,7 +82,15 @@ thread_local! {
 /// Every row of A holds `depth` binary32 values; B holds every element the
 /// side names for the depth and columns; `out` holds the rows written,
 /// each padded to a whole multiple of sixteen columns.
-pub(crate) unsafe fn product(rows: &[*const f32], b: &Side, depth: usize, first: usize, last: usize, out: *mut f32, stride: usize) {
+pub(crate) unsafe fn product(
+    rows: &[*const f32],
+    b: &Side,
+    depth: usize,
+    first: usize,
+    last: usize,
+    out: *mut f32,
+    stride: usize,
+) {
     #[cfg(target_arch = "x86_64")]
     if crate::kernels::x86::detected() {
         unsafe { roads::product(rows, b, depth, first, last, out, stride) };
@@ -112,19 +117,39 @@ pub(crate) unsafe fn packed(
 ) {
     #[cfg(target_arch = "x86_64")]
     if crate::kernels::x86::detected() {
-        unsafe { roads::packed(rows, b, depth, first, last, out, stride, panel) };
+        unsafe {
+            roads::packed(rows, b, depth, first, last, out, stride, panel)
+        };
         return;
     }
     let _ = panel;
     for start in (0..rows.len()).step_by(8) {
         let end = (start + 8).min(rows.len());
-        unsafe { portable(&rows[start..end], b, depth, first, last, out.add(start * stride), stride) };
+        unsafe {
+            portable(
+                &rows[start..end],
+                b,
+                depth,
+                first,
+                last,
+                out.add(start * stride),
+                stride,
+            )
+        };
     }
 }
 
 /// The road for hosts with no vector road: sixteen independent sums per
 /// column block, in the same order.
-unsafe fn portable(rows: &[*const f32], b: &Side, depth: usize, first: usize, last: usize, out: *mut f32, stride: usize) {
+unsafe fn portable(
+    rows: &[*const f32],
+    b: &Side,
+    depth: usize,
+    first: usize,
+    last: usize,
+    out: *mut f32,
+    stride: usize,
+) {
     let mut column = first;
     while column < last {
         let width = 16.min(last - column);
@@ -133,12 +158,15 @@ unsafe fn portable(rows: &[*const f32], b: &Side, depth: usize, first: usize, la
             for step in 0..depth {
                 let input = unsafe { *a.add(step) };
                 for (lane, sum) in sums.iter_mut().enumerate().take(width) {
-                    let weight = unsafe { get32(b.code, b.at(step, column + lane), 0) };
+                    let weight =
+                        unsafe { get32(b.code, b.at(step, column + lane), 0) };
                     *sum += weight * input;
                 }
             }
             for (lane, sum) in sums.iter().enumerate().take(width) {
-                unsafe { *out.add(row * stride + column - first + lane) = *sum };
+                unsafe {
+                    *out.add(row * stride + column - first + lane) = *sum
+                };
             }
         }
         column += width;
@@ -157,13 +185,24 @@ mod roads {
         ($sums:ident, $a:ident, $value:expr, $step:expr) => {{
             let value = $value;
             for row in 0..R {
-                $sums[row] = _mm512_add_ps($sums[row], _mm512_mul_ps(value, _mm512_set1_ps(*$a[row].add($step))));
+                $sums[row] = _mm512_add_ps(
+                    $sums[row],
+                    _mm512_mul_ps(value, _mm512_set1_ps(*$a[row].add($step))),
+                );
             }
         }};
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
-    pub(super) unsafe fn product(rows: &[*const f32], b: &Side, depth: usize, first: usize, last: usize, out: *mut f32, stride: usize) {
+    pub(super) unsafe fn product(
+        rows: &[*const f32],
+        b: &Side,
+        depth: usize,
+        first: usize,
+        last: usize,
+        out: *mut f32,
+        stride: usize,
+    ) {
         match rows.len() {
             0 => {}
             1 => by_rows::<1>(rows, b, depth, first, last, out, stride),
@@ -178,7 +217,15 @@ mod roads {
     }
 
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
-    unsafe fn by_rows<const R: usize>(rows: &[*const f32], b: &Side, depth: usize, first: usize, last: usize, out: *mut f32, stride: usize) {
+    unsafe fn by_rows<const R: usize>(
+        rows: &[*const f32],
+        b: &Side,
+        depth: usize,
+        first: usize,
+        last: usize,
+        out: *mut f32,
+        stride: usize,
+    ) {
         let mut a = [::core::ptr::null::<f32>(); R];
         a.copy_from_slice(&rows[..R]);
         let layout = b.layout();
@@ -186,14 +233,26 @@ mod roads {
         while column < last {
             let width = 16.min(last - column);
             let sums = match (layout, b.code) {
-                (Layout::Columns, code::BF16) => columns_staged::<R>(&a, b, depth, column, width),
-                (Layout::Columns, code::F32) => columns_word::<R, false>(&a, b, depth, column, width),
-                (Layout::Columns, _) => columns_word::<R, true>(&a, b, depth, column, width),
+                (Layout::Columns, code::BF16) => {
+                    columns_staged::<R>(&a, b, depth, column, width)
+                }
+                (Layout::Columns, code::F32) => {
+                    columns_word::<R, false>(&a, b, depth, column, width)
+                }
+                (Layout::Columns, _) => {
+                    columns_word::<R, true>(&a, b, depth, column, width)
+                }
                 (Layout::Rows, _) => rows_of::<R>(&a, b, depth, column, width),
-                (Layout::General, _) => general::<R>(&a, b, depth, column, width),
+                (Layout::General, _) => {
+                    general::<R>(&a, b, depth, column, width)
+                }
             };
             for (row, sum) in sums.iter().enumerate() {
-                _mm512_mask_storeu_ps(out.add(row * stride + column - first), lanes(width), *sum);
+                _mm512_mask_storeu_ps(
+                    out.add(row * stride + column - first),
+                    lanes(width),
+                    *sum,
+                );
             }
             column += width;
         }
@@ -204,7 +263,13 @@ mod roads {
     /// that stays in cache, so memory streams one long run per column at a
     /// time, and the transposing road reads the buffer.
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
-    unsafe fn columns_staged<const R: usize>(a: &[*const f32; R], b: &Side, depth: usize, column: usize, width: usize) -> [__m512; R] {
+    unsafe fn columns_staged<const R: usize>(
+        a: &[*const f32; R],
+        b: &Side,
+        depth: usize,
+        column: usize,
+        width: usize,
+    ) -> [__m512; R] {
         STAGED.with(|staged| {
             let mut staged = staged.borrow_mut();
             if staged.len() < 16 * STAGE {
@@ -217,21 +282,36 @@ mod roads {
                 let count = STAGE.min(depth - block);
                 // Columns that follow each other in memory are one run, read
                 // front to back in one copy.
-                let stride = if count == depth && b.column_stride == depth as isize {
-                    ::core::ptr::copy_nonoverlapping(b.at(0, column).cast::<u16>(), buffer, width * depth);
-                    depth
-                } else {
-                    for lane in 0..width {
-                        ::core::ptr::copy_nonoverlapping(b.at(block, column + lane).cast::<u16>(), buffer.add(lane * STAGE), count);
-                    }
-                    STAGE
+                let stride =
+                    if count == depth && b.column_stride == depth as isize {
+                        ::core::ptr::copy_nonoverlapping(
+                            b.at(0, column).cast::<u16>(),
+                            buffer,
+                            width * depth,
+                        );
+                        depth
+                    } else {
+                        for lane in 0..width {
+                            ::core::ptr::copy_nonoverlapping(
+                                b.at(block, column + lane).cast::<u16>(),
+                                buffer.add(lane * STAGE),
+                                count,
+                            );
+                        }
+                        STAGE
+                    };
+                let side = Side {
+                    base: buffer.cast_const().cast(),
+                    code: code::BF16,
+                    depth_stride: 1,
+                    column_stride: stride as isize,
                 };
-                let side = Side { base: buffer.cast_const().cast(), code: code::BF16, depth_stride: 1, column_stride: stride as isize };
                 let mut shifted = [::core::ptr::null::<f32>(); R];
                 for (row, held) in shifted.iter_mut().enumerate() {
                     *held = a[row].add(block);
                 }
-                sums = columns_brain::<R>(sums, &shifted, &side, count, 0, width);
+                sums =
+                    columns_brain::<R>(sums, &shifted, &side, count, 0, width);
                 block += count;
             }
             sums
@@ -244,7 +324,14 @@ mod roads {
     /// halves are depth steps `2j` and `2j + 1`. Each column's line
     /// [`AHEAD`] bytes further on is asked for one tile early.
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
-    unsafe fn columns_brain<const R: usize>(mut sums: [__m512; R], a: &[*const f32; R], b: &Side, depth: usize, column: usize, width: usize) -> [__m512; R] {
+    unsafe fn columns_brain<const R: usize>(
+        mut sums: [__m512; R],
+        a: &[*const f32; R],
+        b: &Side,
+        depth: usize,
+        column: usize,
+        width: usize,
+    ) -> [__m512; R] {
         let mut starts = [::core::ptr::null::<u8>(); 16];
         for (lane, start) in starts.iter_mut().enumerate().take(width) {
             *start = b.at(0, column + lane);
@@ -254,26 +341,61 @@ mod roads {
         let mut step = 0;
         while step < depth {
             let count = 32.min(depth - step);
-            let mask = if count == 32 { u32::MAX } else { (1_u32 << count) - 1 };
+            let mask = if count == 32 {
+                u32::MAX
+            } else {
+                (1_u32 << count) - 1
+            };
             let mut tile = [_mm512_setzero_si512(); 16];
             let ahead = step * 2 + AHEAD;
             for lane in 0..width {
                 if ahead < reach {
                     _mm_prefetch::<_MM_HINT_T0>(starts[lane].add(ahead).cast());
                 }
-                tile[lane] = _mm512_maskz_loadu_epi16(mask, starts[lane].add(step * 2).cast());
+                tile[lane] = _mm512_maskz_loadu_epi16(
+                    mask,
+                    starts[lane].add(step * 2).cast(),
+                );
             }
             transpose(&mut tile);
             if count == 32 {
-                for pair in 0..16 {
-                    accumulate!(sums, a, _mm512_castsi512_ps(_mm512_slli_epi32::<16>(tile[pair])), step + 2 * pair);
-                    accumulate!(sums, a, _mm512_castsi512_ps(_mm512_and_si512(tile[pair], high)), step + 2 * pair + 1);
+                for (pair, &transposed) in tile.iter().enumerate() {
+                    accumulate!(
+                        sums,
+                        a,
+                        _mm512_castsi512_ps(_mm512_slli_epi32::<16>(
+                            transposed
+                        )),
+                        step + 2 * pair
+                    );
+                    accumulate!(
+                        sums,
+                        a,
+                        _mm512_castsi512_ps(_mm512_and_si512(transposed, high)),
+                        step + 2 * pair + 1
+                    );
                 }
             } else {
-                for pair in 0..count.div_ceil(2) {
-                    accumulate!(sums, a, _mm512_castsi512_ps(_mm512_slli_epi32::<16>(tile[pair])), step + 2 * pair);
+                for (pair, &transposed) in
+                    tile.iter().enumerate().take(count.div_ceil(2))
+                {
+                    accumulate!(
+                        sums,
+                        a,
+                        _mm512_castsi512_ps(_mm512_slli_epi32::<16>(
+                            transposed
+                        )),
+                        step + 2 * pair
+                    );
                     if 2 * pair + 1 < count {
-                        accumulate!(sums, a, _mm512_castsi512_ps(_mm512_and_si512(tile[pair], high)), step + 2 * pair + 1);
+                        accumulate!(
+                            sums,
+                            a,
+                            _mm512_castsi512_ps(_mm512_and_si512(
+                                transposed, high
+                            )),
+                            step + 2 * pair + 1
+                        );
                     }
                 }
             }
@@ -304,19 +426,35 @@ mod roads {
             let mut tile = [_mm512_setzero_si512(); 16];
             for lane in 0..width {
                 tile[lane] = if HALF {
-                    _mm512_castps_si512(widen_half(_mm256_maskz_loadu_epi16(mask, starts[lane].add(step * 2).cast())))
+                    _mm512_castps_si512(widen_half(_mm256_maskz_loadu_epi16(
+                        mask,
+                        starts[lane].add(step * 2).cast(),
+                    )))
                 } else {
-                    _mm512_maskz_loadu_epi32(mask, starts[lane].add(step * 4).cast())
+                    _mm512_maskz_loadu_epi32(
+                        mask,
+                        starts[lane].add(step * 4).cast(),
+                    )
                 };
             }
             transpose(&mut tile);
             if count == 16 {
-                for word in 0..16 {
-                    accumulate!(sums, a, _mm512_castsi512_ps(tile[word]), step + word);
+                for (word, &transposed) in tile.iter().enumerate() {
+                    accumulate!(
+                        sums,
+                        a,
+                        _mm512_castsi512_ps(transposed),
+                        step + word
+                    );
                 }
             } else {
-                for word in 0..count {
-                    accumulate!(sums, a, _mm512_castsi512_ps(tile[word]), step + word);
+                for (word, &transposed) in tile.iter().enumerate().take(count) {
+                    accumulate!(
+                        sums,
+                        a,
+                        _mm512_castsi512_ps(transposed),
+                        step + word
+                    );
                 }
             }
             step += count;
@@ -326,11 +464,18 @@ mod roads {
 
     /// Sixteen columns, columns contiguous: one load per depth step.
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
-    unsafe fn rows_of<const R: usize>(a: &[*const f32; R], b: &Side, depth: usize, column: usize, width: usize) -> [__m512; R] {
+    unsafe fn rows_of<const R: usize>(
+        a: &[*const f32; R],
+        b: &Side,
+        depth: usize,
+        column: usize,
+        width: usize,
+    ) -> [__m512; R] {
         let mut sums = [_mm512_setzero_ps(); R];
         let mask = lanes(width);
         let start = b.at(0, column);
-        let step_bytes = b.depth_stride * crate::kernels::element::size(b.code) as isize;
+        let step_bytes =
+            b.depth_stride * crate::kernels::element::size(b.code) as isize;
         macro_rules! walk {
             ($at:ident => $read:expr) => {
                 for step in 0..depth {
@@ -341,19 +486,35 @@ mod roads {
         }
         match b.code {
             code::F32 => walk!(at => _mm512_maskz_loadu_ps(mask, at.cast())),
-            code::BF16 => walk!(at => crate::kernels::x86::widen_brain(_mm256_maskz_loadu_epi16(mask, at.cast()))),
-            _ => walk!(at => widen_half(_mm256_maskz_loadu_epi16(mask, at.cast()))),
+            code::BF16 => {
+                walk!(at => crate::kernels::x86::widen_brain(_mm256_maskz_loadu_epi16(mask, at.cast())))
+            }
+            _ => {
+                walk!(at => widen_half(_mm256_maskz_loadu_epi16(mask, at.cast())))
+            }
         }
         sums
     }
 
     /// Sixteen columns at any stride: one element at a time.
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
-    unsafe fn general<const R: usize>(a: &[*const f32; R], b: &Side, depth: usize, column: usize, width: usize) -> [__m512; R] {
+    unsafe fn general<const R: usize>(
+        a: &[*const f32; R],
+        b: &Side,
+        depth: usize,
+        column: usize,
+        width: usize,
+    ) -> [__m512; R] {
         let mut sums = [_mm512_setzero_ps(); R];
         for step in 0..depth {
-            let offset = step as isize * b.depth_stride + column as isize * b.column_stride;
-            accumulate!(sums, a, gather(b.code, b.base, offset, b.column_stride, width), step);
+            let offset = step as isize * b.depth_stride
+                + column as isize * b.column_stride;
+            accumulate!(
+                sums,
+                a,
+                gather(b.code, b.base, offset, b.column_stride, width),
+                step
+            );
         }
         sums
     }
@@ -362,7 +523,14 @@ mod roads {
     /// `start..start + count` of columns `first + 16 group + lane`, zero past
     /// `last`.
     #[target_feature(enable = "avx512f,avx512bw,avx512vl,avx512dq,f16c")]
-    unsafe fn pack(b: &Side, start: usize, count: usize, first: usize, last: usize, panel: *mut f32) {
+    unsafe fn pack(
+        b: &Side,
+        start: usize,
+        count: usize,
+        first: usize,
+        last: usize,
+        panel: *mut f32,
+    ) {
         let groups = (last - first).div_ceil(16);
         let layout = b.layout();
         for group in 0..groups {
@@ -377,29 +545,61 @@ mod roads {
                     while step < count {
                         let held = chunk.min(count - step);
                         let mut tile = [_mm512_setzero_si512(); 16];
-                        for lane in 0..width {
+                        for (lane, loaded) in
+                            tile.iter_mut().enumerate().take(width)
+                        {
                             let at = b.at(start + step, column + lane);
-                            tile[lane] = match b.code {
+                            *loaded = match b.code {
                                 code::BF16 => {
-                                    let mask = if held == 32 { u32::MAX } else { (1_u32 << held) - 1 };
+                                    let mask = if held == 32 {
+                                        u32::MAX
+                                    } else {
+                                        (1_u32 << held) - 1
+                                    };
                                     _mm512_maskz_loadu_epi16(mask, at.cast())
                                 }
-                                code::F32 => _mm512_maskz_loadu_epi32(lanes(held), at.cast()),
-                                _ => _mm512_castps_si512(widen_half(_mm256_maskz_loadu_epi16(lanes(held), at.cast()))),
+                                code::F32 => _mm512_maskz_loadu_epi32(
+                                    lanes(held),
+                                    at.cast(),
+                                ),
+                                _ => _mm512_castps_si512(widen_half(
+                                    _mm256_maskz_loadu_epi16(
+                                        lanes(held),
+                                        at.cast(),
+                                    ),
+                                )),
                             };
                         }
                         transpose(&mut tile);
                         if brain {
-                            let high = _mm512_set1_epi32(0xffff_0000_u32 as i32);
-                            for pair in 0..held.div_ceil(2) {
-                                _mm512_storeu_ps(into.add((step + 2 * pair) * 16), _mm512_castsi512_ps(_mm512_slli_epi32::<16>(tile[pair])));
+                            let high =
+                                _mm512_set1_epi32(0xffff_0000_u32 as i32);
+                            for (pair, &transposed) in
+                                tile.iter().enumerate().take(held.div_ceil(2))
+                            {
+                                _mm512_storeu_ps(
+                                    into.add((step + 2 * pair) * 16),
+                                    _mm512_castsi512_ps(
+                                        _mm512_slli_epi32::<16>(transposed),
+                                    ),
+                                );
                                 if 2 * pair + 1 < held {
-                                    _mm512_storeu_ps(into.add((step + 2 * pair + 1) * 16), _mm512_castsi512_ps(_mm512_and_si512(tile[pair], high)));
+                                    _mm512_storeu_ps(
+                                        into.add((step + 2 * pair + 1) * 16),
+                                        _mm512_castsi512_ps(_mm512_and_si512(
+                                            transposed, high,
+                                        )),
+                                    );
                                 }
                             }
                         } else {
-                            for word in 0..held {
-                                _mm512_storeu_ps(into.add((step + word) * 16), _mm512_castsi512_ps(tile[word]));
+                            for (word, &transposed) in
+                                tile.iter().enumerate().take(held)
+                            {
+                                _mm512_storeu_ps(
+                                    into.add((step + word) * 16),
+                                    _mm512_castsi512_ps(transposed),
+                                );
                             }
                         }
                         step += held;
@@ -407,13 +607,30 @@ mod roads {
                 }
                 Layout::Rows => {
                     for step in 0..count {
-                        _mm512_storeu_ps(into.add(step * 16), load(b.code, b.at(start + step, column), lanes(width)));
+                        _mm512_storeu_ps(
+                            into.add(step * 16),
+                            load(
+                                b.code,
+                                b.at(start + step, column),
+                                lanes(width),
+                            ),
+                        );
                     }
                 }
                 Layout::General => {
                     for step in 0..count {
-                        let offset = (start + step) as isize * b.depth_stride + column as isize * b.column_stride;
-                        _mm512_storeu_ps(into.add(step * 16), gather(b.code, b.base, offset, b.column_stride, width));
+                        let offset = (start + step) as isize * b.depth_stride
+                            + column as isize * b.column_stride;
+                        _mm512_storeu_ps(
+                            into.add(step * 16),
+                            gather(
+                                b.code,
+                                b.base,
+                                offset,
+                                b.column_stride,
+                                width,
+                            ),
+                        );
                     }
                 }
             }
@@ -438,27 +655,32 @@ mod roads {
         }
         let mut sums = [[_mm512_setzero_ps(); G]; R];
         if !fresh {
-            for row in 0..R {
-                for group in 0..G {
-                    sums[row][group] = _mm512_loadu_ps(out.add(row * stride + group * 16));
+            for (row, line) in sums.iter_mut().enumerate() {
+                for (group, sum) in line.iter_mut().enumerate() {
+                    *sum = _mm512_loadu_ps(out.add(row * stride + group * 16));
                 }
             }
         }
         for step in 0..count {
             let mut columns = [_mm512_setzero_ps(); G];
             for (group, held) in columns.iter_mut().enumerate() {
-                *held = _mm512_loadu_ps(panel.add(group * PANEL_DEPTH * 16 + step * 16));
+                *held = _mm512_loadu_ps(
+                    panel.add(group * PANEL_DEPTH * 16 + step * 16),
+                );
             }
             for row in 0..R {
                 let input = _mm512_set1_ps(*a[row].add(step));
                 for group in 0..G {
-                    sums[row][group] = _mm512_add_ps(sums[row][group], _mm512_mul_ps(columns[group], input));
+                    sums[row][group] = _mm512_add_ps(
+                        sums[row][group],
+                        _mm512_mul_ps(columns[group], input),
+                    );
                 }
             }
         }
-        for row in 0..R {
-            for group in 0..G {
-                _mm512_storeu_ps(out.add(row * stride + group * 16), sums[row][group]);
+        for (row, line) in sums.iter().enumerate() {
+            for (group, &sum) in line.iter().enumerate() {
+                _mm512_storeu_ps(out.add(row * stride + group * 16), sum);
             }
         }
     }
@@ -498,15 +720,22 @@ mod roads {
                 while group < groups {
                     let pair = group + 1 < groups;
                     let out = out.add(row * stride + group * 16);
-                    let panel = panel.add(group * PANEL_DEPTH * 16).cast_const();
+                    let panel =
+                        panel.add(group * PANEL_DEPTH * 16).cast_const();
                     let rows = &rows[row..row + held];
                     let fresh = start == 0;
                     macro_rules! go {
                         ($r:literal) => {
                             if pair {
-                                micro::<$r, 2>(rows, start, count, panel, out, stride, fresh)
+                                micro::<$r, 2>(
+                                    rows, start, count, panel, out, stride,
+                                    fresh,
+                                )
                             } else {
-                                micro::<$r, 1>(rows, start, count, panel, out, stride, fresh)
+                                micro::<$r, 1>(
+                                    rows, start, count, panel, out, stride,
+                                    fresh,
+                                )
                             }
                         };
                     }

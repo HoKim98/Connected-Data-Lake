@@ -33,7 +33,11 @@ pub fn str_to_int(str: &str, result: &mut i32) -> bool {
         None => false,
     }
 }
-pub fn extract_file_base(platform: &mut dyn DoomPlatform, path: &str, dest: &mut FixedCStr<8>) {
+pub fn extract_file_base(
+    platform: &mut dyn DoomPlatform,
+    path: &str,
+    dest: &mut FixedCStr<8>,
+) {
     let filename = match path.rfind('/') {
         Some(idx) => &path[idx + 1..],
         None => path,

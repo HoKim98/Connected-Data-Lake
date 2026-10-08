@@ -1,7 +1,8 @@
 //! Safe view over a Doom "patch" lump: an 8-byte header (width, height,
 //! left/top offset, all little-endian i16), `width` little-endian i32 column
 //! offsets, then the columns themselves as runs of "posts"
-//! (`topdelta, length, pad, pixels[length], pad`) terminated by `topdelta == 0xff`.
+//! (`topdelta, length, pad, pixels[length], pad`) terminated by `topdelta ==
+//! 0xff`.
 use crate::index::ToIndex;
 use alloc::rc::Rc;
 

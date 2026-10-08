@@ -1,18 +1,18 @@
 [package]
-name = "polyasm-bench-runner"
-default-run = "polyasm-bench-runner"
+name = "wasm-direct-example-polyasm-bench"
+default-run = "wasm-direct-example-polyasm-bench"
 
 authors = { workspace = true }
 description = "The three-lane PolyASM measurement, as one process rather than a shell script"
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -21,7 +21,7 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
-example-runner = { workspace = true }
+wasm-direct-example-base = { workspace = true }
 # `numactl` is what the shell called to pin a measured run, and a pin that
 # reaches the measured process is a property of the child rather than of a
 # command line: the affinity and the memory policy are set between `fork` and

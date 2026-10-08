@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
+homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -33,6 +33,6 @@ tracing = ["cdl/tracing"]
 
 [dependencies]
 cdl = { workspace = true, features = ["serde-urlencoded", "serde-xml"] }
-wasm-direct-core = { workspace = true }
 futures = { workspace = true, features = ["alloc"] }
 serde = { workspace = true, features = ["alloc", "derive"] }
+wasm-direct-core = { workspace = true }

@@ -19,11 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     clock::{self, Instant},
-    control,
-    defaults,
-    discovery,
-    json,
-    openapi,
+    control, defaults, discovery, json, openapi,
     patch::{self, PatchType},
     proto,
     registry::{Registry, Resource},
@@ -31,12 +27,12 @@ use crate::{
     settings::Settings,
     status::{self, ApiError, ApiResult},
     store::{self, Store},
-    table::{self, Include, Form},
+    table::{self, Form, Include},
     watch::Watch,
 };
 
 /// The HTTP method of a request.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Method {
     Get,
     Head,
@@ -215,8 +211,15 @@ pub struct Ctx<'a> {
 
 /// Whether a path belongs to the Kubernetes API.
 pub fn owns(path: &str) -> bool {
-    let first = path.trim_start_matches('/').split('/').next().unwrap_or_default();
-    matches!(first, "api" | "apis" | "version" | "healthz" | "livez" | "readyz" | "openapi")
+    let first = path
+        .trim_start_matches('/')
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    matches!(
+        first,
+        "api" | "apis" | "version" | "healthz" | "livez" | "readyz" | "openapi"
+    )
 }
 
 /// Answers one request.
@@ -246,17 +249,29 @@ pub async fn open(ctx: Ctx<'_>, exclusive: bool) -> ApiResult<Store> {
     };
     if store.seq == 0 {
         let registry = Registry::builtin();
-        for (plural, mut object) in defaults::bootstrap(&ctx.settings.kube.local_provisioner) {
+        for (plural, mut object) in
+            defaults::bootstrap(&ctx.settings.kube.local_provisioner)
+        {
             let group = match plural {
                 "runtimeclasses" => "node.k8s.io",
                 "storageclasses" => "storage.k8s.io",
                 _ => "",
             };
-            let Some(resource) = registry.resources.iter().find(|r| r.group == group && r.plural == plural) else {
+            let Some(resource) = registry
+                .resources
+                .iter()
+                .find(|r| r.group == group && r.plural == plural)
+            else {
                 continue;
             };
             defaults::metadata(resource, &mut object, None, ctx.now).await?;
-            defaults::on_create(resource, &mut object, &store, &ctx.settings.kube, ctx.now);
+            defaults::on_create(
+                resource,
+                &mut object,
+                &store,
+                &ctx.settings.kube,
+                ctx.now,
+            );
             let key = store::key(&resource.storage(), "", json::name(&object));
             store.put(&key, object);
         }
@@ -274,7 +289,11 @@ pub async fn open(ctx: Ctx<'_>, exclusive: bool) -> ApiResult<Store> {
 
 async fn route(ctx: Ctx<'_>, request: &Request) -> ApiResult<Reply> {
     let path = request.path.trim_matches('/');
-    let segments: Vec<&str> = if path.is_empty() { Vec::new() } else { path.split('/').collect() };
+    let segments: Vec<&str> = if path.is_empty() {
+        Vec::new()
+    } else {
+        path.split('/').collect()
+    };
     let release = ctx.settings.kube.version.as_str();
     match segments.as_slice() {
         [] => Ok(Reply::json(
@@ -286,14 +305,25 @@ async fn route(ctx: Ctx<'_>, request: &Request) -> ApiResult<Reply> {
         ["api"] => {
             let registry = Registry::builtin();
             match discovery::aggregated(&request.accept) {
-                Some(media) => Ok(Reply::typed(200, media, &discovery::aggregated_document(&registry, true, media))),
-                None => Ok(Reply::json(200, &discovery::core_versions(&request.host))),
+                Some(media) => Ok(Reply::typed(
+                    200,
+                    media,
+                    &discovery::aggregated_document(&registry, true, media),
+                )),
+                None => Ok(Reply::json(
+                    200,
+                    &discovery::core_versions(&request.host),
+                )),
             }
         }
         ["apis"] => {
             let registry = registry(ctx).await?;
             match discovery::aggregated(&request.accept) {
-                Some(media) => Ok(Reply::typed(200, media, &discovery::aggregated_document(&registry, false, media))),
+                Some(media) => Ok(Reply::typed(
+                    200,
+                    media,
+                    &discovery::aggregated_document(&registry, false, media),
+                )),
                 None => Ok(Reply::json(200, &discovery::groups(&registry))),
             }
         }
@@ -301,14 +331,21 @@ async fn route(ctx: Ctx<'_>, request: &Request) -> ApiResult<Reply> {
             let registry = registry(ctx).await?;
             discovery::group(&registry, group)
                 .map(|value| Reply::json(200, &value))
-                .ok_or_else(|| ApiError::new(404, "NotFound", format!("the server holds no group {group:?}")))
+                .ok_or_else(|| {
+                    ApiError::new(
+                        404,
+                        "NotFound",
+                        format!("the server holds no group {group:?}"),
+                    )
+                })
         }
         ["openapi", "v2"] => {
             let accept = request.accept.as_str();
             let json_ok = accept.is_empty()
                 || accept.split(',').any(|media| {
                     let media = media.trim();
-                    media.starts_with("application/json") || media.starts_with("*/*")
+                    media.starts_with("application/json")
+                        || media.starts_with("*/*")
                 });
             if !json_ok && accept.contains("protobuf") {
                 return Ok(Reply::Body {
@@ -318,7 +355,11 @@ async fn route(ctx: Ctx<'_>, request: &Request) -> ApiResult<Reply> {
                 });
             }
             if !json_ok {
-                return Err(ApiError::new(406, "NotAcceptable", "the OpenAPI v2 document is served as application/json and as protobuf"));
+                return Err(ApiError::new(
+                    406,
+                    "NotAcceptable",
+                    "the OpenAPI v2 document is served as application/json and as protobuf",
+                ));
             }
             let registry = registry(ctx).await?;
             Ok(Reply::json(200, &openapi::v2_document(&registry, release)))
@@ -331,17 +372,37 @@ async fn route(ctx: Ctx<'_>, request: &Request) -> ApiResult<Reply> {
             let registry = registry(ctx).await?;
             openapi::v3_document(&registry, "", version, release)
                 .map(|value| Reply::json(200, &value))
-                .ok_or_else(|| ApiError::new(404, "NotFound", "the group version holds no resources"))
+                .ok_or_else(|| {
+                    ApiError::new(
+                        404,
+                        "NotFound",
+                        "the group version holds no resources",
+                    )
+                })
         }
         ["openapi", "v3", "apis", group, version] => {
             let registry = registry(ctx).await?;
             openapi::v3_document(&registry, group, version, release)
                 .map(|value| Reply::json(200, &value))
-                .ok_or_else(|| ApiError::new(404, "NotFound", "the group version holds no resources"))
+                .ok_or_else(|| {
+                    ApiError::new(
+                        404,
+                        "NotFound",
+                        "the group version holds no resources",
+                    )
+                })
         }
-        ["api", version, rest @ ..] => resource_request(ctx, request, "", version, rest).await,
-        ["apis", group, version, rest @ ..] => resource_request(ctx, request, group, version, rest).await,
-        _ => Err(ApiError::new(404, "NotFound", format!("the server serves no path /{path}"))),
+        ["api", version, rest @ ..] => {
+            resource_request(ctx, request, "", version, rest).await
+        }
+        ["apis", group, version, rest @ ..] => {
+            resource_request(ctx, request, group, version, rest).await
+        }
+        _ => Err(ApiError::new(
+            404,
+            "NotFound",
+            format!("the server serves no path /{path}"),
+        )),
     }
 }
 
@@ -362,16 +423,30 @@ pub struct Target {
     pub sub: Option<String>,
 }
 
-fn target(registry: &Registry, group: &str, version: &str, rest: &[&str]) -> ApiResult<Target> {
+fn target(
+    registry: &Registry,
+    group: &str,
+    version: &str,
+    rest: &[&str],
+) -> ApiResult<Target> {
     let missing = |plural: &str| {
         ApiError::new(
             404,
             "NotFound",
-            format!("the server could not find the requested resource {plural:?} in {}", if group.is_empty() { version.to_owned() } else { format!("{group}/{version}") }),
+            format!(
+                "the server could not find the requested resource {plural:?} in {}",
+                if group.is_empty() {
+                    version.to_owned()
+                } else {
+                    format!("{group}/{version}")
+                }
+            ),
         )
     };
     if let ["namespaces", namespace, plural, tail @ ..] = rest
-        && let Some(resource) = registry.find(group, version, plural).filter(|r| r.namespaced)
+        && let Some(resource) = registry
+            .find(group, version, plural)
+            .filter(|r| r.namespaced)
     {
         if tail.len() > 2 {
             return Err(missing(plural));
@@ -386,7 +461,9 @@ fn target(registry: &Registry, group: &str, version: &str, rest: &[&str]) -> Api
     let [plural, tail @ ..] = rest else {
         return Err(missing(""));
     };
-    let resource = registry.find(group, version, plural).ok_or_else(|| missing(plural))?;
+    let resource = registry
+        .find(group, version, plural)
+        .ok_or_else(|| missing(plural))?;
     if tail.len() > 2 {
         return Err(missing(plural));
     }
@@ -409,7 +486,13 @@ async fn resource_request(
         let registry = registry(ctx).await?;
         return discovery::resources(&registry, group, version)
             .map(|value| Reply::json(200, &value))
-            .ok_or_else(|| ApiError::new(404, "NotFound", "the group version holds no resources"));
+            .ok_or_else(|| {
+                ApiError::new(
+                    404,
+                    "NotFound",
+                    "the group version holds no resources",
+                )
+            });
     }
     let reads = matches!(request.method, Method::Get | Method::Head);
     let mut store = open(ctx, !reads).await?;
@@ -425,14 +508,24 @@ async fn resource_request(
         && !target.resource.has(sub)
     {
         store.release().await?;
-        return Err(ApiError::new(404, "NotFound", format!("the resource {} has no subresource {sub}", target.resource.plural)));
+        return Err(ApiError::new(
+            404,
+            "NotFound",
+            format!(
+                "the resource {} has no subresource {sub}",
+                target.resource.plural
+            ),
+        ));
     }
     if reads {
         let result = read(ctx, request, &store, &target);
         store.release().await?;
         return result;
     }
-    let dry_run = request.query.get("dryRun").is_some_and(|value| !value.is_empty());
+    let dry_run = request
+        .query
+        .get("dryRun")
+        .is_some_and(|value| !value.is_empty());
     let result = write(ctx, request, &mut store, &target).await;
     match result {
         Ok(reply) => {
@@ -462,7 +555,13 @@ pub fn present(resource: &Resource, object: &Value) -> Value {
     object
 }
 
-fn formed(resource: &Resource, request: &Request, object: &Value, now: Instant, version: &str) -> Value {
+fn formed(
+    resource: &Resource,
+    request: &Request,
+    object: &Value,
+    now: Instant,
+    version: &str,
+) -> Value {
     match Form::of(&request.accept) {
         Form::Table => table::table(
             resource,
@@ -479,19 +578,40 @@ fn formed(resource: &Resource, request: &Request, object: &Value, now: Instant, 
 }
 
 fn not_found(target: &Target) -> ApiError {
-    ApiError::not_found(&target.resource.group, &target.resource.plural, target.name.as_deref().unwrap_or_default())
+    ApiError::not_found(
+        &target.resource.group,
+        &target.resource.plural,
+        target.name.as_deref().unwrap_or_default(),
+    )
 }
 
-fn read(ctx: Ctx<'_>, request: &Request, store: &Store, target: &Target) -> ApiResult<Reply> {
+fn read(
+    ctx: Ctx<'_>,
+    request: &Request,
+    store: &Store,
+    target: &Target,
+) -> ApiResult<Reply> {
     let resource = &target.resource;
     let storage = resource.storage();
-    let namespace = if resource.namespaced { target.namespace.as_deref() } else { None };
+    let namespace = if resource.namespaced {
+        target.namespace.as_deref()
+    } else {
+        None
+    };
     match (&target.name, target.sub.as_deref()) {
         (None, _) => {
-            let labels = Selector::labels(request.query.get("labelSelector").unwrap_or_default())
-                .ok_or_else(|| ApiError::bad_request("the label selector is malformed"))?;
-            let fields = Selector::fields(request.query.get("fieldSelector").unwrap_or_default())
-                .ok_or_else(|| ApiError::bad_request("the field selector is malformed"))?;
+            let labels = Selector::labels(
+                request.query.get("labelSelector").unwrap_or_default(),
+            )
+            .ok_or_else(|| {
+                ApiError::bad_request("the label selector is malformed")
+            })?;
+            let fields = Selector::fields(
+                request.query.get("fieldSelector").unwrap_or_default(),
+            )
+            .ok_or_else(|| {
+                ApiError::bad_request("the field selector is malformed")
+            })?;
             if request.query.flag("watch") {
                 return watch(ctx, request, store, target, labels, fields);
             }
@@ -501,8 +621,12 @@ fn read(ctx: Ctx<'_>, request: &Request, store: &Store, target: &Target) -> ApiR
             let object = store
                 .find(&storage, namespace.unwrap_or_default(), name)
                 .ok_or_else(|| not_found(target))?;
-            let version = json::text(object, &["metadata", "resourceVersion"]).to_owned();
-            Ok(Reply::json(200, &formed(resource, request, object, ctx.now, &version)))
+            let version =
+                json::text(object, &["metadata", "resourceVersion"]).to_owned();
+            Ok(Reply::json(
+                200,
+                &formed(resource, request, object, ctx.now, &version),
+            ))
         }
         (Some(name), Some("scale")) => {
             let object = store
@@ -541,7 +665,9 @@ fn list(
                 .decode(token)
                 .ok()
                 .and_then(|bytes| String::from_utf8(bytes).ok())
-                .ok_or_else(|| ApiError::bad_request("the continue token is malformed"))
+                .ok_or_else(|| {
+                    ApiError::bad_request("the continue token is malformed")
+                })
         })
         .transpose()?;
     let limit = request
@@ -561,7 +687,10 @@ fn list(
         }
         if limit.is_some_and(|limit| items.len() >= limit) {
             if next.is_none() {
-                next = Some(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(key.as_bytes()));
+                next = Some(
+                    base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode(key.as_bytes()),
+                );
             }
             remaining += 1;
             continue;
@@ -615,14 +744,21 @@ fn watch(
     fields: Selector,
 ) -> ApiResult<Reply> {
     let resource = &target.resource;
-    let namespace = if resource.namespaced { target.namespace.clone() } else { None };
+    let namespace = if resource.namespaced {
+        target.namespace.clone()
+    } else {
+        None
+    };
     let requested = request.query.get("resourceVersion").unwrap_or_default();
     let initial_end = request.query.flag("sendInitialEvents");
     let (since, initial) = match requested {
         _ if initial_end => {
             let initial = store
                 .range(&resource.storage(), namespace.as_deref())
-                .filter(|(_, object)| labels.matches_labels(object) && fields.matches_fields(object))
+                .filter(|(_, object)| {
+                    labels.matches_labels(object)
+                        && fields.matches_fields(object)
+                })
                 .map(|(_, object)| object.clone())
                 .collect();
             (store.seq, initial)
@@ -630,14 +766,20 @@ fn watch(
         "" | "0" => {
             let initial = store
                 .range(&resource.storage(), namespace.as_deref())
-                .filter(|(_, object)| labels.matches_labels(object) && fields.matches_fields(object))
+                .filter(|(_, object)| {
+                    labels.matches_labels(object)
+                        && fields.matches_fields(object)
+                })
                 .map(|(_, object)| object.clone())
                 .collect();
             (store.seq, initial)
         }
         text => (
-            text.parse::<u64>()
-                .map_err(|_| ApiError::bad_request(format!("the resource version {text:?} is no number")))?,
+            text.parse::<u64>().map_err(|_| {
+                ApiError::bad_request(format!(
+                    "the resource version {text:?} is no number"
+                ))
+            })?,
             Vec::new(),
         ),
     };
@@ -664,14 +806,24 @@ fn watch(
     })))
 }
 
-fn log(ctx: Ctx<'_>, request: &Request, store: &Store, pod: &Value) -> ApiResult<Reply> {
+fn log(
+    ctx: Ctx<'_>,
+    request: &Request,
+    store: &Store,
+    pod: &Value,
+) -> ApiResult<Reply> {
     let name = json::name(pod);
     let containers = json::list(pod, &["spec", "containers"]);
     let wanted = match request.query.get("container") {
         Some(container) if !container.is_empty() => container.to_owned(),
-        _ if containers.len() == 1 => json::text(&containers[0], &["name"]).to_owned(),
+        _ if containers.len() == 1 => {
+            json::text(&containers[0], &["name"]).to_owned()
+        }
         _ => {
-            let names: Vec<&str> = containers.iter().map(|c| json::text(c, &["name"])).collect();
+            let names: Vec<&str> = containers
+                .iter()
+                .map(|c| json::text(c, &["name"]))
+                .collect();
             return Err(ApiError::bad_request(format!(
                 "a container name must be specified for pod {name}, choose one of: [{}]",
                 names.join(" ")
@@ -700,8 +852,14 @@ fn log(ctx: Ctx<'_>, request: &Request, store: &Store, pod: &Value) -> ApiResult
     Ok(Reply::Log(Log {
         files: vec![format!("{proc}/{id}.out"), format!("{proc}/{id}.err")],
         follow: request.query.flag("follow"),
-        tail_lines: request.query.int("tailLines").and_then(|lines| usize::try_from(lines).ok()),
-        limit_bytes: request.query.int("limitBytes").and_then(|bytes| usize::try_from(bytes).ok()),
+        tail_lines: request
+            .query
+            .int("tailLines")
+            .and_then(|lines| usize::try_from(lines).ok()),
+        limit_bytes: request
+            .query
+            .int("limitBytes")
+            .and_then(|bytes| usize::try_from(bytes).ok()),
         poll_ms: ctx.settings.kube.watch_poll_ms.max(10),
         store_dir: store.dir().to_owned(),
         pod_key: store::key("pods", json::namespace(pod), name),
@@ -710,7 +868,8 @@ fn log(ctx: Ctx<'_>, request: &Request, store: &Store, pod: &Value) -> ApiResult
 
 /// The `autoscaling/v1` Scale of a workload.
 fn scale_of(object: &Value) -> Value {
-    let selector = Selector::from_object(json::at(object, &["spec", "selector"])).text();
+    let selector =
+        Selector::from_object(json::at(object, &["spec", "selector"])).text();
     json!({
         "kind": "Scale",
         "apiVersion": "autoscaling/v1",
@@ -733,7 +892,12 @@ fn body(request: &Request) -> ApiResult<Value> {
     if request.body.is_empty() {
         return Ok(Value::Null);
     }
-    let media = request.content_type.split(';').next().unwrap_or_default().trim();
+    let media = request
+        .content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim();
     if media.contains("protobuf") && proto::is_envelope(&request.body) {
         return proto::decode(&request.body).map_err(ApiError::media);
     }
@@ -757,10 +921,18 @@ async fn write(
             let binding = body(request)?;
             let pod = json::name(&binding).to_owned();
             let node = json::text(&binding, &["target", "name"]).to_owned();
-            bind(ctx, store, target.namespace.as_deref().unwrap_or("default"), &pod, &node)?;
+            bind(
+                ctx,
+                store,
+                target.namespace.as_deref().unwrap_or("default"),
+                &pod,
+                &node,
+            )?;
             Ok(Reply::json(201, &status::success("", "bindings", &pod, "")))
         }
-        (Method::Post, None, None) if resource.group == "authorization.k8s.io" => {
+        (Method::Post, None, None)
+            if resource.group == "authorization.k8s.io" =>
+        {
             // the API serves every caller: a review answers allowed, with
             // every verb on every resource for a rules review
             let mut review = json!({ "metadata": {}, "spec": {} });
@@ -778,60 +950,118 @@ async fn write(
         }
         (Method::Post, None, None) => {
             let object = body(request)?;
-            let created = create(ctx, store, resource, target.namespace.as_deref(), object).await?;
+            let created = create(
+                ctx,
+                store,
+                resource,
+                target.namespace.as_deref(),
+                object,
+            )
+            .await?;
             Ok(Reply::json(201, &present(resource, &created)))
         }
         (Method::Post, Some(name), Some("binding")) => {
             let binding = body(request)?;
             let node = json::text(&binding, &["target", "name"]).to_owned();
-            bind(ctx, store, target.namespace.as_deref().unwrap_or("default"), name, &node)?;
+            bind(
+                ctx,
+                store,
+                target.namespace.as_deref().unwrap_or("default"),
+                name,
+                &node,
+            )?;
             Ok(Reply::json(201, &status::success("", "pods", name, "")))
         }
         (Method::Post, Some(name), Some("eviction")) => {
-            let key = store::key("pods", target.namespace.as_deref().unwrap_or_default(), name);
+            let key = store::key(
+                "pods",
+                target.namespace.as_deref().unwrap_or_default(),
+                name,
+            );
             if store.get(&key).is_none() {
                 return Err(not_found(target));
             }
             delete(ctx, store, resource, &key, &Value::Null, &request.query)?;
-            Ok(Reply::json(201, &status::success("policy", "evictions", name, "")))
+            Ok(Reply::json(
+                201,
+                &status::success("policy", "evictions", name, ""),
+            ))
         }
         (Method::Put, Some(name), None) => {
             let object = body(request)?;
-            let updated = update(ctx, store, resource, target.namespace.as_deref(), name, object, false)?;
+            let updated = update(
+                ctx,
+                store,
+                resource,
+                target.namespace.as_deref(),
+                name,
+                object,
+                false,
+            )?;
             Ok(Reply::json(200, &present(resource, &updated)))
         }
         (Method::Put, Some(name), Some("status")) => {
             let object = body(request)?;
-            let updated = update(ctx, store, resource, target.namespace.as_deref(), name, object, true)?;
+            let updated = update(
+                ctx,
+                store,
+                resource,
+                target.namespace.as_deref(),
+                name,
+                object,
+                true,
+            )?;
             Ok(Reply::json(200, &present(resource, &updated)))
         }
         (Method::Put, Some(name), Some("finalize")) => {
             let object = body(request)?;
             let key = store::key(&resource.storage(), "", name);
-            let mut current = store.get(&key).cloned().ok_or_else(|| not_found(target))?;
+            let mut current =
+                store.get(&key).cloned().ok_or_else(|| not_found(target))?;
             json::set(
                 &mut current,
                 &["spec", "finalizers"],
-                json::at(&object, &["spec", "finalizers"]).cloned().unwrap_or(json!([])),
+                json::at(&object, &["spec", "finalizers"])
+                    .cloned()
+                    .unwrap_or(json!([])),
             );
             let stored = store.put(&key, current);
             Ok(Reply::json(200, &present(resource, &stored)))
         }
         (Method::Put | Method::Patch, Some(name), Some("scale")) => {
-            let key = store::key(&resource.storage(), target.namespace.as_deref().unwrap_or_default(), name);
-            let current = store.get(&key).cloned().ok_or_else(|| not_found(target))?;
+            let key = store::key(
+                &resource.storage(),
+                target.namespace.as_deref().unwrap_or_default(),
+                name,
+            );
+            let current =
+                store.get(&key).cloned().ok_or_else(|| not_found(target))?;
             let mut scale = scale_of(&current);
             let input = body(request)?;
             if request.method == Method::Put {
                 scale = input;
             } else {
-                let kind = PatchType::of(&request.content_type)
-                    .ok_or_else(|| ApiError::media(format!("the patch type {:?} is unknown", request.content_type)))?;
+                let kind =
+                    PatchType::of(&request.content_type).ok_or_else(|| {
+                        ApiError::media(format!(
+                            "the patch type {:?} is unknown",
+                            request.content_type
+                        ))
+                    })?;
                 patch::apply(kind, "autoscaling", "Scale", &mut scale, &input)
-                    .map_err(|message| ApiError::invalid("autoscaling", "Scale", name, message))?;
+                    .map_err(|message| {
+                        ApiError::invalid("autoscaling", "Scale", name, message)
+                    })?;
             }
             let replicas = json::int_at(&scale, &["spec", "replicas"])
-                .ok_or_else(|| ApiError::invalid("autoscaling", "Scale", name, "spec.replicas is required"))?;
+                .ok_or_else(|| {
+                    ApiError::invalid(
+                        "autoscaling",
+                        "Scale",
+                        name,
+                        "spec.replicas is required",
+                    )
+                })?;
             let mut next = current.clone();
             json::set(&mut next, &["spec", "replicas"], json!(replicas));
             defaults::bump_generation(resource, &current, &mut next);
@@ -839,37 +1069,76 @@ async fn write(
             Ok(Reply::json(200, &scale_of(&stored)))
         }
         (Method::Patch, Some(name), sub @ (None | Some("status"))) => {
-            let patched = patch_object(ctx, store, resource, target.namespace.as_deref(), name, request, sub.is_some()).await?;
+            let patched = patch_object(
+                ctx,
+                store,
+                resource,
+                target.namespace.as_deref(),
+                name,
+                request,
+                sub.is_some(),
+            )
+            .await?;
             Ok(Reply::json(200, &present(resource, &patched)))
         }
         (Method::Delete, Some(name), None) => {
             let key = store::key(
                 &resource.storage(),
-                if resource.namespaced { target.namespace.as_deref().unwrap_or_default() } else { "" },
+                if resource.namespaced {
+                    target.namespace.as_deref().unwrap_or_default()
+                } else {
+                    ""
+                },
                 name,
             );
             if store.get(&key).is_none() {
                 return Err(not_found(target));
             }
             let options = body(request)?;
-            let answer = delete(ctx, store, resource, &key, &options, &request.query)?;
+            let answer =
+                delete(ctx, store, resource, &key, &options, &request.query)?;
             Ok(Reply::json(200, &present(resource, &answer)))
         }
         (Method::Delete, None, None) => {
-            let labels = Selector::labels(request.query.get("labelSelector").unwrap_or_default())
-                .ok_or_else(|| ApiError::bad_request("the label selector is malformed"))?;
-            let fields = Selector::fields(request.query.get("fieldSelector").unwrap_or_default())
-                .ok_or_else(|| ApiError::bad_request("the field selector is malformed"))?;
-            let namespace = if resource.namespaced { target.namespace.as_deref() } else { None };
+            let labels = Selector::labels(
+                request.query.get("labelSelector").unwrap_or_default(),
+            )
+            .ok_or_else(|| {
+                ApiError::bad_request("the label selector is malformed")
+            })?;
+            let fields = Selector::fields(
+                request.query.get("fieldSelector").unwrap_or_default(),
+            )
+            .ok_or_else(|| {
+                ApiError::bad_request("the field selector is malformed")
+            })?;
+            let namespace = if resource.namespaced {
+                target.namespace.as_deref()
+            } else {
+                None
+            };
             let keys: Vec<String> = store
                 .range(&resource.storage(), namespace)
-                .filter(|(_, object)| labels.matches_labels(object) && fields.matches_fields(object))
+                .filter(|(_, object)| {
+                    labels.matches_labels(object)
+                        && fields.matches_fields(object)
+                })
                 .map(|(key, _)| key.clone())
                 .collect();
             let options = body(request)?;
             let mut items = Vec::new();
             for key in keys {
-                items.push(present(resource, &delete(ctx, store, resource, &key, &options, &request.query)?));
+                items.push(present(
+                    resource,
+                    &delete(
+                        ctx,
+                        store,
+                        resource,
+                        &key,
+                        &options,
+                        &request.query,
+                    )?,
+                ));
             }
             Ok(Reply::json(
                 200,
@@ -883,8 +1152,7 @@ async fn write(
         }
         _ => Err(ApiError::method(format!(
             "{:?} on {} names no verb",
-            request.method,
-            request.path
+            request.method, request.path
         ))),
     }
 }
@@ -921,7 +1189,8 @@ pub async fn create(
             resource.kind
         )));
     }
-    let body_namespace = json::text(&object, &["metadata", "namespace"]).to_owned();
+    let body_namespace =
+        json::text(&object, &["metadata", "namespace"]).to_owned();
     let namespace = if resource.namespaced {
         let path = namespace.unwrap_or_default();
         match (path.is_empty(), body_namespace.is_empty()) {
@@ -939,7 +1208,8 @@ pub async fn create(
     };
     let mut name = json::name(&object).to_owned();
     if name.is_empty() {
-        let base = json::text(&object, &["metadata", "generateName"]).to_owned();
+        let base =
+            json::text(&object, &["metadata", "generateName"]).to_owned();
         if base.is_empty() {
             return Err(ApiError::invalid(
                 &resource.group,
@@ -950,12 +1220,20 @@ pub async fn create(
         }
         loop {
             let candidate = format!("{base}{}", clock::suffix(5).await?);
-            if store.find(&resource.storage(), namespace.as_deref().unwrap_or_default(), &candidate).is_none() {
+            if store
+                .find(
+                    &resource.storage(),
+                    namespace.as_deref().unwrap_or_default(),
+                    &candidate,
+                )
+                .is_none()
+            {
                 name = candidate;
                 break;
             }
         }
-        json::object_mut(&mut object, &["metadata"]).insert("name".to_string(), json!(name));
+        json::object_mut(&mut object, &["metadata"])
+            .insert("name".to_string(), json!(name));
     }
     if !valid_name(&name) {
         return Err(ApiError::invalid(
@@ -968,19 +1246,38 @@ pub async fn create(
     if let Some(namespace) = &namespace {
         namespace_open(store, namespace)?;
     }
-    let key = store::key(&resource.storage(), namespace.as_deref().unwrap_or_default(), &name);
+    let key = store::key(
+        &resource.storage(),
+        namespace.as_deref().unwrap_or_default(),
+        &name,
+    );
     if store.get(&key).is_some() {
-        return Err(ApiError::already_exists(&resource.group, &resource.plural, &name));
+        return Err(ApiError::already_exists(
+            &resource.group,
+            &resource.plural,
+            &name,
+        ));
     }
-    defaults::metadata(resource, &mut object, namespace.as_deref(), ctx.now).await?;
-    defaults::on_create(resource, &mut object, store, &ctx.settings.kube, ctx.now);
+    defaults::metadata(resource, &mut object, namespace.as_deref(), ctx.now)
+        .await?;
+    defaults::on_create(
+        resource,
+        &mut object,
+        store,
+        &ctx.settings.kube,
+        ctx.now,
+    );
     Ok(store.put(&key, object))
 }
 
 fn valid_name(name: &str) -> bool {
     !name.is_empty()
         && name.len() <= 253
-        && name.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || matches!(byte, b'-' | b'.' | b':'))
+        && name.bytes().all(|byte| {
+            byte.is_ascii_lowercase()
+                || byte.is_ascii_digit()
+                || matches!(byte, b'-' | b'.' | b':')
+        })
 }
 
 /// Whether a resource keeps `status` away from its main endpoint.
@@ -1002,16 +1299,26 @@ fn finish_update(
     let name = json::name(current).to_owned();
     let current_version = json::text(current, &["metadata", "resourceVersion"]);
     if !requested_version.is_empty() && requested_version != current_version {
-        return Err(ApiError::conflict(&resource.group, &resource.plural, &name));
+        return Err(ApiError::conflict(
+            &resource.group,
+            &resource.plural,
+            &name,
+        ));
     }
     if status_only {
         let mut merged = current.clone();
-        json::set(&mut merged, &["status"], next.get("status").cloned().unwrap_or(json!({})));
+        json::set(
+            &mut merged,
+            &["status"],
+            next.get("status").cloned().unwrap_or(json!({})),
+        );
         next = merged;
     } else {
         if guards_status(resource) {
             match current.get("status") {
-                Some(status) => json::set(&mut next, &["status"], status.clone()),
+                Some(status) => {
+                    json::set(&mut next, &["status"], status.clone())
+                }
                 None => {
                     json::remove(&mut next, &["status"]);
                 }
@@ -1025,14 +1332,20 @@ fn finish_update(
         let meta = json::object_mut(&mut next, &["metadata"]);
         meta.insert("name".to_string(), json!(name));
         if resource.namespaced {
-            meta.insert("namespace".to_string(), json!(json::namespace(current)));
+            meta.insert(
+                "namespace".to_string(),
+                json!(json::namespace(current)),
+            );
         }
         if resource.kind == "Secret" && resource.group.is_empty() {
             defaults::string_data(&mut next);
         }
         defaults::bump_generation(resource, current, &mut next);
     }
-    if json::deleting(&next) && json::finalizers(&next).is_empty() && finalizable(resource, &next) {
+    if json::deleting(&next)
+        && json::finalizers(&next).is_empty()
+        && finalizable(resource, &next)
+    {
         store.delete(key);
         return Ok(next);
     }
@@ -1045,7 +1358,9 @@ fn finalizable(resource: &Resource, object: &Value) -> bool {
     !(resource.group.is_empty()
         && resource.kind == "Pod"
         && !json::text(object, &["spec", "nodeName"]).is_empty()
-        && json::int_at(object, &["metadata", "deletionGracePeriodSeconds"]).unwrap_or(0) > 0)
+        && json::int_at(object, &["metadata", "deletionGracePeriodSeconds"])
+            .unwrap_or(0)
+            > 0)
 }
 
 fn update(
@@ -1066,14 +1381,26 @@ fn update(
             "the name of the object ({body_name}) does not match the name on the URL ({name})"
         )));
     }
-    let namespace = if resource.namespaced { namespace.unwrap_or_default() } else { "" };
+    let namespace = if resource.namespaced {
+        namespace.unwrap_or_default()
+    } else {
+        ""
+    };
     let key = store::key(&resource.storage(), namespace, name);
-    let current = store
-        .get(&key)
-        .cloned()
-        .ok_or_else(|| ApiError::not_found(&resource.group, &resource.plural, name))?;
-    let requested = json::text(&object, &["metadata", "resourceVersion"]).to_owned();
-    finish_update(store, resource, &key, &current, object, status_only, &requested)
+    let current = store.get(&key).cloned().ok_or_else(|| {
+        ApiError::not_found(&resource.group, &resource.plural, name)
+    })?;
+    let requested =
+        json::text(&object, &["metadata", "resourceVersion"]).to_owned();
+    finish_update(
+        store,
+        resource,
+        &key,
+        &current,
+        object,
+        status_only,
+        &requested,
+    )
 }
 
 async fn patch_object(
@@ -1085,23 +1412,45 @@ async fn patch_object(
     request: &Request,
     status_only: bool,
 ) -> ApiResult<Value> {
-    let kind = PatchType::of(&request.content_type)
-        .ok_or_else(|| ApiError::media(format!("the patch type {:?} is unknown", request.content_type)))?;
+    let kind = PatchType::of(&request.content_type).ok_or_else(|| {
+        ApiError::media(format!(
+            "the patch type {:?} is unknown",
+            request.content_type
+        ))
+    })?;
     let input = body(request)?;
-    let namespace = if resource.namespaced { namespace.unwrap_or_default() } else { "" };
+    let namespace = if resource.namespaced {
+        namespace.unwrap_or_default()
+    } else {
+        ""
+    };
     let key = store::key(&resource.storage(), namespace, name);
     let Some(current) = store.get(&key).cloned() else {
         if kind == PatchType::Apply && !status_only {
             let mut object = input;
-            json::object_mut(&mut object, &["metadata"]).insert("name".to_string(), json!(name));
-            let created = create(ctx, store, resource, Some(namespace).filter(|ns| !ns.is_empty()), object).await?;
+            json::object_mut(&mut object, &["metadata"])
+                .insert("name".to_string(), json!(name));
+            let created = create(
+                ctx,
+                store,
+                resource,
+                Some(namespace).filter(|ns| !ns.is_empty()),
+                object,
+            )
+            .await?;
             return Ok(created);
         }
-        return Err(ApiError::not_found(&resource.group, &resource.plural, name));
+        return Err(ApiError::not_found(
+            &resource.group,
+            &resource.plural,
+            name,
+        ));
     };
     let mut next = current.clone();
     patch::apply(kind, &resource.group, &resource.kind, &mut next, &input)
-        .map_err(|message| ApiError::invalid(&resource.group, &resource.kind, name, message))?;
+        .map_err(|message| {
+            ApiError::invalid(&resource.group, &resource.kind, name, message)
+        })?;
     let requested = match kind {
         PatchType::Json => String::new(),
         _ => json::text(&input, &["metadata", "resourceVersion"]).to_owned(),
@@ -1112,7 +1461,15 @@ async fn patch_object(
             json!(json::text(&current, &["metadata", "resourceVersion"])),
         );
     }
-    finish_update(store, resource, &key, &current, next, status_only, &requested)
+    finish_update(
+        store,
+        resource,
+        &key,
+        &current,
+        next,
+        status_only,
+        &requested,
+    )
 }
 
 /// The grace period and propagation of a delete.
@@ -1124,7 +1481,8 @@ struct DeleteOptions {
 }
 
 fn delete_options(options: &Value, query: &Query) -> DeleteOptions {
-    let grace = json::int_at(options, &["gracePeriodSeconds"]).or_else(|| query.int("gracePeriodSeconds"));
+    let grace = json::int_at(options, &["gracePeriodSeconds"])
+        .or_else(|| query.int("gracePeriodSeconds"));
     let propagation = json::str_at(options, &["propagationPolicy"])
         .or_else(|| query.get("propagationPolicy"))
         .map(ToOwned::to_owned)
@@ -1137,7 +1495,8 @@ fn delete_options(options: &Value, query: &Query) -> DeleteOptions {
         grace,
         propagation,
         uid: json::text(options, &["preconditions", "uid"]).to_owned(),
-        version: json::text(options, &["preconditions", "resourceVersion"]).to_owned(),
+        version: json::text(options, &["preconditions", "resourceVersion"])
+            .to_owned(),
     }
 }
 
@@ -1152,22 +1511,37 @@ pub fn delete(
     options: &Value,
     query: &Query,
 ) -> ApiResult<Value> {
-    let current = store.get(key).cloned().ok_or_else(|| ApiError::internal("the object left during the delete"))?;
+    let current = store.get(key).cloned().ok_or_else(|| {
+        ApiError::internal("the object left during the delete")
+    })?;
     let name = json::name(&current).to_owned();
     let options = delete_options(options, query);
     if !options.uid.is_empty() && options.uid != json::uid(&current) {
-        return Err(ApiError::conflict(&resource.group, &resource.plural, &name));
+        return Err(ApiError::conflict(
+            &resource.group,
+            &resource.plural,
+            &name,
+        ));
     }
-    if !options.version.is_empty() && options.version != json::text(&current, &["metadata", "resourceVersion"]) {
-        return Err(ApiError::conflict(&resource.group, &resource.plural, &name));
+    if !options.version.is_empty()
+        && options.version
+            != json::text(&current, &["metadata", "resourceVersion"])
+    {
+        return Err(ApiError::conflict(
+            &resource.group,
+            &resource.plural,
+            &name,
+        ));
     }
     let is_pod = resource.group.is_empty() && resource.kind == "Pod";
     let mut finalizers = json::finalizers(&current);
     if resource.group.is_empty() && resource.kind == "Namespace" {
         let mut next = current.clone();
         if !json::deleting(&next) {
-            json::object_mut(&mut next, &["metadata"]).insert("deletionTimestamp".to_string(), json!(ctx.now.time()));
-            json::object_mut(&mut next, &["metadata"]).insert("deletionGracePeriodSeconds".to_string(), json!(0));
+            json::object_mut(&mut next, &["metadata"])
+                .insert("deletionTimestamp".to_string(), json!(ctx.now.time()));
+            json::object_mut(&mut next, &["metadata"])
+                .insert("deletionGracePeriodSeconds".to_string(), json!(0));
         }
         json::set(&mut next, &["status", "phase"], json!("Terminating"));
         return Ok(store.put(key, next));
@@ -1183,11 +1557,20 @@ pub fn delete(
         finalizers.push(String::from(finalizer));
     }
     let node = json::text(&current, &["spec", "nodeName"]).to_owned();
-    let terminal = matches!(json::text(&current, &["status", "phase"]), "Succeeded" | "Failed");
+    let terminal = matches!(
+        json::text(&current, &["status", "phase"]),
+        "Succeeded" | "Failed"
+    );
     let grace = if is_pod {
         options
             .grace
-            .unwrap_or_else(|| json::int_at(&current, &["spec", "terminationGracePeriodSeconds"]).unwrap_or(30))
+            .unwrap_or_else(|| {
+                json::int_at(
+                    &current,
+                    &["spec", "terminationGracePeriodSeconds"],
+                )
+                .unwrap_or(30)
+            })
             .max(0)
     } else {
         0
@@ -1196,7 +1579,12 @@ pub fn delete(
         && grace > 0
         && !node.is_empty()
         && !terminal
-        && control::node_ready_at(store, &node, ctx.now, ctx.settings.kube.node_grace_secs);
+        && control::node_ready_at(
+            store,
+            &node,
+            ctx.now,
+            ctx.settings.kube.node_grace_secs,
+        );
     if json::deleting(&current) {
         // a second delete may shorten a pod's grace period down to a force
         // delete
@@ -1210,7 +1598,11 @@ pub fn delete(
     if waits_for_agent || !finalizers.is_empty() {
         let mut next = current.clone();
         let meta = json::object_mut(&mut next, &["metadata"]);
-        let stamp = if waits_for_agent { ctx.now.plus_secs(grace) } else { ctx.now };
+        let stamp = if waits_for_agent {
+            ctx.now.plus_secs(grace)
+        } else {
+            ctx.now
+        };
         meta.insert("deletionTimestamp".to_string(), json!(stamp.time()));
         meta.insert(
             "deletionGracePeriodSeconds".to_string(),
@@ -1223,7 +1615,13 @@ pub fn delete(
 }
 
 /// Binds a pod to a node.
-pub fn bind(ctx: Ctx<'_>, store: &mut Store, namespace: &str, pod: &str, node: &str) -> ApiResult<()> {
+pub fn bind(
+    ctx: Ctx<'_>,
+    store: &mut Store,
+    namespace: &str,
+    pod: &str,
+    node: &str,
+) -> ApiResult<()> {
     let key = store::key("pods", namespace, pod);
     let mut object = store
         .get(&key)
@@ -1234,10 +1632,22 @@ pub fn bind(ctx: Ctx<'_>, store: &mut Store, namespace: &str, pod: &str, node: &
         return Err(ApiError::conflict("", "pods", pod));
     }
     if node.is_empty() {
-        return Err(ApiError::invalid("", "Binding", pod, "target.name: Required value"));
+        return Err(ApiError::invalid(
+            "",
+            "Binding",
+            pod,
+            "target.name: Required value",
+        ));
     }
     json::set(&mut object, &["spec", "nodeName"], json!(node));
-    json::set_condition(&mut object, "PodScheduled", "True", "", "", &ctx.now.time());
+    json::set_condition(
+        &mut object,
+        "PodScheduled",
+        "True",
+        "",
+        "",
+        &ctx.now.time(),
+    );
     store.put(&key, object);
     Ok(())
 }

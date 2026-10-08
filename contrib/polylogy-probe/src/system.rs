@@ -8,16 +8,13 @@ use alloc::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::sysfs;
-
-const NODES: &str = "/sys/devices/system/node";
-const CPUS: &str = "/sys/devices/system/cpu";
-const MEMORY_TIERS: &str = "/sys/devices/virtual/memory_tiering";
-const CXL_DEVICES: &str = "/sys/bus/cxl/devices";
-const DMI: &str = "/sys/class/dmi/id";
+use crate::{
+    consts::system::{CPUS, CXL_DEVICES, DMI, MEMORY_TIERS, NODES},
+    sysfs,
+};
 
 /// The identity of one machine.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Identity {
     /// `/etc/machine-id`.
     pub machine_id: String,
@@ -31,7 +28,7 @@ pub struct Identity {
 }
 
 /// One NUMA node.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct Node {
     pub index: u32,
     pub cpus: Vec<u32>,
@@ -46,7 +43,7 @@ pub struct Node {
 }
 
 /// One CXL object on `/sys/bus/cxl/devices`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct CxlDevice {
     pub name: String,
     pub devtype: Option<String>,
@@ -58,7 +55,7 @@ pub struct CxlDevice {
 }
 
 /// The machine part of one discovery.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub struct System {
     pub identity: Identity,
     pub cpu_model: Option<String>,
@@ -82,7 +79,9 @@ async fn identity() -> Identity {
     let dmi = |name: &str| sysfs::join(DMI, name);
     Identity {
         machine_id: sysfs::text("/etc/machine-id").await.unwrap_or_default(),
-        hostname: sysfs::proc_text("/proc/sys/kernel/hostname").await.unwrap_or_default(),
+        hostname: sysfs::proc_text("/proc/sys/kernel/hostname")
+            .await
+            .unwrap_or_default(),
         product_uuid: sysfs::text(&dmi("product_uuid")).await,
         sys_vendor: sysfs::text(&dmi("sys_vendor")).await,
         product_name: sysfs::text(&dmi("product_name")).await,
@@ -93,10 +92,15 @@ async fn identity() -> Identity {
 
 async fn node(index: u32) -> Node {
     let dir = sysfs::join(NODES, &alloc::format!("node{index}"));
-    let cpus = sysfs::ranges(&sysfs::text(&sysfs::join(&dir, "cpulist")).await.unwrap_or_default());
+    let cpus = sysfs::ranges(
+        &sysfs::text(&sysfs::join(&dir, "cpulist"))
+            .await
+            .unwrap_or_default(),
+    );
     let package = match cpus.first() {
         Some(cpu) => {
-            let path = alloc::format!("{CPUS}/cpu{cpu}/topology/physical_package_id");
+            let path =
+                alloc::format!("{CPUS}/cpu{cpu}/topology/physical_package_id");
             sysfs::number(&path).await
         }
         None => None,
@@ -106,14 +110,19 @@ async fn node(index: u32) -> Node {
         .and_then(|text| {
             text.lines().find_map(|line| {
                 let (_, rest) = line.split_once("MemTotal:")?;
-                let kib: u64 = rest.trim().trim_end_matches("kB").trim().parse().ok()?;
+                let kib: u64 =
+                    rest.trim().trim_end_matches("kB").trim().parse().ok()?;
                 kib.checked_mul(1024)
             })
         })
         .unwrap_or(0);
     let distances = sysfs::text(&sysfs::join(&dir, "distance"))
         .await
-        .map(|text| text.split_whitespace().filter_map(|it| it.parse().ok()).collect())
+        .map(|text| {
+            text.split_whitespace()
+                .filter_map(|it| it.parse().ok())
+                .collect()
+        })
         .unwrap_or_default();
     Node {
         index,
@@ -129,7 +138,11 @@ async fn cxl() -> Vec<CxlDevice> {
     let mut out = Vec::new();
     for name in sysfs::names(CXL_DEVICES).await {
         let dir = sysfs::join(CXL_DEVICES, &name);
-        let uevent = sysfs::pairs(&sysfs::text(&sysfs::join(&dir, "uevent")).await.unwrap_or_default());
+        let uevent = sysfs::pairs(
+            &sysfs::text(&sysfs::join(&dir, "uevent"))
+                .await
+                .unwrap_or_default(),
+        );
         out.push(CxlDevice {
             devtype: uevent.get("DEVTYPE").cloned(),
             numa_node: sysfs::number::<i32>(&sysfs::join(&dir, "numa_node"))
@@ -137,7 +150,9 @@ async fn cxl() -> Vec<CxlDevice> {
                 .filter(|node| *node >= 0),
             serial: sysfs::text(&sysfs::join(&dir, "serial")).await,
             ram_bytes: size(sysfs::text(&sysfs::join(&dir, "ram/size")).await),
-            pmem_bytes: size(sysfs::text(&sysfs::join(&dir, "pmem/size")).await),
+            pmem_bytes: size(
+                sysfs::text(&sysfs::join(&dir, "pmem/size")).await,
+            ),
             size: size(sysfs::text(&sysfs::join(&dir, "size")).await),
             name,
         });
@@ -149,18 +164,24 @@ async fn cxl() -> Vec<CxlDevice> {
 pub async fn discover() -> System {
     let mut nodes = Vec::new();
     for name in sysfs::names(NODES).await {
-        if let Some(index) = name.strip_prefix("node").and_then(|it| it.parse().ok()) {
+        if let Some(index) =
+            name.strip_prefix("node").and_then(|it| it.parse().ok())
+        {
             nodes.push(node(index).await);
         }
     }
     nodes.sort_by_key(|node| node.index);
     let mut memory_tiers = BTreeMap::new();
     for name in sysfs::names(MEMORY_TIERS).await {
-        let Some(tier) = name.strip_prefix("memory_tier").and_then(|it| it.parse().ok()) else {
+        let Some(tier) = name
+            .strip_prefix("memory_tier")
+            .and_then(|it| it.parse().ok())
+        else {
             continue;
         };
         let path = sysfs::join(&sysfs::join(MEMORY_TIERS, &name), "nodelist");
-        let members = sysfs::ranges(&sysfs::text(&path).await.unwrap_or_default());
+        let members =
+            sysfs::ranges(&sysfs::text(&path).await.unwrap_or_default());
         for node in &mut nodes {
             if members.contains(&node.index) {
                 node.memory_tier = Some(tier);
@@ -177,7 +198,11 @@ pub async fn discover() -> System {
     System {
         identity: identity().await,
         cpu_model,
-        online_cpus: sysfs::ranges(&sysfs::text(&sysfs::join(CPUS, "online")).await.unwrap_or_default()),
+        online_cpus: sysfs::ranges(
+            &sysfs::text(&sysfs::join(CPUS, "online"))
+                .await
+                .unwrap_or_default(),
+        ),
         nodes,
         memory_tiers,
         cxl: cxl().await,

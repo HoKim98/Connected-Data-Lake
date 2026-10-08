@@ -7,15 +7,15 @@ use alloc::{collections::BTreeMap, format, string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
-use crate::fault::Result;
 use crate::{
     cgroup::{self, Group},
     config::Config,
+    fault::Result,
     process::{self, Spawned},
 };
 
 /// What a launch runs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(
     tag = "runtime",
     rename_all = "kebab-case",
@@ -43,7 +43,7 @@ pub enum Runtime {
 }
 
 /// One launch.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Launch {
     /// The launch name; the cgroup and the container carry it.
@@ -61,7 +61,7 @@ pub struct Launch {
 }
 
 /// A started launch.
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Started {
     pub name: String,

@@ -2,13 +2,13 @@
 
 `contrib/polytime-machine-npu/src/runtime/resident.rs::ResidentProgram`은 `FxbArchive`, chip별 `RngdSession`, stage 이미지·상수·stack, I/O tensor buffer, guest byte 상태를 소유한다. `load(archive,stage_members,sessions)`에서 EDF의 `chip_count`는 session 수와 같고 `clusters_per_chip`은 각 session의 PE group 수와 같다. Stage 배열 ordinal i의 task ID는 i+1이다.
 
-| EDF 대상 | HBM 할당·자료 소유 |
-|---|---|
-| PE 프로그램 | `TaskImage.bytes.length`, `load_alignment`, `entry_offset`; `upload_file`·`load_task` |
-| 상수 | `ConstantArena::chip_copy`의 chip별 Copy fragment와 block kind |
-| stack | `(stack ordinal,kind)`별 EDF 최대 크기의 chip 공통 pool |
-| I/O block | EDF block 크기·kind와 공개 포트 binding |
-| 영 값 buffer | chip별 기본 4 MiB; padding·allocation clear의 HBM 원본 |
+| EDF 대상     | HBM 할당·자료 소유                                                                    |
+| ------------ | ------------------------------------------------------------------------------------- |
+| PE 프로그램  | `TaskImage.bytes.length`, `load_alignment`, `entry_offset`; `upload_file`·`load_task` |
+| 상수         | `ConstantArena::chip_copy`의 chip별 Copy fragment와 block kind                        |
+| stack        | `(stack ordinal,kind)`별 EDF 최대 크기의 chip 공통 pool                               |
+| I/O block    | EDF block 크기·kind와 공개 포트 binding                                               |
+| 영 값 buffer | chip별 기본 4 MiB; padding·allocation clear의 HBM 원본                                |
 
 `NpuDramShared`는 `allocate_shared`를, 일반 DRAM은 `allocate`를 사용한다. PE 주소·DMA 주소식은 [RUNTIME_HBM_ADDRESS.md](RUNTIME_HBM_ADDRESS.md)에 있다.
 

@@ -10,13 +10,8 @@ use alloc::{
 
 use serde_json::{Map, Value, json};
 
+pub use crate::consts::discovery::{AGGREGATED, AGGREGATED_BETA};
 use crate::registry::{self, Registry, Resource};
-
-/// The media type of aggregated discovery.
-pub const AGGREGATED: &str = "application/json;g=apidiscovery.k8s.io;v=v2;as=APIGroupDiscoveryList";
-/// The media type of aggregated discovery at v2beta1.
-pub const AGGREGATED_BETA: &str =
-    "application/json;g=apidiscovery.k8s.io;v=v2beta1;as=APIGroupDiscoveryList";
 
 /// Which aggregated form an `Accept` header asks for, if any.
 pub fn aggregated(accept: &str) -> Option<&'static str> {
@@ -119,7 +114,11 @@ fn resource_entry(resource: &Resource) -> Value {
 }
 
 /// `/api/v1` and `/apis/<group>/<version>`.
-pub fn resources(registry: &Registry, group: &str, version: &str) -> Option<Value> {
+pub fn resources(
+    registry: &Registry,
+    group: &str,
+    version: &str,
+) -> Option<Value> {
     let resources = registry.of_group_version(group, version);
     if resources.is_empty() {
         return None;
@@ -130,7 +129,10 @@ pub fn resources(registry: &Registry, group: &str, version: &str) -> Option<Valu
         for sub in &resource.subresources {
             let (verbs, kind) = registry::subresource(sub);
             let mut entry = Map::new();
-            entry.insert("name".to_string(), json!(alloc::format!("{}/{sub}", resource.plural)));
+            entry.insert(
+                "name".to_string(),
+                json!(alloc::format!("{}/{sub}", resource.plural)),
+            );
             entry.insert("singularName".to_string(), json!(""));
             entry.insert("namespaced".to_string(), json!(resource.namespaced));
             match kind {
@@ -171,7 +173,11 @@ fn discovery_resource(resource: &Resource) -> Value {
     );
     entry.insert(
         "scope".to_string(),
-        json!(if resource.namespaced { "Namespaced" } else { "Cluster" }),
+        json!(if resource.namespaced {
+            "Namespaced"
+        } else {
+            "Cluster"
+        }),
     );
     entry.insert("singularResource".to_string(), json!(resource.singular));
     entry.insert("verbs".to_string(), json!(resource.verbs()));
@@ -206,7 +212,11 @@ fn discovery_resource(resource: &Resource) -> Value {
 
 /// The aggregated document of `/api` (`core`) or `/apis` (every named
 /// group).
-pub fn aggregated_document(registry: &Registry, core: bool, media: &str) -> Value {
+pub fn aggregated_document(
+    registry: &Registry,
+    core: bool,
+    media: &str,
+) -> Value {
     let mut items = Vec::new();
     for (group, versions) in registry.groups() {
         if group.is_empty() != core {
@@ -223,7 +233,9 @@ pub fn aggregated_document(registry: &Registry, core: bool, media: &str) -> Valu
                 json!({ "version": version, "resources": resources, "freshness": "Current" })
             })
             .collect();
-        items.push(json!({ "metadata": { "name": group }, "versions": versions }));
+        items.push(
+            json!({ "metadata": { "name": group }, "versions": versions }),
+        );
     }
     let api_version = if media == AGGREGATED_BETA {
         "apidiscovery.k8s.io/v2beta1"

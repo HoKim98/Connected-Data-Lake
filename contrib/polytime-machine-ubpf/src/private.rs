@@ -3,13 +3,11 @@
 //! These words are separate native operations, not Linux memory instructions.
 //! Their nonzero tag markers prevent ordinary BPF words from acquiring access.
 
-use crate::machine::PacketPointer;
+use crate::{
+    consts::{RESTORE, SPILL},
+    machine::PacketPointer,
+};
 use ::polyasm_format::spill::Slot;
-
-/// Dedicated native private-store word.
-pub(crate) const SPILL: u8 = 0xd8;
-/// Dedicated native private-load word.
-pub(crate) const RESTORE: u8 = 0xc8;
 
 /// One aligned snapshot in the machine-owned private address space.
 #[derive(Copy, Clone)]

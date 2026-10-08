@@ -2,7 +2,7 @@ use alloc::string::String;
 use alloc::vec::Vec;
 /// Handle to a file opened through a [`DoomFileSystem`]. Only meaningful to
 /// the filesystem that returned it, and only until it is passed to `close`.
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FileId(pub u32);
 
 /// Everything the engine needs from the host's filesystem. The engine itself

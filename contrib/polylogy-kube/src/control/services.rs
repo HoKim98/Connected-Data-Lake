@@ -11,18 +11,13 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     api::Ctx,
+    consts::control::services::{MANAGED_BY, MANAGER, SERVICE_NAME},
     json,
     registry::Registry,
     select::{Requirement, Selector},
     status::ApiResult,
     store::{self, Store},
 };
-
-/// The label marking the Endpoints this controller writes.
-const MANAGED_BY: &str = "endpoints.kubernetes.io/managed-by";
-const MANAGER: &str = "polylogy-kube";
-/// The label naming the Service of an EndpointSlice.
-const SERVICE_NAME: &str = "kubernetes.io/service-name";
 
 fn target_port(port: &Value, pod: &Value) -> Option<i64> {
     match port.get("targetPort") {
@@ -41,7 +36,11 @@ fn target_port(port: &Value, pod: &Value) -> Option<i64> {
     }
 }
 
-pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiResult<()> {
+pub async fn run(
+    store: &mut Store,
+    ctx: Ctx<'_>,
+    registry: &Registry,
+) -> ApiResult<()> {
     let endpoints = super::resource(registry, "", "endpoints");
     let services: Vec<Value> = store
         .range("services", None)
@@ -49,7 +48,9 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiRes
         .map(|(_, service)| service.clone())
         .collect();
     for service in services {
-        let Some(Value::Object(labels)) = json::at(&service, &["spec", "selector"]) else {
+        let Some(Value::Object(labels)) =
+            json::at(&service, &["spec", "selector"])
+        else {
             continue;
         };
         if labels.is_empty() {
@@ -58,7 +59,9 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiRes
         let selector = Selector {
             requirements: labels
                 .iter()
-                .map(|(key, value)| Requirement::Equals(key.clone(), json::scalar(value)))
+                .map(|(key, value)| {
+                    Requirement::Equals(key.clone(), json::scalar(value))
+                })
                 .collect(),
             nothing: false,
         };
@@ -87,10 +90,15 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiRes
                     if let Some(port_name) = json::str_at(port, &["name"]) {
                         entry.insert(String::from("name"), json!(port_name));
                     }
-                    entry.insert(String::from("port"), json!(target_port(port, pod)?));
+                    entry.insert(
+                        String::from("port"),
+                        json!(target_port(port, pod)?),
+                    );
                     entry.insert(
                         String::from("protocol"),
-                        json!(json::str_at(port, &["protocol"]).unwrap_or("TCP")),
+                        json!(
+                            json::str_at(port, &["protocol"]).unwrap_or("TCP")
+                        ),
                     );
                     Some(Value::Object(entry))
                 })
@@ -105,13 +113,16 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiRes
                     "uid": json::uid(pod),
                 },
             });
-            let slot = match groups.iter_mut().find(|(known, ..)| *known == ports) {
-                Some(slot) => slot,
-                None => {
-                    groups.push((ports, Vec::new(), Vec::new()));
-                    groups.last_mut().unwrap_or_else(|| unreachable!("a group was just pushed"))
-                }
-            };
+            let slot =
+                match groups.iter_mut().find(|(known, ..)| *known == ports) {
+                    Some(slot) => slot,
+                    None => {
+                        groups.push((ports, Vec::new(), Vec::new()));
+                        groups.last_mut().unwrap_or_else(|| {
+                            unreachable!("a group was just pushed")
+                        })
+                    }
+                };
             if super::pod_ready(pod) {
                 slot.1.push(address);
             } else {
@@ -124,7 +135,10 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiRes
                 subset.insert(String::from("addresses"), Value::Array(ready));
             }
             if !waiting.is_empty() {
-                subset.insert(String::from("notReadyAddresses"), Value::Array(waiting));
+                subset.insert(
+                    String::from("notReadyAddresses"),
+                    Value::Array(waiting),
+                );
             }
             subset.insert(String::from("ports"), Value::Array(ports));
             subsets.push(Value::Object(subset));
@@ -133,7 +147,11 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiRes
         let key = store::key("endpoints", &namespace, &name);
         match store.get(&key).cloned() {
             Some(mut current) => {
-                let next = if subsets.is_empty() { Value::Null } else { Value::Array(subsets) };
+                let next = if subsets.is_empty() {
+                    Value::Null
+                } else {
+                    Value::Array(subsets)
+                };
                 if current.get("subsets").unwrap_or(&Value::Null) != &next {
                     match next {
                         Value::Null => {
@@ -159,7 +177,14 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiRes
                 if !subsets.is_empty() {
                     json::set(&mut object, &["subsets"], Value::Array(subsets));
                 }
-                crate::api::create(ctx, store, &endpoints, Some(&namespace), object).await?;
+                crate::api::create(
+                    ctx,
+                    store,
+                    &endpoints,
+                    Some(&namespace),
+                    object,
+                )
+                .await?;
             }
         }
     }
@@ -169,20 +194,30 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiRes
         .filter(|(_, object)| {
             json::label(object, MANAGED_BY) == Some(MANAGER)
                 && store
-                    .find("services", json::namespace(object), json::label(object, SERVICE_NAME).unwrap_or_default())
+                    .find(
+                        "services",
+                        json::namespace(object),
+                        json::label(object, SERVICE_NAME).unwrap_or_default(),
+                    )
                     .is_none()
         })
         .map(|(key, _)| key.to_owned())
         .collect();
-    orphans.extend(store
-        .range("endpoints", None)
-        .filter(|(_, object)| {
-            json::label(object, MANAGED_BY) == Some(MANAGER)
-                && store
-                    .find("services", json::namespace(object), json::name(object))
-                    .is_none()
-        })
-        .map(|(key, _)| key.to_owned()));
+    orphans.extend(
+        store
+            .range("endpoints", None)
+            .filter(|(_, object)| {
+                json::label(object, MANAGED_BY) == Some(MANAGER)
+                    && store
+                        .find(
+                            "services",
+                            json::namespace(object),
+                            json::name(object),
+                        )
+                        .is_none()
+            })
+            .map(|(key, _)| key.to_owned()),
+    );
     for key in orphans {
         store.delete(&key);
     }
@@ -190,7 +225,13 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>, registry: &Registry) -> ApiRes
 }
 
 /// The EndpointSlice of one Service.
-async fn slice(store: &mut Store, ctx: Ctx<'_>, registry: &Registry, service: &Value, pods: &[Value]) -> ApiResult<()> {
+async fn slice(
+    store: &mut Store,
+    ctx: Ctx<'_>,
+    registry: &Registry,
+    service: &Value,
+    pods: &[Value],
+) -> ApiResult<()> {
     let namespace = json::namespace(service).to_owned();
     let name = format!("{}-polylogy", json::name(service));
     let first = pods.first();
@@ -200,13 +241,19 @@ async fn slice(store: &mut Store, ctx: Ctx<'_>, registry: &Registry, service: &V
             let mut entry = Map::new();
             // a slice port always names itself, the empty name for an
             // unnamed Service port
-            entry.insert(String::from("name"), json!(json::text(port, &["name"])));
+            entry.insert(
+                String::from("name"),
+                json!(json::text(port, &["name"])),
+            );
             let number = match first {
                 Some(pod) => target_port(port, pod)?,
                 None => json::int_at(port, &["port"])?,
             };
             entry.insert(String::from("port"), json!(number));
-            entry.insert(String::from("protocol"), json!(json::str_at(port, &["protocol"]).unwrap_or("TCP")));
+            entry.insert(
+                String::from("protocol"),
+                json!(json::str_at(port, &["protocol"]).unwrap_or("TCP")),
+            );
             Some(Value::Object(entry))
         })
         .collect();
@@ -225,10 +272,15 @@ async fn slice(store: &mut Store, ctx: Ctx<'_>, registry: &Registry, service: &V
     let key = store::key("endpointslices.discovery.k8s.io", &namespace, &name);
     match store.get(&key).cloned() {
         Some(mut current) => {
-            if current.get("endpoints") != Some(&Value::Array(endpoints.clone()))
+            if current.get("endpoints")
+                != Some(&Value::Array(endpoints.clone()))
                 || current.get("ports") != Some(&Value::Array(ports.clone()))
             {
-                json::set(&mut current, &["endpoints"], Value::Array(endpoints));
+                json::set(
+                    &mut current,
+                    &["endpoints"],
+                    Value::Array(endpoints),
+                );
                 json::set(&mut current, &["ports"], Value::Array(ports));
                 store.put(&key, current);
             }
@@ -247,8 +299,10 @@ async fn slice(store: &mut Store, ctx: Ctx<'_>, registry: &Registry, service: &V
                 "endpoints": endpoints,
                 "ports": ports,
             });
-            let resource = super::resource(registry, "discovery.k8s.io", "endpointslices");
-            crate::api::create(ctx, store, &resource, Some(&namespace), object).await?;
+            let resource =
+                super::resource(registry, "discovery.k8s.io", "endpointslices");
+            crate::api::create(ctx, store, &resource, Some(&namespace), object)
+                .await?;
         }
     }
     Ok(())

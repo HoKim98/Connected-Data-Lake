@@ -1,10 +1,15 @@
+//! `PutObject`.
+
 use cdl::prelude::*;
 
+/// `PutObject` from a `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` body.
 pub struct Api {
+    /// The request.
     pub handle: HttpHandle,
 }
 
 impl Api {
+    /// Copies the decoded body into the target object.
     pub async fn handle(self) -> Result<HttpResponse> {
         let Self { mut handle } = self;
 
@@ -17,22 +22,19 @@ impl Api {
         let src = match handle.get_header_first("x-amz-content-sha256") {
             Some("STREAMING-AWS4-HMAC-SHA256-PAYLOAD") => {
                 handle.chunked();
-                // if let Some(len) = headers
-                //     .get_first("x-amz-decoded-content-length")
-                //     .as_deref()
-                //     .and_then(|s| s.parse().ok())
-                // {
-                //     body.reserve(len)?;
-                // }
-                // body
                 &mut handle
             }
             Some("UNSIGNED-PAYLOAD") | None => {
-                // TODO: To be implemented!
-                bail!(Unsupported, "Multipart upload is not supported yet")
+                bail!(
+                    Unsupported,
+                    "the upload takes a STREAMING-AWS4-HMAC-SHA256-PAYLOAD body"
+                )
             }
             Some(chunked) => {
-                bail!(InvalidInput, "Unknown content hash: {chunked:?}")
+                bail!(
+                    InvalidInput,
+                    "the upload takes a STREAMING-AWS4-HMAC-SHA256-PAYLOAD body, and the request names {chunked:?}"
+                )
             }
         };
 

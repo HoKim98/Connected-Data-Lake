@@ -6,6 +6,7 @@
 pub extern crate wasm_direct_core;
 
 mod bucket_uuid;
+mod consts;
 
 pub mod prelude {
     pub use cdl_model_s3 as models;
@@ -42,13 +43,9 @@ use wasm_direct_core::{
 use wasm_direct_http::{HttpHandle, HttpResponse, HttpResponseBuilder};
 use wasm_direct_s3v4::{Auth, login};
 
+use crate::consts::{PREFIX, TABLE_BUCKETS, TABLE_KMS, TABLE_OBJECTS};
+
 extern crate alloc;
-
-const PREFIX: &str = "./data";
-
-const TABLE_BUCKETS: &str = "buckets";
-const TABLE_KMS: &str = "kms";
-const TABLE_OBJECTS: &str = "objects";
 
 /// Attaches the metadata into the response.
 fn append_metadata(
@@ -109,8 +106,6 @@ async fn get_bucket_info(path: &Path) -> Result<BucketInfo<Uuid>> {
 
     // Close
     let _ = file.close().await;
-
-    // Parse
 
     // Complete
     value
@@ -328,7 +323,7 @@ impl<'a, 'b> Bucket<'a, 'b> {
     #[inline]
     pub const fn name(&self) -> BucketName<'_> {
         BucketName {
-            bucket_name: &self.bucket_name,
+            bucket_name: self.bucket_name,
         }
     }
 
@@ -450,7 +445,7 @@ impl<'a> ObjectKey<'a> {
     /// Returns the object path.
     #[inline]
     pub fn path(&'a self) -> &'a str {
-        &*self.path
+        &self.path
     }
 
     /// Moves the path relative to the current object.

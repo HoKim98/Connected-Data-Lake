@@ -35,7 +35,7 @@ fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
 }
 
 fn main() {
-    let path = example_runner::arguments()
+    let path = wasm_direct_example_base::arguments()
         .into_iter()
         .nth(1)
         .expect("usage: mmapfold <file>");

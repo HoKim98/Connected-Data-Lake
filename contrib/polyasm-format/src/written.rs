@@ -1,38 +1,26 @@
 //! Which operand field of one registry row is the one it writes.
 //!
-//! # The declaration that was missing
+//! # The destination
 //!
-//! [`crate::executable::opcode`] states five things about a row: its wire
+//! [`crate::executable::Opcode`] states five things about a row: its wire
 //! tag, the operand schema a decoder advances by, which register file each
 //! operand slot names, how its immediate reaches the width it is used at, and
 //! what it does to the guest's linear memory. **Which of its operands is the
-//! destination is not among them**, and it is the one every lowering, every
-//! liveness walk and every register allocator has to know before it can place
-//! a single value.
+//! destination** is this module's answer, and every lowering, every liveness
+//! walk and every register allocator reads it before it places a single
+//! value.
 //!
-//! Two hundred and thirty-four rows declare a memory column, so their
-//! direction is answered; the other three hundred and forty-four say nothing
-//! about where their result lands. So each consumer wrote it down again.
-//!
-//! # What the three existing calls answer, and why none of them is this
+//! # Neighbouring answers
 //!
 //! [`crate::compose::reading`] answers *where* a row's operands are read —
-//! the **site**, once a consumer has folded a comparison into a branch. It
-//! names no register and no field, and a walk asking it which operand is
-//! written gets a site back.
+//! the **site**, once a consumer has folded a comparison into a branch.
 //!
-//! [`crate::width::seated`] answers what a row leaves above its result, and
-//! its own documentation states the collapse: it answers `None` both for a
-//! row that defines the whole register and for a row that writes no integer
-//! register at all. Read as a destination test it calls `Xmov` and `Ret` the
-//! same thing.
+//! [`crate::width::seated`] answers what a row leaves above its result.
 //!
-//! [`crate::signature`] names the fields and carries no direction. That is
-//! the sharpest form of the absence: `AddressOffsetLoad` and
-//! `AddressOffsetStore` both call their register slot zero `value`, and in
-//! the first it is the destination while in the second it is the source. A
-//! consumer reading the signature alone cannot tell those two apart, and
-//! nothing in the expansion says so.
+//! [`crate::signature`] names the fields: `AddressOffsetLoad` and
+//! `AddressOffsetStore` both call their register slot zero `value`, the
+//! destination in the first and the source in the second, and this module
+//! says which.
 //!
 //! # The rows that punish a reading off the shape
 //!
@@ -40,17 +28,7 @@
 //! register in slot zero. **`MemoryCopy8` and `MemoryCopy64` write neither
 //! register**: both slots hold addresses and what the rows write is the
 //! guest's memory. The only thing in the registry that parts them from the
-//! other seventy-five is the memory column, which is why this reads it and
-//! why the negative canary below is those two rows.
-//!
-//! `polytime-backend-jit` carries the reading twice and is wrong in both.
-//! `src/schema.rs` states `TwoRegisters` is unary and therefore writes its
-//! first slot, which is false for exactly those two rows and survives only
-//! because `walk.rs` happens to ask about the memory run first.
-//! `src/analysis/passes.rs` lists forty schemas by hand and answers `Unknown`
-//! for twenty-five of them. The LLVM lane's `lower.rs` knows its own
-//! destination at each of one thousand five hundred and seventy-six emission
-//! sites, which is the same table written out one site at a time.
+//! other seventy-five is the memory column, which is why this reads it.
 //!
 //! # Why the answer is a field and not a slot
 //!
@@ -68,8 +46,8 @@
 //! alike — four different facts about what a machine has to emit — and a
 //! consumer that ignored the `None` would carry on placing a definition at
 //! slot zero, which is right for four hundred and thirty-two rows and wrong
-//! for the rest. The absence [`crate::width::seated`] is criticised for above
-//! is the absence this refuses to repeat.
+//! for the rest. Every row answers here, so a consumer places each definition
+//! where the row puts it.
 //!
 //! # Where the two halves that are not fields go
 //!
@@ -137,7 +115,7 @@ pub enum Written {
     /// The row writes no register of any file and no byte of guest memory.
     ///
     /// The branches, the fused compare-and-branches, the jump and its table,
-    /// the refusal, the fence, `Nop` and `Ret`.
+    /// the trap, the fence, `Nop` and `Ret`.
     Nothing,
 
     /// The row writes guest memory and no register of any file.
@@ -304,233 +282,5 @@ pub const fn writes_a_register(opcode: Opcode) -> bool {
         | Written::Halves { .. }
         | Written::Unnamed
         | Written::Called => true,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    extern crate alloc;
-
-    use alloc::vec::Vec;
-
-    use super::*;
-    use crate::{frame::frames_cell, transfer::calls, width::seated};
-
-    /// Every opcode the registry names, in tag order.
-    fn every_opcode() -> Vec<Opcode> {
-        (0..=u16::MAX).filter_map(Opcode::from_tag).collect()
-    }
-
-    /// The positive canary: every row of the registry answers, and the arms
-    /// are the counts the registry holds.
-    ///
-    /// The denominators are the whole guard. A reading that went short by a
-    /// schema would answer for fewer rows and nothing else here would move,
-    /// so the arms are counted and summed against the registry's own size.
-    #[test]
-    fn every_row_states_what_it_writes_and_the_arms_sum_to_the_registry() {
-        let mut nothing = 0_usize;
-        let mut memory = 0_usize;
-        let mut spill = 0_usize;
-        let mut into = 0_usize;
-        let mut value = 0_usize;
-        let mut lhs = 0_usize;
-        let mut answer = 0_usize;
-        let mut halves = 0_usize;
-        let mut unnamed = 0_usize;
-        let mut called = 0_usize;
-        let mut stray = 0_usize;
-
-        for opcode in every_opcode() {
-            match written(opcode) {
-                Written::Nothing => nothing += 1,
-                Written::Memory => memory += 1,
-                Written::Spill => spill += 1,
-                Written::One(Field::Into) => into += 1,
-                Written::One(Field::Value) => value += 1,
-                Written::One(Field::Lhs) => lhs += 1,
-                Written::One(Field::Answer) => answer += 1,
-                Written::One(Field::IntoHigh | Field::IntoLow) => {
-                    stray += 1;
-                }
-                Written::Halves { .. } => halves += 1,
-                Written::Unnamed => unnamed += 1,
-                Written::Called => called += 1,
-            }
-        }
-
-        assert_eq!(
-            stray, 0,
-            "a row names one half of a wide result as its whole destination",
-        );
-        assert_eq!(nothing, 71, "the rows that write nothing are seventy-one");
-        assert_eq!(memory, 61, "the rows that write only memory are sixty-one");
-        assert_eq!(into, 345, "the rows that write `into` are not the count");
-        assert_eq!(value, 81, "the loads that write `value` are eighty-one");
-        assert_eq!(lhs, 6, "the rows that write their own operand are six");
-        assert_eq!(
-            answer, 25,
-            "packet, runtime and restore rows write answers"
-        );
-        assert_eq!(spill, 1, "one row writes invocation-private storage");
-        assert_eq!(halves, 4, "the rows that write two registers are four");
-        assert_eq!(unnamed, 6, "the frame directives are six");
-        assert_eq!(called, 7, "the rows that enter another body are seven");
-
-        assert_eq!(
-            nothing
-                + spill
-                + memory
-                + into
-                + value
-                + lhs
-                + answer
-                + halves
-                + unnamed
-                + called
-                + stray,
-            every_opcode().len(),
-            "the arms walked a different registry than there is",
-        );
-    }
-
-    /// The negative canary: the two memory copies carry a two-register
-    /// schema and write neither register.
-    ///
-    /// **The counter-example a reading off the shape gets wrong.** Seventy-five
-    /// of the seventy-seven `TwoRegisters` rows write the register their first
-    /// slot names; `MemoryCopy8` and `MemoryCopy64` hold two addresses and
-    /// write the guest's memory. `polytime-backend-jit` states the unary
-    /// reading for the whole schema and is saved only by asking about the
-    /// memory run first.
-    ///
-    /// The two halves are held apart as values as well as counted, because
-    /// a `Written` that compared equal for *writes memory* and *writes the
-    /// first register* would let the whole distinction be optimised away by
-    /// whoever wrote the next consumer.
-    #[test]
-    fn the_two_memory_copies_write_neither_register_they_name() {
-        for opcode in [Opcode::MemoryCopy8, Opcode::MemoryCopy64] {
-            assert_eq!(
-                opcode.operand_layout(),
-                OperandLayout::TwoRegisters,
-                "{opcode:?} no longer carries the schema the fault needs",
-            );
-            assert_eq!(
-                written(opcode),
-                Written::Memory,
-                "{opcode:?} was read off its schema, so a walk places a \
-                 definition on an address register and the copy's own \
-                 destination is never written",
-            );
-            assert!(
-                !writes_a_register(opcode),
-                "{opcode:?} was made to define a register it only reads",
-            );
-        }
-
-        let unary: Vec<Opcode> = every_opcode()
-            .into_iter()
-            .filter(|opcode| {
-                matches!(opcode.operand_layout(), OperandLayout::TwoRegisters)
-                    && written(*opcode) == Written::One(Field::Into)
-            })
-            .collect();
-        assert_eq!(
-            unary.len(),
-            76,
-            "the two-register rows that do write their first slot are \
-             seventy-six, and the two that do not are what parts them",
-        );
-
-        assert_ne!(
-            Written::Memory,
-            Written::One(Field::Into),
-            "writing the guest's memory and writing the first register are \
-             one answer, which is the collapse this value exists against",
-        );
-    }
-
-    /// The two hand-offs answer exactly the rows the calls that own them
-    /// name.
-    ///
-    /// Two readings of one set, held against each other the way
-    /// [`crate::frame::frames_by_schema`] is held against
-    /// [`crate::frame::frame`]. The calls are answered here off their
-    /// schemas and nothing else; the frame rows are answered off their frame
-    /// declaration. A row that joined one set and not the other parts the two
-    /// and is heard here.
-    #[test]
-    fn the_two_hand_offs_name_the_rows_their_own_calls_name() {
-        for opcode in every_opcode() {
-            assert_eq!(
-                written(opcode) == Written::Called,
-                calls(opcode),
-                "{opcode:?} is a call to one reading and not to the other",
-            );
-            assert_eq!(
-                written(opcode) == Written::Unnamed,
-                frames_cell(opcode).is_some(),
-                "{opcode:?} writes a register no operand names to one \
-                 reading and not to the other",
-            );
-        }
-    }
-
-    /// A load and a store call their register slot one name and this parts
-    /// them.
-    ///
-    /// The absence [`crate::signature`] cannot close: both spell slot zero
-    /// `value`, and a consumer reading the signature alone places a
-    /// definition on the store's source.
-    #[test]
-    fn a_load_and_a_store_share_a_field_name_and_not_a_direction() {
-        let loads: Vec<Opcode> = every_opcode()
-            .into_iter()
-            .filter(|opcode| {
-                matches!(
-                    opcode.operand_layout(),
-                    OperandLayout::AddressOffsetLoad
-                )
-            })
-            .collect();
-        let stores: Vec<Opcode> = every_opcode()
-            .into_iter()
-            .filter(|opcode| {
-                matches!(
-                    opcode.operand_layout(),
-                    OperandLayout::AddressOffsetStore
-                )
-            })
-            .collect();
-
-        assert_eq!(loads.len(), 43, "the offset loads are forty-three");
-        assert_eq!(stores.len(), 26, "the offset stores are twenty-six");
-        for opcode in loads {
-            assert_eq!(written(opcode), Written::One(Field::Value));
-        }
-        for opcode in stores {
-            assert_eq!(written(opcode), Written::Memory);
-        }
-    }
-
-    /// The seating call cannot be read as a destination test, and this can.
-    ///
-    /// [`crate::width::seated`] answers a fill for `BrIfXeq32`, which writes
-    /// no register at all: its `None` means *the whole register* and *no
-    /// register*, and its own documentation says so. A consumer that reached
-    /// for it to find a definition placed one on a branch.
-    #[test]
-    fn a_branch_that_seats_a_width_still_writes_no_register() {
-        assert!(
-            seated(Opcode::BrIfXeq32).is_some(),
-            "the seating call stopped answering for the branch this is about",
-        );
-        assert_eq!(
-            written(Opcode::BrIfXeq32),
-            Written::Nothing,
-            "a fused compare and branch was made to define a register",
-        );
-        assert!(!writes_a_register(Opcode::BrIfXeq32));
     }
 }

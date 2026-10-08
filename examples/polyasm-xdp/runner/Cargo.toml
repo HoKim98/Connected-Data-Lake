@@ -1,14 +1,13 @@
 [package]
-name = "polyasm-xdp-runner"
-version.workspace = true
+name = "wasm-direct-example-polyasm-xdp"
 edition.workspace = true
-rust-version.workspace = true
 license.workspace = true
+rust-version.workspace = true
+version.workspace = true
 
 [lints]
 workspace = true
 
 [dependencies]
-example-runner = { workspace = true }
-clap = { workspace = true, features = ["derive", "env", "std", "help", "usage", "error-context"] }
-guest = { package = "polyasm-xdp-example", path = "../guest", features = ["std"] }
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+wasm-direct-example-polyasm-xdp-guest = { workspace = true, features = ["std"] }

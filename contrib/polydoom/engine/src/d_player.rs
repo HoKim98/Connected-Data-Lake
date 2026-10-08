@@ -1,3 +1,6 @@
+pub use crate::consts::d_player::{
+    NUMAMMO, NUMPOWERS, NUMPSPRITES, NUMWEAPONS,
+};
 use crate::d_ticcmd::TicCmd;
 use crate::doomdef::MAXPLAYERS;
 use crate::enum_array::{ArrayIndex, EnumArray};
@@ -5,8 +8,7 @@ use crate::m_fixed::Fixed;
 use crate::p_inter::CardType;
 use crate::p_mobj::{MobjId, PspDef};
 use alloc::string::String;
-pub const NUMAMMO: usize = 4;
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum AmmoType {
     Clip,
     Shell,
@@ -30,17 +32,12 @@ pub fn ammotype_from_raw(v: i32) -> AmmoType {
         n => panic!("invalid ammotype {n}"),
     }
 }
-pub const NUMPSPRITES: usize = 2;
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum PSpriteNum {
     Weapon,
     Flash,
 }
-// CheatFlags::NOCLIP/CheatFlags::GODMODE/CheatFlags::NOMOMENTUM are bit flags (1/2/4) combined with
-// bitwise OR/AND/XOR into a single `cheats` field, not mutually-exclusive
-// enum variants - not a candidate for enum conversion.
-pub const NUMPOWERS: usize = 6;
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum PowerType {
     Invulnerability,
     Strength,
@@ -67,9 +64,7 @@ impl ArrayIndex for PowerType {
         self as usize
     }
 }
-
-pub const NUMWEAPONS: usize = 9;
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum WeaponType {
     Fist,
     Pistol,
@@ -106,7 +101,7 @@ pub fn weapontype_from_raw(v: i32) -> WeaponType {
 
 bitflags::bitflags! {
     /// A player's active cheats (`CF_*` in the C source).
-    #[derive(Copy, Clone, PartialEq, Eq, Debug, Default)]
+    #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
     pub struct CheatFlags: i32 {
         const NOCLIP = 1;
         const GODMODE = 2;
@@ -114,7 +109,7 @@ bitflags::bitflags! {
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlayerId(pub u8);
 
 impl PlayerId {
@@ -144,8 +139,8 @@ impl PlayerId {
     }
 }
 
-/// One `T` per player slot, indexed by [`PlayerId`] (or by a plain slot number in the loops
-/// that walk every slot).
+/// One `T` per player slot, indexed by [`PlayerId`] (or by a plain slot number
+/// in the loops that walk every slot).
 pub type PerPlayer<T> = EnumArray<PlayerId, T, MAXPLAYERS>;
 
 impl ArrayIndex for PlayerId {
@@ -155,7 +150,7 @@ impl ArrayIndex for PlayerId {
     }
 }
 
-#[derive(Copy, Clone, PartialEq, Eq)]
+#[derive(Clone, Copy, Eq, PartialEq)]
 pub enum PlayerState {
     Live,
     Dead,

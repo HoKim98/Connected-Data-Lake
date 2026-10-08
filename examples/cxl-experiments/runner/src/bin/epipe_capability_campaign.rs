@@ -74,7 +74,7 @@ fn main() {
 }
 
 fn real_main() -> AnyResult<()> {
-    let args = Args::parse(example_runner::arguments_os().skip(1))?;
+    let args = Args::parse(wasm_direct_example_base::arguments_os().skip(1))?;
     if args.help {
         print_help();
         return Ok(());
@@ -366,7 +366,7 @@ fn parse_size(option: &str, value: &str) -> AnyResult<usize> {
         .map_err(|_| format!("{option} exceeds host arithmetic width").into())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 struct Config {
     repo: PathBuf,
     output: PathBuf,
@@ -410,7 +410,7 @@ struct Config {
     external_cargo_config_candidates: Vec<PathBuf>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ExecutableIdentity {
     path: PathBuf,
     canonical: PathBuf,
@@ -421,7 +421,7 @@ struct ExecutableIdentity {
     sha256: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct CargoIdentity {
     invocation: ExecutableIdentity,
     backend: ExecutableIdentity,
@@ -442,13 +442,13 @@ struct ResolvedCargo {
     rustc_executable: Arc<File>,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Fold {
     Fnv,
     Crc32c,
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum EvidenceClass {
     Smoke,
     Final,
@@ -634,8 +634,9 @@ fn resolve_cargo_tool(
     requested: Option<PathBuf>,
 ) -> AnyResult<ResolvedCargo> {
     let using_default = requested.is_none();
-    let default_cargo =
-        default_cargo_invocation_path(example_runner::setting_os("HOME"))?;
+    let default_cargo = default_cargo_invocation_path(
+        wasm_direct_example_base::setting_os("HOME"),
+    )?;
     let invocation_path = match requested {
         Some(path) => make_absolute(repo, path),
         None => default_cargo.clone(),
@@ -1019,7 +1020,7 @@ fn capture_cargo_identity_bracket(
 
 impl Config {
     fn resolve(args: Args) -> AnyResult<Self> {
-        let cwd = example_runner::working_directory()?;
+        let cwd = wasm_direct_example_base::working_directory()?;
         let repo = make_absolute(&cwd, args.repo.unwrap_or(cwd.clone()));
         let repo = repo.canonicalize().map_err(|error| {
             format!(
@@ -1047,7 +1048,7 @@ impl Config {
         let external_cargo_config_candidates =
             external_cargo_config_candidates(
                 &repo,
-                example_runner::setting_os("HOME"),
+                wasm_direct_example_base::setting_os("HOME"),
             )?;
         validate_absent_external_cargo_configs(
             &external_cargo_config_candidates,
@@ -1310,7 +1311,7 @@ where
 
 fn validate_current_build_environment() -> AnyResult<()> {
     validate_clean_build_environment(
-        example_runner::environment().map(|(name, _value)| name),
+        wasm_direct_example_base::environment().map(|(name, _value)| name),
     )
 }
 
@@ -1984,7 +1985,7 @@ struct BuildBrackets {
     manifests: Vec<FrozenFile>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 struct LocalPackage {
     id: String,
     name: String,
@@ -2422,7 +2423,7 @@ impl Campaign {
         let runner_path = artifact_dir.join("cxl-guest-runner");
         let wasm_path = artifact_dir.join("guest.wasm");
         let current_exe =
-            example_runner::current_executable()?.canonicalize()?;
+            wasm_direct_example_base::current_executable()?.canonicalize()?;
         ensure_regular_executable(&current_exe, "campaign executable")?;
         freeze_copy(&current_exe, &campaign_path, 0o555)?;
         freeze_copy(&config.runner_source, &runner_path, 0o555)?;
@@ -2620,7 +2621,8 @@ impl Campaign {
             && inotify_watch_count_finished == 0;
         let build_environment_overrides_finished =
             forbidden_build_environment_names(
-                example_runner::environment().map(|(name, _value)| name),
+                wasm_direct_example_base::environment()
+                    .map(|(name, _value)| name),
             );
         let build_environment_stable =
             build_environment_overrides_finished.is_empty();
@@ -4488,13 +4490,13 @@ fn verify_runner_surface(
     Ok(())
 }
 
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Backing {
     Full,
     Truncated,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 struct NegativeCase {
     name: &'static str,
     expected_kind: &'static str,
@@ -5019,7 +5021,7 @@ impl PairOutcome {
     }
 }
 
-#[derive(Debug, Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 struct ProcessOutcome {
     code: Option<i32>,
     signal: Option<i32>,
@@ -5832,7 +5834,7 @@ fn combine_endpoint_logs(
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone, Debug)]
 struct SourceEntry {
     relative: PathBuf,
     bytes: u64,
@@ -6313,7 +6315,7 @@ fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
             .any(|window| window == needle)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SuccessTerminal {
     role: String,
     origin: String,
@@ -6478,7 +6480,7 @@ fn positive_terminal_oracle(
         && consumer.fold_value == evidence.independent_fold_value
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct TypedRejection {
     kind: String,
     reason: String,
@@ -7347,7 +7349,8 @@ mod tests {
     const INHERITED_FD_SHA256: &str = "EPIPE_INHERITED_FD_SHA256";
 
     fn run_supervisor_helper_if_requested() -> bool {
-        let Some(mode) = example_runner::setting_os(SUPERVISOR_HELPER_MODE)
+        let Some(mode) =
+            wasm_direct_example_base::setting_os(SUPERVISOR_HELPER_MODE)
         else {
             return false;
         };
@@ -7390,7 +7393,7 @@ mod tests {
             thread::sleep(Duration::from_millis(50));
         }
         let pid_file = PathBuf::from(
-            example_runner::setting_os(SUPERVISOR_PID_FILE)
+            wasm_direct_example_base::setting_os(SUPERVISOR_PID_FILE)
                 .expect("supervisor helper PID file is missing"),
         );
         fs::write(
@@ -7416,8 +7419,9 @@ mod tests {
         mode: &str,
         pid_file: &Path,
     ) -> Command {
-        let mut command =
-            Command::new(example_runner::current_executable().unwrap());
+        let mut command = Command::new(
+            wasm_direct_example_base::current_executable().unwrap(),
+        );
         command
             .arg("--exact")
             .arg(test_name)
@@ -7595,9 +7599,11 @@ mod tests {
 
     #[test]
     fn pinned_rustc_descriptor_is_inherited_only_by_configured_cargo_child() {
-        if let Some(path) = example_runner::setting_os(INHERITED_FD_PATH) {
+        if let Some(path) =
+            wasm_direct_example_base::setting_os(INHERITED_FD_PATH)
+        {
             let expected =
-                example_runner::setting(INHERITED_FD_SHA256).unwrap();
+                wasm_direct_example_base::setting(INHERITED_FD_SHA256).unwrap();
             assert_eq!(hash_file(Path::new(&path)).unwrap(), expected);
             return;
         }
@@ -7613,8 +7619,9 @@ mod tests {
             unsafe { ::libc::fcntl(descriptor, ::libc::F_GETFD) };
         assert_ne!(flags_before & ::libc::FD_CLOEXEC, 0);
 
-        let mut command =
-            Command::new(example_runner::current_executable().unwrap());
+        let mut command = Command::new(
+            wasm_direct_example_base::current_executable().unwrap(),
+        );
         command
             .arg("--exact")
             .arg("tests::pinned_rustc_descriptor_is_inherited_only_by_configured_cargo_child")
@@ -8156,7 +8163,7 @@ mod tests {
     }
 
     fn test_temp_directory(label: &str) -> PathBuf {
-        example_runner::temporary_root().join(format!(
+        wasm_direct_example_base::temporary_root().join(format!(
             "epipe-capability-{label}-{}-{}",
             ::std::process::id(),
             SystemTime::now()

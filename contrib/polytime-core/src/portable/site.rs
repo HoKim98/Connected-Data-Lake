@@ -1,6 +1,6 @@
 //! The place in a guest program that a machine is acting for.
 //!
-//! Every refusal a machine raises names the body and the instruction it came
+//! Every stop a machine raises names the body and the instruction it came
 //! from, and the two numbers travelled as a loose `function: u32, pc: u32`
 //! pair through more than a hundred signatures. A pair that wide is a pair
 //! that gets swapped: both halves are `u32`, so an argument list written in
@@ -17,7 +17,7 @@
 ///
 /// Both halves are record indices into the decoded image: `function` numbers
 /// the body, and `pc` numbers the instruction within the whole program. They
-/// are the two numbers [`crate::portable::error::Error`] reports a refusal
+/// are the two numbers [`crate::portable::error::Error`] reports a stop
 /// by, and the type keeps them in the order that error expects.
 /// The fields are named at every construction and read by name everywhere,
 /// because a constructor taking `(u32, u32)` re-opens the very hole this type

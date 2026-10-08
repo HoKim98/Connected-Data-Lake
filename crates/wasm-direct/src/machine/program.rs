@@ -12,7 +12,7 @@ use polytime_backend_jit::{
 };
 use polytime_core::{
     machine::Machine,
-    plugin::{Guard, Refused},
+    plugin::{Guard, Stopped},
     portable::{container, link},
 };
 use wasm_direct_core::error::error;
@@ -21,6 +21,9 @@ pub(super) struct Opening<'a> {
     pub source: &'a Path,
     pub entry: Option<u32>,
     pub memory: Option<&'a Path>,
+    /// The width of the machine the image lands on, which picks the port of
+    /// a width-unfixed image.
+    pub width: polyasm_format::syscall::PointerWidth,
 }
 pub(super) struct Program {
     bodies: Bodies,
@@ -45,24 +48,24 @@ impl Guard for Required<'_> {
     }
 
     #[inline]
-    fn refuse(&self, refused: Refused) -> Result<()> {
+    fn stopped(&self, halt: Stopped) -> Result<()> {
         let step = self
             .bodies
             .bodies()
             .iter()
-            .find(|body| body.record == refused.site.function)
+            .find(|body| body.record == halt.site.function)
             .and_then(|body| {
                 self.bodies
                     .window(body)
                     .iter()
-                    .find(|step| step.pc == refused.site.pc)
+                    .find(|step| step.pc == halt.site.pc)
             });
         bail!(
             Unsupported,
-            "machine refused record {} at pc {}: {:?}; step {step:?}",
-            refused.site.function,
-            refused.site.pc,
-            refused.refusal
+            "machine stopped at record {} pc {}: {:?}; step {step:?}",
+            halt.site.function,
+            halt.site.pc,
+            halt.stop
         )
     }
 }
@@ -72,6 +75,7 @@ impl Program {
             source,
             entry,
             memory,
+            width,
         } = opening;
         if source
             .extension()
@@ -83,8 +87,16 @@ impl Program {
                 source.display()
             )
         }
-        let bytes = std::fs::read(source)?;
-        let opened = match container::decode(&bytes) {
+        let read = std::fs::read(source)?;
+        let bytes = match polyasm_format::port::port(&read, width) {
+            Ok(bytes) => bytes,
+            Err(error) => bail!(
+                InvalidData,
+                "porting the image to a {}-bit machine answered {error}",
+                u8::from(width)
+            ),
+        };
+        let opened = match container::decode(bytes) {
             Ok(opened) => opened,
             Err(error) => {
                 bail!(InvalidData, "invalid PolyASM container: {error}")
@@ -101,7 +113,8 @@ impl Program {
         if linked.lifecycle.is_some() {
             bail!(
                 InvalidInput,
-                "this container declares runtime works; the selected machine requires a record ABI"
+                "this container declares runtime works; the selected machine \
+                 requires a record ABI"
             )
         }
         let Some(entry) = entry.or(opened.header.entry) else {
@@ -139,7 +152,7 @@ impl Program {
         if let Some(initial) = initial {
             linear[..initial.len()].copy_from_slice(&initial);
         }
-        let mut bodies = Bodies::open(&bytes)?;
+        let mut bodies = Bodies::open(bytes)?;
         bodies.mark_landings();
         let mut code = Vec::new();
         let mut records = Vec::new();
@@ -147,7 +160,8 @@ impl Program {
             if usize::try_from(function.record).ok() != Some(records.len()) {
                 bail!(
                     Unsupported,
-                    "machine execution requires contiguous defined record ordinals"
+                    "machine execution requires contiguous defined record \
+                     ordinals"
                 )
             }
             let Ok(offset) = u32::try_from(code.len()) else {
@@ -180,9 +194,15 @@ impl Program {
                         })?;
                     let displacement = i64::from(i32::from_le_bytes(*word))
                         + i64::from(function.start);
-                    *word = i32::try_from(displacement).map_err(|_| {
-                        error!(Unsupported, "a linked address cannot be represented relative to its record")
-                    })?.to_le_bytes();
+                    *word = i32::try_from(displacement)
+                        .map_err(|_| {
+                            error!(
+                                Unsupported,
+                                "a linked address lies beyond the reach of a \
+                                 displacement relative to its record"
+                            )
+                        })?
+                        .to_le_bytes();
                 }
                 // Linking resolves a direct call to a global program counter,
                 // while this machine enters callees through record ordinals.
@@ -263,10 +283,16 @@ impl Program {
                 let reserved = match step.opcode {
                     polyasm_format::executable::Opcode::PushFrameSave => {
                         u32::try_from(step.immediate).map_err(|_| {
-                            error!(InvalidData, "frame extent is outside the guest address range")
+                            error!(
+                                InvalidData,
+                                "frame extent lies beyond the guest address \
+                                 range"
+                            )
                         })?
                     }
-                    polyasm_format::executable::Opcode::StackAlloc32 => step.aux,
+                    polyasm_format::executable::Opcode::StackAlloc32 => {
+                        step.aux
+                    }
                     _ => continue,
                 };
                 bytes = bytes.checked_add(reserved).ok_or_else(|| {
@@ -297,7 +323,8 @@ impl Program {
             else {
                 bail!(
                     Unsupported,
-                    "record {record} has no defined machine body; host imports require a host service"
+                    "record {record} has no defined machine body; host imports \
+                     require a host service"
                 )
             };
             for index in 0..body.count {

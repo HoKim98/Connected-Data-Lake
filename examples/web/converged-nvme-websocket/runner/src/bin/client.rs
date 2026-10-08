@@ -1,6 +1,15 @@
-use converged_nvme_websocket_runner::{Namespace, protocol::*};
+//! Runs one CNV1 request and writes its status, size and SHA-256 to stdout.
+
+use std::io::{self, Write};
+
+use wasm_direct_example_web_converged_nvme_websocket::{
+    Namespace, protocol::*,
+};
+
+/// Parses `ADDRESS read|write|flush [NSID LBA BLOCKS INPUT BLOCK_SIZE]` and
+/// runs the request.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a: Vec<_> = example_runner::arguments().into_iter().collect();
+    let a: Vec<_> = wasm_direct_example_base::arguments().into_iter().collect();
     if a.len() < 3 {
         return Err("usage: client ADDRESS read|write|flush [NSID LBA BLOCKS INPUT BLOCK_SIZE]".into());
     }
@@ -37,9 +46,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         a.get(7).map(String::as_str).unwrap_or("4096").parse()?,
     )?
     .exchange(op, lba, blocks, &data)?;
-    println!(
+    writeln!(
+        io::stdout(),
         "{}",
-        example_web::json::json!({"status":0,"bytes":result.len(),"sha256":example_web::digest(&result)})
-    );
+        wasm_direct_example_web::json::json!({
+            "bytes": result.len(),
+            "sha256": wasm_direct_example_web::digest(&result),
+            "status": 0,
+        })
+    )?;
     Ok(())
 }

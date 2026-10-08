@@ -1,7 +1,9 @@
 //! HTTP service for the GPT-OSS-120B PolyASM decoder.
 //!
-//! The route enters `gpt_oss_120b_guest::handle`. The decoder reads the
-//! checkpoint and evaluates each matrix product in source accumulation order.
+//! The route enters
+//! `wasm_direct_example_ai_inference_gpt_oss_120b_guest::handle`. The decoder
+//! reads the checkpoint and evaluates each matrix product in source
+//! accumulation order.
 
 #![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![no_std]
@@ -23,5 +25,5 @@ use wasm_direct_http::{LazyHttpHandle, offload};
     )
 )]
 pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
-    gpt_oss_120b_guest::handle(handle).await
+    wasm_direct_example_ai_inference_gpt_oss_120b_guest::handle(handle).await
 }

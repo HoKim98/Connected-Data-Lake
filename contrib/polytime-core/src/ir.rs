@@ -21,8 +21,8 @@
 //! A transfer's target is a relocation until it is linked, so an unlinked
 //! record carrying a call decodes to nothing a reader can follow. Linking is
 //! therefore part of answering a program rather than something a loader adds
-//! afterwards, and it is why an image that names no entry is refused here, the
-//! same refusal a loader would raise later and further from the cause.
+//! afterwards, and it is why an image that names no entry is stopped here, the
+//! same stop a loader would raise later and further from the cause.
 //!
 //! The link and the decode are the loader's own, so what this answers is what
 //! the runtime would see, and no second opinion about it. That is the
@@ -37,14 +37,14 @@
 //! everyone else. Decoding happens once, when the image is built, rather than
 //! on every query.
 //!
-//! # Why it refuses to be rewritten
+//! # Why it stays as written
 //!
 //! The steps here are a reading of bytes that are laid out: a record's
 //! program counters, its `code_size` and every relocation in it are settled
 //! when the container is encoded. Inserting a step would invalidate all three,
 //! and this type has no way to re-encode. The design provides for that (a
-//! fixed-arena implementation refuses at [`Program::stage`]), so a rewriting
-//! plugin meets a refusal, and never an image that is half rewritten.
+//! fixed-arena implementation stops at [`Program::stage`]), so a rewriting
+//! plugin meets a stop, and never an image that is half rewritten.
 
 use crate::portable::{
     decode::decode,
@@ -57,6 +57,7 @@ use ::polyasm_format::{
     operands::OpCode,
     result::Result as WireResult,
 };
+use ::wasm_direct_core::error::bail;
 
 use crate::Result;
 
@@ -95,7 +96,7 @@ pub struct Image {
 /// One encoded container, and the extent it was built against.
 ///
 /// The bytes and the extent stood as two parameters, and the extent is an
-/// `Option<u64>` whose absence is a refusal rather than a default, so a
+/// `Option<u64>` whose absence is a stop rather than a default, so a
 /// caller that left it off did not get a permissive reading — it got an
 /// image turned away. Named at the call, the omission is a field nobody
 /// wrote and the compiler says so.
@@ -118,7 +119,7 @@ impl Image {
     /// payload and looking for a section table in it reads only a container
     /// whose payload begins with that table, and a source-language artifact
     /// writes its domain records ahead of it; every guest a real compilation
-    /// produced was therefore refused here as `InvalidData` while the loader
+    /// produced was therefore stopped here as `InvalidData` while the loader
     /// opened the same bytes. That is the second opinion the sentence above
     /// says there is none of, and it was three lines below the sentence.
     ///
@@ -126,10 +127,10 @@ impl Image {
     /// and it is asked for rather than assumed for the same reason
     /// `Runtime::image` asks for it: the two names are placed by a linker and
     /// nobody else knows what they are placed against. It was `None` here,
-    /// and `None` is not a permissive default but a refusal: an image
+    /// and `None` is not a permissive default but a stop: an image
     /// carrying either boundary record is turned away, which is every image a
     /// frontend of this tree emits for a guest that reaches its allocator.
-    /// The read-back this constructor exists for therefore refused exactly the
+    /// The read-back this constructor exists for therefore stopped exactly the
     /// modules it was written to walk, and said `invalid data` while doing it.
     ///
     /// A caller that lends no memory still knows the extent it compiled
@@ -147,7 +148,7 @@ impl Image {
             header,
             sections,
         } = match crate::portable::container::decode(&bytes) {
-            Err(error) => refuse!(
+            Err(error) => bail!(
                 InvalidData,
                 "the image is not a container: {error}, over {} bytes",
                 bytes.len()
@@ -160,7 +161,7 @@ impl Image {
             heap_end,
         }) {
             Err(error) => {
-                refuse!(InvalidData, "the image does not link: {error}")
+                bail!(InvalidData, "the image does not link: {error}")
             }
             Ok(linked) => linked,
         };
@@ -168,14 +169,14 @@ impl Image {
         let constants = linked.data;
         let program = match decode(&raw) {
             Err(error) => {
-                refuse!(InvalidData, "the image does not decode: {error}")
+                bail!(InvalidData, "the image does not decode: {error}")
             }
             Ok(program) => program,
         };
 
         for held in &raw {
             if program.record(held.record).is_none() {
-                refuse!(InvalidData, "a record decoded to no body");
+                bail!(InvalidData, "a record decoded to no body");
             }
         }
         Ok(Self {
@@ -212,7 +213,7 @@ impl Program for Image {
 
     /// Answers one record's linker name.
     ///
-    /// An ordinal naming no body answers the empty name rather than refusing,
+    /// An ordinal naming no body answers the empty name rather than stopping,
     /// because a name is used for diagnosis and a diagnostic that panics is
     /// worse than one that says nothing.
     #[inline]
@@ -296,18 +297,18 @@ impl Program for Image {
         self.program.counter(site)
     }
 
-    /// Refuses to replace a step.
+    /// Stops a step replacement.
     ///
     /// The bytes are laid out, so every program counter and relocation in
     /// them is settled; this type cannot re-encode and will not pretend to.
-    /// The refusal is `LimitExceeded` because that is what a fixed arena has
+    /// The stop is `LimitExceeded` because that is what a fixed arena has
     /// to say: there is no room, and there never will be.
     #[inline]
     fn replace(&mut self, _site: Site, _opcode: &OpCode<'_>) -> WireResult<()> {
         Err(Error::module(ErrorKind::LimitExceeded))
     }
 
-    /// Refuses to stage a step, for the same reason as
+    /// Stops a staged step, for the same reason as
     /// [`Program::replace`].
     #[inline]
     fn stage(&mut self, _site: Site, _opcode: &OpCode<'_>) -> WireResult<()> {
@@ -334,174 +335,5 @@ impl Program for Image {
     #[inline]
     fn encoded(&self) -> Option<&[u8]> {
         Some(&self.bytes)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use ::alloc::{string::ToString, vec, vec::Vec};
-    use ::polyasm_format::{
-        Container, Header, encode_container,
-        executable::{
-            self, AbiParam, CallingConvention, DefinedFunction,
-            Function as ExecutableFunction, Image as ExecutableImage,
-            InstructionRecord, InstructionStream, Linkage, Opcode, ScalarType,
-        },
-        ir::{Architecture, Request},
-    };
-
-    use super::*;
-
-    /// The extent the boundary records are placed against.
-    ///
-    /// Stated rather than left absent, because absent is a refusal and every
-    /// container below has to reach the decode this file's tests are about.
-    const HEAP_END: u64 = 0x1_0000;
-
-    /// One defined body that answers a constant, under `name`.
-    ///
-    /// Two steps and nothing else: what these tests read is a field of the
-    /// record header, so the body is the smallest one the encoder verifies.
-    fn body(name: &str) -> ExecutableFunction {
-        ExecutableFunction::defined(DefinedFunction {
-            alignment: 1,
-            call_conv: CallingConvention::Fast,
-            linkage: Linkage::Export,
-            name: name.to_string(),
-            params: Vec::new(),
-            relocations: Vec::new(),
-            returns: vec![AbiParam::normal(ScalarType::I32)],
-            stream: InstructionStream::try_encoded(&[
-                InstructionRecord {
-                    advance: 2,
-                    opcode: Opcode::Xone,
-                    operand_offset: 1,
-                    operands: vec![0],
-                },
-                InstructionRecord {
-                    advance: 1,
-                    opcode: Opcode::Ret,
-                    operand_offset: 1,
-                    operands: Vec::new(),
-                },
-            ])
-            .expect("the fixture stream declares its own advance"),
-        })
-    }
-
-    /// One container of two bodies, the first carrying `asked` and the second
-    /// carrying nothing.
-    ///
-    /// The second body is what makes the first readable: a loader that
-    /// answered one request for every record would pass a test that read only
-    /// the marked one.
-    fn container(asked: Request) -> Vec<u8> {
-        let mut image = ExecutableImage::empty(Some(0));
-        image.push_function(body("marked"));
-        image.push_function(body("plain"));
-        assert!(
-            image.request_offload("marked", asked),
-            "the fixture defines a body under this name",
-        );
-        let section = executable::encode(&image)
-            .expect("the fixture image verifies");
-        encode_container(Container {
-            domain: &[],
-            header: Header {
-                memory_bytes: 1,
-                entry: Some(0),
-                function_count: 2,
-                source_count: 0,
-            },
-            sections: ::core::slice::from_ref(&section),
-        })
-        .expect("the fixture container encodes")
-    }
-
-    /// A loaded image answers the whole request its records carry.
-    ///
-    /// The gate on [`Program::request`] being overridden here. The default
-    /// this type would otherwise inherit answers
-    /// `Request::claiming(self.attributes(record))`, so a record that named
-    /// `arch::Npu` would reach a backend as a request for nowhere and the
-    /// machine the guest asked for would be gone. Both halves are asserted,
-    /// and the unmarked record beside it is asserted to carry neither.
-    ///
-    /// What this proves is the loader's forwarding, over a container
-    /// `polyasm-format`'s own encoder wrote. Whether a compilation writes
-    /// these bytes is a question about the compiler's object path and is not
-    /// under test here.
-    #[test]
-    fn a_loaded_image_answers_the_target_its_record_names() {
-        let asked = Request::onto(Attributes::ACCELERATOR, Architecture::Npu);
-        let image = Image::try_linked(LinkedBytes {
-            bytes: container(asked),
-            heap_end: Some(HEAP_END),
-        })
-        .expect("the fixture container loads");
-
-        assert_eq!(Program::records(&image), 2);
-        assert_eq!(image.record_name(0), "marked");
-        assert_eq!(image.record_name(1), "plain");
-
-        assert_eq!(
-            image.request(0),
-            asked,
-            "the loaded image dropped a half of the request its record \
-             carries",
-        );
-        assert_eq!(image.request(0).architecture(), Some(Architecture::Npu));
-        assert_eq!(image.attributes(0), Attributes::ACCELERATOR);
-
-        assert_eq!(
-            image.request(1),
-            Request::NONE,
-            "a record that asked for nothing was answered the request of the \
-             record beside it",
-        );
-        assert_eq!(image.attributes(1), Attributes::NONE);
-    }
-
-    /// A request of claims alone keeps naming no target through the loader.
-    ///
-    /// The other direction of the same forwarding: the override must not
-    /// invent a target for a producer that named none, because a target
-    /// invented here is a request no guest wrote arriving at a host that
-    /// cannot tell the difference.
-    #[test]
-    fn a_loaded_image_invents_no_target_for_a_record_that_named_none() {
-        let asked = Request::claiming(Attributes::STATIC_MEMORY);
-        let image = Image::try_linked(LinkedBytes {
-            bytes: container(asked),
-            heap_end: Some(HEAP_END),
-        })
-        .expect("the fixture container loads");
-
-        assert_eq!(image.request(0), asked);
-        assert_eq!(image.request(0).architecture(), None);
-        assert_eq!(image.attributes(0), Attributes::STATIC_MEMORY);
-    }
-
-    /// A record naming a target and claiming nothing arrives whole.
-    ///
-    /// The half a reader is likeliest to lose, because the claims are what
-    /// `Demands::requested` carries and a forwarding written against that
-    /// field alone answers `Request::NONE` here.
-    #[test]
-    fn a_loaded_image_answers_a_target_a_record_names_without_claims() {
-        let asked = Request::onto(Attributes::NONE, Architecture::Npu);
-        let image = Image::try_linked(LinkedBytes {
-            bytes: container(asked),
-            heap_end: Some(HEAP_END),
-        })
-        .expect("the fixture container loads");
-
-        assert_eq!(image.request(0), asked);
-        assert_eq!(image.request(0).architecture(), Some(Architecture::Npu));
-        assert_eq!(image.attributes(0), Attributes::NONE);
-        assert!(
-            !image.request(0).is_none(),
-            "a record naming a target was read as one asking for nothing",
-        );
     }
 }

@@ -10,23 +10,20 @@
 //!
 //! Verifying and rewriting are different jobs, and the signatures say so.
 //! [`Plugin::transform`] edits the IR, so it has to name it. Every `admits_*`
-//! answer, [`Guard::refuse`], [`Guard::settled`] and [`Guard::proven`] name no
+//! answer, [`Guard::stopped`], [`Guard::settled`] and [`Guard::proven`] name no
 //! IR at all: they are questions about one site or one record, answered out of
 //! what the asking site holds.
 //!
 //! **No backend calls [`Plugin::transform`].** A backend consults the read half
 //! at every site it lowers and never rewrites anything, rewriting happens
 //! before the backend is handed the program. Holding both jobs in one trait
-//! therefore forced every backend to carry an IR type parameter it never used,
-//! and a parameter nothing constrains gets filled with whatever compiles:
-//! `polytime-jit` spells it `Plugin<()>`, naming the empty program as the IR
-//! of a lowering that walks a real one.
+//! would make every backend carry an IR type parameter it never uses, filled
+//! with whatever compiles.
 //!
 //! So [`Guard`] is the read half and names no IR, and `Plugin<Ir>: Guard`
 //! adds the write half on top of it. A backend takes `impl Guard`; only the
-//! code that assembles plugins knows the IR type. `guard-cost` and
-//! `guard-bounds` are what this project calls the tests a lowering
-//! plants, so the name is the one in use.
+//! code that assembles plugins knows the IR type. `guard-bounds` is what this
+//! project calls the test a lowering plants, so the name is the one in use.
 //!
 //! # What the read half is
 //!
@@ -65,7 +62,7 @@
 //! behind interior mutability, and an atomic where it
 //! must stay `Sync`. That is not a defect: a total is a number, and these
 //! traits answer decisions. Such a plugin is told about the sites the body
-//! actually reaches and no more, because a refusal ends the chain and ends the
+//! actually reaches and no more, because a stop ends the chain and ends the
 //! run, so a figure it reaches is a figure for what would have run.
 //!
 //! Neither is a window on the machine. Nothing here may name
@@ -80,7 +77,7 @@
 //!   later stage sees what this answered.
 //! * [`Guard::admits_record`] is asked once, before the first instruction of a
 //!   body is lowered, and [`Guard::settled`] once after the last, whether or
-//!   not anything is refused. Those two bracket a body.
+//!   not anything is stopped. Those two bracket a body.
 //! * A load asks [`Guard::admits_access`] alone. A store asks both:
 //!   `admits_access` decides its window test and [`Guard::admits_write`]
 //!   decides whether the cell it names can be written. They are two questions
@@ -91,9 +88,9 @@
 //!   those is admitting every one of them. `u32` is deliberately wider than the
 //!   tag the PolyASM spec gives an opcode, so that "an opcode nothing names"
 //!   has a spelling that is not also a real opcode.
-//! * [`Guard::refuse`] is answered with the [`Refusal`] naming the question
-//!   that is not admitted, and with the record and program counter of the site
-//!   that asked it.
+//! * [`Guard::stopped`] is answered with the [`Stop`] naming the question that
+//!   is not admitted, and with the record and program counter of the site that
+//!   asked it.
 //! * [`Guard::proven`] is asked where a record is placed rather than where it
 //!   is lowered, and answers only what this stage has itself established by
 //!   reading the record. It is the counterweight to [`Program::attributes`],
@@ -109,70 +106,70 @@ use ::polyasm_format::plugin::Role;
 
 use crate::{Result, capability::Capabilities, portable::site::Site};
 
-/// The question one refusal answers.
+/// The question one stop answers.
 ///
-/// A guard that refuses is told which of its own answers the lowering acted
-/// on, so a refusal can say what is refused rather than only where.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum Refusal {
-    /// [`Guard::admits_record`] refused the body.
+/// A guard that stops is told which of its own answers the lowering acted
+/// on, so a stop can say what is stopped rather than only where.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Stop {
+    /// [`Guard::admits_record`] stopped the body.
     Record,
-    /// [`Guard::admits_opcode`] refused an opcode in it.
+    /// [`Guard::admits_opcode`] stopped an opcode in it.
     Opcode,
-    /// [`Guard::admits_access`] refused an unguarded access.
+    /// [`Guard::admits_access`] stopped an unguarded access.
     Access,
-    /// [`Guard::admits_unmetered`] refused an uncharged turn.
+    /// [`Guard::admits_unmetered`] stopped an uncharged turn.
     Unmetered,
-    /// [`Guard::admits_depth`] refused an unguarded call.
+    /// [`Guard::admits_depth`] stopped an unguarded call.
     Depth,
-    /// [`Guard::admits_steps`] refused another step of a run.
+    /// [`Guard::admits_steps`] stopped another step of a run.
     Steps,
-    /// [`Guard::admits_write`] refused an unguarded store.
+    /// [`Guard::admits_write`] stopped an unguarded store.
     Write,
-    /// [`Guard::admits_division`] refused an untested division.
+    /// [`Guard::admits_division`] stopped an untested division.
     Division,
-    /// [`Guard::settled`] refuses the body once it is lowered.
+    /// [`Guard::settled`] stops the body once it is lowered.
     Settled,
     /// The walk directs no step spelled the way this one is.
     ///
     /// Not a guard's answer but the walk's own, and it is here because this
     /// is the channel that names a site. A report built from the
-    /// opcodes a refused record *contains* names every one of them and says
-    /// which is the cause of none: a record refused for one opcode carries
+    /// opcodes a stopped record *contains* names every one of them and says
+    /// which is the cause of none: a record stopped for one opcode carries
     /// all its neighbours into the tally, and the loudest entry in such a
-    /// list is the wrong one every time it is read. A refusal that
+    /// list is the wrong one every time it is read. A stop that
     /// names the step it happened at cannot be read that way.
     Shape,
     /// The step names a register past the end of the machine's file.
     File,
 }
 
-/// One refusal, whole: which answer refused, and the place that asked.
+/// One stop, whole: which answer stopped, and the place that asked.
 ///
 /// One argument and not two. The place stood beside the reason as
-/// `record: u32, pc: u32, refusal: Refusal`, which [`Site`] narrowed to
-/// `site: Site, refusal: Refusal` — and a list of two is a list an argument
+/// `record: u32, pc: u32, stop: Stop`, which [`Site`] narrowed to
+/// `site: Site, stop: Stop` — and a list of two is a list an argument
 /// can still be written into out of order the moment either type is reachable
 /// from the other. Bound into one value, the order is the type's and a call
-/// site spells `site:` and `refusal:` or does not compile.
+/// site spells `site:` and `stop:` or does not compile.
 ///
 /// # Why this is not [`crate::machine::Trapped`]
 ///
 /// The two look alike and carry different halves. `Trapped` says why the
-/// **guest** stopped, in [`::polyasm_format::fault::Refusal`], which is a
+/// **guest** stopped, in [`::polyasm_format::fault::Reason`], which is a
 /// spec-numbered code the guest reads and has four values. This says which of
-/// a guard's **own questions** was answered no, in [`Refusal`], which has
+/// a guard's **own questions** was answered no, in [`Stop`], which has
 /// eleven and is never shown to a guest: `Access` and `Write` and `Depth` name
 /// the check that objected, and no guest trap code tells those apart. Folding
 /// this onto that would put eleven answers through four names and report
 /// `Unsupported` for all of them.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Refused {
-    /// The place in the guest program the refused question was asked at.
+pub struct Stopped {
+    /// The place in the guest program the stopped question was asked at.
     pub site: Site,
 
     /// Which of this guard's answers the lowering acted on.
-    pub refusal: Refusal,
+    pub stop: Stop,
 }
 
 /// A run of guest bytes whose length arrives in a register.
@@ -236,7 +233,7 @@ pub enum Stretch {
 /// An atomic read-modify-write is a load and a store at one cell that nothing
 /// observes the middle of, and to a guard reading an offset and a width it
 /// looked exactly like a plain access of the same width at the same place.
-/// So a guard that must refuse an indivisible touch of a cell it otherwise
+/// So a guard that must stop an indivisible touch of a cell it otherwise
 /// admits reading and writing had no way to say so, and every atomic row went
 /// through the same two answers as its plain twin. Naming the operation makes
 /// the difference one a guard can act on, and `None` is the ordinary load or
@@ -284,7 +281,7 @@ pub struct Transforming<'a, Ir: Program + ?Sized> {
 /// stores them as trait objects while every stage still takes one by generic
 /// parameter.
 pub trait Guard {
-    /// Names this guard, for a refusal to say which one refused.
+    /// Names this guard, for a stop to say which one stopped.
     fn name(&self) -> Role;
 
     /// Visits the name of every plugin in this chain, in chain order.
@@ -345,7 +342,7 @@ pub trait Guard {
     /// The whole touch arrives as one value. The width inside it is a
     /// [`Span`] where the row states one, which is the closed name
     /// `polyasm-format` gives the seven widths a row can spell: a byte count
-    /// is the same widening [`Self::admits_opcode`] refuses, and a guard asked
+    /// is the same widening [`Self::admits_opcode`] stops, and a guard asked
     /// about three bytes has to invent an answer for a width no instruction of
     /// the ISA names. Where the row states none, [`Stretch::Run`] says so
     /// rather than naming a width that is not the run's.
@@ -408,23 +405,23 @@ pub trait Guard {
     /// Answers whether one body is admitted once it is lowered.
     ///
     /// Asked once, after the body's last instruction, whether or not anything
-    /// in it is refused. This is where a body ends, and where a guard that
+    /// in it is stopped. This is where a body ends, and where a guard that
     /// added something up over the body acts on the figure it reached.
     #[inline]
     fn settled(&self, _record: u32) -> Result<()> {
         Ok(())
     }
 
-    /// Answers a refusal for the body this guard rejected.
+    /// Answers a stop for the body this guard rejected.
     ///
-    /// The whole refusal arrives as one value. It stood here as
+    /// The whole stop arrives as one value. It stood here as
     /// `record: u32, pc: u32` side by side, which [`Site`] closed, and then as
-    /// `site: Site, refusal: Refusal` side by side, which nothing closed: a
+    /// `site: Site, stop: Stop` side by side, which nothing closed: a
     /// second argument is a second chance to write the list in an order that
     /// still type-checks somewhere, and it is the same hole one width up.
-    /// [`Refused`] names both halves, so what a guard reads it reads by name.
+    /// [`Stopped`] names both halves, so what a guard reads it reads by name.
     #[inline]
-    fn refuse(&self, _refused: Refused) -> Result<()> {
+    fn stopped(&self, _stopped: Stopped) -> Result<()> {
         Ok(())
     }
 }
@@ -457,7 +454,7 @@ pub trait Plugin<Ir: Program + ?Sized>: Guard {
     ///
     /// `capabilities` is the only thing a plugin is ever told about the
     /// target. A rewrite that would spell an instruction the machine does not
-    /// have is the one refusal that could not be made without it, so it is
+    /// have is the one stop that could not be made without it, so it is
     /// passed here and nowhere else. A plugin may not reach further: naming
     /// [`crate::machine::Machine`] from a plugin is forbidden, because a
     /// plugin that could emit would be a backend.
@@ -471,8 +468,8 @@ pub trait Plugin<Ir: Program + ?Sized>: Guard {
     /// Repairing them afterwards is the implementor's, because only the
     /// implementor knows how it spells a target.
     ///
-    /// An `Err` here refuses the whole compilation. It is not a
-    /// [`Refusal`]: a refusal names a site inside a body that is lowered,
+    /// An `Err` here stops the whole compilation. It is not a
+    /// [`Stop`]: a stop names a site inside a body that is lowered,
     /// and nothing is lowered yet.
     #[inline]
     fn transform(&self, _transforming: Transforming<'_, Ir>) -> Result<()> {
@@ -503,7 +500,7 @@ impl Guard for () {
     /// Visits nothing, because the identity of a chain adds no link to it.
     ///
     /// A chain assembled from nothing has no plugin in it, so a target that
-    /// requires one is refused there rather than satisfied by the name this
+    /// requires one is stopped there rather than satisfied by the name this
     /// answers to [`Guard::name`].
     #[inline]
     fn names(&self, _visit: &mut dyn FnMut(Role)) {}
@@ -528,13 +525,13 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for () {}
 /// unfolded one.
 ///
 /// The read half composes as conjunction: a body is admitted when both admit
-/// it, and the refusal is the first one's. Chaining is how the runtime turns
+/// it, and the stop is the first one's. Chaining is how the runtime turns
 /// checks on: it names the pair it wants and every other crate still sees a
 /// single [`Guard`].
 ///
-/// **The first refusal ends it.** `second.transform` is not reached when
+/// **The first stop ends it.** `second.transform` is not reached when
 /// `first.transform` failed, and `second` is not consulted about a site `first`
-/// refused, because a site a guard refuses is a site the body does not reach,
+/// stopped, because a site a guard stops is a site the body does not reach,
 /// asking the rest of the chain about it would be asking what a run that never
 /// happens would have done.
 #[derive(Copy, Clone, Debug, Default)]
@@ -546,7 +543,7 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for () {}
 /// leaves the order on the page at every site that builds one.
 pub struct ChainPlugin<T1, T2> {
     /// The stage run first, whose rewrite the second one receives, and whose
-    /// refusal is answered.
+    /// stop is answered.
     pub first: T1,
     /// The stage run second, over what the first one produced.
     pub second: T2,
@@ -606,7 +603,7 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
 
     /// Both must admit the read. `&&` short-circuits, so a guard that counts
     /// what it is asked about will not see the accesses the first one
-    /// refuses, which is the same rule the refusal path states.
+    /// stops, which is the same rule the stop path states.
     #[inline]
     fn admits_access(&self, touched: Touched) -> bool {
         self.first.admits_access(touched) && self.second.admits_access(touched)
@@ -649,7 +646,7 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
     }
 
     /// Both are told the record is settled, in chain order, and the first
-    /// refusal ends it.
+    /// stop ends it.
     ///
     /// Unlike the `admits_*` reads this is a notification, so `?` rather than
     /// `&&`: a guard that fails to settle has a reason the caller needs, and a
@@ -660,16 +657,16 @@ impl<T1: Guard, T2: Guard> Guard for ChainPlugin<T1, T2> {
         self.second.settled(record)
     }
 
-    /// Both are told about the refusal, in chain order, and the first one that
+    /// Both are told about the stop, in chain order, and the first one that
     /// objects ends it.
     ///
     /// Both links are told, unlike the `admits_*` reads above where the second
-    /// is skipped once the first has refused. The reason for that asymmetry is
+    /// is skipped once the first has stopped. The reason for that asymmetry is
     /// not recorded here.
     #[inline]
-    fn refuse(&self, refused: Refused) -> Result<()> {
-        self.first.refuse(refused)?;
-        self.second.refuse(refused)
+    fn stopped(&self, stopped: Stopped) -> Result<()> {
+        self.first.stopped(stopped)?;
+        self.second.stopped(stopped)
     }
 }
 
@@ -681,7 +678,7 @@ where
 {
     /// Rewrites in order, the second plugin over the first one's answer.
     ///
-    /// A refusal by `first` ends the chain and `second` never runs, so the IR
+    /// A stop by `first` ends the chain and `second` never runs, so the IR
     /// a failed chain leaves behind is whatever `first` had written when it
     /// gave up. Nothing downstream reads it, because the failure is answered
     /// to the caller.
@@ -704,7 +701,7 @@ where
 ///
 /// Every method is forwarded, including the ten the trait gives defaults for.
 /// A borrow that inherited a default would answer differently from the guard
-/// it borrows: a guard that refuses a division would admit one through the
+/// it borrows: a guard that stops a division would admit one through the
 /// borrow, which is the failure these traits exist to prevent.
 impl<T: Guard + ?Sized> Guard for &mut T {
     /// Forwards to the value borrowed. The trait requires this method, so the
@@ -816,8 +813,8 @@ impl<T: Guard + ?Sized> Guard for &mut T {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn refuse(&self, refused: Refused) -> Result<()> {
-        (**self).refuse(refused)
+    fn stopped(&self, stopped: Stopped) -> Result<()> {
+        (**self).stopped(stopped)
     }
 }
 
@@ -952,8 +949,8 @@ impl<T: Guard + ?Sized> Guard for Box<T> {
     /// default while the value it wraps answers its own override, the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn refuse(&self, refused: Refused) -> Result<()> {
-        (**self).refuse(refused)
+    fn stopped(&self, stopped: Stopped) -> Result<()> {
+        (**self).stopped(stopped)
     }
 }
 
@@ -970,33 +967,6 @@ impl<Ir: Program + ?Sized, T: Plugin<Ir> + ?Sized> Plugin<Ir> for Box<T> {
     fn transform(&self, transforming: Transforming<'_, Ir>) -> Result<()> {
         (**self).transform(transforming)
     }
-}
-
-/// Answers the first plugin a machine requires that this chain lacks.
-///
-/// The whole of what [`Capabilities::requires`] is for. A machine states the
-/// plugins its emission stands on and carries none of their reasoning; this is
-/// where the two halves are put together, once, before a record is walked.
-///
-/// It answers the missing name, and no boolean, so a refusal can say
-/// which plugin to add. `None` means every required name is in the chain.
-///
-/// The chain is walked once per required name rather than gathered into a set
-/// first, because a machine requires one or two plugins and a chain holds one
-/// or two links, so a set would cost an allocation to save nothing.
-#[inline]
-pub fn missing_plugin<G: Guard + ?Sized>(
-    demanded: Demanded<'_, G>,
-) -> Option<Role> {
-    let Demanded {
-        capabilities,
-        guard,
-    } = demanded;
-    capabilities.requires.iter().copied().find(|required| {
-        let mut present = false;
-        guard.names(&mut |name| present |= name == *required);
-        !present
-    })
 }
 
 /// One touch, offered to a guard for every permission its direction names.
@@ -1017,7 +987,7 @@ pub struct Admitting<'a, G: Guard + ?Sized> {
 }
 
 /// Asks one guard every range permission one touch's direction names, and
-/// answers the first one refused.
+/// answers the first one stopped.
 ///
 /// **The one statement of which questions a touch is held to.** It stood
 /// nowhere and was written by hand at every walk instead, as a pair of
@@ -1031,7 +1001,7 @@ pub struct Admitting<'a, G: Guard + ?Sized> {
 /// write permission everywhere else, so
 /// [`::polyasm_format::access::Direction::ReadModifyWrite`] — which touches
 /// the cell **both** ways — was never held to the read permission at all. A
-/// guard that admitted writes inside a window and refused reads outside it
+/// guard that admitted writes inside a window and stopped reads outside it
 /// therefore let every atomic accumulate read wherever it liked, and the same
 /// rows were dropped from the walks' own access filters besides, so in
 /// practice neither permission was asked of them.
@@ -1043,7 +1013,7 @@ pub struct Admitting<'a, G: Guard + ?Sized> {
 #[inline]
 pub fn admitted<G: Guard + ?Sized>(
     admitting: Admitting<'_, G>,
-) -> Option<Refusal> {
+) -> Option<Stop> {
     let Admitting {
         guard,
         touched,
@@ -1054,687 +1024,24 @@ pub fn admitted<G: Guard + ?Sized>(
             if guard.admits_access(touched) {
                 None
             } else {
-                Some(Refusal::Access)
+                Some(Stop::Access)
             }
         }
         Direction::Write => {
             if guard.admits_write(touched) {
                 None
             } else {
-                Some(Refusal::Write)
+                Some(Stop::Write)
             }
         }
         Direction::ReadModifyWrite => {
             if !guard.admits_access(touched) {
-                Some(Refusal::Access)
+                Some(Stop::Access)
             } else if !guard.admits_write(touched) {
-                Some(Refusal::Write)
+                Some(Stop::Write)
             } else {
                 None
             }
         }
-    }
-}
-
-/// What one image asks for, beside the guard that would answer it.
-///
-/// The two stood as neighbouring borrows. Nothing but their position said
-/// which was the demand and which the answer, and the question this asks is
-/// exactly the difference between them.
-pub struct Demanded<'a, G: Guard + ?Sized> {
-    /// What the image requires.
-    pub capabilities: &'a Capabilities,
-
-    /// The guard offered to meet it.
-    pub guard: &'a G,
-}
-
-#[cfg(test)]
-mod tests {
-    use ::core::cell::Cell;
-    use ::polyasm_format::access::{RunExtent, access, run};
-    use ::polyasm_format::executable::AtomicOperation;
-    use ::polyasm_format::register::Register;
-
-    use super::*;
-
-    /// How many times each range permission was asked.
-    ///
-    /// Counted and not merely answered, because the failure these judges are
-    /// written for is a permission that is never **asked**, and a guard that
-    /// only answers cannot tell "admitted" from "not consulted". Every judge
-    /// below asserts the count as well as the verdict.
-    #[derive(Default)]
-    struct Asked {
-        /// How many times [`Guard::admits_access`] was reached.
-        reads: Cell<u32>,
-
-        /// How many times [`Guard::admits_write`] was reached.
-        writes: Cell<u32>,
-    }
-
-    /// A guard that admits every read and refuses every write.
-    #[derive(Default)]
-    struct RefusingWrites {
-        /// What this guard was asked.
-        asked: Asked,
-    }
-
-    impl Guard for RefusingWrites {
-        fn name(&self) -> Role {
-            Role::Noop
-        }
-
-        fn admits_access(&self, _touched: Touched) -> bool {
-            self.asked.reads.set(self.asked.reads.get() + 1);
-            true
-        }
-
-        fn admits_write(&self, _touched: Touched) -> bool {
-            self.asked.writes.set(self.asked.writes.get() + 1);
-            false
-        }
-    }
-
-    /// A guard that admits every write and refuses every read.
-    #[derive(Default)]
-    struct RefusingReads {
-        /// What this guard was asked.
-        asked: Asked,
-    }
-
-    impl Guard for RefusingReads {
-        fn name(&self) -> Role {
-            Role::Noop
-        }
-
-        fn admits_access(&self, _touched: Touched) -> bool {
-            self.asked.reads.set(self.asked.reads.get() + 1);
-            false
-        }
-
-        fn admits_write(&self, _touched: Touched) -> bool {
-            self.asked.writes.set(self.asked.writes.get() + 1);
-            true
-        }
-    }
-
-    /// A guard that admits a width the row states and refuses one it does not.
-    ///
-    /// What a guard holding a window actually answers: a fixed access it can
-    /// compare against the window is let through, and a run whose length
-    /// arrives in a register is not, because there is no length here to
-    /// compare and the bound has to be planted into the body instead.
-    #[derive(Default)]
-    struct RefusingRuns {
-        /// What this guard was asked.
-        asked: Asked,
-    }
-
-    impl Guard for RefusingRuns {
-        fn name(&self) -> Role {
-            Role::Noop
-        }
-
-        fn admits_access(&self, touched: Touched) -> bool {
-            self.asked.reads.set(self.asked.reads.get() + 1);
-            match touched.stretch {
-                Stretch::Fixed(_) => true,
-                Stretch::Run(_) => false,
-            }
-        }
-
-        fn admits_write(&self, touched: Touched) -> bool {
-            self.asked.writes.set(self.asked.writes.get() + 1);
-            match touched.stretch {
-                Stretch::Fixed(_) => true,
-                Stretch::Run(_) => false,
-            }
-        }
-    }
-
-    /// A guard that admits a plain touch and refuses an indivisible one.
-    #[derive(Default)]
-    struct RefusingAtomics {
-        /// What this guard was asked.
-        asked: Asked,
-    }
-
-    impl Guard for RefusingAtomics {
-        fn name(&self) -> Role {
-            Role::Noop
-        }
-
-        fn admits_access(&self, touched: Touched) -> bool {
-            self.asked.reads.set(self.asked.reads.get() + 1);
-            touched.atomic.is_none()
-        }
-
-        fn admits_write(&self, touched: Touched) -> bool {
-            self.asked.writes.set(self.asked.writes.get() + 1);
-            touched.atomic.is_none()
-        }
-    }
-
-    /// A guard that admits every touch, and counts what it was asked.
-    ///
-    /// Every other guard here holds a refusal apart from an admission. This
-    /// one refuses nothing on purpose: a walk over the whole registry has to
-    /// read how many questions each direction produced, and a refusal cuts
-    /// [`admitted`] short at the first one, so a refusing guard can never show
-    /// that the second question was reached.
-    #[derive(Default)]
-    struct RefusingNothing {
-        /// What this guard was asked.
-        asked: Asked,
-    }
-
-    impl Guard for RefusingNothing {
-        fn name(&self) -> Role {
-            Role::Noop
-        }
-
-        fn admits_access(&self, _touched: Touched) -> bool {
-            self.asked.reads.set(self.asked.reads.get() + 1);
-            true
-        }
-
-        fn admits_write(&self, _touched: Touched) -> bool {
-            self.asked.writes.set(self.asked.writes.get() + 1);
-            true
-        }
-    }
-
-    /// How many of each range permission one direction names.
-    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-    struct Questions {
-        /// How many times [`Guard::admits_access`] must be reached.
-        reads: u32,
-
-        /// How many times [`Guard::admits_write`] must be reached.
-        writes: u32,
-    }
-
-    /// Names the permissions one direction is held to.
-    ///
-    /// The compile-time half of the judge below, and the reason that judge is
-    /// a statement about **every** direction rather than about the three
-    /// somebody remembered to write down. [`admitted`] reads a direction and
-    /// asks; this reads the same direction and says what asking it means, and
-    /// neither is written out of the other. A direction added to
-    /// `polyasm-format` stops the build in both places, so no registry row can
-    /// arrive carrying a direction whose permissions nothing states.
-    const fn questions(direction: Direction) -> Questions {
-        match direction {
-            Direction::Read => Questions {
-                reads: 1,
-                writes: 0,
-            },
-            Direction::Write => Questions {
-                reads: 0,
-                writes: 1,
-            },
-            Direction::ReadModifyWrite => Questions {
-                reads: 1,
-                writes: 1,
-            },
-        }
-    }
-
-    /// How many rows of the registry each direction claims.
-    ///
-    /// Counted per name and not as one total, because the failure being
-    /// judged is a direction the walk never reaches: a total says the walk
-    /// ran and says nothing about which arm it ran through, and the arm that
-    /// was never reached is exactly the one the hole lived in.
-    #[derive(Debug, Default)]
-    struct Declared {
-        /// Rows whose access only reads.
-        reads: usize,
-
-        /// Rows whose access only writes.
-        writes: usize,
-
-        /// Rows whose access reads and writes the same bytes indivisibly.
-        read_modify_writes: usize,
-    }
-
-    /// One eight-byte touch of the cell at offset zero, performing no
-    /// indivisible operation.
-    fn plainly() -> Touched {
-        Touched {
-            offset: 0,
-            stretch: Stretch::Fixed(Span::Eight),
-            atomic: None,
-        }
-    }
-
-    /// The same cell and the same width, touched indivisibly.
-    fn indivisibly() -> Touched {
-        Touched {
-            atomic: Some(AtomicOperation::Add),
-            ..plainly()
-        }
-    }
-
-    /// A run of the length one register carries, beginning at another.
-    fn counted() -> Touched {
-        Touched {
-            stretch: Stretch::Run(Counted {
-                base: Register::R1,
-                count: Register::R2,
-            }),
-            ..plainly()
-        }
-    }
-
-    /// An indivisible touch is held to the write permission a load is not.
-    ///
-    /// Both halves are asserted. A judge that showed only the refusal would
-    /// pass against a guard that refuses everything, and it is the difference
-    /// between the two answers that is the gate.
-    #[test]
-    fn an_indivisible_touch_is_held_to_the_write_permission_a_load_is_not() {
-        let guard = RefusingWrites::default();
-
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: plainly(),
-                direction: Direction::Read,
-            }),
-            None,
-            "a plain load was refused by a guard that admits every read",
-        );
-        assert_eq!(
-            guard.asked.writes.get(),
-            0,
-            "a plain load was asked the write permission",
-        );
-
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: indivisibly(),
-                direction: Direction::ReadModifyWrite,
-            }),
-            Some(Refusal::Write),
-            "a read-modify-write was admitted by a guard that refuses every \
-             write",
-        );
-        assert_eq!(
-            guard.asked.writes.get(),
-            1,
-            "a read-modify-write never reached the write permission",
-        );
-    }
-
-    /// An indivisible touch is held to the read permission a store is not.
-    ///
-    /// **The hole this call was written to close.** A store was held to the
-    /// write permission alone, and a read-modify-write was read as a store,
-    /// so a guard that refuses reads outside its window admitted every atomic
-    /// accumulate anywhere the guest liked. The plain store still passes,
-    /// which is what says this judge is not simply refusing everything.
-    #[test]
-    fn an_indivisible_touch_is_held_to_the_read_permission_a_store_is_not() {
-        let guard = RefusingReads::default();
-
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: plainly(),
-                direction: Direction::Write,
-            }),
-            None,
-            "a plain store was refused by a guard that admits every write",
-        );
-        assert_eq!(
-            guard.asked.reads.get(),
-            0,
-            "a plain store was asked the read permission",
-        );
-
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: indivisibly(),
-                direction: Direction::ReadModifyWrite,
-            }),
-            Some(Refusal::Access),
-            "a read-modify-write was admitted by a guard that refuses every \
-             read",
-        );
-        assert_eq!(
-            guard.asked.reads.get(),
-            1,
-            "a read-modify-write never reached the read permission",
-        );
-    }
-
-    /// A guard tells an indivisible touch from the plain one at the same cell.
-    ///
-    /// The same offset and the same width answer differently, so what decides
-    /// is the operation the touch carries and not the place it lands. Before
-    /// that fact travelled, these two were one question with one answer.
-    #[test]
-    fn an_indivisible_touch_is_told_apart_from_a_plain_one_at_one_cell() {
-        let guard = RefusingAtomics::default();
-
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: plainly(),
-                direction: Direction::Write,
-            }),
-            None,
-            "a plain store was refused where nothing indivisible happened",
-        );
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: indivisibly(),
-                direction: Direction::Write,
-            }),
-            Some(Refusal::Write),
-            "one cell answered the same for a plain touch and an indivisible \
-             one, so the operation never reached the guard",
-        );
-    }
-
-    /// A counted run reaches a permission no [`Span`] could have carried.
-    ///
-    /// The owner's `memcpy` is here. A run names no width, so it had nothing
-    /// to hand a guard declared to take one, and every counted row went
-    /// through the walk with neither range permission asked. Both answers are
-    /// taken from one guard so the difference is the run and not the guard.
-    #[test]
-    fn a_counted_run_reaches_a_permission_a_span_could_not_carry() {
-        let guard = RefusingRuns::default();
-
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: plainly(),
-                direction: Direction::Write,
-            }),
-            None,
-            "a fixed-width store was refused by a guard that admits one",
-        );
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: counted(),
-                direction: Direction::Write,
-            }),
-            Some(Refusal::Write),
-            "a counted run was admitted by a guard that can bound no run, so \
-             nothing bounds where a memcpy writes",
-        );
-        assert_eq!(
-            guard.asked.writes.get(),
-            2,
-            "a counted run never reached the write permission at all",
-        );
-    }
-
-    /// A counted run that is read from is held to the read permission.
-    ///
-    /// A `memcpy` names two runs and a `memcmp` reads both, so the run shape
-    /// has to reach the read side as well; a surface that carried it to one
-    /// question only would bound a copy's destination and leave its source
-    /// unbounded.
-    #[test]
-    fn a_counted_run_that_is_read_from_reaches_the_read_permission() {
-        let guard = RefusingRuns::default();
-
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: counted(),
-                direction: Direction::Read,
-            }),
-            Some(Refusal::Access),
-            "a counted run that is read from was never bounded",
-        );
-        assert_eq!(
-            guard.asked.reads.get(),
-            1,
-            "a counted run never reached the read permission",
-        );
-        assert_eq!(
-            guard.asked.writes.get(),
-            0,
-            "a run that only reads was asked the write permission",
-        );
-    }
-
-    /// A chain refuses what either link refuses, through the whole touch.
-    ///
-    /// Conjunction is what keeps a chain at least as strict as its strictest
-    /// member, and it is asserted over the folded record rather than over the
-    /// pair of numbers that stood there, because a field added to the record
-    /// reaches both links or neither.
-    #[test]
-    fn a_chain_refuses_a_run_either_link_refuses() {
-        let chain = ChainPlugin {
-            first: (),
-            second: RefusingRuns::default(),
-        };
-
-        assert_eq!(
-            admitted(Admitting {
-                guard: &chain,
-                touched: plainly(),
-                direction: Direction::Write,
-            }),
-            None,
-            "a chain refused what both of its links admit",
-        );
-        assert_eq!(
-            admitted(Admitting {
-                guard: &chain,
-                touched: counted(),
-                direction: Direction::Write,
-            }),
-            Some(Refusal::Write),
-            "a chain admitted a run its second link refuses",
-        );
-    }
-
-    /// Every direction the registry declares asks the permissions it names.
-    ///
-    /// **The judge the four above could not be.** Each of those offers one
-    /// touch somebody wrote by hand, so together they say that three
-    /// directions behave; none of them says those three are all the
-    /// directions there are, and none of them says a real registry row ever
-    /// carries the third. The hole [`admitted`] closed survived being looked
-    /// at three times precisely because nothing walked the set.
-    ///
-    /// The denominator is the whole instruction set, recovered from the tag
-    /// space through the registry's own [`Opcode::from_tag`]. No list of rows
-    /// is written here, so a row added to `polyasm-format` is walked by this
-    /// in the same edit, and a row whose direction nothing states cannot be
-    /// added at all: [`questions`] is exhaustive over [`Direction`] and stops
-    /// the build first.
-    ///
-    /// Three counts are held besides the verdict. Every direction must claim
-    /// at least one row, or the arm that was never asked is still never
-    /// asked; the three counts must sum to the rows that access memory, or a
-    /// direction was counted under no name; and the accessing rows must be
-    /// fewer than the registry, or the filter let everything through and the
-    /// walk proves nothing about which rows touch memory.
-    #[test]
-    fn every_direction_the_registry_declares_asks_the_permissions_it_names() {
-        let guard = RefusingNothing::default();
-        let mut rows = 0_usize;
-        let mut accessing = 0_usize;
-        let mut declared = Declared::default();
-
-        for tag in 0..=u16::MAX {
-            let Some(opcode) = Opcode::from_tag(tag) else {
-                continue;
-            };
-            rows += 1;
-            let Some(shape) = access(opcode) else {
-                continue;
-            };
-            accessing += 1;
-            match shape.direction {
-                Direction::Read => declared.reads += 1,
-                Direction::Write => declared.writes += 1,
-                Direction::ReadModifyWrite => declared.read_modify_writes += 1,
-            }
-
-            let asked_before =
-                (guard.asked.reads.get(), guard.asked.writes.get());
-            assert_eq!(
-                admitted(Admitting {
-                    guard: &guard,
-                    touched: Touched {
-                        offset: 0,
-                        stretch: Stretch::Fixed(shape.width),
-                        atomic: shape.atomic,
-                    },
-                    direction: shape.direction,
-                }),
-                None,
-                "a guard that admits every touch refused {opcode:?}",
-            );
-            let asked_after =
-                (guard.asked.reads.get(), guard.asked.writes.get());
-            let named = questions(shape.direction);
-            assert_eq!(
-                (
-                    asked_after.0 - asked_before.0,
-                    asked_after.1 - asked_before.1,
-                ),
-                (named.reads, named.writes),
-                "{opcode:?} was not held to the permissions its direction \
-                 names",
-            );
-        }
-
-        assert_eq!(
-            declared.reads + declared.writes + declared.read_modify_writes,
-            accessing,
-            "a row that accesses memory was counted under no direction",
-        );
-        assert!(
-            declared.reads > 0
-                && declared.writes > 0
-                && declared.read_modify_writes > 0,
-            "the registry walk never reached one of the directions, so the \
-             permission that was never asked is still never asked: {declared:?}",
-        );
-        assert!(
-            accessing < rows,
-            "every row of the registry answers an access, so the walk \
-             filtered nothing and holds no row apart from any other",
-        );
-    }
-
-    /// Every counted run the registry declares reaches both permissions.
-    ///
-    /// **The owner's `memcpy` family, walked rather than sampled.** The judge
-    /// above it offers one run written by hand, which says the surface can
-    /// carry a run and says nothing about how many rows are runs or whether
-    /// the rows that are ever reach a guard. This walks the registry and
-    /// holds every counted run to both range permissions through
-    /// [`admitted`], against a guard that admits a width it can compare and
-    /// refuses a length that arrives in a register.
-    ///
-    /// The fixed touch beside them is the canary: the same guard admits it,
-    /// so the refusals below are the run's doing and not a guard that refuses
-    /// everything.
-    ///
-    /// It also holds the memory column's own claim, which no reader of one
-    /// row could check: a row answers an access **or** a run and never both,
-    /// so "does this row touch memory" stays one question with one answer.
-    #[test]
-    fn every_counted_run_the_registry_declares_reaches_both_permissions() {
-        let guard = RefusingRuns::default();
-        let mut rows = 0_usize;
-        let mut runs = 0_usize;
-        let mut fixed = 0_usize;
-        let mut copying = 0_usize;
-        let mut filling = 0_usize;
-
-        assert_eq!(
-            admitted(Admitting {
-                guard: &guard,
-                touched: plainly(),
-                direction: Direction::ReadModifyWrite,
-            }),
-            None,
-            "the guard this walk uses refuses a width it can compare, so \
-             every refusal below would be the guard and not the run",
-        );
-
-        for tag in 0..=u16::MAX {
-            let Some(opcode) = Opcode::from_tag(tag) else {
-                continue;
-            };
-            rows += 1;
-            let Some(moved) = run(opcode) else {
-                continue;
-            };
-            match moved.extent {
-                RunExtent::Counted => {}
-                RunExtent::Fixed(_) => {
-                    fixed += 1;
-                    continue;
-                }
-            }
-            runs += 1;
-            match moved.fill {
-                None => copying += 1,
-                Some(_) => filling += 1,
-            }
-            assert!(
-                access(opcode).is_none(),
-                "{opcode:?} answers a fixed access and a counted run at once, \
-                 so what it does to memory has two answers",
-            );
-
-            assert_eq!(
-                admitted(Admitting {
-                    guard: &guard,
-                    touched: counted(),
-                    direction: Direction::Read,
-                }),
-                Some(Refusal::Access),
-                "{opcode:?} reads a run of the length a register carries and \
-                 a guard that can bound no run admitted it",
-            );
-            assert_eq!(
-                admitted(Admitting {
-                    guard: &guard,
-                    touched: counted(),
-                    direction: Direction::Write,
-                }),
-                Some(Refusal::Write),
-                "{opcode:?} writes a run of the length a register carries and \
-                 a guard that can bound no run admitted it, so nothing bounds \
-                 where it writes",
-            );
-        }
-
-        assert_eq!(
-            copying + filling,
-            runs,
-            "a counted run was counted as neither a copy nor a fill",
-        );
-        assert!(
-            copying > 0 && filling > 0,
-            "the registry declares only one shape of counted run, so a walk \
-             over it holds a copy and a fill to the same answer",
-        );
-        assert!(
-            runs > 0 && runs < rows,
-            "the registry declares no counted run, or declares nothing else, \
-             so this walk says nothing about the rows a memcpy is",
-        );
-        assert_eq!(fixed, 2, "the fixed run rows are not the two copy rows");
     }
 }

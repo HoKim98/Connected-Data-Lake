@@ -58,13 +58,13 @@ pub struct Admission {
     pub register: Register,
 }
 
-/// Refuses a register this convention has no room for.
+/// Stops with an error at a register this convention has no room for.
 ///
 /// The width asked about is the machine's own guest file and never the
-/// record's: a record naming registers past this file is not refused into
-/// silence upstream, it is register-allocated into the file before any
-/// directive reaches an emitter, so a number arriving here that is still too
-/// wide is an allocation this machine was never given.
+/// record's: a record naming registers past this file is register-allocated
+/// into the file upstream, before any directive reaches an emitter, so a
+/// number arriving here that is still too wide names an allocation outside
+/// this machine.
 #[inline]
 pub fn admits(admission: Admission) -> Result<()> {
     let Admission {
@@ -528,11 +528,8 @@ pub fn comparison(operation: u32) -> Result<Comparison> {
 ///
 /// One variant per instruction this convention writes, because the register
 /// spelling an instruction takes is the instruction's and not a width the
-/// writer may recompute. A mnemonic string beside a `narrow` flag said this
-/// before, and the writer decided the letter from the two by comparing the
-/// mnemonic against the literal `"ldr"`: every other narrow load is handed an
-/// `x` register, which is what `ldrb` and `ldrh` do not have and what an
-/// AArch64 assembler refuses outright.
+/// writer recomputes: `ldrb` and `ldrh` take a `w` register alone, and an
+/// AArch64 assembler stops at an `x` one outright.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Transfer {
     /// `ldrsb`, one byte, sign extended.
@@ -617,7 +614,7 @@ impl Transfer {
     /// `ldrb`, `ldrh`, `strb` and `strh` name a `w` register and nothing
     /// else. The byte and the halfword are zero extended to the whole
     /// register by the instruction itself, so an `x` operand is not a wider
-    /// form of them: it is text the assembler refuses. The signed loads are
+    /// form of them: it is text the assembler stops at. The signed loads are
     /// the opposite case and have both spellings, and the `x` one is what
     /// carries the sign into the whole register.
     #[inline]
@@ -783,7 +780,8 @@ pub struct FloatAccess {
 ///
 /// The same questions [`access`] asks, minus the one about the value's kind:
 /// this is only reached where the registry already answered that the value is
-/// a float. A guarded access is refused for the reason it is refused there,
+/// a float. A guarded access ends with an error for the reason it does
+/// there,
 /// and a big-endian one because no AArch64 transfer reverses while it moves.
 pub fn float_accessed(operation: u32) -> Result<FloatAccess> {
     let opcode = named(operation)?;
@@ -939,7 +937,7 @@ pub fn binary(
         operand(sink, right, shape.width)?;
         sink.text(", 1f")?;
         sink.newline()?;
-        trap(sink, crate::consts::REFUSED_STATUS)?;
+        trap(sink, crate::consts::ERROR_STATUS)?;
         sink.text("1:")?;
         sink.newline()?;
     }
@@ -998,7 +996,7 @@ pub fn binary(
 /// An `add` or a `sub` carries twelve unsigned bits and everything else
 /// carries none at all, so a constant that does not fit the instruction is
 /// materialised into the scratch register and the step is written over two
-/// registers. That is an instruction and never a refusal, which is why this
+/// registers. That is an instruction and never an error, which is why this
 /// machine answers that it folds.
 pub fn binary_constant(
     sink: &mut Sink<'_>,
@@ -1046,7 +1044,7 @@ fn address(sink: &mut Sink<'_>, addressed: Address) -> Result<()> {
         sink.narrow(SCRATCH)?;
         sink.text(", 1f")?;
         sink.newline()?;
-        trap(sink, crate::consts::REFUSED_STATUS)?;
+        trap(sink, crate::consts::ERROR_STATUS)?;
         sink.text("1:")?;
         sink.newline()?;
     }
@@ -1394,10 +1392,9 @@ pub fn pop_frame_restore(
 /// extension instructions, and an assembler pointed at the base architecture
 /// answers `instruction requires: lse` for every one of them.
 ///
-/// Whoever assembles this machine's text has to name it. A judge that names
-/// only the triple accepts every body holding no atomic and would refuse
-/// every body holding one, which is a judge that reports nothing as long as
-/// nothing puts an atomic to it.
+/// Whoever assembles this machine's text names it. An assembler given the
+/// triple alone takes every body holding no atomic and stops at every body
+/// holding one.
 #[inline]
 pub fn atomic_extension() -> &'static str {
     "lse"
@@ -1488,7 +1485,7 @@ pub fn atomic(
     sink.newline()
 }
 
-/// Writes one refusal.
+/// Writes one trap carrying `kind`.
 pub fn trap(sink: &mut Sink<'_>, kind: u32) -> Result<()> {
     sink.indent(BODY)?;
     sink.text("brk #")?;

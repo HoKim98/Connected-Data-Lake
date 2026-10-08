@@ -13,6 +13,7 @@ use base64::Engine as _;
 use serde_json::{Map, Value, json};
 use wasm_direct_core::result::Result;
 
+pub use crate::consts::defaults::NAMESPACE_FINALIZER;
 use crate::{
     clock::{self, Instant},
     json,
@@ -21,11 +22,13 @@ use crate::{
     store::Store,
 };
 
-/// The namespace finalizer the namespace controller owns.
-pub const NAMESPACE_FINALIZER: &str = "kubernetes";
-
 /// Fills the server metadata of a new object.
-pub async fn metadata(resource: &Resource, object: &mut Value, namespace: Option<&str>, now: Instant) -> Result<()> {
+pub async fn metadata(
+    resource: &Resource,
+    object: &mut Value,
+    namespace: Option<&str>,
+    now: Instant,
+) -> Result<()> {
     let uid = clock::uid().await?;
     if let Value::Object(map) = object {
         map.insert("apiVersion".to_string(), json!(resource.api_version()));
@@ -39,7 +42,10 @@ pub async fn metadata(resource: &Resource, object: &mut Value, namespace: Option
     meta.remove("deletionGracePeriodSeconds");
     meta.remove("selfLink");
     if resource.namespaced {
-        meta.insert("namespace".to_string(), json!(namespace.unwrap_or("default")));
+        meta.insert(
+            "namespace".to_string(),
+            json!(namespace.unwrap_or("default")),
+        );
     } else {
         meta.remove("namespace");
     }
@@ -56,8 +62,15 @@ pub async fn metadata(resource: &Resource, object: &mut Value, namespace: Option
 pub fn has_spec(resource: &Resource) -> bool {
     !matches!(
         (resource.group.as_str(), resource.kind.as_str()),
-        ("", "ConfigMap" | "Secret" | "Event" | "Endpoints" | "ServiceAccount" | "Binding")
-            | ("discovery.k8s.io", "EndpointSlice")
+        (
+            "",
+            "ConfigMap"
+                | "Secret"
+                | "Event"
+                | "Endpoints"
+                | "ServiceAccount"
+                | "Binding"
+        ) | ("discovery.k8s.io", "EndpointSlice")
             | ("storage.k8s.io", "StorageClass")
             | ("node.k8s.io", "RuntimeClass")
             | ("scheduling.k8s.io", "PriorityClass")
@@ -71,7 +84,12 @@ pub fn desired(object: &Value) -> Value {
     match object {
         Value::Object(map) => Value::Object(
             map.iter()
-                .filter(|(key, _)| !matches!(key.as_str(), "metadata" | "status" | "apiVersion" | "kind"))
+                .filter(|(key, _)| {
+                    !matches!(
+                        key.as_str(),
+                        "metadata" | "status" | "apiVersion" | "kind"
+                    )
+                })
                 .map(|(key, value)| (key.clone(), value.clone()))
                 .collect(),
         ),
@@ -84,9 +102,15 @@ pub fn bump_generation(resource: &Resource, before: &Value, after: &mut Value) {
     if !has_spec(resource) {
         return;
     }
-    let generation = json::int_at(before, &["metadata", "generation"]).unwrap_or(1);
-    let next = if desired(before) == desired(after) { generation } else { generation + 1 };
-    json::object_mut(after, &["metadata"]).insert("generation".to_string(), json!(next));
+    let generation =
+        json::int_at(before, &["metadata", "generation"]).unwrap_or(1);
+    let next = if desired(before) == desired(after) {
+        generation
+    } else {
+        generation + 1
+    };
+    json::object_mut(after, &["metadata"])
+        .insert("generation".to_string(), json!(next));
 }
 
 fn default_str(object: &mut Value, path: &[&str], value: &str) {
@@ -145,11 +169,13 @@ pub fn pod_spec(object: &mut Value, path: &[&str]) {
                         .or_insert_with(|| json!("/dev/termination-log"));
                     map.entry("terminationMessagePolicy".to_owned())
                         .or_insert_with(|| json!("File"));
-                    map.entry("resources".to_owned()).or_insert_with(|| json!({}));
+                    map.entry("resources".to_owned())
+                        .or_insert_with(|| json!({}));
                     if let Some(Value::Array(ports)) = map.get_mut("ports") {
                         for port in ports.iter_mut() {
                             if let Value::Object(port) = port {
-                                port.entry("protocol".to_owned()).or_insert_with(|| json!("TCP"));
+                                port.entry("protocol".to_owned())
+                                    .or_insert_with(|| json!("TCP"));
                             }
                         }
                     }
@@ -163,7 +189,8 @@ pub fn pod_spec(object: &mut Value, path: &[&str]) {
                         .and_then(Value::as_object)
                         .cloned();
                     if let Some(limits) = limits
-                        && let Some(Value::Object(resources)) = map.get_mut("resources")
+                        && let Some(Value::Object(resources)) =
+                            map.get_mut("resources")
                     {
                         let requests = resources
                             .entry("requests".to_owned())
@@ -187,15 +214,19 @@ pub fn qos(pod: &Value) -> &'static str {
     let mut any = false;
     let mut guaranteed = true;
     for container in containers {
-        let requests = json::at(container, &["resources", "requests"]).and_then(Value::as_object);
-        let limits = json::at(container, &["resources", "limits"]).and_then(Value::as_object);
+        let requests = json::at(container, &["resources", "requests"])
+            .and_then(Value::as_object);
+        let limits = json::at(container, &["resources", "limits"])
+            .and_then(Value::as_object);
         for resource in ["cpu", "memory"] {
             let request = requests.and_then(|map| map.get(resource));
             let limit = limits.and_then(|map| map.get(resource));
             if request.is_some() || limit.is_some() {
                 any = true;
             }
-            if limit.is_none() || request.is_some_and(|request| Some(request) != limit) {
+            if limit.is_none()
+                || request.is_some_and(|request| Some(request) != limit)
+            {
                 guaranteed = false;
             }
         }
@@ -210,27 +241,50 @@ pub fn qos(pod: &Value) -> &'static str {
 }
 
 /// The defaults of a new object of a kind.
-pub fn on_create(resource: &Resource, object: &mut Value, store: &Store, kube: &Kube, now: Instant) {
+pub fn on_create(
+    resource: &Resource,
+    object: &mut Value,
+    store: &Store,
+    kube: &Kube,
+    now: Instant,
+) {
     match (resource.group.as_str(), resource.kind.as_str()) {
         ("", "Namespace") => {
             let name = json::name(object).to_owned();
             json::object_mut(object, &["metadata", "labels"])
                 .insert("kubernetes.io/metadata.name".to_owned(), json!(name));
-            default_value(object, &["spec", "finalizers"], json!([NAMESPACE_FINALIZER]));
+            default_value(
+                object,
+                &["spec", "finalizers"],
+                json!([NAMESPACE_FINALIZER]),
+            );
             json::set(object, &["status"], json!({ "phase": "Active" }));
         }
         ("", "Pod") => {
             pod_spec(object, &["spec"]);
             let qos = qos(object);
             let status = json::object_mut(object, &["status"]);
-            status.entry("phase".to_owned()).or_insert_with(|| json!("Pending"));
+            status
+                .entry("phase".to_owned())
+                .or_insert_with(|| json!("Pending"));
             status.insert("qosClass".to_owned(), json!(qos));
             if json::text(object, &["spec", "nodeName"]).is_empty() {
                 // the scheduler fills the conditions
             } else {
-                json::set_condition(object, "PodScheduled", "True", "", "", &now.time());
+                json::set_condition(
+                    object,
+                    "PodScheduled",
+                    "True",
+                    "",
+                    "",
+                    &now.time(),
+                );
             }
-            default_value(object, &["spec", "serviceAccountName"], json!("default"));
+            default_value(
+                object,
+                &["spec", "serviceAccountName"],
+                json!("default"),
+            );
             default_value(object, &["spec", "priority"], json!(0));
         }
         ("", "Secret") => {
@@ -241,11 +295,15 @@ pub fn on_create(resource: &Resource, object: &mut Value, store: &Store, kube: &
             default_str(object, &["spec", "type"], "ClusterIP");
             addresses(object, store, kube);
             default_str(object, &["spec", "sessionAffinity"], "None");
-            if let Some(Value::Array(ports)) = json::at_mut(object, &["spec", "ports"]) {
+            if let Some(Value::Array(ports)) =
+                json::at_mut(object, &["spec", "ports"])
+            {
                 for port in ports.iter_mut() {
-                    let number = port.get("port").cloned().unwrap_or(Value::Null);
+                    let number =
+                        port.get("port").cloned().unwrap_or(Value::Null);
                     if let Value::Object(port) = port {
-                        port.entry("protocol".to_owned()).or_insert_with(|| json!("TCP"));
+                        port.entry("protocol".to_owned())
+                            .or_insert_with(|| json!("TCP"));
                         port.entry("targetPort".to_owned()).or_insert(number);
                     }
                 }
@@ -263,8 +321,16 @@ pub fn on_create(resource: &Resource, object: &mut Value, store: &Store, kube: &
         }
         ("", "PersistentVolume") => {
             default_str(object, &["spec", "volumeMode"], "Filesystem");
-            default_str(object, &["spec", "persistentVolumeReclaimPolicy"], "Retain");
-            let phase = if json::at(object, &["spec", "claimRef"]).is_some() { "Bound" } else { "Available" };
+            default_str(
+                object,
+                &["spec", "persistentVolumeReclaimPolicy"],
+                "Retain",
+            );
+            let phase = if json::at(object, &["spec", "claimRef"]).is_some() {
+                "Bound"
+            } else {
+                "Available"
+            };
             json::set(object, &["status"], json!({ "phase": phase }));
         }
         ("", "ServiceAccount") | ("", "ConfigMap") | ("", "Endpoints") => {}
@@ -276,11 +342,19 @@ pub fn on_create(resource: &Resource, object: &mut Value, store: &Store, kube: &
         }
         ("apps", "Deployment") => {
             default_value(object, &["spec", "replicas"], json!(1));
-            default_value(object, &["spec", "strategy"], json!({
-                "type": "RollingUpdate",
-                "rollingUpdate": { "maxSurge": "25%", "maxUnavailable": "25%" }
-            }));
-            default_value(object, &["spec", "progressDeadlineSeconds"], json!(600));
+            default_value(
+                object,
+                &["spec", "strategy"],
+                json!({
+                    "type": "RollingUpdate",
+                    "rollingUpdate": { "maxSurge": "25%", "maxUnavailable": "25%" }
+                }),
+            );
+            default_value(
+                object,
+                &["spec", "progressDeadlineSeconds"],
+                json!(600),
+            );
             pod_spec(object, &["spec", "template", "spec"]);
         }
         ("apps", "ReplicaSet") | ("", "ReplicationController") => {
@@ -289,12 +363,24 @@ pub fn on_create(resource: &Resource, object: &mut Value, store: &Store, kube: &
         }
         ("apps", "StatefulSet") => {
             default_value(object, &["spec", "replicas"], json!(1));
-            default_str(object, &["spec", "podManagementPolicy"], "OrderedReady");
-            default_value(object, &["spec", "updateStrategy"], json!({ "type": "RollingUpdate", "rollingUpdate": { "partition": 0 } }));
+            default_str(
+                object,
+                &["spec", "podManagementPolicy"],
+                "OrderedReady",
+            );
+            default_value(
+                object,
+                &["spec", "updateStrategy"],
+                json!({ "type": "RollingUpdate", "rollingUpdate": { "partition": 0 } }),
+            );
             pod_spec(object, &["spec", "template", "spec"]);
         }
         ("apps", "DaemonSet") => {
-            default_value(object, &["spec", "updateStrategy"], json!({ "type": "RollingUpdate", "rollingUpdate": { "maxUnavailable": 1, "maxSurge": 0 } }));
+            default_value(
+                object,
+                &["spec", "updateStrategy"],
+                json!({ "type": "RollingUpdate", "rollingUpdate": { "maxUnavailable": 1, "maxSurge": 0 } }),
+            );
             pod_spec(object, &["spec", "template", "spec"]);
         }
         ("batch", "Job") => {
@@ -305,10 +391,20 @@ pub fn on_create(resource: &Resource, object: &mut Value, store: &Store, kube: &
             default_value(object, &["spec", "suspend"], json!(false));
             let uid = json::uid(object).to_owned();
             if json::at(object, &["spec", "selector"]).is_none() {
-                json::set(object, &["spec", "selector"], json!({ "matchLabels": { "batch.kubernetes.io/controller-uid": uid } }));
+                json::set(
+                    object,
+                    &["spec", "selector"],
+                    json!({ "matchLabels": { "batch.kubernetes.io/controller-uid": uid } }),
+                );
             }
-            let labels = json::object_mut(object, &["spec", "template", "metadata", "labels"]);
-            labels.insert("batch.kubernetes.io/controller-uid".to_owned(), json!(uid));
+            let labels = json::object_mut(
+                object,
+                &["spec", "template", "metadata", "labels"],
+            );
+            labels.insert(
+                "batch.kubernetes.io/controller-uid".to_owned(),
+                json!(uid),
+            );
             json::object_mut(object, &["spec", "template", "spec"])
                 .entry("restartPolicy".to_owned())
                 .or_insert_with(|| json!("Never"));
@@ -317,31 +413,58 @@ pub fn on_create(resource: &Resource, object: &mut Value, store: &Store, kube: &
         ("batch", "CronJob") => {
             default_str(object, &["spec", "concurrencyPolicy"], "Allow");
             default_value(object, &["spec", "suspend"], json!(false));
-            pod_spec(object, &["spec", "jobTemplate", "spec", "template", "spec"]);
+            pod_spec(
+                object,
+                &["spec", "jobTemplate", "spec", "template", "spec"],
+            );
         }
         ("storage.k8s.io", "StorageClass") => {
             default_str(object, &["reclaimPolicy"], "Delete");
             default_str(object, &["volumeBindingMode"], "Immediate");
         }
         ("apiextensions.k8s.io", "CustomResourceDefinition") => {
-            let names = json::at(object, &["spec", "names"]).cloned().unwrap_or(Value::Null);
+            let names = json::at(object, &["spec", "names"])
+                .cloned()
+                .unwrap_or(Value::Null);
             let mut accepted = names.clone();
             if let Value::Object(map) = &mut accepted {
                 let kind = json::text(&names, &["kind"]).to_ascii_lowercase();
-                map.entry("singular".to_owned()).or_insert_with(|| json!(kind));
+                map.entry("singular".to_owned())
+                    .or_insert_with(|| json!(kind));
                 let list = format!("{}List", json::text(&names, &["kind"]));
-                map.entry("listKind".to_owned()).or_insert_with(|| json!(list));
+                map.entry("listKind".to_owned())
+                    .or_insert_with(|| json!(list));
             }
             json::set(object, &["status", "acceptedNames"], accepted);
             let stamp = now.time();
-            json::set_condition(object, "NamesAccepted", "True", "NoConflicts", "no conflicts found", &stamp);
-            json::set_condition(object, "Established", "True", "InitialNamesAccepted", "the initial names have been accepted", &stamp);
+            json::set_condition(
+                object,
+                "NamesAccepted",
+                "True",
+                "NoConflicts",
+                "no conflicts found",
+                &stamp,
+            );
+            json::set_condition(
+                object,
+                "Established",
+                "True",
+                "InitialNamesAccepted",
+                "the initial names have been accepted",
+                &stamp,
+            );
             let stored: Vec<Value> = json::list(object, &["spec", "versions"])
                 .iter()
-                .filter(|version| json::bool_at(version, &["storage"]) == Some(true))
+                .filter(|version| {
+                    json::bool_at(version, &["storage"]) == Some(true)
+                })
                 .map(|version| json!(json::text(version, &["name"])))
                 .collect();
-            json::set(object, &["status", "storedVersions"], Value::Array(stored));
+            json::set(
+                object,
+                &["status", "storedVersions"],
+                Value::Array(stored),
+            );
         }
         ("polylogy.io", "DeviceLease") => {
             default_value(object, &["status"], json!({ "phase": "Pending" }));
@@ -352,13 +475,15 @@ pub fn on_create(resource: &Resource, object: &mut Value, store: &Store, kube: &
 
 /// Folds `stringData` into base64 `data`.
 pub fn string_data(object: &mut Value) {
-    let Some(Value::Object(strings)) = json::remove(object, &["stringData"]) else {
+    let Some(Value::Object(strings)) = json::remove(object, &["stringData"])
+    else {
         return;
     };
     let data = json::object_mut(object, &["data"]);
     for (key, value) in strings {
         let text = json::scalar(&value);
-        let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+        let encoded =
+            base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
         data.insert(key, Value::String(encoded));
     }
 }
@@ -368,7 +493,10 @@ pub fn default_storage_class(store: &Store) -> Option<String> {
     store
         .range("storageclasses.storage.k8s.io", None)
         .find(|(_, class)| {
-            json::annotation(class, "storageclass.kubernetes.io/is-default-class") == Some("true")
+            json::annotation(
+                class,
+                "storageclass.kubernetes.io/is-default-class",
+            ) == Some("true")
         })
         .map(|(_, class)| json::name(class).to_owned())
 }
@@ -454,14 +582,21 @@ fn dotted(address: u32) -> String {
 /// Service.
 fn addresses(object: &mut Value, store: &Store, kube: &Kube) {
     let kind = json::text(object, &["spec", "type"]).to_owned();
-    let services: Vec<&Value> = store.range("services", None).map(|(_, service)| service).collect();
+    let services: Vec<&Value> = store
+        .range("services", None)
+        .map(|(_, service)| service)
+        .collect();
     let given = json::text(object, &["spec", "clusterIP"]).to_owned();
     if kind != "ExternalName" {
         let ip = if given.is_empty() {
             cidr(&kube.service_cidr).and_then(|(base, size)| {
                 (1..size.saturating_sub(1))
                     .map(|offset| dotted(base.wrapping_add(offset)))
-                    .find(|ip| !services.iter().any(|service| json::text(service, &["spec", "clusterIP"]) == ip))
+                    .find(|ip| {
+                        !services.iter().any(|service| {
+                            json::text(service, &["spec", "clusterIP"]) == ip
+                        })
+                    })
             })
         } else {
             Some(given)
@@ -483,12 +618,17 @@ fn addresses(object: &mut Value, store: &Store, kube: &Kube) {
             .filter_map(|port| json::int_at(port, &["nodePort"]))
             .collect();
         default_str(object, &["spec", "externalTrafficPolicy"], "Cluster");
-        if let Some(Value::Array(ports)) = json::at_mut(object, &["spec", "ports"]) {
+        if let Some(Value::Array(ports)) =
+            json::at_mut(object, &["spec", "ports"])
+        {
             for port in ports.iter_mut() {
-                if json::int_at(port, &["nodePort"]).is_some_and(|node| node > 0) {
+                if json::int_at(port, &["nodePort"])
+                    .is_some_and(|node| node > 0)
+                {
                     continue;
                 }
-                let free = (i64::from(kube.node_ports.0)..=i64::from(kube.node_ports.1))
+                let free = (i64::from(kube.node_ports.0)
+                    ..=i64::from(kube.node_ports.1))
                     .find(|candidate| !taken.contains(candidate));
                 if let Some(free) = free {
                     taken.push(free);
