@@ -138,9 +138,14 @@ pub struct Experiment {
     /// Seconds an arm's server is given to load and warm.
     #[arg(long, default_value_t = 2400)]
     pub load_seconds: u64,
-    /// `NAME=VALUE` in the gateway arm's environment, repeatable.
-    #[arg(long = "gateway-env", value_name = "NAME=VALUE")]
-    pub gateway_env: Vec<String>,
+    /// One word the gateway arm's command line carries after its own
+    /// options, repeatable, such as `--polytime-mode=jit`.
+    #[arg(
+        long = "gateway-argument",
+        value_name = "ARGUMENT",
+        allow_hyphen_values = true
+    )]
+    pub gateway_arguments: Vec<String>,
     /// Seconds one request is given to answer.
     #[arg(long, default_value_t = 900)]
     pub request_seconds: u64,
@@ -220,10 +225,10 @@ impl Experiment {
         put("vm-cpus", self.vm_cpus.to_string());
         put("load-seconds", self.load_seconds.to_string());
         put("request-seconds", self.request_seconds.to_string());
-        for pair in &self.gateway_env {
-            put("gateway-env", pair.clone());
-        }
         put("vm-seconds", self.vm_seconds.to_string());
+        for argument in &self.gateway_arguments {
+            out.push(format!("--gateway-argument={argument}"));
+        }
         out
     }
 }
@@ -318,7 +323,7 @@ fn local(layout: &Layout, arguments: &Experiment) -> Outcome<()> {
         None,
         &[],
     )?;
-    let runner = std::env::current_exe()
+    let runner = std::fs::read_link("/proc/self/exe")
         .map_err(|source| refusal("runner executable", source))?;
     let remote = PathBuf::from(format!(
         "/mnt/build/npu-runner/run-{}",
@@ -618,6 +623,16 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
         })
         .collect::<Vec<_>>();
     let sdk = arguments.sdk.display().to_string();
+    // The vendor serve is an external Python program whose interface is its
+    // environment; the gateway takes its directories as arguments.
+    let vendor = json!([
+        "XDG_CACHE_HOME=/tmp/cache",
+        "HOME=/tmp/home",
+        "HF_HOME=/tmp/hf",
+        "HF_HUB_OFFLINE=1",
+        "TRANSFORMERS_OFFLINE=1",
+        "PYTHONDONTWRITEBYTECODE=1"
+    ]);
     let official = |extra: &[String]| -> Value {
         let mut serve = vec![
             format!("{sdk}/bin/furiosa-llm"),
@@ -642,21 +657,45 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
     let at = |name: &str| run_directory.join(name).display().to_string();
     let ours = match arguments.goal {
         1 => {
-            json!({"name": "own-driver", "module": at("own.ko"), "command": official(&[])})
+            json!({"name": "own-driver", "module": at("own.ko"), "environment": vendor, "command": official(&[])})
         }
         2 => {
             let fxb = arguments.fxb.as_ref().ok_or_else(|| {
                 Refusal::new("goal 2 serves the FXB --fxb names")
             })?;
-            json!({"name": "own-fxb", "module": at("official.ko"), "command": official(&[
+            json!({"name": "own-fxb", "module": at("official.ko"), "environment": vendor, "command": official(&[
                 "--fxb".to_owned(), fxb.display().to_string(),
                 "-tp".to_owned(), parallel["tensor_parallel_size"].as_u64().unwrap_or(1).to_string(),
                 "-pp".to_owned(), parallel["pipeline_parallel_size"].as_u64().unwrap_or(1).to_string()])})
         }
         _ => {
-            json!({"name": "gateway", "module": null, "environment": arguments.gateway_env, "command": [at("gateway/wasm-direct"), "gateway",
-            "--fs-root", at("fs"), "--deployments", "deployments", "--watcher-dir", "/tmp/watch",
-            "--addr", format!("0.0.0.0:{PORT}"), "--max-local-threads", "1"]})
+            let mut command = json!([
+                at("gateway/wasm-direct"),
+                "--fs-cache-home",
+                "/tmp/cache",
+                "--fs-home",
+                "/tmp/home",
+                "gateway",
+                "--fs-root",
+                at("fs"),
+                "--deployments",
+                "deployments",
+                "--watcher-dir",
+                "/tmp/watch",
+                "--addr",
+                format!("0.0.0.0:{PORT}"),
+                "--max-local-threads",
+                "1"
+            ]);
+            if let Some(words) = command.as_array_mut() {
+                words.extend(
+                    arguments
+                        .gateway_arguments
+                        .iter()
+                        .map(|argument| json!(argument)),
+                );
+            }
+            json!({"name": "gateway", "module": null, "command": command})
         }
     };
     // The arm under study runs first; the official arm follows on the cards
@@ -665,7 +704,7 @@ fn plan(arguments: &Experiment, run_directory: &Path) -> Outcome<Value> {
         json!({"served": served, "goal": arguments.goal, "prompts": prompts, "requests": arguments.requests,
         "request_seconds": arguments.request_seconds,
         "max_tokens": arguments.max_tokens, "load_seconds": arguments.load_seconds,
-        "arms": [ours, {"name": "official", "module": at("official.ko"), "command": official(&[])}]}),
+        "arms": [ours, {"name": "official", "module": at("official.ko"), "environment": vendor, "command": official(&[])}]}),
     )
 }
 
@@ -1355,12 +1394,6 @@ fn guest(arguments: &Experiment) -> Outcome<()> {
             .stdout(file)
             .stderr(error)
             .envs(environment)
-            .env("XDG_CACHE_HOME", "/tmp/cache")
-            .env("HOME", "/tmp/home")
-            .env("HF_HOME", "/tmp/hf")
-            .env("HF_HUB_OFFLINE", "1")
-            .env("TRANSFORMERS_OFFLINE", "1")
-            .env("PYTHONDONTWRITEBYTECODE", "1")
             .spawn()
             .map_err(|source| refusal(&command[0], source))?;
         eprintln!("npu-runner: {name} starts: {}", command.join(" "));

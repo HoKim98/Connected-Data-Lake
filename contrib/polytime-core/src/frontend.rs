@@ -2,23 +2,22 @@
 //!
 //! A [`Frontend`] turns Rust, C, or PolyASM source (or another bytecode) into a
 //! PolyASM program. That is the whole of its job, and it is the only thing that
-//! produces PolyASM: a [`crate::backend::Backend`] accepts PolyASM and never
-//! anything else, so where a program came from is settled before a backend ever
-//! sees it.
+//! produces PolyASM: a [`crate::backend::Backend`] accepts PolyASM alone, so
+//! where a program came from is settled before a backend sees it.
 //!
-//! # Why it answers a program and not bytes
+//! # Why it answers a program rather than bytes
 //!
-//! Handing over bytes made encoding a frontend's job, and encoding is not:
-//! the operand schema of every opcode, the framing of an instruction and the
-//! layout of a container belong to `polyasm-format`, so a frontend that spelled
-//! them would be restating an ABI it does not own.
+//! Handing over bytes makes encoding a frontend's job, and encoding belongs to
+//! `polyasm-format`: the operand schema of every opcode, the framing of an
+//! instruction and the layout of a container live there, so a frontend that
+//! spelled them would be restating an ABI that crate owns.
 //!
-//! It also threw the program away and handed over its shadow. A plugin
+//! Bytes also throw the program away and hand over its shadow. A plugin
 //! rewrites steps, a backend walks records, a machine reads one step at a
-//! time, and every one of them would have to decode the bytes back into
-//! exactly the structure the frontend had just destroyed.
-//! [`Program::encoded`] exists so that the one pipeline that does want bytes
-//! end to end can have them without the others paying for it.
+//! time, and every one of them would decode the bytes back into exactly the
+//! structure the frontend had just flattened. [`Program::encoded`] hands bytes
+//! end to end to the one pipeline that wants them, and the others pay nothing
+//! for it.
 
 use ::alloc::boxed::Box;
 use ::polyasm_format::ir::Program;
@@ -29,21 +28,20 @@ use crate::Result;
 ///
 /// The trait carries no type parameter for the source: a frontend accepts
 /// bytes and says which language they are, so two frontends for the same
-/// language differ only in their implementation and a caller can hold either.
+/// language differ only in their implementation and a caller holds either.
 pub trait Frontend {
     /// The representation this frontend builds.
     ///
-    /// The bound is the whole contract. A frontend whose IR does not implement
-    /// [`Program`] does not compile, which is the fourth principle of the
-    /// design stated in the type system rather than in prose. There is no way
-    /// to write a conforming frontend that produces something the rest of the
-    /// pipeline cannot read.
+    /// The bound is the whole agreement. A frontend compiles only with an IR
+    /// that implements [`Program`], which is the fourth principle of the
+    /// design stated in the type system rather than in prose. Every
+    /// conforming frontend produces something the rest of the pipeline reads.
     ///
-    /// It is the frontend's to choose and not the caller's because only the
-    /// frontend knows what shape its output is cheapest to hold in: one that
-    /// holds a `.poly` container answers a type that wraps the bytes,
-    /// one that builds a graph answers the graph. A caller that names the type
-    /// chooses a representation for work it does not do.
+    /// It is the frontend's to choose rather than the caller's, because the
+    /// frontend alone knows what shape its output is cheapest to hold in: one
+    /// that holds a `.poly` container answers a type that wraps the bytes, one
+    /// that builds a graph answers the graph. A caller that names the type
+    /// chooses a representation for work the frontend does.
     ///
     /// It is a concrete type, so nothing at this boundary is a `dyn`: a caller
     /// gets the frontend's own program and reads it through [`Program`],
@@ -55,15 +53,15 @@ pub trait Frontend {
     /// A string, because the set of languages is open, a
     /// frontend added out of tree names itself here without this crate having
     /// to learn about it first. `None` is the frontend that accepts no language
-    /// at all, so a caller dispatching on the name never routes a source unit
-    /// to a frontend that would discard it.
+    /// at all, so a caller dispatching on the name routes every source unit to
+    /// a frontend that reads it.
     fn language(&self) -> Option<&str>;
 
     /// Answers the PolyASM program one source unit means.
     ///
     /// # Errors
     ///
-    /// Answers `Err` where the source does not parse, or where it carries a
+    /// Answers `Err` where the source fails to parse, or where it carries a
     /// construct this frontend has no PolyASM spelling for.
     fn translate(&self, source: &[u8]) -> Result<Self::Output>;
 }
@@ -77,23 +75,23 @@ pub trait Frontend {
 impl Frontend for () {
     /// The program that carries nothing, which is also `()`.
     ///
-    /// The two meet here: a frontend that reads nothing can only answer a
-    /// program that holds nothing, and `polyasm-format` spells that
-    /// program as the unit type.
+    /// The two meet here: a frontend that reads nothing answers a program
+    /// that holds nothing, and `polyasm-format` spells that program as the
+    /// unit type.
     type Output = ();
 
-    /// Answers `None`, because a frontend that accepts no language must not
-    /// claim one, a caller matching on the name would otherwise route a source
-    /// unit to a frontend that will discard it.
+    /// Answers `None`, because a frontend that accepts no language claims
+    /// none: a caller matching on the name then routes every source unit to a
+    /// frontend that reads it.
     #[inline]
     fn language(&self) -> Option<&str> {
         None
     }
 
     /// Answers the empty program rather than stopping, so that a pipeline
-    /// assembled without a frontend fails where the program is run and not
-    /// where it is built, the same choice the backend that reaches nothing
-    /// makes.
+    /// assembled without a frontend fails where the program is run rather
+    /// than where it is built, the same choice the backend that reaches
+    /// nothing makes.
     #[inline]
     fn translate(&self, _source: &[u8]) -> Result<Self::Output> {
         Ok(())
@@ -103,7 +101,7 @@ impl Frontend for () {
 /// A shared borrow is the frontend it borrows.
 ///
 /// Every method takes `&self`, so borrowing loses nothing. This is half of
-/// what keeps `dyn` a means of storage and never one of passing: a collection
+/// what keeps `dyn` a means of storage rather than one of passing: a collection
 /// of unlike frontends is held as `Box<dyn ..>` and each one is still handed
 /// on by generic parameter.
 impl<T: Frontend + ?Sized> Frontend for &T {
@@ -112,16 +110,13 @@ impl<T: Frontend + ?Sized> Frontend for &T {
     type Output = T::Output;
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation defines it and every forward reaches it.
     #[inline]
     fn language(&self) -> Option<&str> {
         (**self).language()
     }
 
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// Forwards to the value borrowed.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
         (**self).translate(source)
@@ -137,17 +132,13 @@ impl<T: Frontend + ?Sized> Frontend for &mut T {
     /// The borrowed frontend's own program, unchanged.
     type Output = T::Output;
 
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// Forwards to the value borrowed.
     #[inline]
     fn language(&self) -> Option<&str> {
         (**self).language()
     }
 
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// Forwards to the value borrowed.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
         (**self).translate(source)
@@ -164,17 +155,13 @@ impl<T: Frontend + ?Sized> Frontend for Box<T> {
     /// The boxed frontend's own program, unchanged.
     type Output = T::Output;
 
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// Forwards to the value held.
     #[inline]
     fn language(&self) -> Option<&str> {
         (**self).language()
     }
 
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// Forwards to the value held.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
         (**self).translate(source)

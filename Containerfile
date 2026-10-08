@@ -80,8 +80,10 @@ RUN curl --proto '=https' --tlsv1.2 -sSf 'https://sh.rustup.rs' -o '/tmp/rustup.
 FROM builder-base AS builder-gst
 
 # Load source files
-RUN git clone "https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs.git" /src \
-    --branch 'main'
+RUN mkdir -p /src \
+    && curl --proto '=https' --tlsv1.2 -sSfL \
+    'https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs/-/archive/main/gst-plugins-rs-main.tar.gz' \
+    | tar -xz --strip-components=1 -C /src
 WORKDIR /src
 
 # Build it!
@@ -118,13 +120,10 @@ RUN \
     --mount=type=cache,target=/root/.cargo/git \
     --mount=type=cache,target=/root/.cargo/registry \
     --mount=type=cache,target=/src/target \
-    # Create a fake git repository
-    git config --global init.defaultBranch 'ci' \
-    && git init \
     # Activate the cargo environment
-    && source "${HOME}/.cargo/env" \
+    source "${HOME}/.cargo/env" \
     # Patch Cargo.toml
-    && cat './Cargo.toml' | awk '/^\[patch\.crates-io\]$/{p=1;next} /^\[/{p=0} !p' >'./Cargo.patch.toml' \
+    && awk '/^\[patch\.crates-io\]$/{p=1;next} /^\[/{p=0} !p' './Cargo.toml' >'./Cargo.patch.toml' \
     && cat './Cargo.ci.toml' >>'./Cargo.patch.toml' \
     && rm './Cargo.ci.toml' \
     && mv './Cargo.patch.toml' './Cargo.toml' \
@@ -146,7 +145,7 @@ RUN \
 # Be ready for serving
 FROM base AS server
 
-# Create an user
+# Create a user
 RUN groupadd --gid "2000" "user" \
     && useradd --uid "2000" --gid "2000" \
     --shell "/bin/bash" --non-unique "user"

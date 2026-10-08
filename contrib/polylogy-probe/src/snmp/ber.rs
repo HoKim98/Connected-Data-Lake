@@ -17,7 +17,7 @@ use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::bail, result::Result};
 
 /// An object identifier.
-#[derive(Clone, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(into = "String", try_from = "String")]
 pub struct Oid(pub Vec<u32>);
 
@@ -107,7 +107,7 @@ impl Oid {
 }
 
 /// One variable binding value.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Value {
     Integer(i64),

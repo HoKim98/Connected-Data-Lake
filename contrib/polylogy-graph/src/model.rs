@@ -34,7 +34,7 @@ use crate::{
 };
 
 /// What one step of a work moves and computes.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Workload {
     /// Bytes each step reduces across the group (ring all-reduce).
     #[serde(default)]
@@ -54,7 +54,7 @@ pub struct Workload {
 }
 
 /// What a path class measured.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PathClass {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gbps: Option<f64>,
@@ -70,7 +70,7 @@ pub struct PathClass {
 /// `network`, `cxl` and `storage` (GB/s and latency of those tiers),
 /// `launch_<form>` (the latency of setting up one group in a form) and
 /// `form_<form>` (the latency each call adds in a form).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Calibration {
     /// Bytes of framing per TLP; absent means the PCIe 4-DW header framing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -183,7 +183,7 @@ pub fn link_gbps(
 }
 
 /// One traversal of the tree edge above `child`.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 pub struct Hop<'g> {
     pub child: &'g str,
     pub up: bool,
@@ -202,7 +202,7 @@ pub struct Route<'g> {
 }
 
 /// What one route moves: its rate, its latency and where it narrows.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Link {
     /// GB/s; `None` leaves the route unbounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -545,7 +545,7 @@ impl<'g> View<'g> {
 }
 
 /// The score of one ring-ordered card set.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
     /// Card vertex ids in ring order.
     pub devices: Vec<String>,
@@ -569,7 +569,7 @@ pub struct Candidate {
 
 /// The card-count range of one demand against the free cards.
 #[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 pub struct KRange {
     /// The request, raised to the cards the footprint needs.
@@ -936,7 +936,7 @@ fn evaluate<'g>(
 }
 
 /// One ring-ordered card set as rates: what one collective of a call costs.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Ring {
     pub k: u32,
     /// Seconds per byte each card sends to its successor: the busiest
@@ -1237,7 +1237,7 @@ pub fn place(
 /// pages) form one charge that the `reuse` calls reading the uploaded bytes
 /// share. `reuse` at or below 1 charges the whole upload to this call: the
 /// exact cost of one-shot data.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Offload {
     pub host_seconds: f64,
     pub device_seconds: f64,
@@ -1256,7 +1256,7 @@ pub struct Offload {
 /// The offload efficiency `E = host / (device + transfer + launch)`; a call
 /// is admitted to the device when `E > 1`. The transfer is
 /// `(upload + refill) / reuse + download + latency`.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct OffloadEstimate {
     pub device: String,
     pub host: String,

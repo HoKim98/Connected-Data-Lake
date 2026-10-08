@@ -3,15 +3,15 @@
 //!
 //! # Why it is columnar
 //!
-//! [`Program`] hands a [`Step`] over by value in both directions and never by
-//! reference, and the point of that decision is that an implementor is free to
-//! store its instructions in whatever shape suits it. A C frontend takes that
-//! freedom: [`CIr`] stores one `Vec` per field of a step rather than one `Vec`
-//! of steps. Two things follow. A plugin that only reads opcodes (a cost model,
-//! a fuel charge, a survey of which instruction classes a unit reached) walks
-//! one tightly packed `Vec<u16>` and touches none of the immediates or
-//! registers beside it. And a program is one allocation per field for the whole
-//! unit rather than one per record, which is what makes [`Program::commit`] a
+//! [`Program`] hands a [`Step`] over by value in both directions, and the
+//! point of that decision is that an implementor stores its instructions in
+//! whatever shape suits it. A C frontend takes that freedom: [`CIr`] stores
+//! one `Vec` per field of a step rather than one `Vec` of steps. Two things
+//! follow. A plugin that reads opcodes alone (a cost model, a fuel charge, a
+//! survey of which instruction classes a unit reached) walks one tightly
+//! packed `Vec<u16>` and leaves the immediates and registers beside it
+//! untouched. And a program is one allocation per field for the whole unit
+//! rather than one per record, which is what makes [`Program::commit`] a
 //! single rebuild, with no shuffle of many small buffers.
 //!
 //! The trait costs nothing for this: a [`Step`] is a handful of machine words
@@ -22,20 +22,20 @@
 //!
 //! A `.poly` image gives every instruction a byte address, and every
 //! [`Record::pc`], [`Step::pc`] and [`Record::code_size`] in that world is
-//! counted in bytes. A frontend that never encodes has no byte addresses to
-//! give, and inventing them would mean restating an operand encoding that
-//! belongs to `polyasm-format`. So this implementation counts the same three
-//! figures in **steps**: a step's `pc` is its position in the whole program,
-//! a record's `pc` is its first step's position and its `code_size` is how
-//! many steps it carries. The unit is consistent across all three, monotone
-//! across records, and never overlaps, which is everything a machine laying
-//! records out itself asks of them.
+//! counted in bytes. A frontend that stops before encoding has zero byte
+//! addresses to give, and inventing them would mean restating an operand
+//! encoding that belongs to `polyasm-format`. So this implementation counts
+//! the same three figures in **steps**: a step's `pc` is its position in the
+//! whole program, a record's `pc` is its first step's position and its
+//! `code_size` is how many steps it carries. The unit is consistent across all
+//! three, monotone across records, and free of overlaps, which is everything a
+//! machine laying records out itself asks of them.
 //!
-//! Because a step's `pc` is not a byte address, it would be useless in the
-//! refusal [`Step::pc`] exists to serve, so [`CIr::site`] maps one back to
-//! the line and column of the C that produced it. The pc is the key and the
-//! frontend keeps the map, which is the only arrangement that lets a stage
-//! far below name a site in a language it has never read.
+//! Because a step's `pc` is a position rather than a byte address, the stop
+//! [`Step::pc`] exists to serve reads it through [`CIr::site`], which maps one
+//! back to the line and column of the C that produced it. The pc is the key
+//! and the frontend keeps the map, which is the one arrangement that lets a
+//! stage far below name a site in a language it leaves unread.
 
 use ::alloc::{string::String, vec::Vec};
 use ::polyasm_format::{
@@ -77,9 +77,9 @@ pub struct Body {
 
     /// How many bytes of frame this record allocates on entry.
     ///
-    /// Carried because it is a property of the record that no step spells (the
-    /// allocation is one `StackAlloc32` whose operand a plugin may rewrite),
-    /// and because a test asserts on it directly.
+    /// Carried because it is a property of the record that the steps leave
+    /// unspelled (the allocation is one `StackAlloc32` whose operand a plugin
+    /// rewrites at times).
     pub frame: u32,
 
     /// Whether this record's body reaches another record or a host call.
@@ -88,10 +88,10 @@ pub struct Body {
 
 /// Where one step's jump table sits in [`CIr::arms`].
 ///
-/// A start and a count, and no start whose leading arena slot carries
-/// the count: the arms are `Option<u32>` now, and a count sharing that arena
-/// would have to be read back out of an `Option` that is never absent, which
-/// is a second unrepresentable state invented to store a number.
+/// A start and a count, apart from the arms: the arms are `Option<u32>`, and
+/// a count sharing that arena would be read back out of an `Option` that is
+/// always present, which is a second unrepresentable state invented to store
+/// a number.
 #[derive(Copy, Clone, Debug)]
 struct Table {
     /// The position of this table's first arm in [`CIr::arms`].
@@ -266,7 +266,7 @@ pub struct CIr {
     callees: Vec<Option<u32>>,
     stated_sites: Vec<u32>,
     /// Where each step's transfer goes, absent for a step that transfers
-    /// nowhere and for one whose forward branch has not been patched yet.
+    /// nowhere and for one whose forward branch is still unpatched.
     targets: Vec<Option<u32>>,
     lines: Vec<u32>,
     columns: Vec<u32>,
@@ -309,8 +309,7 @@ impl CIr {
     /// Opens one record and answers its ordinal.
     ///
     /// Steps pushed after this belong to it until the next record is opened,
-    /// which is why a program is built one record at a time and never
-    /// interleaved.
+    /// which is why a program is built one record at a time, uninterleaved.
     pub fn open(&mut self, name: String) -> Result<u32> {
         let (Some(ordinal), Some(first)) = (
             u32::try_from_usize(self.bodies.len()),
@@ -335,9 +334,9 @@ impl CIr {
     ///
     /// Answers `Err` where no record is opened. A lowering that emits
     /// before opening a record is a defect in the lowering rather than in the
-    /// source unit, and the caller carries a `Result`, so the defect
-    /// arrives as a refusal, with no unwind through a frontend that
-    /// has no unwinder.
+    /// source unit, and the caller carries a `Result`, so the defect arrives
+    /// as a stop, with zero unwinding through a frontend that has no
+    /// unwinder.
     pub(crate) fn push(&mut self, step: Step, site: Site) -> Result<u32> {
         let Some(body) = self.bodies.last_mut() else {
             return Err(Error::module(ErrorKind::InvalidSection));
@@ -520,7 +519,7 @@ impl CIr {
     /// landed.
     pub fn intern(&mut self, bytes: &[u8], align: u32) -> Result<u32> {
         let align = Ord::max(align, MINIMUM_ALIGNMENT).to_usize();
-        while self.constants.len() % align != 0 {
+        while !self.constants.len().is_multiple_of(align) {
             self.constants.push(PADDING_BYTE);
         }
         let Some(at) = u32::try_from_usize(self.constants.len()) else {
@@ -559,7 +558,7 @@ impl CIr {
     ///
     /// This is the half of [`Step::pc`] that a source frontend owns: the pc
     /// is a step's position in this program and means nothing to a reader of
-    /// the C, and this turns it back into something the guest can be shown.
+    /// the C, and this turns it back into something the guest is shown.
     #[must_use]
     pub fn site(&self, pc: u32) -> Option<Site> {
         let position = pc.to_usize();
@@ -622,11 +621,11 @@ impl CIr {
 
     /// Scatters one step back across the same arrays.
     ///
-    /// The only caller resolves the position through
-    /// [`CIr::position`], so a slot that is not there means the arrays have
-    /// fallen out of step with each other. That is a defect in this file and
-    /// not something the source unit did, and it arrives as a refusal because
-    /// a frontend has no unwinder to raise it through.
+    /// The one caller resolves the position through [`CIr::position`], so a
+    /// missing slot means the arrays have fallen out of step with each other.
+    /// That is a defect in this file rather than something the source unit
+    /// did, and it arrives as a stop because a frontend has no unwinder to
+    /// raise it through.
     ///
     /// # Errors
     ///
@@ -718,14 +717,13 @@ impl Program for CIr {
 
     /// How many records are lowered.
     ///
-    /// [`CIr::open`] is the only way a record enters this program and it
-    /// refuses once the count would leave the `u32` numbering, so the length
-    /// is proven to fit here rather than converted with a check that could
-    /// not fail.
+    /// [`CIr::open`] is the one way a record enters this program and it stops
+    /// once the count would leave the `u32` numbering, so the length fits
+    /// here by construction rather than through a check that always holds.
     #[inline]
     fn records(&self) -> u32 {
-        // SAFETY: `CIr::open` refuses past the `u32` numbering, so the body
-        // count cannot exceed what a `u32` names.
+        // SAFETY: `CIr::open` stops past the `u32` numbering, so the body
+        // count stays within what a `u32` names.
         unsafe { u32::from_usize_unchecked(self.bodies.len()) }
     }
 
@@ -811,9 +809,9 @@ impl Program for CIr {
 
     /// Writes one step over another in place.
     ///
-    /// Replacement never changes a step count, so every index a walk holds and
-    /// every branch target in the record stays valid. That is why this is
-    /// separate from [`Program::stage`], which cannot promise it.
+    /// Replacement keeps the step count, so every index a walk holds and every
+    /// branch target in the record stays valid. That is why this is separate
+    /// from [`Program::stage`], which promises less.
     #[inline]
     fn replace(&mut self, site: IrSite, opcode: &OpCode<'_>) -> Result<()> {
         let Some(position) = self.position(site.record, site.index) else {
@@ -846,15 +844,15 @@ impl Program for CIr {
         &self.constants
     }
 
-    /// Records an insertion without performing it.
+    /// Records an insertion and leaves it for [`Program::commit`].
     ///
-    /// `index` may equal the record's step count, appending after the last step
-    /// is a legal insertion, which is why the bound is `>` and not `>=` as it
-    /// is in [`CIr::position`].
+    /// `index` equals the record's step count at most, since appending after
+    /// the last step is a legal insertion, which is why the bound is `>`
+    /// rather than `>=` as it is in [`CIr::position`].
     ///
-    /// Nothing moves until [`Program::commit`], so a walk in progress keeps
-    /// every index it holds. This implementation can grow, so it accepts; a
-    /// fixed-arena one refuses here instead.
+    /// Everything stays in place until [`Program::commit`], so a walk in
+    /// progress keeps every index it holds. This implementation grows, so it
+    /// accepts; a fixed-arena one stops here instead.
     fn stage(&mut self, site: IrSite, opcode: &OpCode<'_>) -> Result<()> {
         let Some(body) = self.bodies.get(site.record.to_usize()) else {
             return Err(Error::module(ErrorKind::InvalidSection));
@@ -969,13 +967,12 @@ impl CIr {
     /// A transfer that named a dropped step is pointed at the first
     /// surviving step after it, which is where control would have arrived
     /// anyway. Called once, by the frontend, before the program is handed
-    /// over; nothing below ever needs it, because nothing below is allowed
-    /// to invalidate an index.
+    /// over; the stages below keep every index valid, so they leave it alone.
     ///
     /// # Errors
     ///
-    /// Answers `Err` where a step cannot be read back, which cannot happen
-    /// for a program this crate built.
+    /// Answers `Err` where a step stops at reading back, which a program this
+    /// crate built avoids.
     pub fn compact(&mut self) -> Result<()> {
         if !self.opcodes.iter().any(|tag| *tag == Opcode::Nop.tag()) {
             return Ok(());
@@ -1074,21 +1071,20 @@ impl CIr {
     ///
     /// `moved` maps old step index to new, per record, and is built during the
     /// rebuild rather than derived afterwards: once the arrays are rebuilt the
-    /// old positions are gone, and a target repaired from the new layout
-    /// alone would have nothing to be repaired against.
+    /// old positions are gone, and a target repaired from the new layout alone
+    /// would have nothing to be repaired against.
     ///
-    /// This is why insertion is the implementation's job and no
-    /// plugin's, only the implementation knows how it spells a target.
+    /// This is why insertion is the implementation's job rather than a
+    /// plugin's: the implementation alone knows how it spells a target.
     ///
     /// # Errors
     ///
-    /// Answers `Err` where a transfer named a step `moved` has no new
-    /// position for. That is a broken rewrite and not a transfer to nowhere:
-    /// the map is built from the same walk that rebuilt the arrays, so every
-    /// step it covers has an entry, and a target outside it means the two
-    /// disagree about what the program is. An earlier form wrote the absent
-    /// spelling into the target, which turned a rebuild bug into a branch
-    /// that silently fell through.
+    /// Answers `Err` where a transfer named a step `moved` has no new position
+    /// for. That is a broken rewrite rather than a transfer to nowhere: the map
+    /// is built from the same walk that rebuilt the arrays, so every step it
+    /// covers has an entry, and a target outside it means the two disagree
+    /// about what the program is. Writing the absent spelling into the target
+    /// would turn a rebuild bug into a branch that silently falls through.
     fn repair(&mut self, moved: &[Vec<u32>]) -> Result<()> {
         for (ordinal, places) in moved.iter().enumerate() {
             let Some(body) = self.bodies.get(ordinal) else {

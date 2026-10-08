@@ -1,8 +1,10 @@
 //! Borrowed, non-recursive JSON tokens for checkpoint and inference documents.
 
-use crate::consts::*;
 use core::cmp::Ordering;
+
 use wasm_direct_core::math::consts::{ONE, U32_ZERO, ZERO};
+
+use crate::consts::*;
 
 /// One JSON string token, borrowed with its escapes.
 #[derive(Copy, Clone, Debug)]
@@ -36,6 +38,22 @@ impl PartialOrd for Text<'_> {
     }
 }
 
+/// Reads a nonempty run of ASCII decimal digits, and stops on any other byte
+/// and on an overflow.
+pub(crate) fn decimal(digits: &str) -> Option<usize> {
+    if digits.is_empty() {
+        return None;
+    }
+    digits.bytes().try_fold(ZERO, |value, byte| {
+        value
+            .checked_mul(JSON_DECIMAL_RADIX)?
+            .checked_add(usize::from(
+                byte.is_ascii_digit().then(|| byte - b'0')?,
+            ))
+    })
+}
+
+/// Reads the four hexadecimal digits of one `\u` escape.
 fn hex(chars: &mut core::str::Chars<'_>) -> Option<u32> {
     let mut value = U32_ZERO;
     for _ in ZERO..JSON_HEX_DIGITS {
@@ -46,6 +64,7 @@ fn hex(chars: &mut core::str::Chars<'_>) -> Option<u32> {
     Some(value)
 }
 
+/// Reads one string character, resolving its escape.
 fn character(chars: &mut core::str::Chars<'_>) -> Option<char> {
     let value = chars.next()?;
     if value < JSON_CONTROL_LIMIT {
@@ -112,6 +131,7 @@ impl<'a> Cursor<'a> {
         Self { remaining: value }
     }
 
+    /// Skips JSON whitespace.
     fn whitespace(&mut self) {
         let end = self
             .remaining
@@ -173,22 +193,61 @@ impl<'a> Cursor<'a> {
         None
     }
 
+    /// Reads one JSON object, handing `entry` each key with the cursor on its
+    /// value.
+    pub fn object(
+        &mut self,
+        mut entry: impl FnMut(&mut Self, Text<'a>) -> Option<()>,
+    ) -> Option<()> {
+        self.sequence('{', '}', |cursor| {
+            let key = cursor.text()?;
+            cursor.require(':')?;
+            entry(cursor, key)
+        })
+    }
+
+    /// Reads one JSON array, handing `item` the cursor on each element.
+    pub fn array(
+        &mut self,
+        item: impl FnMut(&mut Self) -> Option<()>,
+    ) -> Option<()> {
+        self.sequence('[', ']', item)
+    }
+
+    /// Reads `open`, the comma-separated elements `item` reads, and `close`.
+    fn sequence(
+        &mut self,
+        open: char,
+        close: char,
+        mut item: impl FnMut(&mut Self) -> Option<()>,
+    ) -> Option<()> {
+        self.require(open)?;
+        if self.take(close) {
+            return Some(());
+        }
+        loop {
+            item(self)?;
+            if self.take(close) {
+                return Some(());
+            }
+            self.require(',')?;
+        }
+    }
+
     /// Reads one unsigned decimal integer in canonical form.
     pub fn integer(&mut self) -> Option<usize> {
         self.whitespace();
-        let original = self.remaining;
-        let mut count = ZERO;
-        let mut value = ZERO;
-        for byte in original.bytes().take_while(u8::is_ascii_digit) {
-            value = value
-                .checked_mul(JSON_DECIMAL_RADIX)?
-                .checked_add(usize::from(byte - b'0'))?;
-            count = count.checked_add(ONE)?;
-        }
-        if count == ZERO || (count > ONE && original.starts_with('0')) {
+        let count = self
+            .remaining
+            .bytes()
+            .take_while(u8::is_ascii_digit)
+            .count();
+        let (digits, tail) = self.remaining.split_at_checked(count)?;
+        if count > ONE && digits.starts_with('0') {
             return None;
         }
-        self.remaining = original.get(count..)?;
+        let value = decimal(digits)?;
+        self.remaining = tail;
         Some(value)
     }
 

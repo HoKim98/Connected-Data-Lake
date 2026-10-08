@@ -182,7 +182,7 @@ class LLM:
         self.shutdown()
 
     def get_default_sampling_params(self):
-        """The sampling parameters a request without its own takes."""
+        """The default sampling parameters of every request."""
         return SamplingParams()
 
     def _body(self, sampling_params, chat):

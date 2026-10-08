@@ -1,31 +1,30 @@
 //! Every choice this machine lets a caller make.
 //!
-//! Two kinds of decision live here and nothing else does. A directive names
-//! what is to happen and never how it is written down, so every place PolyASM
-//! offers more than one instruction for the same directive is a choice this
-//! machine makes rather than one the backend makes. And a container has a shape
-//! the instructions in it do not decide, what a run enters, how much memory it
-//! declares, how each record is laid out.
+//! Two kinds of decision live here and only these two. A directive names what
+//! is to happen and leaves how it is written down open, so every place
+//! PolyASM offers more than one instruction for the same directive is a
+//! choice this machine makes rather than one the backend makes. And a
+//! container has a shape beyond the instructions in it: what a run enters,
+//! how much memory it declares, how each record is laid out.
 //!
 //! They are one struct because they are one machine's policy. The emitting
 //! half is built from it and the container half reads it back off the machine
-//! that is built, so the two cannot be handed different answers to the same
-//! question.
+//! that is built, so the two always hold one answer to each question.
 //!
-//! What a body may assume about an address is deliberately not here. That is
+//! What a body assumes about an address lives elsewhere on purpose. That is
 //! the machine's answer, carried in
 //! [`::polytime_core::capability::Capabilities`], and an option here that
 //! disagreed with it would be a second opinion about the same target.
 //!
 //! The one framing figure the specification leaves to a producer (how far into
-//! an instruction's advance its operands sit) is not here either. The emitter
+//! an instruction's advance its operands sit) lives elsewhere too. The emitter
 //! reads it off the width of a wire tag, so an option that disagreed with it
 //! would produce a body whose program counters and whose branch distances are
 //! measured against different pitches. It is [`crate::consts::OPERAND_OFFSET`].
 //!
-//! Nothing here is a name or a path: a machine may not allocate, so every
-//! option is a number or a flag and the few names the format needs are
-//! synthesised from ordinals.
+//! Every option is a number or a flag, with zero names and paths: a machine
+//! allocates nothing, and the few names the format needs are synthesised from
+//! ordinals.
 
 use ::clap::Parser;
 use ::std::string::String;
@@ -55,8 +54,7 @@ pub struct PolyasmMachineOptions {
     /// The record a run of the emitted container begins at.
     ///
     /// The container header carries it and the linker checks it against the
-    /// executable section, so the two are written from this one figure rather
-    /// than from two that could disagree.
+    /// executable section, so the two are written from this one figure.
     #[arg(
         long = "machine-polyasm-entry",
         env = "POLYTIME_MACHINE_POLYASM_ENTRY",
@@ -108,30 +106,21 @@ pub struct PolyasmMachineOptions {
 }
 
 impl Default for PolyasmMachineOptions {
-    /// Answers what the environment says, which is what the command line
-    /// would have answered had it been given nothing.
+    /// Answers the compiled-in policy, [`Self::fixed`].
+    ///
+    /// A runner's command line fills the deployed policy through its own
+    /// `clap` struct, which flattens this one, and hands it down.
     #[inline]
     fn default() -> Self {
-        Self::from_env()
+        Self::fixed()
     }
 }
 
 impl PolyasmMachineOptions {
-    /// Reads every option from the environment alone.
-    #[inline]
-    #[::wasm_direct_core::tracing::instrument(
-        name = "polyasm_machine_from_env",
-        level = Level::INFO,
-    )]
-    pub fn from_env() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
-    }
-
     /// The policy every constant in this crate spells.
     ///
     /// A `const` twin of [`Default`], because a machine is built in a `const
-    /// fn` and reading the environment is not one. A test or a caller that
-    /// wants the compiled-in answer rather than the deployed one names this.
+    /// fn`.
     #[inline]
     pub const fn fixed() -> Self {
         Self {
@@ -144,7 +133,8 @@ impl PolyasmMachineOptions {
         }
     }
 
-    /// The policy that takes no spelling choice it does not have to.
+    /// The policy that takes the spelling choices it is obliged to and no
+    /// others.
     ///
     /// Every constant is written wide and every reservation is written even
     /// where it moves nothing, so what comes out is the longest spelling of

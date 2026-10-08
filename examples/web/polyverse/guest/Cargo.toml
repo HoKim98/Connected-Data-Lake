@@ -1,7 +1,20 @@
 [package]
 name = "wasm-direct-example-web-polyverse-guest"
-edition.workspace = true
-version.workspace = true
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
 
 [dependencies]
 wasm-direct-core = { workspace = true }

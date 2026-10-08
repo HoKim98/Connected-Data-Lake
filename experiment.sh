@@ -3,7 +3,7 @@
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
 
-# Prehibit errors
+# Prohibit errors
 set -e -o pipefail
 
 # Define variables
@@ -17,18 +17,7 @@ workdir="$(pwd)/target/experiments"
 
 # Build all prerequisites
 function _build_all() {
-    # Build an HTTP server module
-    just _cargo_build_artifact "${workdir}" --package wasm-direct-scenario-log-filter-http-server --features std
-    just _cargo_build_artifact "${workdir}" --package wasm-direct-scenario-log-filter-http-server --features std --target wasm32-unknown-unknown
-
-    # Build an HTTP gateway
-    just _cargo_build_artifact "${workdir}" --package wasm-direct
-
-    # Build a local program
-    just _cargo_build_artifact "${workdir}" --package wasm-direct-scenario-log-filter-local
-
-    # Build `dynstat`
-    just _cargo_build_artifact "${workdir}" --package dynstat
+    BENCHMARK_TARGET_DIR="${workdir}" just build-benchmark-artifacts-scenarios
 }
 
 # Start an HTTP gateway

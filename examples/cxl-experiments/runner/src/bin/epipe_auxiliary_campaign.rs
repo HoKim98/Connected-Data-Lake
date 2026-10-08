@@ -22,36 +22,66 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicI32, Ordering},
         Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-mod primary_cli_schema;
+use clap::{Parser, Subcommand, ValueEnum};
 use dynstat::{
-    embedded_source_bytes as linked_dynstat_source_bytes,
     CLOCK_ID as PRIMARY_DYNSTAT_CLOCK_ID,
     TRIAL_SCHEMA as PRIMARY_DYNSTAT_TRIAL_SCHEMA,
 };
-use primary_cli_schema::{
-    PRIMARY_DELEGATED_PROVENANCE_SCHEMA,
-    PRIMARY_DELEGATED_PROVENANCE_SCHEMA_KEY,
-    PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS, PRIMARY_FLAG_OPTIONS,
-    PRIMARY_SOURCE_WATCH_MODE_FALLBACK, PRIMARY_SOURCE_WATCH_MODE_INOTIFY,
-    PRIMARY_VALUE_OPTIONS,
+use sha2::{Digest, Sha256};
+use wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
+use wasm_direct_example_cxl_experiments::{
+    Arm, Fold, build_variable_names,
+    consts::{
+        ARMS, NATIVE_TOOLS, PRIMARY_DELEGATED_PROVENANCE_SCHEMA,
+        PRIMARY_DELEGATED_PROVENANCE_SCHEMA_KEY,
+        PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS,
+        PRIMARY_DYNSTAT_EXECUTED_SOURCE_BINDING, PRIMARY_FLAG_OPTIONS,
+        PRIMARY_SOURCE_WATCH_MODE_FALLBACK, PRIMARY_SOURCE_WATCH_MODE_INOTIFY,
+        PRIMARY_VALUE_OPTIONS,
+        auxiliary::{
+            ACTIVE_PROCESS_GROUP_SLOTS, AUXILIARY_ELIGIBILITY_HEADER,
+            AUXILIARY_ELIGIBILITY_LINES, AUXILIARY_ELIGIBILITY_SENTINEL,
+            AUXILIARY_EVIDENCE_MANIFEST, CGROUP2_SUPER_MAGIC,
+            CODEGEN_VARIABLES, DEFAULT_PRIMARY_ARGS, FINAL_CONTRACT_RELATIVE,
+            FUTEX_HEADER, GEOMETRY_ROBUSTNESS_ARTIFACT,
+            LANDLOCK_ACCESS_FS_WRITE_FILE, LANDLOCK_CREATE_RULESET_VERSION,
+            LANDLOCK_MIN_ABI, LANDLOCK_RULE_PATH_BENEATH, LANDLOCK_RULE_SCHEMA,
+            PRIMARY_CONTRACT_PROVENANCE_KEYS, PRIMARY_DYNSTAT_SOURCE_RELATIVE,
+            PRIMARY_ELIGIBILITY_SEALING, PRIMARY_EVIDENCE_REPLAY,
+            PRIMARY_INTEGRITY_SENTINEL, PRIMARY_INTEGRITY_SENTINEL_HEADER,
+            PRIMARY_INTEGRITY_SENTINEL_LINES, PRIMARY_PROVENANCE_SELF_READ,
+            PRIMARY_SUMMARY_HEADER, PRIMARY_TCP_LISTENER_PREPARATION,
+            PRIMARY_TCP_READINESS, PRIMARY_TRIAL_HEADER,
+            PRIMARY_TRIAL_TIMING_BOUNDARY, PRIMARY_TRIAL_TIMING_SOURCE_BINDING,
+            PROCESS_CLEANUP_POLL, PROCESS_KILL_GRACE, PROCESS_TERM_GRACE,
+            PROFILE_CGROUP_MEMORY_HEADER, PROFILE_CGROUP_PROPOSITION_HEADER,
+            PROFILE_HEADER, PROFILE_INPUT_RESIDENCY_HEADER,
+            PROFILE_LANDLOCK_CONTROL_HEADER, PROFILE_MEMORY_CONTROL_HEADER,
+            PROFILE_PROPOSITION_HEADER, PROFILE_SCHEDULE_HEADER,
+            PROFILE_TERMINAL_HEADER, SIZE_CONTRACT_PROVENANCE_KEYS,
+            SIZE_CROSSOVER_ARTIFACT, SIZE_CROSSOVER_COMMON_ARTIFACT,
+            SIZE_HOST_BLOCK_HEADER, SIZE_HOST_CONVERGENCE_ARTIFACT,
+            SIZE_HOST_CONVERGENCE_HEADER, SWEEP_RUN_HEADER,
+        },
+    },
+    hex, sha256_hex, sha256_read,
 };
 
 type AppResult<T> = Result<T, String>;
 
 /// Removes `path` if it is still there, answering nothing either way.
 ///
-/// Every caller is cleaning up after the observation the file served has
-/// already been made or has already failed.  A file another arm removed first
-/// and a file that was never created leave the campaign in the same state the
-/// caller wants, so the removal is asked for rather than checked — and this is
-/// the one place that decision is written down.
+/// Every caller cleans up after the observation the file served has completed
+/// or failed. A file another arm removed first and a file absent from the
+/// start leave the campaign in the state the caller wants, so the removal
+/// goes through unchecked, and this is the one place that decision lives.
 fn discard_file(path: impl AsRef<Path>) {
     drop(fs::remove_file(path));
 }
@@ -66,480 +96,28 @@ fn end_child(child: &mut Child) {
 
 /// Reaps `child` without reading its status.
 ///
-/// The caller has already decided the child's observation does not enter the
-/// campaign; reaping is what keeps a zombie out of the process table.
+/// The caller has already left the child's observation outside the campaign;
+/// reaping keeps a zombie out of the process table.
 fn reap_child(child: &mut Child) {
     drop(child.wait());
 }
 
 /// Ends `child` and reaps it, answering nothing.
 ///
-/// This is the teardown for a child whose arm failed before it could produce
-/// an observation: no live process and no zombie is the state the caller
-/// wants, and a child that already exited is already in it.
+/// This is the teardown for a child whose arm failed ahead of its
+/// observation: the caller wants zero live processes and zero zombies, and a
+/// child that already exited is already in that state.
 fn discard_child(child: &mut Child) {
     end_child(child);
     reap_child(child);
 }
 
-const EMBEDDED_SELF_SOURCE: &[u8] =
-    include_bytes!("epipe_auxiliary_campaign.rs");
-const PRIMARY_INTEGRITY_SENTINEL: &str = "INTEGRITY_ELIGIBLE";
-const PRIMARY_INTEGRITY_SENTINEL_HEADER: &str =
-    "EPIPE_PRIMARY_INTEGRITY_ELIGIBLE_V1";
-const PRIMARY_DYNSTAT_SOURCE_RELATIVE: &str = "crates/dynstat/src/lib.rs";
-const PRIMARY_TRIAL_TIMING_BOUNDARY: &str =
-    "prepared-before-first-peer-spawn-through-declared-peer-completion";
-const PRIMARY_TRIAL_TIMING_SOURCE_BINDING: &str =
-    "primary-linked-embedded-byte-exact-start-finish";
-const PRIMARY_DYNSTAT_EXECUTED_SOURCE_BINDING: &str = "primary-independent-include-bytes-plus-linked-library-self-include-bytes-plus-static-path-dependency";
-const PRIMARY_EVIDENCE_REPLAY: &str =
-    "strict-canonical-raw-to-elapsed-ns-analysis";
-const PRIMARY_PROVENANCE_SELF_READ: &str = "strict-top-level-semantic-schema";
-const PRIMARY_ELIGIBILITY_SEALING: &str = "semantic-replay-and-hash-recheck";
-const PRIMARY_TCP_LISTENER_PREPARATION: &str =
-    "parent-bound-inherited-fd-before-timing";
-const PRIMARY_TCP_READINESS: &str = "kernel-listening-before-timing-no-polling";
-const PRIMARY_INTEGRITY_SENTINEL_LINES: usize = 27;
-const PRIMARY_CONTRACT_PROVENANCE_KEYS: &[&str] = &[
-    "primary_nested_trial_columns",
-    "primary_timing_authority",
-    "primary_timing_schema",
-    "primary_timing_clock",
-    "primary_timing_boundary",
-    "primary_timing_unit",
-    "primary_timing_status",
-    "primary_timing_oracle",
-    "primary_timing_seconds",
-    "primary_timing_source_binding",
-    "primary_output_semantic_self_read",
-    "primary_raw_to_summary_replay",
-    "primary_evidence_replay",
-    "primary_provenance_self_read",
-    "primary_eligibility_sealing",
-    "primary_dynstat_source_stability",
-    "primary_tcp_listener_preparation",
-    "primary_tcp_readiness",
-    "primary_integrity_sentinel",
-    "primary_integrity_sentinel_lines",
-    "primary_integrity_hashes",
-];
-const SIZE_CONTRACT_PROVENANCE_KEYS: &[&str] = &[
-    "size_streams",
-    "size_blocks",
-    "size_crossover_lower_bytes",
-    "size_crossover_upper_bytes",
-    "size_crossover_max_holm_p",
-    "size_max_stream_bytes",
-    "size_controls",
-];
-const FINAL_CONTRACT_RELATIVE: &str =
-    "examples/cxl-experiments/runner/config/epipe-auxiliary.conf";
-const EMBEDDED_FINAL_CONTRACT: &str =
-    include_str!("../../config/epipe-auxiliary.conf");
-const AUXILIARY_EVIDENCE_MANIFEST: &str =
-    "validate_v25_guest_auxiliary.evidence.csv";
-const AUXILIARY_ELIGIBILITY_SENTINEL: &str = "ELIGIBLE";
-const AUXILIARY_ELIGIBILITY_HEADER: &str = "EPIPE_AUXILIARY_ELIGIBLE_V1";
-const AUXILIARY_ELIGIBILITY_LINES: usize = 22;
-const LANDLOCK_MIN_ABI: i32 = 1;
-const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
-const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
-const LANDLOCK_ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
-const LANDLOCK_RULE_SCHEMA: &str = "landlock-v1;handled=write-file;allow=evidence-work-subtree,/dev/null;deny-by-absence=/sys/fs/cgroup;inherited-writable-cgroup-fds=zero";
-
-const PROFILE_ARMS: [Arm; 5] =
-    [Arm::Guest, Arm::Host, Arm::Window, Arm::Pipe, Arm::Tcp];
-const PROFILE_HEADER: [&str; 21] = [
-    "evidence_scope",
-    "block",
-    "fold",
-    "rotation",
-    "position",
-    "arm",
-    "wall_seconds",
-    "user_seconds",
-    "system_seconds",
-    "max_rss_kib",
-    "major_faults",
-    "minor_faults",
-    "voluntary_context_switches",
-    "involuntary_context_switches",
-    "fs_inputs",
-    "fs_outputs",
-    "bytes",
-    "status",
-    "failure_reason",
-    "rc",
-    "time_exit_status",
-];
-const PROFILE_CGROUP_MEMORY_HEADER: [&str; 36] = [
-    "evidence_scope",
-    "block",
-    "fold",
-    "rotation",
-    "position",
-    "arm",
-    "bytes",
-    "unit",
-    "sample_attempts",
-    "pre_scope_observations",
-    "complete_snapshots",
-    "lifecycle_incomplete",
-    "integrity_errors",
-    "first_integrity_error",
-    "cgroup_path",
-    "parent_unrestricted_cgroup_write_open_control",
-    "peak_bytes",
-    "max_current_bytes",
-    "swap_peak_bytes",
-    "max_members",
-    "pids_peak",
-    "cgroup_major_faults",
-    "low_events",
-    "high_events",
-    "max_events",
-    "oom_events",
-    "oom_kill_events",
-    "oom_group_kill_events",
-    "swap_high_events",
-    "swap_max_events",
-    "completion_observed",
-    "completion_sample_floor",
-    "release_written",
-    "cgroup_removed",
-    "status",
-    "failure_reason",
-];
-const PROFILE_SCHEDULE_HEADER: [&str; 7] = [
-    "evidence_scope",
-    "block",
-    "fold",
-    "rotation",
-    "position",
-    "arm",
-    "stream_bytes",
-];
-const PROFILE_TERMINAL_HEADER: [&str; 13] = [
-    "evidence_scope",
-    "block",
-    "fold",
-    "rotation",
-    "position",
-    "arm",
-    "scope_run_tag",
-    "run_tag",
-    "observed_bytes",
-    "expected_fold_value",
-    "terminal_records",
-    "payload_sha256",
-    "payload_stable",
-];
-const PROFILE_INPUT_RESIDENCY_HEADER: [&str; 33] = [
-    "evidence_scope",
-    "schedule_index",
-    "block",
-    "fold",
-    "rotation",
-    "position",
-    "arm",
-    "stream_bytes",
-    "payload_path",
-    "device",
-    "inode",
-    "length_bytes",
-    "page_size_bytes",
-    "page_count",
-    "mapped_bytes",
-    "locked_bytes",
-    "vmlck_baseline_bytes",
-    "vmlck_pinned_bytes",
-    "vmlck_restored_bytes",
-    "resident_pages_before",
-    "resident_pages_after",
-    "fd_identity_stable",
-    "path_identity_stable",
-    "payload_sha256_before",
-    "payload_sha256_after",
-    "expected_fold_value",
-    "observed_fold_value_after",
-    "mlock_succeeded",
-    "munlock_succeeded",
-    "munmap_succeeded",
-    "vmlck_restored",
-    "result",
-    "failure_reason",
-];
-const PROFILE_MEMORY_CONTROL_HEADER: [&str; 38] = [
-    "control",
-    "requested_total_bytes",
-    "child_allocations",
-    "unit",
-    "sample_interval_ms",
-    "sample_attempts",
-    "pre_scope_observations",
-    "complete_snapshots",
-    "lifecycle_incomplete",
-    "integrity_errors",
-    "first_integrity_error",
-    "cgroup_path",
-    "parent_unrestricted_cgroup_write_open_control",
-    "peak_bytes",
-    "baseline_peak_bytes",
-    "peak_delta_bytes",
-    "max_members",
-    "pids_peak",
-    "cgroup_major_faults",
-    "swap_peak_bytes",
-    "low_events",
-    "high_events",
-    "max_events",
-    "oom_events",
-    "oom_kill_events",
-    "oom_group_kill_events",
-    "swap_high_events",
-    "swap_max_or_fail_events",
-    "completion_observed",
-    "completion_sample_floor",
-    "release_written",
-    "cgroup_removed",
-    "rc",
-    "timed_out",
-    "descendants_cleaned",
-    "status",
-    "failure_reason",
-    "control_pass",
-];
-const PROFILE_LANDLOCK_CONTROL_HEADER: [&str; 18] = [
-    "control",
-    "landlock_abi",
-    "minimum_abi",
-    "handled_access",
-    "rule_schema",
-    "rule_sha256",
-    "write_root",
-    "inherited_writable_cgroup_fds_zero",
-    "allowed_evidence_write",
-    "app_slice_cgroup_write_denied",
-    "own_scope_cgroup_write_denied",
-    "parent_unrestricted_own_scope_write_open",
-    "scope_snapshot_valid",
-    "rc",
-    "timed_out",
-    "descendants_cleaned",
-    "status",
-    "control_pass",
-];
-const FUTEX_HEADER: [&str; 17] = [
-    "case",
-    "rc",
-    "timed_out",
-    "descendants_cleaned",
-    "run_tag",
-    "input_sha256",
-    "observed_bytes",
-    "expected_fold_value",
-    "terminal_records",
-    "futex_wait_calls",
-    "successful_futex_wait_calls",
-    "futex_wake_calls",
-    "source_lock_matches",
-    "source_atomic_matches",
-    "result",
-    "failure_reason",
-    "trace",
-];
-const PRIMARY_SUMMARY_HEADER: [&str; 21] = [
-    "sweep",
-    "label",
-    "stream_bytes",
-    "region_bytes",
-    "chunk_bytes",
-    "capacity",
-    "evidence_class",
-    "fold",
-    "control",
-    "replicate_blocks",
-    "geometric_mean_ratio",
-    "pointwise_95_lower",
-    "pointwise_95_upper",
-    "raw_p",
-    "holm_p",
-    "min_ratio",
-    "max_ratio",
-    "transport_confirmatory_cell",
-    "transport_confirmatory_cell_pass",
-    "confirmatory_criterion_pass",
-    "result_directory",
-];
-const SWEEP_RUN_HEADER: [&str; 19] = [
-    "sweep",
-    "label",
-    "stream_bytes",
-    "region_bytes",
-    "chunk_bytes",
-    "capacity",
-    "declared_transport_bytes",
-    "fair_envelope_bytes",
-    "evidence_class",
-    "status",
-    "failure_reason",
-    "rc",
-    "timed_out",
-    "descendants_cleaned",
-    "wall_seconds",
-    "payload_sha256",
-    "result_directory",
-    "stdout",
-    "stderr",
-];
-const PRIMARY_TRIAL_HEADER: [&str; 26] = [
-    "session",
-    "trial",
-    "warmup",
-    "fold",
-    "rotation",
-    "position",
-    "arm",
-    "timing_schema",
-    "timing_clock",
-    "timing_boundary",
-    "timing_status",
-    "start_ns",
-    "stop_ns",
-    "elapsed_ns",
-    "seconds_derived",
-    "bytes",
-    "status",
-    "rc",
-    "outer_trial",
-    "signal",
-    "oracle",
-    "expected_fold",
-    "buffer_requested_bytes",
-    "buffer_effective_bytes",
-    "log",
-    "run_tag",
-];
-const SIZE_HOST_BLOCK_HEADER: [&str; 12] = [
-    "stream_bytes",
-    "fold",
-    "session",
-    "paired_trials",
-    "median_guest_elapsed_ns_twice",
-    "median_host_elapsed_ns_twice",
-    "median_guest_minus_host_elapsed_ns_twice",
-    "median_guest_seconds",
-    "median_host_seconds",
-    "median_guest_minus_host_seconds",
-    "result_directory",
-    "trials_sha256",
-];
-const SIZE_HOST_CONVERGENCE_HEADER: [&str; 24] = [
-    "fold",
-    "expected_points",
-    "observed_points",
-    "minimum_stream_bytes",
-    "minimum_geometric_mean_ratio",
-    "minimum_abs_log_ratio",
-    "maximum_stream_bytes",
-    "maximum_geometric_mean_ratio",
-    "maximum_pointwise_95_lower",
-    "maximum_pointwise_95_upper",
-    "maximum_abs_log_ratio",
-    "max_allowed_abs_log_ratio",
-    "ci_contains_one",
-    "converges",
-    "within_bound",
-    "overhead_expected_blocks",
-    "overhead_observed_blocks",
-    "minimum_median_guest_host_delta_seconds",
-    "maximum_median_guest_host_delta_seconds",
-    "absolute_endpoint_slope_ns_per_byte",
-    "max_allowed_slope_ns_per_byte",
-    "slope_within_bound",
-    "result",
-    "failure_reason",
-];
-const SIZE_CROSSOVER_ARTIFACT: &str = "validate_v25_guest_size_crossover.csv";
-const SIZE_CROSSOVER_COMMON_ARTIFACT: &str =
-    "validate_v25_guest_size_crossover_common.csv";
-const SIZE_HOST_CONVERGENCE_ARTIFACT: &str =
-    "validate_v25_guest_size_host_convergence.csv";
-const GEOMETRY_ROBUSTNESS_ARTIFACT: &str =
-    "validate_v25_guest_geometry_robustness.csv";
-const DEFAULT_PRIMARY_ARGS: &[&str] = &[
-    "--repo",
-    "{repo}",
-    "--output",
-    "{out}",
-    "--work-dir",
-    "{work_dir}",
-    "--target-dir",
-    "{target_dir}",
-    "--cpus",
-    "{cpus}",
-    "--input",
-    "{input}",
-    "--input-seed",
-    "{input_seed}",
-    "--stream-bytes",
-    "{stream_bytes}",
-    "--region-bytes",
-    "{region_bytes}",
-    "--chunk-bytes",
-    "{chunk_bytes}",
-    "--credits",
-    "{capacity}",
-    "--ring-capacity",
-    "{capacity}",
-    "--pool-min-chunks",
-    "{capacity}",
-    "--window-slots",
-    "{capacity}",
-    "--blocks",
-    "{blocks}",
-    "--repetitions",
-    "{rotations}",
-    "--warmups",
-    "{warmups}",
-    "--seed",
-    "{seed}",
-    "--arm-timeout-ms",
-    "{arm_timeout_ms}",
-    "--peer-timeout-ms",
-    "{peer_timeout_ms}",
-    "--poll-ms",
-    "5",
-    "--kill-grace-ms",
-    "5000",
-    "--capability",
-    "{capability}",
-    "--runner",
-    "{runner}",
-    "--foldpipe",
-    "{foldpipe}",
-    "--foldwindow",
-    "{foldwindow}",
-    "--wasm",
-    "{guest_wasm}",
-    "--aot",
-    "{guest_aot}",
-    "--accept-artifacts",
-    "--criterion",
-    "integrity-only",
-];
-
-const ACTIVE_PROCESS_GROUP_SLOTS: usize = 128;
 static ACTIVE_PROCESS_GROUPS: [AtomicI32; ACTIVE_PROCESS_GROUP_SLOTS] =
     [const { AtomicI32::new(0) }; ACTIVE_PROCESS_GROUP_SLOTS];
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 static SUPERVISOR_CLEANUP_FAILED: AtomicBool = AtomicBool::new(false);
 static ADOPTED_DESCENDANT_CLEANUP_DETECTED: AtomicBool = AtomicBool::new(false);
 static PROCESS_REGISTRATION_LOCK: Mutex<()> = Mutex::new(());
-const PROCESS_TERM_GRACE: Duration = Duration::from_secs(1);
-const PROCESS_KILL_GRACE: Duration = Duration::from_secs(2);
-const PROCESS_CLEANUP_POLL: Duration = Duration::from_millis(10);
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Phase {
@@ -550,6 +128,10 @@ enum Phase {
 }
 
 impl Phase {
+    /// Every phase of a final campaign.
+    const ALL: [Self; 4] =
+        [Self::Profile, Self::Futex, Self::Size, Self::Geometry];
+
     fn parse(value: &str) -> AppResult<Self> {
         match value {
             "profile" => Ok(Self::Profile),
@@ -572,13 +154,10 @@ impl Phase {
     }
 }
 
-const ALL_PHASES: [Phase; 4] =
-    [Phase::Profile, Phase::Futex, Phase::Size, Phase::Geometry];
-
 fn has_complete_final_phase_set(phases: &[Phase]) -> bool {
-    phases.len() == ALL_PHASES.len()
+    phases.len() == Phase::ALL.len()
         && phases.iter().copied().collect::<BTreeSet<_>>()
-            == ALL_PHASES.into_iter().collect()
+            == Phase::ALL.into_iter().collect()
 }
 
 fn overall_evidence_class(
@@ -599,58 +178,470 @@ fn overall_evidence_class(
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Fold {
-    Fnv,
-    Crc32c,
+/// Command line of the auxiliary campaign and of its own child processes.
+#[derive(Parser)]
+#[command(
+    name = "exp-epipe-auxiliary",
+    about = "Rust-only V25 auxiliary campaign",
+    long_about = "Rust-only V25 auxiliary campaign. Results are immutable: DIR is \
+fresh or empty. Every spawned command is placed in its own process group and \
+is terminated as a tree on timeout or interruption."
+)]
+struct Arguments {
+    #[command(subcommand)]
+    internal: Option<Internal>,
+    #[command(flatten)]
+    campaign: CampaignOptions,
+    #[command(flatten)]
+    settings: Settings,
 }
 
-impl Fold {
-    fn parse(value: &str) -> AppResult<Self> {
-        match value {
-            "fnv" => Ok(Self::Fnv),
-            "crc32c" => Ok(Self::Crc32c),
-            _ => Err(format!("unknown fold {value:?}; expected fnv or crc32c")),
-        }
-    }
+/// Steps the campaign runs in its own child processes.
+#[derive(Subcommand)]
+enum Internal {
+    /// One profile arm inside its measured scope.
+    #[command(name = "__profile-arm", hide = true)]
+    ProfileArm(ProfileArmOptions),
+    /// One guest ePipe pair under strace.
+    #[command(name = "__epipe-pair", hide = true)]
+    EpipePair(ArmOptions),
+    /// The futex positive control.
+    #[command(name = "__futex-positive", hide = true)]
+    FutexPositive,
+    /// One sampler positive-control allocation.
+    #[command(name = "__memory-control", hide = true)]
+    MemoryControl(MemoryControlOptions),
+    /// The sampler positive control split over two processes.
+    #[command(name = "__memory-control-split", hide = true)]
+    MemoryControlSplit(MemoryControlOptions),
+    /// The live Landlock control inside its scope.
+    #[command(name = "__landlock-live-control", hide = true)]
+    LandlockLiveControl(LandlockControlOptions),
+    /// One supervisor probe process.
+    #[command(name = "__supervisor-probe", hide = true)]
+    SupervisorProbe {
+        #[arg(value_enum)]
+        probe: SupervisorProbe,
+    },
+    /// The supervisor cleanup self-test.
+    #[command(name = "__supervisor-self-test", hide = true)]
+    SupervisorSelfTest,
+}
 
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Fnv => "fnv",
-            Self::Crc32c => "crc32c",
-        }
+/// Process shapes the supervisor self-test probes.
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum SupervisorProbe {
+    /// A leader that ignores SIGTERM.
+    TermIgnore,
+    /// A leader that exits while its child ignores SIGTERM.
+    LeaderExitGrandchild,
+    /// A leader that exits while its child leaves the session.
+    LeaderExitEscapedSession,
+}
+
+/// Inputs every internal arm process receives.
+#[derive(Debug, ::clap::Args)]
+struct ArmOptions {
+    #[arg(long)]
+    runner: PathBuf,
+    #[arg(long)]
+    foldpipe: PathBuf,
+    #[arg(long)]
+    foldwindow: PathBuf,
+    #[arg(long)]
+    guest_wasm: PathBuf,
+    #[arg(long)]
+    guest_aot: PathBuf,
+    #[arg(long)]
+    input: PathBuf,
+    #[arg(long)]
+    region: PathBuf,
+    #[arg(long)]
+    region_bytes: String,
+    #[arg(long)]
+    chunk_bytes: String,
+    #[arg(long)]
+    capacity: String,
+    #[arg(long)]
+    capability: String,
+    #[arg(long)]
+    peer_timeout_ms: String,
+    #[arg(long)]
+    readiness_timeout_ms: String,
+    #[arg(long)]
+    fold: String,
+    #[arg(long)]
+    cpus: String,
+}
+
+/// Inputs of one internal profile arm.
+#[derive(Debug, ::clap::Args)]
+struct ProfileArmOptions {
+    #[command(flatten)]
+    common: ArmOptions,
+    #[arg(long)]
+    arm: String,
+    #[arg(long)]
+    run_tag: String,
+    #[command(flatten)]
+    barrier: BarrierOptions,
+}
+
+/// Inputs of one sampler positive control.
+#[derive(Debug, ::clap::Args)]
+struct MemoryControlOptions {
+    #[arg(long)]
+    bytes: String,
+    #[arg(long)]
+    hold_ms: String,
+    #[command(flatten)]
+    barrier: BarrierOptions,
+}
+
+/// Inputs of the live Landlock control.
+#[derive(Debug, ::clap::Args)]
+struct LandlockControlOptions {
+    #[arg(long)]
+    expected_scope: PathBuf,
+    #[arg(long)]
+    allowed_probe: PathBuf,
+    #[command(flatten)]
+    barrier: BarrierOptions,
+}
+
+/// The cgroup completion barrier, supplied as a complete set or left out
+/// whole.
+#[derive(Debug, ::clap::Args)]
+struct BarrierOptions {
+    #[arg(long)]
+    completion_barrier: Option<String>,
+    #[arg(long)]
+    release_barrier: Option<String>,
+    #[arg(long)]
+    barrier_token: Option<String>,
+    #[arg(long)]
+    barrier_timeout_ms: Option<String>,
+}
+
+/// Options of the campaign itself.
+#[derive(Debug, ::clap::Args)]
+struct CampaignOptions {
+    /// Primary provenance root (default: nearest Cargo workspace).
+    #[arg(long, help_heading = "Core options")]
+    repo: Option<String>,
+    /// Fresh or empty result directory (required).
+    #[arg(long, help_heading = "Core options")]
+    out: Option<String>,
+    /// Phases: profile,futex,size,geometry.
+    #[arg(
+        long,
+        default_value = "profile,futex,size,geometry",
+        help_heading = "Core options"
+    )]
+    phases: String,
+    /// Legacy input; every non-dry run owns fresh locked/offline production
+    /// artifacts.
+    #[arg(long, help_heading = "Core options")]
+    runner: Option<String>,
+    /// Legacy input; every non-dry run owns fresh locked/offline production
+    /// artifacts.
+    #[arg(long, help_heading = "Core options")]
+    foldpipe: Option<String>,
+    /// Legacy input; every non-dry run owns fresh locked/offline production
+    /// artifacts.
+    #[arg(long, help_heading = "Core options")]
+    foldwindow: Option<String>,
+    /// Legacy input; every non-dry run owns fresh locked/offline production
+    /// artifacts.
+    #[arg(long, help_heading = "Core options")]
+    guest_wasm: Option<String>,
+    /// Legacy input; every non-dry run owns fresh locked/offline production
+    /// artifacts.
+    #[arg(long, help_heading = "Core options")]
+    guest_aot: Option<String>,
+    /// Legacy input; every non-dry run owns fresh locked/offline production
+    /// artifacts.
+    #[arg(long, help_heading = "Core options")]
+    primary: Option<String>,
+    /// GNU time (pinned: /usr/bin/time).
+    #[arg(long, help_heading = "Core options")]
+    time_tool: Option<String>,
+    /// strace (pinned: /usr/bin/strace).
+    #[arg(long, help_heading = "Core options")]
+    strace_tool: Option<String>,
+    /// Transient cgroup-v2 scope launcher (pinned: /usr/bin/systemd-run).
+    #[arg(long, help_heading = "Core options")]
+    systemd_run_tool: Option<String>,
+    /// Nonempty distinct allowed CPUs; auto-selects two otherwise.
+    #[arg(long, help_heading = "Core options")]
+    cpus: Option<String>,
+    /// Per profile/futex arm, 1..1740.
+    #[arg(long, default_value = "300", help_heading = "Core options")]
+    arm_timeout_seconds: String,
+    /// Per primary sweep cell, 1..1740.
+    #[arg(long, default_value = "1740", help_heading = "Core options")]
+    campaign_timeout_seconds: String,
+    /// Runner peer timeout.
+    #[arg(long, default_value = "30000", help_heading = "Core options")]
+    peer_timeout_ms: String,
+    /// TCP readiness bound; defaults to min(10000, arm timeout).
+    #[arg(long, help_heading = "Core options")]
+    readiness_timeout_ms: Option<String>,
+    /// Region SIZE.
+    #[arg(long, default_value = "64M", help_heading = "Core options")]
+    region_bytes: String,
+    /// Power-of-two chunk SIZE.
+    #[arg(long, default_value = "64K", help_heading = "Core options")]
+    chunk_bytes: String,
+    /// Bounded credits.
+    #[arg(long, default_value = "16", help_heading = "Core options")]
+    capacity: String,
+    /// Guest capability.
+    #[arg(long, default_value = "25", help_heading = "Core options")]
+    capability: String,
+    /// Ascending guest payload sizes (default: 1M,64M,1G).
+    #[arg(long, help_heading = "Profile/futex")]
+    profile_streams: Option<String>,
+    /// Legacy single-size diagnostic alias.
+    #[arg(long, help_heading = "Profile/futex")]
+    profile_stream_bytes: Option<String>,
+    /// Max conservative delta-RSS/delta-stream.
+    #[arg(long, default_value = "0.1", help_heading = "Profile/futex")]
+    profile_max_rss_slope: String,
+    /// Max largest-size RSS/stream ratio.
+    #[arg(long, default_value = "0.1", help_heading = "Profile/futex")]
+    profile_max_largest_rss_ratio: String,
+    /// Max conservative cgroup memory.peak/stream slope.
+    #[arg(long, default_value = "0.1", help_heading = "Profile/futex")]
+    profile_max_cgroup_slope: String,
+    /// Max largest-size cgroup memory.peak/stream ratio.
+    #[arg(long, default_value = "0.1", help_heading = "Profile/futex")]
+    profile_max_largest_cgroup_ratio: String,
+    /// Live cgroup-v2 snapshot cadence.
+    #[arg(long, default_value = "2", help_heading = "Profile/futex")]
+    profile_memory_sample_interval_ms: String,
+    /// Sampler positive-control allocation.
+    #[arg(long, default_value = "32M", help_heading = "Profile/futex")]
+    profile_memory_control_bytes: String,
+    /// Sampler positive-control hold time.
+    #[arg(long, default_value = "250", help_heading = "Profile/futex")]
+    profile_memory_control_hold_ms: String,
+    /// Minimum baseline-adjusted recovered allocation fraction.
+    #[arg(long, default_value = "0.75", help_heading = "Profile/futex")]
+    profile_memory_control_min_delta_ratio: String,
+    /// Minimum split-control cgroup process HWM.
+    #[arg(long, default_value = "3", help_heading = "Profile/futex")]
+    profile_memory_control_min_split_members: String,
+    /// Bound for transient scope removal.
+    #[arg(long, default_value = "1000", help_heading = "Profile/futex")]
+    profile_cgroup_cleanup_timeout_ms: String,
+    /// Profile blocks.
+    #[arg(long, default_value = "2", help_heading = "Profile/futex")]
+    profile_blocks: String,
+    /// Profile folds.
+    #[arg(long, default_value = "fnv,crc32c", help_heading = "Profile/futex")]
+    profile_folds: String,
+    /// Profile seed.
+    #[arg(long, default_value = "2501", help_heading = "Profile/futex")]
+    profile_seed: String,
+    /// Futex stream SIZE (default: 256M).
+    #[arg(long, help_heading = "Profile/futex")]
+    futex_stream_bytes: Option<String>,
+    /// Futex fold, fnv or crc32c.
+    #[arg(long, default_value = "crc32c", help_heading = "Profile/futex")]
+    futex_fold: String,
+    /// Size sweep streams.
+    #[arg(
+        long,
+        default_value = "1M,16M,64M,256M,1G",
+        help_heading = "Primary sweeps"
+    )]
+    size_streams: String,
+    /// Size sweep blocks.
+    #[arg(long, default_value = "12", help_heading = "Primary sweeps")]
+    size_blocks: String,
+    /// Configured sign-change lower endpoint.
+    #[arg(long, default_value = "1M", help_heading = "Primary sweeps")]
+    size_crossover_lower: String,
+    /// Configured sign-change upper endpoint.
+    #[arg(long, default_value = "1G", help_heading = "Primary sweeps")]
+    size_crossover_upper: String,
+    /// Strict endpoint Holm bound, 0 < X <= 1.
+    #[arg(long, default_value = "0.05", help_heading = "Primary sweeps")]
+    size_crossover_max_holm_p: String,
+    /// Assigned fast tail.
+    #[arg(long, default_value = "1G", help_heading = "Primary sweeps")]
+    size_max_stream: String,
+    /// Assigned controls.
+    #[arg(long, default_value = "pipe,tcp", help_heading = "Primary sweeps")]
+    size_controls: String,
+    /// Max 1GiB guest/host |ln ratio|.
+    #[arg(long, default_value = "0.02", help_heading = "Primary sweeps")]
+    size_max_host_abs_log_ratio: String,
+    /// Max |delta guest-host seconds|/delta-byte in ns/B.
+    #[arg(long, default_value = "0.05", help_heading = "Primary sweeps")]
+    size_max_guest_host_slope_ns_per_byte: String,
+    /// Geometry stream SIZE.
+    #[arg(long, default_value = "256M", help_heading = "Primary sweeps")]
+    geometry_stream_bytes: String,
+    /// Chunks at most this size gate the >1 direction; larger chunks are
+    /// recorded descriptively.
+    #[arg(long, default_value = "64K", help_heading = "Primary sweeps")]
+    geometry_direction_scope_chunk_bytes: String,
+    /// Geometry chunks.
+    #[arg(
+        long,
+        default_value = "16K,64K,256K",
+        help_heading = "Primary sweeps"
+    )]
+    geometry_chunks: String,
+    /// Geometry capacities.
+    #[arg(long, default_value = "4,16,64", help_heading = "Primary sweeps")]
+    geometry_capacities: String,
+    /// Geometry blocks.
+    #[arg(long, default_value = "2", help_heading = "Primary sweeps")]
+    geometry_blocks: String,
+    /// Fair envelope ceiling (default: pipe-max-size).
+    #[arg(long, help_heading = "Primary sweeps")]
+    geometry_max_transport_bytes: Option<String>,
+    /// fair or diagnostic: exclude or separately classify cells above the
+    /// ceiling.
+    #[arg(long, default_value = "fair", help_heading = "Primary sweeps")]
+    geometry_outside_envelope: String,
+    /// Primary rotations.
+    #[arg(long, default_value = "5", help_heading = "Primary sweeps")]
+    primary_rotations: String,
+    /// Primary warmups.
+    #[arg(long, default_value = "1", help_heading = "Primary sweeps")]
+    primary_warmups: String,
+    /// Sweep seed.
+    #[arg(long, default_value = "2525", help_heading = "Primary sweeps")]
+    sweep_seed: String,
+    /// Payload seed (decimal input).
+    #[arg(long, default_value = "9495", help_heading = "Primary sweeps")]
+    payload_seed: String,
+    /// Primary summary name (default: epipe_primary_summary.csv).
+    #[arg(long, help_heading = "Primary sweeps")]
+    primary_summary_name: Option<String>,
+    /// Source scope added to the mandatory closure; repeatable.
+    #[arg(long, help_heading = "Core options")]
+    source_scope: Vec<PathBuf>,
+    /// Futex lock-audit scope added to the mandatory protocol scopes;
+    /// repeatable.
+    #[arg(long, help_heading = "Core options")]
+    lock_scope: Vec<PathBuf>,
+    /// Forbidden: delegated cell identity and evidence paths are canonical.
+    #[arg(long, hide = true)]
+    primary_arg: Vec<String>,
+    /// Commit schedules and config alone, spawning zero commands and payloads.
+    #[arg(long, help_heading = "Primary sweeps")]
+    dry_run: bool,
+}
+
+/// Values the campaign reads from its environment.
+#[derive(Clone, Debug, ::clap::Args)]
+struct Settings {
+    /// Directory of transient files.
+    #[arg(long, env = "TMPDIR", default_value = "/tmp")]
+    temporary_root: PathBuf,
+    /// Executable search path.
+    #[arg(long, env = "PATH", hide_env_values = true)]
+    search_path: Option<OsString>,
+    /// Cargo home directory.
+    #[arg(long, env = "CARGO_HOME", hide_env_values = true)]
+    cargo_home: Option<PathBuf>,
+    /// Home directory holding the default Cargo home.
+    #[arg(long, env = "HOME", hide_env_values = true)]
+    home: Option<PathBuf>,
+    #[command(flatten)]
+    contract: ContractVariables,
+    #[command(flatten)]
+    build_variables: BuildVariables,
+}
+
+/// Values of the `${NAME}` placeholders in the source-frozen contract.
+#[derive(Clone, Debug, ::clap::Args)]
+#[command(next_help_heading = "Contract variables")]
+struct ContractVariables {
+    /// Contract `cpus`.
+    #[arg(long, env = "CXL_AUXILIARY_CPUS")]
+    contract_cpus: Option<String>,
+    /// Contract `toolchain_sysroot`.
+    #[arg(long, env = "CXL_AUXILIARY_TOOLCHAIN_SYSROOT")]
+    contract_toolchain_sysroot: Option<String>,
+    /// Contract `toolchain_cargo`.
+    #[arg(long, env = "CXL_AUXILIARY_TOOLCHAIN_CARGO")]
+    contract_toolchain_cargo: Option<String>,
+    /// Contract `toolchain_rustc`.
+    #[arg(long, env = "CXL_AUXILIARY_TOOLCHAIN_RUSTC")]
+    contract_toolchain_rustc: Option<String>,
+}
+
+impl ContractVariables {
+    /// Answers the value of the contract placeholder `variable`.
+    fn value(&self, variable: &str) -> AppResult<String> {
+        let value = match variable {
+            "CXL_AUXILIARY_CPUS" => &self.contract_cpus,
+            "CXL_AUXILIARY_TOOLCHAIN_SYSROOT" => {
+                &self.contract_toolchain_sysroot
+            }
+            "CXL_AUXILIARY_TOOLCHAIN_CARGO" => &self.contract_toolchain_cargo,
+            "CXL_AUXILIARY_TOOLCHAIN_RUSTC" => &self.contract_toolchain_rustc,
+            _ => {
+                return Err(format!(
+                    "contract placeholder {variable} names no runner option"
+                ));
+            }
+        };
+        value
+            .clone()
+            .ok_or_else(|| format!("set {variable} in .env"))
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Arm {
-    Guest,
-    Host,
-    Window,
-    Pipe,
-    Tcp,
-}
+/// Build variables the audit reads that are set, each one a hidden option
+/// with its `env` name.
+#[derive(Clone, Debug, Default)]
+struct BuildVariables(Vec<(OsString, OsString)>);
 
-impl Arm {
-    fn parse(value: &str) -> AppResult<Self> {
-        match value {
-            "guest" => Ok(Self::Guest),
-            "host" => Ok(Self::Host),
-            "window" => Ok(Self::Window),
-            "pipe" => Ok(Self::Pipe),
-            "tcp" => Ok(Self::Tcp),
-            _ => Err(format!("unknown profile arm {value:?}")),
-        }
+impl ::clap::FromArgMatches for BuildVariables {
+    fn from_arg_matches(
+        matches: &::clap::ArgMatches,
+    ) -> Result<Self, ::clap::Error> {
+        Ok(Self(
+            build_variable_names()
+                .into_iter()
+                .filter_map(|name| {
+                    let value = matches.get_one::<OsString>(&name)?.clone();
+                    Some((OsString::from(name), value))
+                })
+                .collect(),
+        ))
     }
 
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Guest => "guest",
-            Self::Host => "host",
-            Self::Window => "window",
-            Self::Pipe => "pipe",
-            Self::Tcp => "tcp",
-        }
+    fn update_from_arg_matches(
+        &mut self,
+        matches: &::clap::ArgMatches,
+    ) -> Result<(), ::clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl ::clap::Args for BuildVariables {
+    fn augment_args(command: ::clap::Command) -> ::clap::Command {
+        command.args(build_variable_names().into_iter().map(|name| {
+            ::clap::Arg::new(name.clone())
+                .long(name.clone())
+                .env(name)
+                .hide(true)
+                .hide_env_values(true)
+                .value_parser(::clap::value_parser!(OsString))
+        }))
+    }
+
+    fn augment_args_for_update(command: ::clap::Command) -> ::clap::Command {
+        Self::augment_args(command)
     }
 }
 
@@ -727,6 +718,8 @@ struct Config {
     strace_tool_identity: PinnedToolIdentity,
     systemd_run_tool_identity: PinnedToolIdentity,
     dry_run: bool,
+    invocation: String,
+    settings: Settings,
 }
 
 #[derive(Clone, Debug)]
@@ -766,7 +759,10 @@ struct PinnedExecutable {
     inode: u64,
 }
 
-fn parse_final_contract(text: &str) -> AppResult<BTreeMap<String, String>> {
+fn parse_final_contract(
+    text: &str,
+    variables: &ContractVariables,
+) -> AppResult<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
     for (index, line) in text.lines().enumerate() {
         if line.is_empty() {
@@ -798,8 +794,7 @@ fn parse_final_contract(text: &str) -> AppResult<BTreeMap<String, String>> {
         let value = if let Some(variable) =
             value.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
         {
-            resolved = wasm_direct_example_base::setting(variable)
-                .map_err(|e| e.to_string())?;
+            resolved = variables.value(variable)?;
             resolved.as_str()
         } else {
             value
@@ -959,7 +954,7 @@ fn observed_final_contract(
         ),
         (
             "profile_landlock_rule_schema_sha256",
-            sha256_bytes(LANDLOCK_RULE_SCHEMA.as_bytes()),
+            sha256_hex(LANDLOCK_RULE_SCHEMA.as_bytes()),
         ),
         (
             "profile_input_preparation",
@@ -1021,7 +1016,7 @@ fn observed_final_contract(
         ("build_environment_overrides", "absent".into()),
         (
             "external_cargo_config",
-            if external_cargo_config_absent(&config.repo)? {
+            if external_cargo_config_absent(&config.repo, &config.settings)? {
                 "absent".into()
             } else {
                 "present".into()
@@ -1236,6 +1231,14 @@ fn observed_final_contract(
 
 fn final_contract_evidence(config: &Config) -> AppResult<(PathBuf, String)> {
     let path = config.repo.join(FINAL_CONTRACT_RELATIVE);
+    let disk = final_contract_text(&config.repo)?;
+    parse_final_contract(&disk, &config.settings.contract)?;
+    Ok((path, sha256_hex(disk.as_bytes())))
+}
+
+/// Reads the auxiliary final contract of the repository at `repo`.
+fn final_contract_text(repo: &Path) -> AppResult<String> {
+    let path = repo.join(FINAL_CONTRACT_RELATIVE);
     let metadata = fs::symlink_metadata(&path).map_err(|e| {
         format!("stat auxiliary final contract {}: {e}", path.display())
     })?;
@@ -1245,28 +1248,20 @@ fn final_contract_evidence(config: &Config) -> AppResult<(PathBuf, String)> {
             path.display()
         ));
     }
-    let disk = fs::read_to_string(&path).map_err(|e| {
+    fs::read_to_string(&path).map_err(|e| {
         format!("read auxiliary final contract {}: {e}", path.display())
-    })?;
-    if disk != EMBEDDED_FINAL_CONTRACT {
-        return Err(format!(
-            "auxiliary final contract on disk differs from the executable-embedded contract: {}",
-            path.display()
-        ));
-    }
-    parse_final_contract(EMBEDDED_FINAL_CONTRACT)?;
-    Ok((path, sha256_bytes(EMBEDDED_FINAL_CONTRACT.as_bytes())))
+    })
 }
 
 /// The identities a run reads off the machine it ran on rather than off the
-/// contract.
+/// frozen configuration.
 ///
 /// A tool's build and its version string are the disk's answer at the moment
-/// of the run. The record keeps them, because that is what a reader of the
-/// evidence wants; the contract does not pin them, because a pinned build
-/// names one installation and turns every toolchain or distribution update
-/// into a refusal that says nothing about the measurement. What the contract
-/// still pins is which program is run, by absolute path.
+/// of the run. The record keeps them for its reader, and the frozen
+/// configuration leaves them open, because a pinned build names one
+/// installation and turns every toolchain or distribution update into a
+/// stopped run that says nothing about the measurement. The frozen
+/// configuration pins which program runs, by absolute path.
 fn observed_only_contract_keys() -> &'static [&'static str] {
     &[
         "time_tool_sha256",
@@ -1290,7 +1285,10 @@ fn final_contract_configuration_match(config: &Config) -> AppResult<bool> {
 
 fn final_contract_differences(config: &Config) -> AppResult<String> {
     final_contract_evidence(config)?;
-    let expected = parse_final_contract(EMBEDDED_FINAL_CONTRACT)?;
+    let expected = parse_final_contract(
+        &final_contract_text(&config.repo)?,
+        &config.settings.contract,
+    )?;
     let mut observed = observed_final_contract(config)?;
     for key in observed_only_contract_keys() {
         observed.remove(*key);
@@ -1601,7 +1599,7 @@ fn validate_metadata_fallback_detector(out: &Path) -> AppResult<()> {
         format!("write mutation detector self-test source: {e}")
     })?;
     let manifest =
-        BTreeMap::from([("source.rs".to_string(), sha256_bytes(original))]);
+        BTreeMap::from([("source.rs".to_string(), sha256_hex(original))]);
     let detector =
         SourceMutationWatch::metadata_fallback(&directory, &manifest)?;
     fs::write(&source, b"fn mutation_detector_injected() {}\n")
@@ -2038,12 +2036,12 @@ impl SplitMix64 {
 
 fn bounded_random(rng: &mut SplitMix64, upper: usize) -> usize {
     debug_assert!(upper > 0);
-    let bound = upper as u64;
+    let bound = upper.to_u64();
     let threshold = bound.wrapping_neg() % bound;
     loop {
         let value = rng.next();
         if value >= threshold {
-            return (value % bound) as usize;
+            return (value % bound).to_usize();
         }
     }
 }
@@ -2163,96 +2161,6 @@ where
         output.push(parsed);
     }
     Ok(output)
-}
-
-fn help() -> &'static str {
-    r#"Usage: exp-epipe-auxiliary --out DIR [OPTIONS]
-
-Rust-only V25 auxiliary campaign. Results are immutable: DIR must not exist or
-must be empty. Every spawned command is placed in its own process group and is
-terminated as a tree on timeout or interruption.
-
-Core options:
-  --repo PATH                   primary provenance root (default: nearest Cargo workspace)
-  --phases LIST                 profile,futex,size,geometry (default: all)
-  --runner/--foldpipe/--foldwindow/--guest-wasm/--guest-aot/--primary PATH
-                                 legacy inputs are ignored; every non-dry run
-                                 owns fresh locked/offline production artifacts
-  --time-tool PATH              GNU time (default: /usr/bin/time)
-  --strace-tool PATH            strace (default: strace)
-  --systemd-run-tool PATH       transient cgroup-v2 scope launcher (default: /usr/bin/systemd-run)
-  --cpus LIST                   nonempty distinct allowed CPUs; auto-selects two otherwise
-  --arm-timeout-seconds N       per profile/futex arm, 1..1740 (default: 300)
-  --campaign-timeout-seconds N  per primary sweep cell, 1..1740 (default: 1740)
-  --peer-timeout-ms N           runner peer timeout (default: 30000)
-  --readiness-timeout-ms N      TCP readiness bound; defaults to min(10000, arm timeout)
-  --region-bytes SIZE           default: 64M
-  --chunk-bytes SIZE            power of two (default: 64K)
-  --capacity N                  bounded credits (default: 16)
-  --capability N                guest capability (default: 25)
-  --source-scope PATH           repeat to add source scopes to the mandatory closure
-  --lock-scope PATH             repeat to add futex lock-audit scopes; mandatory
-                                 protocol scopes cannot be replaced
-
-Profile/futex:
-  --profile-streams LIST        ascending guest payload sizes (default: 1M,64M,1G)
-  --profile-stream-bytes SIZE   legacy single-size diagnostic alias
-  --profile-max-rss-slope X     max conservative ΔRSS/Δstream (default: 0.1)
-  --profile-max-largest-rss-ratio X
-                                 max largest-size RSS/stream ratio (default: 0.1)
-  --profile-max-cgroup-slope X   max conservative cgroup memory.peak/stream slope (default: 0.1)
-  --profile-max-largest-cgroup-ratio X
-                                 max largest-size cgroup memory.peak/stream ratio (default: 0.1)
-  --profile-memory-sample-interval-ms N
-                                 live cgroup-v2 snapshot cadence (default: 2)
-  --profile-memory-control-bytes SIZE
-                                 sampler positive-control allocation (default: 32M)
-  --profile-memory-control-hold-ms N
-                                 sampler positive-control hold time (default: 250)
-  --profile-memory-control-min-delta-ratio X
-                                 minimum baseline-adjusted recovered allocation fraction (default: 0.75)
-  --profile-memory-control-min-split-members N
-                                 minimum split-control cgroup process HWM (default: 3)
-  --profile-cgroup-cleanup-timeout-ms N
-                                 bound for transient scope removal (default: 1000)
-  --profile-blocks N            default: 2
-  --profile-folds LIST          default: fnv,crc32c
-  --profile-seed N              default: 2501
-  --futex-stream-bytes SIZE     default: 256M
-  --futex-fold fnv|crc32c       default: crc32c
-
-Primary sweeps:
-  --size-streams LIST           default: 1M,16M,64M,256M,1G
-  --size-blocks N               default: 12
-  --size-crossover-lower SIZE   configured sign-change lower endpoint (default: 1M)
-  --size-crossover-upper SIZE   configured sign-change upper endpoint (default: 1G)
-  --size-crossover-max-holm-p X strict endpoint Holm bound, 0 < X <= 1 (default: 0.05)
-  --size-max-stream SIZE        assigned fast tail (default: 1G)
-  --size-controls LIST          assigned controls (default: pipe,tcp)
-  --size-max-host-abs-log-ratio X
-                                 max 1GiB guest/host |ln ratio| (default: 0.02)
-  --size-max-guest-host-slope-ns-per-byte X
-                                 max |Δ guest-host seconds|/Δbyte (default: 0.05 ns/B)
-  --geometry-stream-bytes SIZE  default: 256M
-  --geometry-direction-scope-chunk-bytes SIZE
-                                chunks at most this size gate the >1 direction;
-                                larger chunks are recorded descriptively
-                                (default: 64K)
-  --geometry-chunks LIST        default: 16K,64K,256K
-  --geometry-capacities LIST    default: 4,16,64
-  --geometry-blocks N           default: 2
-  --geometry-max-transport-bytes SIZE
-                                 fair envelope ceiling; default: pipe-max-size
-  --geometry-outside-envelope fair|diagnostic
-                                 exclude or separately classify cells above ceiling
-  --primary-rotations N         default: 5
-  --primary-warmups N           default: 1
-  --sweep-seed N                default: 2525
-  --payload-seed N              default: 0x2517 (decimal input)
-  --primary-summary-name NAME   default: epipe_primary_summary.csv
-  --dry-run                     commit schedules/config without spawning or payloads
-  -h, --help
-"#
 }
 
 #[derive(Debug)]
@@ -2378,9 +2286,9 @@ impl<'a> JsonParser<'a> {
                         ::std::str::from_utf8(
                             &self.bytes[plain_start..self.offset],
                         )
-                        .map_err(|_| {
-                            "Cargo metadata JSON string is not UTF-8"
-                        })?,
+                        .map_err(
+                            |_| "Cargo metadata JSON string is not UTF-8",
+                        )?,
                     );
                     self.offset += 1;
                     return Ok(output);
@@ -2390,9 +2298,9 @@ impl<'a> JsonParser<'a> {
                         ::std::str::from_utf8(
                             &self.bytes[plain_start..self.offset],
                         )
-                        .map_err(|_| {
-                            "Cargo metadata JSON string is not UTF-8"
-                        })?,
+                        .map_err(
+                            |_| "Cargo metadata JSON string is not UTF-8",
+                        )?,
                     );
                     self.offset += 1;
                     let escaped = *self
@@ -2556,14 +2464,17 @@ struct MetadataClosure {
 
 fn canonical_command_stdout(
     repo: &Path,
+    settings: &Settings,
     program: &Path,
     arguments: &[&str],
     label: &str,
 ) -> AppResult<String> {
     let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
-    let stdout = wasm_direct_example_base::temporary_root()
+    let stdout = settings
+        .temporary_root
         .join(format!("epipe-{label}-{nonce}.stdout"));
-    let stderr = wasm_direct_example_base::temporary_root()
+    let stderr = settings
+        .temporary_root
         .join(format!("epipe-{label}-{nonce}.stderr"));
     let mut command = Command::new(program);
     command
@@ -2571,7 +2482,7 @@ fn canonical_command_stdout(
         .args(arguments)
         .env("LC_ALL", "C")
         .env("NO_COLOR", "1");
-    clear_codegen_override_environment(&mut command);
+    clear_codegen_override_environment(&mut command, settings);
     let result =
         run_command_group(command, Duration::from_secs(30), &stdout, &stderr)?;
     let stdout_bytes = fs::read(&stdout).map_err(|e| {
@@ -2779,14 +2690,17 @@ impl PartialEq for PinnedToolIdentity {
 impl Eq for PinnedToolIdentity {}
 
 impl ToolchainIdentity {
-    fn capture(repo: &Path) -> AppResult<Self> {
-        if !external_cargo_config_absent(repo)? {
+    fn capture(repo: &Path, settings: &Settings) -> AppResult<Self> {
+        if !external_cargo_config_absent(repo, settings)? {
             return Err(
                 "external Cargo config is present during toolchain capture"
                     .into(),
             );
         }
-        let contract = parse_final_contract(EMBEDDED_FINAL_CONTRACT)?;
+        let contract = parse_final_contract(
+            &final_contract_text(repo)?,
+            &settings.contract,
+        )?;
         let contract_value = |key: &str| {
             contract
                 .get(key)
@@ -2827,12 +2741,14 @@ impl ToolchainIdentity {
             PinnedExecutable::capture("toolchain rustc", &rustc)?;
         let cargo_verbose_version = canonical_command_stdout(
             repo,
+            settings,
             &cargo_pinned.executable_path,
             &["-vV"],
             "cargo-version",
         )?;
         let rustc_verbose_version = canonical_command_stdout(
             repo,
+            settings,
             &rustc_pinned.executable_path,
             &["-vV"],
             "rustc-version",
@@ -2859,7 +2775,7 @@ impl ToolchainIdentity {
                 ));
             }
         }
-        if !external_cargo_config_absent(repo)? {
+        if !external_cargo_config_absent(repo, settings)? {
             return Err(
                 "external Cargo config appeared during toolchain capture"
                     .into(),
@@ -2906,6 +2822,7 @@ impl ToolchainIdentity {
 impl PinnedToolIdentity {
     fn capture(
         repo: &Path,
+        settings: &Settings,
         path: &Path,
         version_arguments: &[&str],
         label: &str,
@@ -2940,6 +2857,7 @@ impl PinnedToolIdentity {
         let pinned = PinnedExecutable::capture(label, path)?;
         let verbose = canonical_command_stdout(
             repo,
+            settings,
             &pinned.executable_path,
             version_arguments,
             &format!("{label}-version"),
@@ -2963,11 +2881,13 @@ impl PinnedToolIdentity {
 }
 
 fn validate_pinned_tool_contract(
+    repo: &Path,
     time: &PinnedToolIdentity,
     strace: &PinnedToolIdentity,
     systemd_run: &PinnedToolIdentity,
+    contract: &ContractVariables,
 ) -> AppResult<()> {
-    let expected = parse_final_contract(EMBEDDED_FINAL_CONTRACT)?;
+    let expected = parse_final_contract(&final_contract_text(repo)?, contract)?;
     for (key, observed) in [
         ("time_tool", path_arg(&time.path)?),
         ("strace_tool", path_arg(&strace.path)?),
@@ -2986,11 +2906,12 @@ fn validate_pinned_tool_contract(
 fn configure_canonical_toolchain_environment(
     command: &mut Command,
     toolchain: &ToolchainIdentity,
+    settings: &Settings,
 ) -> AppResult<()> {
-    clear_codegen_override_environment(command);
+    clear_codegen_override_environment(command, settings);
     let mut paths = vec![toolchain.sysroot.join("bin")];
     paths.extend(wasm_direct_example_base::split_paths(
-        &wasm_direct_example_base::setting_os("PATH").ok_or("PATH is unset")?,
+        settings.search_path.as_deref().ok_or("PATH is unset")?,
     ));
     let path = wasm_direct_example_base::join_paths(paths)
         .map_err(|e| format!("construct canonical toolchain PATH: {e}"))?;
@@ -3005,15 +2926,16 @@ fn configure_canonical_toolchain_environment(
 fn locked_cargo_metadata(
     repo: &Path,
     toolchain: &ToolchainIdentity,
+    settings: &Settings,
 ) -> AppResult<Vec<u8>> {
-    if !external_cargo_config_absent(repo)? {
+    if !external_cargo_config_absent(repo, settings)? {
         return Err(
             "external Cargo config is present; only the source-frozen repository .cargo/config.toml is permitted"
             .into(),
         );
     }
     toolchain.validate()?;
-    if ToolchainIdentity::capture(repo)? != *toolchain {
+    if ToolchainIdentity::capture(repo, settings)? != *toolchain {
         return Err(
             "canonical Cargo/rustc identity differs before locked metadata"
                 .into(),
@@ -3021,9 +2943,11 @@ fn locked_cargo_metadata(
     }
     toolchain.validate()?;
     let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
-    let stdout = wasm_direct_example_base::temporary_root()
+    let stdout = settings
+        .temporary_root
         .join(format!("epipe-metadata-{nonce}.json"));
-    let stderr = wasm_direct_example_base::temporary_root()
+    let stderr = settings
+        .temporary_root
         .join(format!("epipe-metadata-{nonce}.stderr"));
     let mut command = Command::new(&toolchain.cargo_pinned.executable_path);
     command
@@ -3031,15 +2955,19 @@ fn locked_cargo_metadata(
         .args(["metadata", "--locked", "--offline", "--format-version", "1"])
         .arg("--manifest-path")
         .arg(repo.join("Cargo.toml"));
-    configure_canonical_toolchain_environment(&mut command, toolchain)?;
+    configure_canonical_toolchain_environment(
+        &mut command,
+        toolchain,
+        settings,
+    )?;
     let result =
         run_command_group(command, Duration::from_secs(120), &stdout, &stderr)?;
-    if !external_cargo_config_absent(repo)? {
+    if !external_cargo_config_absent(repo, settings)? {
         discard_file(&stdout);
         discard_file(&stderr);
         return Err("external Cargo config appeared while running locked Cargo metadata".into());
     }
-    if ToolchainIdentity::capture(repo)? != *toolchain {
+    if ToolchainIdentity::capture(repo, settings)? != *toolchain {
         discard_file(&stdout);
         discard_file(&stderr);
         return Err(
@@ -3074,8 +3002,9 @@ fn locked_cargo_metadata(
 fn locked_metadata_closure(
     repo: &Path,
     toolchain: &ToolchainIdentity,
+    settings: &Settings,
 ) -> AppResult<MetadataClosure> {
-    let raw = locked_cargo_metadata(repo, toolchain)?;
+    let raw = locked_cargo_metadata(repo, toolchain, settings)?;
     let root = JsonParser::parse(&raw)?;
     let root = root.object()?;
     let packages = root
@@ -3123,13 +3052,12 @@ fn locked_metadata_closure(
                 manifest.display()
             )
         })?;
-        if let Ok(relative) = canonical.strip_prefix(repo) {
-            if root_manifests
+        if let Ok(relative) = canonical.strip_prefix(repo)
+            && root_manifests
                 .iter()
                 .any(|candidate| relative == Path::new(candidate))
-            {
-                roots.insert(id.clone());
-            }
+        {
+            roots.insert(id.clone());
         }
         package_paths.insert(id, canonical);
     }
@@ -3293,131 +3221,22 @@ fn pinned_final_tool_option(
     provided: Option<&str>,
     expected: &str,
 ) -> AppResult<PathBuf> {
-    if let Some(provided) = provided {
-        if provided != expected {
-            return Err(format!(
-                "--{option} is pinned to {expected} for final and diagnostic runs; custom evidence-producing tools are forbidden"
-            ));
-        }
+    if let Some(provided) = provided
+        && provided != expected
+    {
+        return Err(format!(
+            "--{option} is pinned to {expected} for final and diagnostic runs; the campaign runs its pinned tools alone"
+        ));
     }
     Ok(PathBuf::from(expected))
 }
 
-fn parse_cli(args: Vec<String>) -> AppResult<Config> {
-    let mut values: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut dry_run = false;
-    let mut i = 0;
-    while i < args.len() {
-        let arg = &args[i];
-        if arg == "--dry-run" {
-            dry_run = true;
-            i += 1;
-            continue;
-        }
-        if arg == "-h" || arg == "--help" {
-            return Err(help().to_string());
-        }
-        if !arg.starts_with("--") {
-            return Err(format!(
-                "unexpected positional argument {arg:?}\n\n{}",
-                help()
-            ));
-        }
-        let (key, value, consumed) =
-            if let Some((key, value)) = arg[2..].split_once('=') {
-                (key.to_string(), value.to_string(), 1)
-            } else {
-                if i + 1 == args.len() {
-                    return Err(format!("option {arg} requires a value"));
-                }
-                (arg[2..].to_string(), args[i + 1].clone(), 2)
-            };
-        values.entry(key).or_default().push(value);
-        i += consumed;
-    }
-
-    let known: BTreeSet<&str> = [
-        "repo",
-        "out",
-        "phases",
-        "runner",
-        "foldpipe",
-        "foldwindow",
-        "guest-wasm",
-        "guest-aot",
-        "primary",
-        "time-tool",
-        "strace-tool",
-        "systemd-run-tool",
-        "cpus",
-        "arm-timeout-seconds",
-        "campaign-timeout-seconds",
-        "peer-timeout-ms",
-        "readiness-timeout-ms",
-        "region-bytes",
-        "chunk-bytes",
-        "capacity",
-        "capability",
-        "profile-streams",
-        "profile-stream-bytes",
-        "profile-max-rss-slope",
-        "profile-max-largest-rss-ratio",
-        "profile-max-cgroup-slope",
-        "profile-max-largest-cgroup-ratio",
-        "profile-memory-sample-interval-ms",
-        "profile-memory-control-bytes",
-        "profile-memory-control-hold-ms",
-        "profile-memory-control-min-delta-ratio",
-        "profile-memory-control-min-split-members",
-        "profile-cgroup-cleanup-timeout-ms",
-        "profile-blocks",
-        "profile-folds",
-        "profile-seed",
-        "futex-stream-bytes",
-        "futex-fold",
-        "size-streams",
-        "size-blocks",
-        "size-crossover-lower",
-        "size-crossover-upper",
-        "size-crossover-max-holm-p",
-        "size-max-stream",
-        "size-controls",
-        "size-max-host-abs-log-ratio",
-        "size-max-guest-host-slope-ns-per-byte",
-        "geometry-stream-bytes",
-        "geometry-chunks",
-        "geometry-capacities",
-        "geometry-blocks",
-        "geometry-max-transport-bytes",
-        "geometry-direction-scope-chunk-bytes",
-        "geometry-outside-envelope",
-        "primary-rotations",
-        "primary-warmups",
-        "sweep-seed",
-        "payload-seed",
-        "primary-arg",
-        "primary-summary-name",
-        "source-scope",
-        "lock-scope",
-    ]
-    .into_iter()
-    .collect();
-    for key in values.keys() {
-        if !known.contains(key.as_str()) {
-            return Err(format!("unknown option --{key}"));
-        }
-    }
-    for (key, entries) in &values {
-        if !matches!(key.as_str(), "source-scope" | "lock-scope")
-            && entries.len() != 1
-        {
-            return Err(format!("option --{key} may appear only once"));
-        }
-    }
-
-    let one =
-        |key: &str| values.get(key).and_then(|v| v.first()).map(String::as_str);
-    let repo = match one("repo") {
+fn parse_cli(
+    options: CampaignOptions,
+    settings: Settings,
+) -> AppResult<Config> {
+    let invocation = format!("{options:?}");
+    let repo = match options.repo.as_deref() {
         Some(path) => PathBuf::from(path),
         None => discover_workspace_root(
             &wasm_direct_example_base::working_directory()
@@ -3426,7 +3245,9 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
     }
     .canonicalize()
     .map_err(|e| format!("canonicalize --repo/current directory: {e}"))?;
-    let out = one("out")
+    let out = options
+        .out
+        .as_deref()
         .ok_or_else(|| "--out is required".to_string())
         .map(PathBuf::from)?;
     let out = if out.is_absolute() {
@@ -3434,12 +3255,8 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
     } else {
         repo.join(out)
     };
-    let phases = parse_list(
-        "--phases",
-        one("phases").unwrap_or("profile,futex,size,geometry"),
-        Phase::parse,
-    )?;
-    let cpus = match one("cpus") {
+    let phases = parse_list("--phases", options.phases.as_str(), Phase::parse)?;
+    let cpus = match options.cpus.as_deref() {
         Some(v) => {
             parse_list("--cpus", v, |item| parse_positive_or_zero("CPU", item))?
         }
@@ -3447,55 +3264,56 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
     };
     let arm_timeout_s = parse_positive_usize(
         "--arm-timeout-seconds",
-        one("arm-timeout-seconds").unwrap_or("300"),
+        options.arm_timeout_seconds.as_str(),
     )?;
     let campaign_timeout_s = parse_positive_usize(
         "--campaign-timeout-seconds",
-        one("campaign-timeout-seconds").unwrap_or("1740"),
+        options.campaign_timeout_seconds.as_str(),
     )?;
-    if one("profile-streams").is_some() && one("profile-stream-bytes").is_some()
+    if options.profile_streams.is_some()
+        && options.profile_stream_bytes.is_some()
     {
         return Err(
             "--profile-streams and --profile-stream-bytes are mutually exclusive"
                 .into(),
         );
     }
-    let profile_streams = if let Some(value) = one("profile-streams") {
-        parse_list("--profile-streams", value, parse_bytes)?
-    } else if let Some(value) = one("profile-stream-bytes") {
-        vec![parse_bytes(value)?]
-    } else {
-        parse_list("--profile-streams", "1M,64M,1G", parse_bytes)?
-    };
+    let profile_streams =
+        if let Some(value) = options.profile_streams.as_deref() {
+            parse_list("--profile-streams", value, parse_bytes)?
+        } else if let Some(value) = options.profile_stream_bytes.as_deref() {
+            vec![parse_bytes(value)?]
+        } else {
+            parse_list("--profile-streams", "1M,64M,1G", parse_bytes)?
+        };
     let profile_folds = parse_list(
         "--profile-folds",
-        one("profile-folds").unwrap_or("fnv,crc32c"),
-        Fold::parse,
+        options.profile_folds.as_str(),
+        str::parse,
     )?;
     let size_streams = parse_list(
         "--size-streams",
-        one("size-streams").unwrap_or("1M,16M,64M,256M,1G"),
+        options.size_streams.as_str(),
         parse_bytes,
     )?;
     let geometry_chunks = parse_list(
         "--geometry-chunks",
-        one("geometry-chunks").unwrap_or("16K,64K,256K"),
+        options.geometry_chunks.as_str(),
         parse_bytes,
     )?;
     let geometry_capacities = parse_list(
         "--geometry-capacities",
-        one("geometry-capacities").unwrap_or("4,16,64"),
+        options.geometry_capacities.as_str(),
         |v| parse_u64("geometry capacity", v),
     )?;
-    let geometry_max_transport_bytes = match one("geometry-max-transport-bytes") {
+    let geometry_max_transport_bytes = match options.geometry_max_transport_bytes.as_deref() {
         Some(value) => parse_bytes(value)?,
         None => read_positive_u64_file(Path::new("/proc/sys/fs/pipe-max-size"))
             .map_err(|error| format!("cannot detect pipe capacity ceiling; pass --geometry-max-transport-bytes: {error}"))?,
     };
-    let geometry_diagnostic_outside_envelope = match one(
-        "geometry-outside-envelope",
-    )
-    .unwrap_or("fair")
+    let geometry_diagnostic_outside_envelope = match options
+        .geometry_outside_envelope
+        .as_str()
     {
         "fair" => false,
         "diagnostic" => true,
@@ -3505,7 +3323,7 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
             ));
         }
     };
-    if values.contains_key("primary-arg") {
+    if !options.primary_arg.is_empty() {
         return Err("--primary-arg is forbidden: delegated cell identity and evidence paths are canonical and cannot be overridden".into());
     }
     let primary_args = DEFAULT_PRIMARY_ARGS
@@ -3514,44 +3332,50 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
         .collect();
     let time_tool = pinned_final_tool_option(
         "time-tool",
-        one("time-tool"),
+        options.time_tool.as_deref(),
         "/usr/bin/time",
     )?;
     let strace_tool = pinned_final_tool_option(
         "strace-tool",
-        one("strace-tool"),
+        options.strace_tool.as_deref(),
         "/usr/bin/strace",
     )?;
     let systemd_run_tool = pinned_final_tool_option(
         "systemd-run-tool",
-        one("systemd-run-tool"),
+        options.systemd_run_tool.as_deref(),
         "/usr/bin/systemd-run",
     )?;
     let time_tool_identity = PinnedToolIdentity::capture(
         &repo,
+        &settings,
         &time_tool,
         &["--version"],
         "gnu-time",
     )?;
     let strace_tool_identity = PinnedToolIdentity::capture(
         &repo,
+        &settings,
         &strace_tool,
         &["--version"],
         "strace",
     )?;
     let systemd_run_tool_identity = PinnedToolIdentity::capture(
         &repo,
+        &settings,
         &systemd_run_tool,
         &["--version"],
         "systemd-run",
     )?;
     validate_pinned_tool_contract(
+        &repo,
         &time_tool_identity,
         &strace_tool_identity,
         &systemd_run_tool_identity,
+        &settings.contract,
     )?;
-    let toolchain = ToolchainIdentity::capture(&repo)?;
-    let metadata_closure = locked_metadata_closure(&repo, &toolchain)?;
+    let toolchain = ToolchainIdentity::capture(&repo, &settings)?;
+    let metadata_closure =
+        locked_metadata_closure(&repo, &toolchain, &settings)?;
     let mut default_source_scopes = [
         "Cargo.toml",
         "Cargo.lock",
@@ -3572,21 +3396,20 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
     .into_iter()
     .map(|path| repo.join(path))
     .collect::<Vec<_>>();
-    let normalize_scopes = |key: &str, mut mandatory: Vec<PathBuf>| {
-        if let Some(items) = values.get(key) {
-            mandatory.extend(items.iter().map(|path| {
-                let path = PathBuf::from(path);
-                if path.is_absolute() {
-                    path
-                } else {
-                    repo.join(path)
-                }
-            }));
-        }
+    let normalize_scopes = |items: &[PathBuf], mut mandatory: Vec<PathBuf>| {
+        mandatory.extend(items.iter().map(|path| {
+            if path.is_absolute() {
+                path.clone()
+            } else {
+                repo.join(path)
+            }
+        }));
         mandatory
     };
-    let source_scopes = normalize_scopes("source-scope", default_source_scopes);
-    let lock_scopes = normalize_scopes("lock-scope", default_lock_scopes);
+    let source_scopes =
+        normalize_scopes(&options.source_scope, default_source_scopes);
+    let lock_scopes =
+        normalize_scopes(&options.lock_scope, default_lock_scopes);
     let self_executable = wasm_direct_example_base::current_executable()
         .map_err(|e| format!("locate auxiliary executable: {e}"))?;
     let mut config = Config {
@@ -3594,138 +3417,134 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
         out,
         self_executable,
         phases,
-        runner: one("runner").map(PathBuf::from),
-        foldpipe: one("foldpipe").map(PathBuf::from),
-        foldwindow: one("foldwindow").map(PathBuf::from),
-        guest_wasm: one("guest-wasm").map(PathBuf::from),
-        guest_aot: one("guest-aot").map(PathBuf::from),
-        primary: one("primary").map(PathBuf::from),
+        runner: options.runner.as_deref().map(PathBuf::from),
+        foldpipe: options.foldpipe.as_deref().map(PathBuf::from),
+        foldwindow: options.foldwindow.as_deref().map(PathBuf::from),
+        guest_wasm: options.guest_wasm.as_deref().map(PathBuf::from),
+        guest_aot: options.guest_aot.as_deref().map(PathBuf::from),
+        primary: options.primary.as_deref().map(PathBuf::from),
         time_tool,
         strace_tool,
         systemd_run_tool,
         cpus,
-        arm_timeout: Duration::from_secs(arm_timeout_s as u64),
-        campaign_timeout: Duration::from_secs(campaign_timeout_s as u64),
+        arm_timeout: Duration::from_secs(arm_timeout_s.to_u64()),
+        campaign_timeout: Duration::from_secs(campaign_timeout_s.to_u64()),
         peer_timeout_ms: parse_u64(
             "--peer-timeout-ms",
-            one("peer-timeout-ms").unwrap_or("30000"),
+            options.peer_timeout_ms.as_str(),
         )?,
-        readiness_timeout_ms: match one("readiness-timeout-ms") {
+        readiness_timeout_ms: match options.readiness_timeout_ms.as_deref() {
             Some(value) => parse_u64("--readiness-timeout-ms", value)?,
-            None => (arm_timeout_s as u64).saturating_mul(1000).min(10_000),
+            None => arm_timeout_s.to_u64().saturating_mul(1000).min(10_000),
         },
-        region_bytes: parse_bytes(one("region-bytes").unwrap_or("64M"))?,
-        chunk_bytes: parse_bytes(one("chunk-bytes").unwrap_or("64K"))?,
-        capacity: parse_u64("--capacity", one("capacity").unwrap_or("16"))?,
-        capability: parse_u64(
-            "--capability",
-            one("capability").unwrap_or("25"),
-        )?,
+        region_bytes: parse_bytes(options.region_bytes.as_str())?,
+        chunk_bytes: parse_bytes(options.chunk_bytes.as_str())?,
+        capacity: parse_u64("--capacity", options.capacity.as_str())?,
+        capability: parse_u64("--capability", options.capability.as_str())?,
         profile_streams,
         profile_max_rss_slope: parse_positive_f64(
             "--profile-max-rss-slope",
-            one("profile-max-rss-slope").unwrap_or("0.1"),
+            options.profile_max_rss_slope.as_str(),
         )?,
         profile_max_largest_rss_ratio: parse_positive_f64(
             "--profile-max-largest-rss-ratio",
-            one("profile-max-largest-rss-ratio").unwrap_or("0.1"),
+            options.profile_max_largest_rss_ratio.as_str(),
         )?,
         profile_max_cgroup_slope: parse_positive_f64(
             "--profile-max-cgroup-slope",
-            one("profile-max-cgroup-slope").unwrap_or("0.1"),
+            options.profile_max_cgroup_slope.as_str(),
         )?,
         profile_max_largest_cgroup_ratio: parse_positive_f64(
             "--profile-max-largest-cgroup-ratio",
-            one("profile-max-largest-cgroup-ratio").unwrap_or("0.1"),
+            options.profile_max_largest_cgroup_ratio.as_str(),
         )?,
         profile_memory_sample_interval: Duration::from_millis(
             parse_positive_usize(
                 "--profile-memory-sample-interval-ms",
-                one("profile-memory-sample-interval-ms").unwrap_or("2"),
-            )? as u64,
+                options.profile_memory_sample_interval_ms.as_str(),
+            )?
+            .to_u64(),
         ),
         profile_memory_control_bytes: parse_bytes(
-            one("profile-memory-control-bytes").unwrap_or("32M"),
+            options.profile_memory_control_bytes.as_str(),
         )?,
         profile_memory_control_hold: Duration::from_millis(
             parse_positive_usize(
                 "--profile-memory-control-hold-ms",
-                one("profile-memory-control-hold-ms").unwrap_or("250"),
-            )? as u64,
+                options.profile_memory_control_hold_ms.as_str(),
+            )?
+            .to_u64(),
         ),
         profile_memory_control_min_delta_ratio: parse_positive_f64(
             "--profile-memory-control-min-delta-ratio",
-            one("profile-memory-control-min-delta-ratio").unwrap_or("0.75"),
+            options.profile_memory_control_min_delta_ratio.as_str(),
         )?,
         profile_memory_control_min_split_members: parse_positive_usize(
             "--profile-memory-control-min-split-members",
-            one("profile-memory-control-min-split-members").unwrap_or("3"),
+            options.profile_memory_control_min_split_members.as_str(),
         )?,
         profile_cgroup_cleanup_timeout: Duration::from_millis(
             parse_positive_usize(
                 "--profile-cgroup-cleanup-timeout-ms",
-                one("profile-cgroup-cleanup-timeout-ms").unwrap_or("1000"),
-            )? as u64,
+                options.profile_cgroup_cleanup_timeout_ms.as_str(),
+            )?
+            .to_u64(),
         ),
         profile_landlock_abi: 0,
         profile_blocks: parse_positive_usize(
             "--profile-blocks",
-            one("profile-blocks").unwrap_or("2"),
+            options.profile_blocks.as_str(),
         )?,
         profile_folds,
         profile_seed: parse_u64(
             "--profile-seed",
-            one("profile-seed").unwrap_or("2501"),
+            options.profile_seed.as_str(),
         )?,
-        futex_stream_bytes: match one("futex-stream-bytes") {
+        futex_stream_bytes: match options.futex_stream_bytes.as_deref() {
             Some(v) => parse_bytes(v)?,
             None => parse_bytes("256M")?,
         },
-        futex_fold: Fold::parse(one("futex-fold").unwrap_or("crc32c"))?,
+        futex_fold: options.futex_fold.parse()?,
         size_streams,
         size_blocks: parse_positive_usize(
             "--size-blocks",
-            one("size-blocks").unwrap_or("12"),
+            options.size_blocks.as_str(),
         )?,
         size_crossover_lower_bytes: parse_bytes(
-            one("size-crossover-lower").unwrap_or("1M"),
+            options.size_crossover_lower.as_str(),
         )?,
         size_crossover_upper_bytes: parse_bytes(
-            one("size-crossover-upper").unwrap_or("1G"),
+            options.size_crossover_upper.as_str(),
         )?,
         size_crossover_max_holm_p: parse_positive_f64(
             "--size-crossover-max-holm-p",
-            one("size-crossover-max-holm-p").unwrap_or("0.05"),
+            options.size_crossover_max_holm_p.as_str(),
         )?,
-        size_max_stream_bytes: parse_bytes(
-            one("size-max-stream").unwrap_or("1G"),
-        )?,
+        size_max_stream_bytes: parse_bytes(options.size_max_stream.as_str())?,
         size_controls: parse_list(
             "--size-controls",
-            one("size-controls").unwrap_or("pipe,tcp"),
-            |value| {
-                match Arm::parse(value)? {
+            options.size_controls.as_str(),
+            |value| match value.parse()? {
                 Arm::Pipe => Ok(Arm::Pipe),
                 Arm::Tcp => Ok(Arm::Tcp),
                 _ => Err(format!(
                     "size control {value:?} is not an assigned transport control"
                 )),
-            }
             },
         )?,
         size_max_host_abs_log_ratio: parse_positive_f64(
             "--size-max-host-abs-log-ratio",
-            one("size-max-host-abs-log-ratio").unwrap_or("0.02"),
+            options.size_max_host_abs_log_ratio.as_str(),
         )?,
         size_max_guest_host_slope_ns_per_byte: parse_positive_f64(
             "--size-max-guest-host-slope-ns-per-byte",
-            one("size-max-guest-host-slope-ns-per-byte").unwrap_or("0.05"),
+            options.size_max_guest_host_slope_ns_per_byte.as_str(),
         )?,
         geometry_stream_bytes: parse_bytes(
-            one("geometry-stream-bytes").unwrap_or("256M"),
+            options.geometry_stream_bytes.as_str(),
         )?,
         geometry_direction_scope_chunk_bytes: parse_bytes(
-            one("geometry-direction-scope-chunk-bytes").unwrap_or("64K"),
+            options.geometry_direction_scope_chunk_bytes.as_str(),
         )?,
         geometry_chunks,
         geometry_capacities,
@@ -3733,38 +3552,39 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
         geometry_diagnostic_outside_envelope,
         geometry_blocks: parse_positive_usize(
             "--geometry-blocks",
-            one("geometry-blocks").unwrap_or("2"),
+            options.geometry_blocks.as_str(),
         )?,
         primary_rotations: parse_positive_usize(
             "--primary-rotations",
-            one("primary-rotations").unwrap_or("5"),
+            options.primary_rotations.as_str(),
         )?,
         primary_warmups: parse_positive_or_zero(
             "--primary-warmups",
-            one("primary-warmups").unwrap_or("1"),
+            options.primary_warmups.as_str(),
         )?,
-        sweep_seed: parse_u64(
-            "--sweep-seed",
-            one("sweep-seed").unwrap_or("2525"),
-        )?,
+        sweep_seed: parse_u64("--sweep-seed", options.sweep_seed.as_str())?,
         payload_seed: parse_u64(
             "--payload-seed",
-            one("payload-seed").unwrap_or("9495"),
+            options.payload_seed.as_str(),
         )?,
         primary_args,
-        primary_summary_name: one("primary-summary-name")
+        primary_summary_name: options
+            .primary_summary_name
+            .as_deref()
             .unwrap_or("epipe_primary_summary.csv")
             .to_string(),
         source_scopes,
         lock_scopes,
-        cargo_metadata_sha256: sha256_bytes(&metadata_closure.raw),
+        cargo_metadata_sha256: sha256_hex(&metadata_closure.raw),
         cargo_metadata: metadata_closure.raw,
         closure_packages: metadata_closure.packages,
         toolchain,
         time_tool_identity,
         strace_tool_identity,
         systemd_run_tool_identity,
-        dry_run,
+        dry_run: options.dry_run,
+        invocation,
+        settings,
     };
     validate_config(&mut config)?;
     Ok(config)
@@ -3777,7 +3597,6 @@ fn parse_positive_or_zero(name: &str, value: &str) -> AppResult<usize> {
 }
 
 fn validate_cgroup_v2_memory_environment() -> AppResult<()> {
-    const CGROUP2_SUPER_MAGIC: u64 = 0x6367_7270;
     let root = Path::new("/sys/fs/cgroup");
     let root_c = CString::new(root.as_os_str().as_bytes())
         .map_err(|_| "cgroup-v2 root path contains NUL".to_string())?;
@@ -4209,7 +4028,7 @@ fn validate_config(config: &mut Config) -> AppResult<()> {
                 .into(),
         );
     }
-    if !config.primary_rotations.is_multiple_of(PROFILE_ARMS.len()) {
+    if !config.primary_rotations.is_multiple_of(ARMS.len()) {
         return Err("--primary-rotations must be a positive multiple of five for position-balanced delegated schedules".into());
     }
     config
@@ -4267,7 +4086,11 @@ fn validate_config(config: &mut Config) -> AppResult<()> {
             {
                 return Err("futex phase supports and validates the Linux x86_64 futex and futex_waitv syscall set; time64 is native on this ABI".into());
             }
-            require_command(&config.strace_tool, "--strace-tool")?;
+            require_command(
+                &config.strace_tool,
+                "--strace-tool",
+                config.settings.search_path.as_deref(),
+            )?;
             if config.lock_scopes.is_empty() {
                 return Err("futex phase requires at least one --lock-scope for its lock audit".into());
             }
@@ -4453,10 +4276,10 @@ fn record_transport_capacity(
 fn discover_workspace_root(start: &Path) -> AppResult<PathBuf> {
     for directory in start.ancestors() {
         let manifest = directory.join("Cargo.toml");
-        if let Ok(text) = fs::read_to_string(&manifest) {
-            if text.lines().any(|line| line.trim() == "[workspace]") {
-                return Ok(directory.to_path_buf());
-            }
+        if let Ok(text) = fs::read_to_string(&manifest)
+            && text.lines().any(|line| line.trim() == "[workspace]")
+        {
+            return Ok(directory.to_path_buf());
         }
     }
     Err(format!(
@@ -4476,17 +4299,21 @@ fn require_file(path: Option<&Path>, option: &str) -> AppResult<()> {
     }
 }
 
-fn require_command(path: &Path, option: &str) -> AppResult<()> {
+fn require_command(
+    path: &Path,
+    option: &str,
+    search_path: Option<&OsStr>,
+) -> AppResult<()> {
     if path.components().count() > 1 {
         return require_file(Some(path), option);
     }
-    let Some(paths) = wasm_direct_example_base::setting_os("PATH") else {
+    let Some(paths) = search_path else {
         return Err(format!(
             "PATH is unset; cannot resolve {option}={}",
             path.display()
         ));
     };
-    if wasm_direct_example_base::split_paths(&paths)
+    if wasm_direct_example_base::split_paths(paths)
         .any(|dir| dir.join(path).is_file())
     {
         Ok(())
@@ -4498,7 +4325,7 @@ fn require_command(path: &Path, option: &str) -> AppResult<()> {
     }
 }
 
-/// Returns the count of CPU indices a `cpu_set_t` can carry, as a host index.
+/// Returns the count of CPU indices a `cpu_set_t` carries, as a host index.
 ///
 /// `CPU_SETSIZE` is a C `int`, and every use of it here is an index into that
 /// set, so the width the host indexes with answers for it instead of a cast.
@@ -4593,6 +4420,10 @@ extern "C" fn terminate_active_group(_: ::libc::c_int) {
     }
 }
 
+#[allow(
+    clippy::as_conversions,
+    reason = "signal takes the handler as its address"
+)]
 fn install_signal_handlers() {
     unsafe {
         ::libc::signal(
@@ -4849,12 +4680,12 @@ fn live_process_group_identities(pgid: i32) -> AppResult<BTreeMap<i32, u64>> {
 
 /// Answers whether `direct_members` still holds every identity `before` had.
 ///
-/// A membership snapshot that answers yes saw one or more verified same-PGID
-/// children live entirely inside the bracketing interval: every stable
-/// identity is still present and only short-lived members differ.  Such a
-/// snapshot is discarded rather than trusted — `memory.peak` and `pids.peak`
+/// A membership snapshot that answers yes saw one or more confirmed
+/// same-PGID children live entirely inside the bracketing interval: every
+/// stable identity is still present and only short-lived members differ. Such
+/// a snapshot is discarded rather than trusted: `memory.peak` and `pids.peak`
 /// remain available to a later complete snapshot, and the completion barrier
-/// cannot release the workload until a complete one is committed.
+/// releases the workload once a complete one is committed.
 fn holds_every_stable_identity(
     direct_members: &BTreeMap<i32, u64>,
     before: &BTreeMap<i32, u64>,
@@ -4963,7 +4794,7 @@ fn cgroup_sample_error(
     peak.cgroup_integrity_errors =
         peak.cgroup_integrity_errors.saturating_add(1);
     peak.sample_errors = peak.sample_errors.saturating_add(1);
-    eprintln!("cgroup memory sampler: {error}");
+    ::wasm_direct_core::tracing::warn!("cgroup memory sampler: {error}");
 }
 
 fn sample_cgroup_scope_memory(
@@ -5364,8 +5195,8 @@ fn active_process_groups() -> BTreeSet<i32> {
         .collect()
 }
 
-fn adopted_descendant_processes(
-) -> AppResult<BTreeMap<i32, ProcProcessIdentity>> {
+fn adopted_descendant_processes()
+-> AppResult<BTreeMap<i32, ProcProcessIdentity>> {
     let _registration = PROCESS_REGISTRATION_LOCK
         .lock()
         .map_err(|_| "process registration lock poisoned".to_string())?;
@@ -5788,19 +5619,18 @@ fn run_command_group_inner(
         .unwrap_or(Duration::from_millis(10));
     let status = loop {
         let now = Instant::now();
-        if now >= next_memory_sample {
-            if let (Some((interval, scope)), Some(peak)) =
+        if now >= next_memory_sample
+            && let (Some((interval, scope)), Some(peak)) =
                 (cgroup_profile.as_ref(), memory_peak.as_mut())
-            {
-                if !peak.release_written {
-                    let leader_identity = leader_identity.ok_or(
-                        "profiled command lacks its captured leader identity",
-                    )?;
-                    sample_cgroup_scope_memory(leader_identity, scope, peak);
-                    service_cgroup_completion_barrier(scope, peak);
-                }
-                next_memory_sample = now.checked_add(*interval).unwrap_or(now);
+        {
+            if !peak.release_written {
+                let leader_identity = leader_identity.ok_or(
+                    "profiled command lacks its captured leader identity",
+                )?;
+                sample_cgroup_scope_memory(leader_identity, scope, peak);
+                service_cgroup_completion_barrier(scope, peak);
             }
+            next_memory_sample = now.checked_add(*interval).unwrap_or(now);
         }
         if INTERRUPTED.load(Ordering::SeqCst) {
             interrupted = true;
@@ -5943,7 +5773,7 @@ fn prepare_output(out: &Path) -> AppResult<OutputLock> {
             .map_err(|e| format!("read output {}: {e}", out.display()))?;
         if entries.next().is_some() {
             return Err(format!(
-                "refusing to overwrite non-empty output directory {}",
+                "output directory {} holds entries; the campaign writes into an empty one",
                 out.display()
             ));
         }
@@ -6214,7 +6044,7 @@ fn write_config(config: &Config, path: &Path) -> AppResult<()> {
         ),
         (
             "profile_landlock_rule_schema_sha256",
-            sha256_bytes(LANDLOCK_RULE_SCHEMA.as_bytes()),
+            sha256_hex(LANDLOCK_RULE_SCHEMA.as_bytes()),
         ),
         ("profile_blocks", config.profile_blocks.to_string()),
         ("profile_folds", folds),
@@ -6222,7 +6052,7 @@ fn write_config(config: &Config, path: &Path) -> AppResult<()> {
         ("build_environment_overrides", "absent".into()),
         (
             "external_cargo_config",
-            if external_cargo_config_absent(&config.repo)? {
+            if external_cargo_config_absent(&config.repo, &config.settings)? {
                 "absent".into()
             } else {
                 "present".into()
@@ -6321,7 +6151,7 @@ fn write_config(config: &Config, path: &Path) -> AppResult<()> {
         ),
         (
             "toolchain_cargo_verbose_version_sha256",
-            sha256_bytes(config.toolchain.cargo_verbose_version.as_bytes()),
+            sha256_hex(config.toolchain.cargo_verbose_version.as_bytes()),
         ),
         (
             "toolchain_rustc",
@@ -6341,7 +6171,7 @@ fn write_config(config: &Config, path: &Path) -> AppResult<()> {
         ),
         (
             "toolchain_rustc_verbose_version_sha256",
-            sha256_bytes(config.toolchain.rustc_verbose_version.as_bytes()),
+            sha256_hex(config.toolchain.rustc_verbose_version.as_bytes()),
         ),
         (
             "pinned_time_tool_source",
@@ -6489,15 +6319,8 @@ fn write_provenance_start(config: &Config, path: &Path) -> AppResult<()> {
             .trim()
     )
     .map_err(|e| e.to_string())?;
-    writeln!(
-        out,
-        "command_line={}",
-        wasm_direct_example_base::arguments()
-            .into_iter()
-            .collect::<Vec<_>>()
-            .join("\u{1f}")
-    )
-    .map_err(|e| e.to_string())?;
+    writeln!(out, "invocation={}", config.invocation)
+        .map_err(|e| e.to_string())?;
     writeln!(
         out,
         "config={}",
@@ -6580,7 +6403,7 @@ fn write_provenance_start(config: &Config, path: &Path) -> AppResult<()> {
     writeln!(
         out,
         "profile_landlock_rule_schema_sha256={}",
-        sha256_bytes(LANDLOCK_RULE_SCHEMA.as_bytes())
+        sha256_hex(LANDLOCK_RULE_SCHEMA.as_bytes())
     )
     .map_err(|e| e.to_string())?;
     writeln!(
@@ -6629,46 +6452,45 @@ fn append_provenance(path: &Path, entries: &[(&str, String)]) -> AppResult<()> {
 }
 
 fn main() {
-    let args: Vec<String> = wasm_direct_example_base::arguments()
-        .into_iter()
-        .skip(1)
-        .collect();
-    let result = match args.first().map(String::as_str) {
-        Some("__profile-arm") => hidden_profile_arm(&args[1..]),
-        Some("__epipe-pair") => hidden_epipe_pair(&args[1..]),
-        Some("__futex-positive") => hidden_futex_positive(),
-        Some("__memory-control") => hidden_memory_control(&args[1..]),
-        Some("__memory-control-split") => {
-            hidden_memory_control_split(&args[1..])
+    let Arguments {
+        internal,
+        campaign,
+        settings,
+    } = Arguments::parse();
+    let result = match internal {
+        Some(Internal::ProfileArm(options)) => hidden_profile_arm(&options),
+        Some(Internal::EpipePair(options)) => hidden_epipe_pair(&options),
+        Some(Internal::FutexPositive) => hidden_futex_positive(),
+        Some(Internal::MemoryControl(options)) => {
+            hidden_memory_control(&options)
         }
-        Some("__landlock-live-control") => {
-            hidden_landlock_live_control(&args[1..])
+        Some(Internal::MemoryControlSplit(options)) => {
+            hidden_memory_control_split(&options)
         }
-        Some("__source-binding") => hidden_source_binding(),
-        Some("__supervisor-probe") => hidden_supervisor_probe(&args[1..]),
-        Some("__supervisor-self-test") => hidden_supervisor_self_test(),
-        _ => campaign_main(args),
+        Some(Internal::LandlockLiveControl(options)) => {
+            hidden_landlock_live_control(&options)
+        }
+        Some(Internal::SupervisorProbe { probe }) => {
+            hidden_supervisor_probe(probe)
+        }
+        Some(Internal::SupervisorSelfTest) => {
+            hidden_supervisor_self_test(&settings)
+        }
+        None => campaign_main(campaign, settings),
     };
     if let Err(error) = result {
-        if error == help() {
-            print!("{error}");
-            ::std::process::exit(0);
-        }
-        eprintln!("epipe auxiliary: {error}");
+        ::wasm_direct_core::tracing::warn!("epipe auxiliary: {error}");
         ::std::process::exit(2);
     }
 }
 
-fn hidden_memory_control(args: &[String]) -> AppResult<()> {
-    let options = internal_options(args)?;
-    let bytes = usize::try_from(parse_u64(
-        "memory control bytes",
-        internal(&options, "bytes")?,
-    )?)
-    .map_err(|_| "memory control bytes exceed usize".to_string())?;
+fn hidden_memory_control(options: &MemoryControlOptions) -> AppResult<()> {
+    let bytes =
+        usize::try_from(parse_u64("memory control bytes", &options.bytes)?)
+            .map_err(|_| "memory control bytes exceed usize".to_string())?;
     let hold = Duration::from_millis(parse_u64(
         "memory control hold",
-        internal(&options, "hold-ms")?,
+        &options.hold_ms,
     )?);
     if hold.is_zero() {
         return Err("memory control hold must be positive".into());
@@ -6693,13 +6515,13 @@ fn hidden_memory_control(args: &[String]) -> AppResult<()> {
         .iter()
         .step_by(page)
         .fold(0u64, |sum, value| sum.wrapping_add(u64::from(*value)));
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "MEMORY_CONTROL v=1 bytes={bytes} checksum={checksum} status=ready"
     );
     ::std::hint::black_box(&allocation);
     thread::sleep(hold);
     ::std::hint::black_box(&allocation);
-    hidden_cgroup_completion_barrier(&options, "memory-control")
+    hidden_cgroup_completion_barrier(&options.barrier, "memory-control")
 }
 
 fn expect_landlock_write_open_denied(path: &Path) -> AppResult<()> {
@@ -6716,9 +6538,10 @@ fn expect_landlock_write_open_denied(path: &Path) -> AppResult<()> {
     }
 }
 
-fn hidden_landlock_live_control(args: &[String]) -> AppResult<()> {
-    let options = internal_options(args)?;
-    let expected_relative = Path::new(internal(&options, "expected-scope")?);
+fn hidden_landlock_live_control(
+    options: &LandlockControlOptions,
+) -> AppResult<()> {
+    let expected_relative = options.expected_scope.as_path();
     if expected_relative.is_absolute()
         || expected_relative.as_os_str().is_empty()
         || expected_relative.components().any(|component| {
@@ -6739,7 +6562,7 @@ fn hidden_landlock_live_control(args: &[String]) -> AppResult<()> {
             observed_relative.display()
         ));
     }
-    let allowed_probe = Path::new(internal(&options, "allowed-probe")?);
+    let allowed_probe = options.allowed_probe.as_path();
     let allowed_record = "EPIPE_LANDLOCK_ALLOWED_WRITE v=1\n";
     let mut allowed = OpenOptions::new()
         .write(true)
@@ -6763,20 +6586,19 @@ fn hidden_landlock_live_control(args: &[String]) -> AppResult<()> {
     let own_scope = cgroup_root.join(&observed_relative).join("cgroup.procs");
     expect_landlock_write_open_denied(&app_slice)?;
     expect_landlock_write_open_denied(&own_scope)?;
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "EPIPE_LANDLOCK_CONTROL v=1 abi={} rule_sha256={} allowed_write=1 app_slice_cgroup_write_denied=1 own_scope_cgroup_write_denied=1",
         landlock_abi()?,
-        sha256_bytes(LANDLOCK_RULE_SCHEMA.as_bytes())
+        sha256_hex(LANDLOCK_RULE_SCHEMA.as_bytes())
     );
-    hidden_cgroup_completion_barrier(&options, "landlock-live-control")
+    hidden_cgroup_completion_barrier(&options.barrier, "landlock-live-control")
 }
 
-fn hidden_memory_control_split(args: &[String]) -> AppResult<()> {
-    let options = internal_options(args)?;
-    let bytes =
-        parse_u64("split memory control bytes", internal(&options, "bytes")?)?;
-    let hold_ms =
-        parse_u64("split memory control hold", internal(&options, "hold-ms")?)?;
+fn hidden_memory_control_split(
+    options: &MemoryControlOptions,
+) -> AppResult<()> {
+    let bytes = parse_u64("split memory control bytes", &options.bytes)?;
+    let hold_ms = parse_u64("split memory control hold", &options.hold_ms)?;
     if bytes < 2 || hold_ms == 0 {
         return Err("split memory control requires at least two bytes and a positive hold".into());
     }
@@ -6815,19 +6637,21 @@ fn hidden_memory_control_split(args: &[String]) -> AppResult<()> {
             "split memory control failed: first={first_status} second={second_status}"
         ));
     }
-    println!("MEMORY_CONTROL_SPLIT v=1 bytes={bytes} status=success");
-    hidden_cgroup_completion_barrier(&options, "memory-control-split")
+    ::wasm_direct_core::tracing::info!(
+        "MEMORY_CONTROL_SPLIT v=1 bytes={bytes} status=success"
+    );
+    hidden_cgroup_completion_barrier(&options.barrier, "memory-control-split")
 }
 
 fn hidden_cgroup_completion_barrier(
-    options: &BTreeMap<String, String>,
+    options: &BarrierOptions,
     kind: &str,
 ) -> AppResult<()> {
     let values = [
-        options.get("completion-barrier"),
-        options.get("release-barrier"),
-        options.get("barrier-token"),
-        options.get("barrier-timeout-ms"),
+        options.completion_barrier.as_ref(),
+        options.release_barrier.as_ref(),
+        options.barrier_token.as_ref(),
+        options.barrier_timeout_ms.as_ref(),
     ];
     if values.iter().all(|value| value.is_none()) {
         return Ok(());
@@ -6882,18 +6706,9 @@ fn hidden_cgroup_completion_barrier(
     }
 }
 
-fn hidden_source_binding() -> AppResult<()> {
-    println!(
-        "AUX_SOURCE_BINDING v=1 sha256={} bytes={}",
-        sha256_bytes(EMBEDDED_SELF_SOURCE),
-        EMBEDDED_SELF_SOURCE.len()
-    );
-    Ok(())
-}
-
-fn hidden_supervisor_probe(args: &[String]) -> AppResult<()> {
-    match args.first().map(String::as_str) {
-        Some("term-ignore") => {
+fn hidden_supervisor_probe(probe: SupervisorProbe) -> AppResult<()> {
+    match probe {
+        SupervisorProbe::TermIgnore => {
             unsafe {
                 ::libc::signal(::libc::SIGTERM, ::libc::SIG_IGN);
             }
@@ -6901,7 +6716,7 @@ fn hidden_supervisor_probe(args: &[String]) -> AppResult<()> {
                 thread::park_timeout(Duration::from_secs(60));
             }
         }
-        Some("leader-exit-grandchild") => {
+        SupervisorProbe::LeaderExitGrandchild => {
             let pid = unsafe { ::libc::fork() };
             if pid < 0 {
                 return Err(format!(
@@ -6919,7 +6734,7 @@ fn hidden_supervisor_probe(args: &[String]) -> AppResult<()> {
             }
             Ok(())
         }
-        Some("leader-exit-escaped-session") => {
+        SupervisorProbe::LeaderExitEscapedSession => {
             let mut pipe_fds = [-1_i32; 2];
             if unsafe {
                 ::libc::pipe2(pipe_fds.as_mut_ptr(), ::libc::O_CLOEXEC)
@@ -6980,18 +6795,17 @@ fn hidden_supervisor_probe(args: &[String]) -> AppResult<()> {
             if read != 1 || ready != [1] {
                 return Err("escaped-session child did not become ready".into());
             }
-            println!("ESCAPED_SESSION_PID {pid}");
+            ::wasm_direct_core::tracing::info!("ESCAPED_SESSION_PID {pid}");
             Ok(())
         }
-        other => Err(format!("unknown supervisor probe {other:?}")),
     }
 }
 
-fn hidden_supervisor_self_test() -> AppResult<()> {
+fn hidden_supervisor_self_test(settings: &Settings) -> AppResult<()> {
     enable_child_subreaper()?;
     let executable = wasm_direct_example_base::current_executable()
         .map_err(|e| format!("locate supervisor test executable: {e}"))?;
-    let directory = wasm_direct_example_base::temporary_root().join(format!(
+    let directory = settings.temporary_root.join(format!(
         "epipe-supervisor-self-test-{}-{}",
         ::std::process::id(),
         utc_unix_ns()
@@ -7088,7 +6902,7 @@ fn hidden_supervisor_self_test() -> AppResult<()> {
     }
     fs::remove_dir_all(&directory)
         .map_err(|e| format!("remove supervisor self-test directory: {e}"))?;
-    println!("SUPERVISOR SELF-TEST PASS");
+    ::wasm_direct_core::tracing::info!("SUPERVISOR SELF-TEST PASS");
     Ok(())
 }
 
@@ -7373,15 +7187,18 @@ fn validate_memory_control_rows(
         let peak_valid = validate_cgroup_memory_peak(Some(peak)).is_ok();
         let membership_valid = if split {
             peak.cgroup_pids_peak
-                >= config.profile_memory_control_min_split_members as u64
+                >= config.profile_memory_control_min_split_members.to_u64()
                 && peak.cgroup_max_members
                     >= config.profile_memory_control_min_split_members
         } else {
             peak.cgroup_max_members >= 1
         };
         let allocation_visible = requested == 0
-            || peak.cgroup_peak_bytes.saturating_sub(baseline) as f64
-                >= requested as f64
+            || peak
+                .cgroup_peak_bytes
+                .saturating_sub(baseline)
+                .to_f64_rounded()
+                >= requested.to_f64_rounded()
                     * config.profile_memory_control_min_delta_ratio;
         let pass = rc == 0
             && !timed_out
@@ -7433,7 +7250,7 @@ fn validate_landlock_control_row(
     config: &Config,
     row: &BTreeMap<String, String>,
 ) -> AppResult<bool> {
-    let rule_sha256 = sha256_bytes(LANDLOCK_RULE_SCHEMA.as_bytes());
+    let rule_sha256 = sha256_hex(LANDLOCK_RULE_SCHEMA.as_bytes());
     for (key, value) in [
         (
             "control",
@@ -7872,7 +7689,7 @@ fn replay_profile_semantics(config: &Config) -> AppResult<(usize, bool)> {
         return Err("Landlock replay requires exactly one control row".into());
     }
     let landlock_pass = validate_landlock_control_row(config, &landlock[0])?;
-    let rule_sha256 = sha256_bytes(LANDLOCK_RULE_SCHEMA.as_bytes());
+    let rule_sha256 = sha256_hex(LANDLOCK_RULE_SCHEMA.as_bytes());
     let expected_stdout = format!(
         "EPIPE_LANDLOCK_CONTROL v=1 abi={} rule_sha256={} allowed_write=1 app_slice_cgroup_write_denied=1 own_scope_cgroup_write_denied=1\n",
         config.profile_landlock_abi, rule_sha256
@@ -7942,9 +7759,9 @@ fn replay_futex_semantics(config: &Config) -> AppResult<usize> {
     let audit = audit_sources(&config.lock_scopes)?;
     validate_mandatory_protocol_audit(config, &audit)?;
     if parse_field_u64(&rows[0], "source_lock_matches")?
-        != audit.lock_identifiers as u64
+        != audit.lock_identifiers.to_u64()
         || parse_field_u64(&rows[0], "source_atomic_matches")?
-            != audit.atomic_identifiers as u64
+            != audit.atomic_identifiers.to_u64()
     {
         return Err("futex source audit differs under disk replay".into());
     }
@@ -8134,9 +7951,13 @@ fn replay_sweep_semantics(config: &Config) -> AppResult<(usize, usize)> {
         return Err("sweep run replay cardinality differs".into());
     }
     let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
-    let summary_replay = wasm_direct_example_base::temporary_root()
+    let summary_replay = config
+        .settings
+        .temporary_root
         .join(format!("epipe-aux-summary-replay-{nonce}.csv"));
-    let host_replay = wasm_direct_example_base::temporary_root()
+    let host_replay = config
+        .settings
+        .temporary_root
         .join(format!("epipe-aux-host-replay-{nonce}.csv"));
     let replay_result = (|| -> AppResult<(usize, usize)> {
         let mut summary =
@@ -8310,10 +8131,13 @@ fn replay_auxiliary_semantics_from_disk(
     })
 }
 
-fn campaign_main(args: Vec<String>) -> AppResult<()> {
+fn campaign_main(
+    options: CampaignOptions,
+    settings: Settings,
+) -> AppResult<()> {
     install_signal_handlers();
     enable_child_subreaper()?;
-    let mut config = parse_cli(args)?;
+    let mut config = parse_cli(options, settings)?;
     let _lock = prepare_output(&config.out)?;
     config.out = config.out.canonicalize().map_err(|e| {
         format!("canonicalize output {}: {e}", config.out.display())
@@ -8327,7 +8151,8 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
         validate_metadata_fallback_detector(&config.out)?;
         true
     };
-    let (self_source, self_source_hash) = verify_embedded_self_source(&config)?;
+    let (self_source, self_source_hash, self_source_bytes) =
+        read_self_source(&config)?;
     let source_before = source_manifest(&config.repo, &config.source_scopes)?;
     audit_owned_source_manifest(&config.repo, &source_before)?;
     let watch_plan = source_watch_plan(&config.repo, &source_before)?;
@@ -8363,10 +8188,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ("driver_source", path_arg(&self_source)?),
             ("driver_source_embedded_sha256", self_source_hash.clone()),
             ("driver_source_disk_sha256", self_source_hash.clone()),
-            (
-                "driver_source_bytes",
-                EMBEDDED_SELF_SOURCE.len().to_string(),
-            ),
+            ("driver_source_bytes", self_source_bytes.to_string()),
             ("driver_source_byte_exact", "1".into()),
             ("source_snapshot", path_arg(&snapshot)?),
             (
@@ -8635,11 +8457,15 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
         &source_after,
     )?;
     let artifacts_after = artifact_manifest(&config)?;
-    let cargo_metadata_finished =
-        locked_cargo_metadata(&config.repo, &config.toolchain)?;
+    let cargo_metadata_finished = locked_cargo_metadata(
+        &config.repo,
+        &config.toolchain,
+        &config.settings,
+    )?;
     let cargo_metadata_stable =
         cargo_metadata_finished == config.cargo_metadata;
-    let toolchain_finished = ToolchainIdentity::capture(&config.repo)?;
+    let toolchain_finished =
+        ToolchainIdentity::capture(&config.repo, &config.settings)?;
     let toolchain_stable = toolchain_finished == config.toolchain;
     config.toolchain.validate()?;
     config.time_tool_identity.validate()?;
@@ -8647,18 +8473,21 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
     config.systemd_run_tool_identity.validate()?;
     let time_tool_finished = PinnedToolIdentity::capture(
         &config.repo,
+        &config.settings,
         &config.time_tool_identity.path,
         &["--version"],
         "gnu-time-finished",
     )?;
     let strace_tool_finished = PinnedToolIdentity::capture(
         &config.repo,
+        &config.settings,
         &config.strace_tool_identity.path,
         &["--version"],
         "strace-finished",
     )?;
     let systemd_run_tool_finished = PinnedToolIdentity::capture(
         &config.repo,
+        &config.settings,
         &config.systemd_run_tool_identity.path,
         &["--version"],
         "systemd-run-finished",
@@ -8714,7 +8543,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
         && adopted_residue_finished == 0
         && !ADOPTED_DESCENDANT_CLEANUP_DETECTED.load(Ordering::SeqCst);
     let external_cargo_config_absent_finished =
-        external_cargo_config_absent(&config.repo)?;
+        external_cargo_config_absent(&config.repo, &config.settings)?;
     let final_contract_configuration_match =
         final_contract_configuration_match(&config)?;
     let phase_failures: usize = failures.values().sum();
@@ -8773,7 +8602,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "cargo_metadata_finished_sha256",
-                sha256_bytes(&cargo_metadata_finished),
+                sha256_hex(&cargo_metadata_finished),
             ),
             (
                 "cargo_metadata_stable",
@@ -9013,7 +8842,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ("profile_landlock_rule_schema", LANDLOCK_RULE_SCHEMA.into()),
             (
                 "profile_landlock_rule_schema_sha256",
-                sha256_bytes(LANDLOCK_RULE_SCHEMA.as_bytes()),
+                sha256_hex(LANDLOCK_RULE_SCHEMA.as_bytes()),
             ),
             ("child_subreaper", "1".into()),
             (
@@ -9038,10 +8867,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ("driver_source", path_arg(&self_source)?),
             ("driver_source_embedded_sha256", self_source_hash.clone()),
             ("driver_source_disk_sha256", self_source_hash.clone()),
-            (
-                "driver_source_bytes",
-                EMBEDDED_SELF_SOURCE.len().to_string(),
-            ),
+            ("driver_source_bytes", self_source_bytes.to_string()),
             ("driver_source_byte_exact", "1".into()),
             ("source_snapshot", path_arg(&snapshot)?),
             (
@@ -9197,7 +9023,7 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
             ),
             (
                 "cargo_metadata_finished_sha256",
-                sha256_bytes(&cargo_metadata_finished),
+                sha256_hex(&cargo_metadata_finished),
             ),
             (
                 "cargo_metadata_stable",
@@ -9511,15 +9337,17 @@ fn campaign_main(args: Vec<String>) -> AppResult<()> {
         false
     };
     if config.dry_run {
-        println!("V25 DRY-RUN COMPLETE: evidence_complete=0");
+        ::wasm_direct_core::tracing::info!(
+            "V25 DRY-RUN COMPLETE: evidence_complete=0"
+        );
         Ok(())
     } else if eligibility_verified {
-        println!(
+        ::wasm_direct_core::tracing::info!(
             "V25 Rust PASS: all four final auxiliary phases, assigned propositions, and integrity oracles passed."
         );
         Ok(())
     } else if diagnostic_complete {
-        println!(
+        ::wasm_direct_core::tracing::info!(
             "V25 Rust DIAGNOSTIC COMPLETE: requested non-final phase subset and integrity oracles completed; evidence_complete=0."
         );
         Ok(())
@@ -9702,7 +9530,7 @@ fn verify_evidence_manifest(
             observed.len()
         ));
     }
-    Ok((declared, sha256_bytes(&bytes)))
+    Ok((declared, sha256_hex(&bytes)))
 }
 
 fn seal_evidence_manifest(
@@ -9889,15 +9717,13 @@ fn publish_auxiliary_eligibility(
     })();
     if let Err(error) = result {
         let mut cleanup_errors = Vec::new();
-        if published {
-            if let Err(cleanup) = fs::remove_file(&path) {
-                cleanup_errors.push(format!("remove sentinel: {cleanup}"));
-            }
+        if published && let Err(cleanup) = fs::remove_file(&path) {
+            cleanup_errors.push(format!("remove sentinel: {cleanup}"));
         }
-        if fs::symlink_metadata(&temporary).is_ok() {
-            if let Err(cleanup) = fs::remove_file(&temporary) {
-                cleanup_errors.push(format!("remove temporary: {cleanup}"));
-            }
+        if fs::symlink_metadata(&temporary).is_ok()
+            && let Err(cleanup) = fs::remove_file(&temporary)
+        {
+            cleanup_errors.push(format!("remove temporary: {cleanup}"));
         }
         if let Err(cleanup) =
             File::open(out).and_then(|directory| directory.sync_all())
@@ -9929,13 +9755,13 @@ fn artifact_manifest(config: &Config) -> AppResult<BTreeMap<String, String>> {
         ("strace_tool", &Some(config.strace_tool.clone())),
         ("systemd_run_tool", &Some(config.systemd_run_tool.clone())),
     ] {
-        if let Some(path) = path {
-            if path.is_file() {
-                manifest.insert(
-                    format!("{name}:{}", path.display()),
-                    sha256_file(path)?,
-                );
-            }
+        if let Some(path) = path
+            && path.is_file()
+        {
+            manifest.insert(
+                format!("{name}:{}", path.display()),
+                sha256_file(path)?,
+            );
         }
     }
     Ok(manifest)
@@ -9954,73 +9780,34 @@ struct FreezeEvidence {
 }
 
 fn is_native_tool_override_environment_key(key: &[u8]) -> bool {
-    const STEMS: &[&[u8]] = &[
-        b"CC",
-        b"CXX",
-        b"CPP",
-        b"AR",
-        b"RANLIB",
-        b"LD",
-        b"NM",
-        b"OBJCOPY",
-        b"OBJDUMP",
-        b"STRIP",
-        b"CFLAGS",
-        b"CXXFLAGS",
-        b"CPPFLAGS",
-        b"LDFLAGS",
-        b"ARFLAGS",
-        b"RANLIBFLAGS",
-        b"CXXSTDLIB",
-        b"NVCC",
-        b"NVFLAGS",
-    ];
-    STEMS.iter().any(|stem| {
-        key == *stem
+    NATIVE_TOOLS.iter().any(|stem| {
+        let stem = stem.as_bytes();
+        key == stem
             || key
-                .strip_prefix(*stem)
+                .strip_prefix(stem)
                 .is_some_and(|suffix| suffix.starts_with(b"_"))
             || key
-                .strip_suffix(*stem)
+                .strip_suffix(stem)
                 .is_some_and(|prefix| prefix.ends_with(b"_"))
     })
 }
 
 fn is_codegen_override_environment_key(key: &OsStr) -> bool {
     let key = key.as_bytes();
-    const EXACT: &[&[u8]] = &[
-        b"RUSTFLAGS",
-        b"CARGO_ENCODED_RUSTFLAGS",
-        b"RUSTDOC",
-        b"RUSTDOCFLAGS",
-        b"CARGO_ENCODED_RUSTDOCFLAGS",
-        b"RUSTC",
-        b"RUSTC_BOOTSTRAP",
-        b"RUSTC_WRAPPER",
-        b"RUSTC_WORKSPACE_WRAPPER",
-        b"RUSTUP_HOME",
-        b"RUSTUP_TOOLCHAIN",
-        b"CARGO_HOME",
-        b"CARGO_INCREMENTAL",
-        b"CARGO_TARGET_DIR",
-        b"CRATE_CC_NO_DEFAULTS",
-        b"CC_ENABLE_DEBUG_OUTPUT",
-        b"CC_KNOWN_WRAPPER_CUSTOM",
-        b"CC_SHELL_ESCAPED_FLAGS",
-        b"CROSS_COMPILE",
-        b"WASI_SYSROOT",
-        b"WASM_MUSL_SYSROOT",
-    ];
-    EXACT.contains(&key)
+    CODEGEN_VARIABLES.contains(&key)
         || key.starts_with(b"CARGO_BUILD_")
         || key.starts_with(b"CARGO_PROFILE_")
         || key.starts_with(b"CARGO_TARGET_")
         || is_native_tool_override_environment_key(key)
 }
 
-fn ambient_codegen_overrides() -> Vec<(OsString, OsString)> {
-    let mut overrides: Vec<_> = wasm_direct_example_base::environment()
+fn ambient_codegen_overrides(settings: &Settings) -> Vec<(OsString, OsString)> {
+    let mut overrides: Vec<_> = settings
+        .build_variables
+        .0
+        .iter()
         .filter(|(key, _)| is_codegen_override_environment_key(key))
+        .cloned()
         .collect();
     overrides.sort_by(|(left, _), (right, _)| {
         left.as_os_str()
@@ -10030,7 +9817,10 @@ fn ambient_codegen_overrides() -> Vec<(OsString, OsString)> {
     overrides
 }
 
-fn clear_codegen_override_environment(command: &mut Command) {
+fn clear_codegen_override_environment(
+    command: &mut Command,
+    settings: &Settings,
+) {
     for key in [
         "RUSTFLAGS",
         "CARGO_ENCODED_RUSTFLAGS",
@@ -10043,13 +9833,14 @@ fn clear_codegen_override_environment(command: &mut Command) {
     ] {
         command.env_remove(key);
     }
-    for (key, _) in ambient_codegen_overrides() {
+    for (key, _) in ambient_codegen_overrides(settings) {
         command.env_remove(key);
     }
 }
 
 fn external_cargo_config_candidates(
     repo: &Path,
+    settings: &Settings,
 ) -> AppResult<Vec<(String, PathBuf)>> {
     let allowed_repository_config = repo.join(".cargo/config.toml");
     let mut candidates: BTreeMap<PathBuf, BTreeSet<String>> = BTreeMap::new();
@@ -10066,20 +9857,19 @@ fn external_cargo_config_candidates(
         }
         ancestor = directory.parent();
     }
-    let cargo_home = match wasm_direct_example_base::setting_os("CARGO_HOME") {
+    let cargo_home = match &settings.cargo_home {
         Some(path) => {
-            let path = PathBuf::from(path);
             if path.is_absolute() {
-                path
+                path.clone()
             } else {
                 repo.join(path)
             }
         }
-        None => PathBuf::from(
-            wasm_direct_example_base::setting_os("HOME")
-                .ok_or("HOME and CARGO_HOME are both unset")?,
-        )
-        .join(".cargo"),
+        None => settings
+            .home
+            .as_ref()
+            .ok_or("HOME and CARGO_HOME are both unset")?
+            .join(".cargo"),
     };
     for name in ["config.toml", "config"] {
         let path = cargo_home.join(name);
@@ -10098,8 +9888,11 @@ fn external_cargo_config_candidates(
         .collect())
 }
 
-fn external_cargo_config_absent(repo: &Path) -> AppResult<bool> {
-    for (_, path) in external_cargo_config_candidates(repo)? {
+fn external_cargo_config_absent(
+    repo: &Path,
+    settings: &Settings,
+) -> AppResult<bool> {
+    for (_, path) in external_cargo_config_candidates(repo, settings)? {
         match fs::symlink_metadata(&path) {
             Ok(_) => return Ok(false),
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -10122,7 +9915,9 @@ fn write_external_cargo_config_evidence(config: &Config) -> AppResult<bool> {
         &["discovery", "path", "state", "sha256"],
     )?;
     let mut absent = true;
-    for (discovery, path) in external_cargo_config_candidates(&config.repo)? {
+    for (discovery, path) in
+        external_cargo_config_candidates(&config.repo, &config.settings)?
+    {
         let (state, digest) = match fs::symlink_metadata(&path) {
             Ok(metadata) => {
                 absent = false;
@@ -10182,7 +9977,7 @@ fn write_build_override_environment_evidence(
     if overrides.is_empty() {
         csv.record([
             "none",
-            &sha256_bytes(b""),
+            &sha256_hex(b""),
             "0",
             if config.dry_run {
                 "not_spawned_dry_run"
@@ -10194,7 +9989,7 @@ fn write_build_override_environment_evidence(
         for (key, value) in overrides {
             csv.record([
                 key.to_string_lossy().as_ref(),
-                sha256_bytes(value.as_os_str().as_bytes()).as_str(),
+                sha256_hex(value.as_os_str().as_bytes()).as_str(),
                 value.as_os_str().as_bytes().len().to_string().as_str(),
                 if config.dry_run {
                     "not_spawned_dry_run"
@@ -10209,9 +10004,9 @@ fn write_build_override_environment_evidence(
 
 /// Drops every artifact path the invocation supplied on the command line.
 ///
-/// Experiment artifacts are invocation-owned: a CLI path is accepted only for
-/// backward-compatible scheduling syntax and never enters final evidence, so
-/// the frozen configuration answers with none of them.
+/// Experiment artifacts are invocation-owned: a CLI path serves the
+/// scheduling syntax alone and stays outside the final record, so the frozen
+/// configuration answers with none of them.
 fn clear_invocation_owned_artifacts(config: &mut Config) {
     config.runner = None;
     config.foldpipe = None;
@@ -10225,7 +10020,7 @@ fn freeze_artifacts(
     config: &mut Config,
     source_manifest: &BTreeMap<String, String>,
 ) -> AppResult<FreezeEvidence> {
-    let build_overrides = ambient_codegen_overrides();
+    let build_overrides = ambient_codegen_overrides(&config.settings);
     write_build_override_environment_evidence(config, &build_overrides)?;
     let external_cargo_config_absent =
         write_external_cargo_config_evidence(config)?;
@@ -10441,6 +10236,7 @@ fn freeze_artifacts(
     }
     let time_before = PinnedToolIdentity::capture(
         &config.repo,
+        &config.settings,
         &config.time_tool_identity.path,
         &["--version"],
         "gnu-time-freeze-before",
@@ -10457,6 +10253,7 @@ fn freeze_artifacts(
     if sha256_file(&config.time_tool)? != config.time_tool_identity.sha256
         || PinnedToolIdentity::capture(
             &config.repo,
+            &config.settings,
             &config.time_tool_identity.path,
             &["--version"],
             "gnu-time-freeze-after",
@@ -10466,6 +10263,7 @@ fn freeze_artifacts(
     }
     let strace_before = PinnedToolIdentity::capture(
         &config.repo,
+        &config.settings,
         &config.strace_tool_identity.path,
         &["--version"],
         "strace-freeze-before",
@@ -10482,6 +10280,7 @@ fn freeze_artifacts(
     if sha256_file(&config.strace_tool)? != config.strace_tool_identity.sha256
         || PinnedToolIdentity::capture(
             &config.repo,
+            &config.settings,
             &config.strace_tool_identity.path,
             &["--version"],
             "strace-freeze-after",
@@ -10491,6 +10290,7 @@ fn freeze_artifacts(
     }
     let systemd_run_before = PinnedToolIdentity::capture(
         &config.repo,
+        &config.settings,
         &config.systemd_run_tool_identity.path,
         &["--version"],
         "systemd-run-freeze-before",
@@ -10510,6 +10310,7 @@ fn freeze_artifacts(
         != config.systemd_run_tool_identity.sha256
         || PinnedToolIdentity::capture(
             &config.repo,
+            &config.settings,
             &config.systemd_run_tool_identity.path,
             &["--version"],
             "systemd-run-freeze-after",
@@ -10695,13 +10496,15 @@ fn fresh_build_owned_artifacts(
     config: &mut Config,
     initial_source: &BTreeMap<String, String>,
 ) -> AppResult<(PathBuf, bool)> {
-    if !external_cargo_config_absent(&config.repo)? {
+    if !external_cargo_config_absent(&config.repo, &config.settings)? {
         return Err(
             "external Cargo config is present before fresh build".into()
         );
     }
     config.toolchain.validate()?;
-    if ToolchainIdentity::capture(&config.repo)? != config.toolchain {
+    if ToolchainIdentity::capture(&config.repo, &config.settings)?
+        != config.toolchain
+    {
         return Err(
             "canonical Cargo/rustc identity differs before fresh build".into(),
         );
@@ -10747,7 +10550,11 @@ fn fresh_build_owned_artifacts(
             "--bin",
             "cxl-guest-runner",
         ]);
-    configure_canonical_toolchain_environment(&mut native, &config.toolchain)?;
+    configure_canonical_toolchain_environment(
+        &mut native,
+        &config.toolchain,
+        &config.settings,
+    )?;
     let native_result = run_bracketed_build(
         config,
         initial_source,
@@ -10757,12 +10564,14 @@ fn fresh_build_owned_artifacts(
         &logs.join("fresh-build-native.stdout"),
         &logs.join("fresh-build-native.stderr"),
     )?;
-    if !external_cargo_config_absent(&config.repo)? {
+    if !external_cargo_config_absent(&config.repo, &config.settings)? {
         return Err(
             "external Cargo config appeared during fresh native build".into()
         );
     }
-    if ToolchainIdentity::capture(&config.repo)? != config.toolchain {
+    if ToolchainIdentity::capture(&config.repo, &config.settings)?
+        != config.toolchain
+    {
         return Err(
             "canonical Cargo/rustc identity changed during fresh native build"
                 .into(),
@@ -10796,7 +10605,11 @@ fn fresh_build_owned_artifacts(
         ])
         .arg(&target)
         .args(["--package", "demo-epipe-guest", "--no-default-features"]);
-    configure_canonical_toolchain_environment(&mut guest, &config.toolchain)?;
+    configure_canonical_toolchain_environment(
+        &mut guest,
+        &config.toolchain,
+        &config.settings,
+    )?;
     let guest_result = run_bracketed_build(
         config,
         initial_source,
@@ -10806,12 +10619,14 @@ fn fresh_build_owned_artifacts(
         &logs.join("fresh-build-wasm.stdout"),
         &logs.join("fresh-build-wasm.stderr"),
     )?;
-    if !external_cargo_config_absent(&config.repo)? {
+    if !external_cargo_config_absent(&config.repo, &config.settings)? {
         return Err(
             "external Cargo config appeared during fresh Wasm build".into()
         );
     }
-    if ToolchainIdentity::capture(&config.repo)? != config.toolchain {
+    if ToolchainIdentity::capture(&config.repo, &config.settings)?
+        != config.toolchain
+    {
         return Err(
             "canonical Cargo/rustc identity changed during fresh Wasm build"
                 .into(),
@@ -10852,44 +10667,10 @@ fn fresh_build_owned_artifacts(
     ] {
         require_file(path.map(PathBuf::as_path), name)?;
     }
-    verify_fresh_auxiliary_binding(config, &logs)?;
     Ok((
         target,
         native_result.fallback_used || guest_result.fallback_used,
     ))
-}
-
-fn verify_fresh_auxiliary_binding(
-    config: &Config,
-    logs: &Path,
-) -> AppResult<()> {
-    let stdout = logs.join("fresh-auxiliary-source-binding.stdout");
-    let stderr = logs.join("fresh-auxiliary-source-binding.stderr");
-    let mut command = Command::new(&config.self_executable);
-    command.arg("__source-binding");
-    let result =
-        run_command_group(command, Duration::from_secs(5), &stdout, &stderr)?;
-    if result.timed_out
-        || result.descendants_cleaned
-        || !result.status.success()
-    {
-        return Err(
-            "fresh auxiliary binary failed embedded-source challenge".into()
-        );
-    }
-    let line = fs::read_to_string(&stdout)
-        .map_err(|e| format!("read fresh auxiliary binding: {e}"))?;
-    let expected = format!(
-        "AUX_SOURCE_BINDING v=1 sha256={} bytes={}\n",
-        sha256_bytes(EMBEDDED_SELF_SOURCE),
-        EMBEDDED_SELF_SOURCE.len()
-    );
-    if line != expected {
-        return Err(format!(
-            "fresh auxiliary embedded-source record mismatch: observed={line:?} expected={expected:?}"
-        ));
-    }
-    Ok(())
 }
 
 fn write_tool_versions(config: &Config, directory: &Path) -> AppResult<()> {
@@ -11067,16 +10848,20 @@ fn validate_artifact_source_binding(
         }
     }
     let required = match name {
-        "self_executable" => {
-            Some("examples/cxl-experiments/runner/src/bin/epipe_auxiliary_campaign.rs")
-        }
+        "self_executable" => Some(
+            "examples/cxl-experiments/runner/src/bin/epipe_auxiliary_campaign.rs",
+        ),
         "runner" => Some("contrib/demo-cxl-guest-runner/src/main.rs"),
-        "foldpipe" => Some("examples/cxl-experiments/runner/src/bin/foldpipe.rs"),
-        "foldwindow" => Some("examples/cxl-experiments/runner/src/bin/foldwindow.rs"),
-        "guest_wasm" => Some("contrib/demo-epipe-guest/src/lib.rs"),
-        "primary" => {
-            Some("examples/cxl-experiments/runner/src/bin/epipe_primary_campaign.rs")
+        "foldpipe" => {
+            Some("examples/cxl-experiments/runner/src/bin/foldpipe.rs")
         }
+        "foldwindow" => {
+            Some("examples/cxl-experiments/runner/src/bin/foldwindow.rs")
+        }
+        "guest_wasm" => Some("contrib/demo-epipe-guest/src/lib.rs"),
+        "primary" => Some(
+            "examples/cxl-experiments/runner/src/bin/epipe_primary_campaign.rs",
+        ),
         _ => None,
     };
     if local.is_empty() || required.is_some_and(|path| !local.contains(path)) {
@@ -11380,15 +11165,8 @@ fn write_manifest(
     Ok(())
 }
 
-fn sha256_bytes(bytes: &[u8]) -> String {
-    let mut state = Sha256::new();
-    state.update(bytes);
-    hex(&state.finish())
-}
-
-fn verify_embedded_self_source(
-    config: &Config,
-) -> AppResult<(PathBuf, String)> {
+/// Reads the driver source and answers its path, SHA-256 and byte count.
+fn read_self_source(config: &Config) -> AppResult<(PathBuf, String, usize)> {
     let path = config.repo.join(
         "examples/cxl-experiments/runner/src/bin/epipe_auxiliary_campaign.rs",
     );
@@ -11404,13 +11182,7 @@ fn verify_embedded_self_source(
     let bytes = fs::read(&path).map_err(|e| {
         format!("read auxiliary driver source {}: {e}", path.display())
     })?;
-    if bytes != EMBEDDED_SELF_SOURCE {
-        return Err(format!(
-            "running auxiliary binary is not byte-bound to live source {}",
-            path.display()
-        ));
-    }
-    Ok((path, sha256_bytes(&bytes)))
+    Ok((path, sha256_hex(&bytes), bytes.len()))
 }
 
 fn create_source_snapshot(
@@ -11443,7 +11215,7 @@ fn create_source_snapshot(
         let bytes = fs::read(&source).map_err(|e| {
             format!("read source snapshot input {}: {e}", source.display())
         })?;
-        if sha256_bytes(&bytes) != *expected_hash {
+        if sha256_hex(&bytes) != *expected_hash {
             return Err(format!(
                 "source changed while snapshotting: {}",
                 source.display()
@@ -11588,170 +11360,11 @@ fn snapshot_manifest<'a>(
     Ok(manifest)
 }
 
-#[derive(Clone)]
-struct Sha256 {
-    state: [u32; 8],
-    length_bytes: u64,
-    buffer: [u8; 64],
-    buffered: usize,
-}
-
-impl Sha256 {
-    fn new() -> Self {
-        Self {
-            state: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f,
-                0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-            ],
-            length_bytes: 0,
-            buffer: [0; 64],
-            buffered: 0,
-        }
-    }
-
-    fn update(&mut self, mut input: &[u8]) {
-        self.length_bytes = self
-            .length_bytes
-            .checked_add(input.len() as u64)
-            .expect("SHA-256 input exceeds u64 bytes");
-        if self.buffered != 0 {
-            let take = (64 - self.buffered).min(input.len());
-            self.buffer[self.buffered..self.buffered + take]
-                .copy_from_slice(&input[..take]);
-            self.buffered += take;
-            input = &input[take..];
-            if self.buffered == 64 {
-                let block = self.buffer;
-                self.compress(&block);
-                self.buffered = 0;
-            } else {
-                return;
-            }
-        }
-        while input.len() >= 64 {
-            let block: &[u8; 64] =
-                input[..64].try_into().expect("64-byte slice");
-            self.compress(block);
-            input = &input[64..];
-        }
-        self.buffer[..input.len()].copy_from_slice(input);
-        self.buffered = input.len();
-    }
-
-    fn finish(mut self) -> [u8; 32] {
-        let bit_length = self
-            .length_bytes
-            .checked_mul(8)
-            .expect("SHA-256 bit length overflow");
-        self.buffer[self.buffered] = 0x80;
-        self.buffered += 1;
-        if self.buffered > 56 {
-            self.buffer[self.buffered..].fill(0);
-            let block = self.buffer;
-            self.compress(&block);
-            self.buffer = [0; 64];
-        } else {
-            self.buffer[self.buffered..56].fill(0);
-        }
-        self.buffer[56..64].copy_from_slice(&bit_length.to_be_bytes());
-        let block = self.buffer;
-        self.compress(&block);
-        let mut digest = [0u8; 32];
-        for (chunk, word) in digest.chunks_exact_mut(4).zip(self.state) {
-            chunk.copy_from_slice(&word.to_be_bytes());
-        }
-        digest
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        const K: [u32; 64] = [
-            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b,
-            0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
-            0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7,
-            0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
-            0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152,
-            0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
-            0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
-            0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
-            0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
-            0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
-            0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-        ];
-        let mut w = [0u32; 64];
-        for (word, chunk) in w[..16].iter_mut().zip(block.chunks_exact(4)) {
-            *word = u32::from_be_bytes(chunk.try_into().expect("4-byte word"));
-        }
-        for i in 16..64 {
-            let s0 = w[i - 15].rotate_right(7)
-                ^ w[i - 15].rotate_right(18)
-                ^ (w[i - 15] >> 3);
-            let s1 = w[i - 2].rotate_right(17)
-                ^ w[i - 2].rotate_right(19)
-                ^ (w[i - 2] >> 10);
-            w[i] = w[i - 16]
-                .wrapping_add(s0)
-                .wrapping_add(w[i - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] =
-            self.state;
-        for i in 0..64 {
-            let s1 =
-                e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let t1 = h
-                .wrapping_add(s1)
-                .wrapping_add(ch)
-                .wrapping_add(K[i])
-                .wrapping_add(w[i]);
-            let s0 =
-                a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let t2 = s0.wrapping_add(maj);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(t1);
-            d = c;
-            c = b;
-            b = a;
-            a = t1.wrapping_add(t2);
-        }
-        for (state, value) in
-            self.state.iter_mut().zip([a, b, c, d, e, f, g, h])
-        {
-            *state = state.wrapping_add(value);
-        }
-    }
-}
-
 fn sha256_file(path: &Path) -> AppResult<String> {
-    let mut file = File::open(path)
+    let file = File::open(path)
         .map_err(|e| format!("open {} for SHA-256: {e}", path.display()))?;
-    let mut state = Sha256::new();
-    let mut buffer = [0u8; 128 * 1024];
-    loop {
-        let count = file
-            .read(&mut buffer)
-            .map_err(|e| format!("read {} for SHA-256: {e}", path.display()))?;
-        if count == 0 {
-            break;
-        }
-        state.update(&buffer[..count]);
-    }
-    Ok(hex(&state.finish()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        output.push(char::from(DIGITS[usize::from(byte >> 4)]));
-        output.push(char::from(DIGITS[usize::from(byte & 0xf)]));
-    }
-    output
+    sha256_read(file)
+        .map_err(|e| format!("read {} for SHA-256: {e}", path.display()))
 }
 
 fn ensure_payload(path: &Path, bytes: u64, seed: u64) -> AppResult<String> {
@@ -11774,7 +11387,7 @@ fn ensure_payload(path: &Path, bytes: u64, seed: u64) -> AppResult<String> {
     let mut buffer = vec![0u8; 1024 * 1024];
     let mut remaining = bytes;
     while remaining != 0 {
-        let count = usize::try_from(remaining.min(buffer.len() as u64))
+        let count = usize::try_from(remaining.min(buffer.len().to_u64()))
             .expect("bounded buffer length");
         for chunk in buffer[..count].chunks_mut(8) {
             let word = rng.next().to_le_bytes();
@@ -11783,7 +11396,7 @@ fn ensure_payload(path: &Path, bytes: u64, seed: u64) -> AppResult<String> {
         writer
             .write_all(&buffer[..count])
             .map_err(|e| format!("write payload {}: {e}", path.display()))?;
-        remaining -= count as u64;
+        remaining -= count.to_u64();
     }
     writer
         .flush()
@@ -11797,16 +11410,16 @@ fn seeded_payload_sha256(bytes: u64, seed: u64) -> String {
     let mut buffer = vec![0u8; 1024 * 1024];
     let mut remaining = bytes;
     while remaining != 0 {
-        let count = usize::try_from(remaining.min(buffer.len() as u64))
+        let count = usize::try_from(remaining.min(buffer.len().to_u64()))
             .expect("bounded buffer length");
         for chunk in buffer[..count].chunks_mut(8) {
             let word = rng.next().to_le_bytes();
             chunk.copy_from_slice(&word[..chunk.len()]);
         }
         state.update(&buffer[..count]);
-        remaining -= count as u64;
+        remaining -= count.to_u64();
     }
-    hex(&state.finish())
+    hex(&state.finalize())
 }
 
 fn fresh_nonzero_run_tag() -> AppResult<u64> {
@@ -11917,25 +11530,14 @@ fn resident_page_count(
 }
 
 fn sha256_file_handle(file: &File, scope: &str) -> AppResult<String> {
-    let mut reader = BufReader::new(
-        file.try_clone()
-            .map_err(|error| format!("clone {scope} for SHA-256: {error}"))?,
-    );
+    let mut reader = file
+        .try_clone()
+        .map_err(|error| format!("clone {scope} for SHA-256: {error}"))?;
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|error| format!("seek {scope} for SHA-256: {error}"))?;
-    let mut state = Sha256::new();
-    let mut buffer = [0_u8; 128 * 1024];
-    loop {
-        let count = reader
-            .read(&mut buffer)
-            .map_err(|error| format!("read {scope} for SHA-256: {error}"))?;
-        if count == 0 {
-            break;
-        }
-        state.update(&buffer[..count]);
-    }
-    Ok(hex(&state.finish()))
+    sha256_read(reader)
+        .map_err(|error| format!("read {scope} for SHA-256: {error}"))
 }
 
 impl PinnedProfilePayload {
@@ -12296,7 +11898,7 @@ fn validate_cgroup_memory_peak(
         || peak.cgroup_peak_bytes == 0
         || peak.cgroup_max_members == 0
         || peak.cgroup_pids_peak == 0
-        || peak.cgroup_pids_peak < peak.cgroup_max_members as u64
+        || peak.cgroup_pids_peak < peak.cgroup_max_members.to_u64()
     {
         return Err(
             "cgroup-v2 memory scope snapshot is structurally incomplete".into(),
@@ -12346,7 +11948,7 @@ fn memory_control_snapshot_pass(
         return false;
     }
     if split {
-        peak.cgroup_pids_peak >= min_split_members as u64
+        peak.cgroup_pids_peak >= min_split_members.to_u64()
             && peak.cgroup_max_members >= min_split_members
     } else {
         peak.cgroup_max_members >= 1
@@ -12438,7 +12040,7 @@ fn run_landlock_live_control(config: &Config, logs: &Path) -> AppResult<bool> {
             .join("validate_v25_guest_landlock_cgroup_control.csv"),
         &PROFILE_LANDLOCK_CONTROL_HEADER,
     )?;
-    let rule_sha256 = sha256_bytes(LANDLOCK_RULE_SCHEMA.as_bytes());
+    let rule_sha256 = sha256_hex(LANDLOCK_RULE_SCHEMA.as_bytes());
     if config.dry_run {
         csv.record([
             "landlock_direct_cgroup_file_write_open".into(),
@@ -12731,8 +12333,8 @@ fn run_memory_sampler_controls(
         let peak = result.memory_peak.as_ref().unwrap_or(&empty);
         let delta = peak.cgroup_peak_bytes.saturating_sub(baseline_peak);
         let allocation_visible = requested == 0
-            || delta as f64
-                >= requested as f64
+            || delta.to_f64_rounded()
+                >= requested.to_f64_rounded()
                     * config.profile_memory_control_min_delta_ratio;
         let pass = memory_control_snapshot_pass(
             &result,
@@ -12895,7 +12497,7 @@ fn run_profile(config: &Config, logs: &Path) -> AppResult<(usize, bool)> {
         let payload_hash = ensure_payload(
             &payload,
             stream_bytes,
-            config.payload_seed ^ index as u64,
+            config.payload_seed ^ index.to_u64(),
         )?;
         let folds = [Fold::Fnv, Fold::Crc32c]
             .into_iter()
@@ -12909,7 +12511,10 @@ fn run_profile(config: &Config, logs: &Path) -> AppResult<(usize, bool)> {
     let executable = &config.self_executable;
     for (index, row) in schedule.iter().enumerate() {
         let label = profile_schedule_label(row);
-        eprintln!("[{}] profile start {label}", utc_unix_ns());
+        ::wasm_direct_core::tracing::info!(
+            "[{}] profile start {label}",
+            utc_unix_ns()
+        );
         let time_path = logs.join(format!("profile.{label}.time.csv"));
         let stdout_path = logs.join(format!("profile.{label}.stdout"));
         let stderr_path = logs.join(format!("profile.{label}.stderr"));
@@ -13093,7 +12698,7 @@ fn run_profile(config: &Config, logs: &Path) -> AppResult<(usize, bool)> {
             },
         ))?;
         discard_file(&region);
-        eprintln!(
+        ::wasm_direct_core::tracing::info!(
             "[{}] profile done {label} status={status} wall={:.6}",
             utc_unix_ns(),
             result.wall.as_secs_f64()
@@ -13126,203 +12731,6 @@ fn run_profile(config: &Config, logs: &Path) -> AppResult<(usize, bool)> {
             && memory_controls_pass
             && landlock_control_pass,
     ))
-}
-
-#[cfg(test)]
-fn transport_capacity_ok(
-    stderr_path: &Path,
-    arm: Arm,
-    declared: u64,
-) -> AppResult<()> {
-    let text = fs::read_to_string(stderr_path).map_err(|e| {
-        format!("read transport diagnostics {}: {e}", stderr_path.display())
-    })?;
-    let kind = match arm {
-        Arm::Pipe => "pipe",
-        Arm::Tcp => "tcp",
-        _ => return Ok(()),
-    };
-    let expected: BTreeSet<(String, String)> = match arm {
-        Arm::Pipe => vec![("stamp", "pipe"), ("verify", "pipe")],
-        Arm::Tcp => vec![
-            ("connect", "send"),
-            ("connect", "receive"),
-            ("accept", "send"),
-            ("accept", "receive"),
-        ],
-        _ => unreachable!(),
-    }
-    .into_iter()
-    .map(|(endpoint, direction)| (endpoint.into(), direction.into()))
-    .collect();
-    let mut seen = BTreeSet::new();
-    for line in text
-        .lines()
-        .filter(|line| line.contains("transport-buffer"))
-    {
-        let fields = diagnostic_fields(line)?;
-        if fields.get("kind") != Some(&kind) {
-            continue;
-        }
-        let endpoint = fields
-            .get("endpoint")
-            .ok_or("transport record lacks endpoint")?
-            .to_string();
-        let direction = if arm == Arm::Tcp {
-            fields
-                .get("direction")
-                .ok_or("TCP transport record lacks direction")?
-                .to_string()
-        } else {
-            "pipe".to_string()
-        };
-        let expected_fields: BTreeSet<&str> = if arm == Arm::Tcp {
-            [
-                "kind",
-                "endpoint",
-                "direction",
-                "requested-bytes",
-                "set",
-                "effective-bytes",
-            ]
-            .into_iter()
-            .collect()
-        } else {
-            [
-                "kind",
-                "endpoint",
-                "requested-bytes",
-                "set",
-                "effective-bytes",
-            ]
-            .into_iter()
-            .collect()
-        };
-        if fields.keys().copied().collect::<BTreeSet<_>>() != expected_fields {
-            return Err(format!(
-                "transport record has noncanonical fields: {line}"
-            ));
-        }
-        if !seen.insert((endpoint.clone(), direction.clone())) {
-            return Err(format!(
-                "duplicate transport record endpoint={endpoint} direction={direction}"
-            ));
-        }
-        let requested = fields
-            .get("requested-bytes")
-            .and_then(|v| v.parse::<u64>().ok());
-        let effective = fields
-            .get("effective-bytes")
-            .and_then(|v| v.parse::<u64>().ok());
-        let set_ok = fields.get("set").is_some_and(|v| v.starts_with("ok("));
-        if requested != Some(declared)
-            || effective.is_none_or(|value| value < declared)
-            || !set_ok
-        {
-            return Err(format!(
-                "record endpoint={endpoint} direction={direction} has requested={requested:?}, effective={effective:?}, set_ok={set_ok}; declared={declared}",
-            ));
-        }
-    }
-    if seen != expected {
-        return Err(format!(
-            "transport record keys differ: observed={seen:?}, expected={expected:?}"
-        ));
-    }
-    if arm == Arm::Tcp {
-        let mut nodelay = BTreeSet::new();
-        for line in text
-            .lines()
-            .filter(|line| line.contains("transport-option"))
-        {
-            let fields = diagnostic_fields(line)?;
-            let expected_fields: BTreeSet<&str> = [
-                "kind",
-                "endpoint",
-                "option",
-                "requested",
-                "set",
-                "effective",
-            ]
-            .into_iter()
-            .collect();
-            if fields.keys().copied().collect::<BTreeSet<_>>()
-                != expected_fields
-            {
-                return Err(format!(
-                    "TCP_NODELAY record has noncanonical fields: {line}"
-                ));
-            }
-            if fields.get("kind") != Some(&"tcp")
-                || fields.get("option") != Some(&"TCP_NODELAY")
-            {
-                continue;
-            }
-            let endpoint = fields
-                .get("endpoint")
-                .ok_or("TCP_NODELAY record lacks endpoint")?
-                .to_string();
-            if !nodelay.insert(endpoint.clone()) {
-                return Err(format!(
-                    "duplicate TCP_NODELAY record endpoint={endpoint}"
-                ));
-            }
-            if fields.get("requested") != Some(&"true")
-                || fields.get("set") != Some(&"ok")
-                || fields.get("effective") != Some(&"true")
-            {
-                return Err(format!(
-                    "TCP_NODELAY not requested/set/effective endpoint={endpoint}"
-                ));
-            }
-        }
-        let expected_nodelay: BTreeSet<String> = ["connect", "accept"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        if nodelay != expected_nodelay {
-            return Err(format!(
-                "TCP_NODELAY endpoints differ: observed={nodelay:?}, expected={expected_nodelay:?}"
-            ));
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-fn diagnostic_fields(line: &str) -> AppResult<BTreeMap<&str, &str>> {
-    let mut fields = BTreeMap::new();
-    for token in line.split_whitespace() {
-        if let Some((key, value)) = token.split_once('=') {
-            if key.is_empty()
-                || value.is_empty()
-                || fields.insert(key, value).is_some()
-            {
-                return Err(format!(
-                    "duplicate/empty diagnostic field in {line:?}"
-                ));
-            }
-        }
-    }
-    Ok(fields)
-}
-
-#[cfg(test)]
-#[derive(Debug, PartialEq, Eq)]
-struct ControlTerminalRecord {
-    role: String,
-    origin: String,
-    run_tag: u64,
-    observed_bytes: u64,
-    fold: String,
-    fold_value: u64,
-    transport: String,
-    endpoint: String,
-    direction: String,
-    requested: u64,
-    effective: u64,
-    set_ok: String,
-    nodelay: String,
 }
 
 fn canonical_decimal_u64(name: &str, value: &str) -> AppResult<u64> {
@@ -13359,7 +12767,7 @@ fn canonical_decimal_i128(name: &str, value: &str) -> AppResult<i128> {
 }
 
 fn primary_seconds_from_ns(elapsed_ns: u64) -> f64 {
-    elapsed_ns as f64 / 1_000_000_000.0
+    elapsed_ns.to_f64_rounded() / 1_000_000_000.0
 }
 
 fn validate_primary_trial_timing(
@@ -13414,68 +12822,6 @@ fn canonical_binary_flag(name: &str, value: &str) -> AppResult<bool> {
     }
 }
 
-#[cfg(test)]
-fn parse_control_terminal_record(
-    line: &str,
-) -> AppResult<ControlTerminalRecord> {
-    let fields: Vec<&str> = line.split_whitespace().collect();
-    if fields.len() != 16 || fields[0] != "EPIPE_TERMINAL" {
-        return Err(format!("malformed control terminal record: {line:?}"));
-    }
-    let expected_keys = [
-        "v",
-        "role",
-        "origin",
-        "run_tag",
-        "observed_bytes",
-        "fold",
-        "fold_value",
-        "terminal",
-        "transport",
-        "endpoint",
-        "direction",
-        "requested",
-        "effective",
-        "set_ok",
-        "nodelay",
-    ];
-    let mut values = Vec::with_capacity(expected_keys.len());
-    for (field, expected_key) in fields[1..].iter().zip(expected_keys) {
-        let (key, value) = field.split_once('=').ok_or_else(|| {
-            format!("control terminal field lacks '=': {field:?}")
-        })?;
-        if key != expected_key || value.is_empty() {
-            return Err(format!(
-                "control terminal schema mismatch: observed={field:?} expected_key={expected_key}"
-            ));
-        }
-        values.push(value);
-    }
-    if values[0] != "1" || values[7] != "success" {
-        return Err(format!(
-            "unsupported/non-success control terminal record: {line:?}"
-        ));
-    }
-    Ok(ControlTerminalRecord {
-        role: values[1].into(),
-        origin: values[2].into(),
-        run_tag: canonical_decimal_u64("control run_tag", values[3])?,
-        observed_bytes: canonical_decimal_u64(
-            "control observed_bytes",
-            values[4],
-        )?,
-        fold: values[5].into(),
-        fold_value: canonical_decimal_u64("control fold_value", values[6])?,
-        transport: values[8].into(),
-        endpoint: values[9].into(),
-        direction: values[10].into(),
-        requested: canonical_decimal_u64("control requested", values[11])?,
-        effective: canonical_decimal_u64("control effective", values[12])?,
-        set_ok: values[13].into(),
-        nodelay: values[14].into(),
-    })
-}
-
 fn read_terminal_union(
     stdout_path: &Path,
     stderr_path: &Path,
@@ -13507,122 +12853,6 @@ fn terminal_marker_lines(text: &str) -> AppResult<Vec<&str>> {
         lines.push(line);
     }
     Ok(lines)
-}
-
-#[cfg(test)]
-fn validate_control_terminal_records(
-    channels: (&Path, &Path),
-    arm: Arm,
-    run_tag: u64,
-    observed_bytes: u64,
-    fold: Fold,
-    fold_value: u64,
-    requested_bytes: u64,
-) -> AppResult<(u64, usize)> {
-    let text = read_terminal_union(channels.0, channels.1)?;
-    let records = terminal_marker_lines(&text)?
-        .into_iter()
-        .map(parse_control_terminal_record)
-        .collect::<AppResult<Vec<_>>>()?;
-    let expected: BTreeSet<(String, String, String, String)> = match arm {
-        Arm::Window => vec![
-            ("producer", "window", "producer", "send"),
-            ("consumer", "window", "consumer", "receive"),
-        ],
-        Arm::Pipe => vec![
-            ("stamp", "pipe", "stamp", "send"),
-            ("verify", "pipe", "verify", "receive"),
-        ],
-        Arm::Tcp => vec![
-            ("stamp", "tcp", "connect", "send"),
-            ("stamp", "tcp", "connect", "receive"),
-            ("verify", "tcp", "accept", "send"),
-            ("verify", "tcp", "accept", "receive"),
-        ],
-        Arm::Guest | Arm::Host => {
-            return Err("ePipe arm passed to control terminal oracle".into());
-        }
-    }
-    .into_iter()
-    .map(|(role, origin, endpoint, direction)| {
-        (
-            role.to_string(),
-            origin.to_string(),
-            endpoint.to_string(),
-            direction.to_string(),
-        )
-    })
-    .collect();
-    if records.len() != expected.len() {
-        return Err(format!(
-            "{} terminal cardinality={}, expected {}",
-            arm.as_str(),
-            records.len(),
-            expected.len()
-        ));
-    }
-    let mut observed = BTreeSet::new();
-    for record in &records {
-        let key = (
-            record.role.clone(),
-            record.origin.clone(),
-            record.endpoint.clone(),
-            record.direction.clone(),
-        );
-        if !observed.insert(key.clone()) {
-            return Err(format!(
-                "duplicate {} terminal key {key:?}",
-                arm.as_str()
-            ));
-        }
-        if record.run_tag != run_tag
-            || record.run_tag == 0
-            || record.observed_bytes != observed_bytes
-            || record.fold != fold.as_str()
-            || record.fold_value != fold_value
-            || record.transport != arm.as_str()
-            || record.requested != requested_bytes
-            || record.effective < requested_bytes
-            || record.set_ok != "true"
-        {
-            return Err(format!(
-                "{} terminal disagrees with current invocation/input/geometry: {record:?}",
-                arm.as_str()
-            ));
-        }
-        match arm {
-            Arm::Window => {
-                if record.effective != requested_bytes || record.nodelay != "na"
-                {
-                    return Err(format!(
-                        "window terminal has non-exact capacity/NODELAY: {record:?}"
-                    ));
-                }
-            }
-            Arm::Pipe => {
-                if record.nodelay != "na" {
-                    return Err(format!(
-                        "pipe terminal has noncanonical NODELAY: {record:?}"
-                    ));
-                }
-            }
-            Arm::Tcp => {
-                if record.nodelay != "true" {
-                    return Err(format!(
-                        "TCP terminal lacks effective NODELAY: {record:?}"
-                    ));
-                }
-            }
-            Arm::Guest | Arm::Host => unreachable!(),
-        }
-    }
-    if observed != expected {
-        return Err(format!(
-            "{} terminal keys differ: observed={observed:?} expected={expected:?}",
-            arm.as_str()
-        ));
-    }
-    Ok((run_tag, records.len()))
 }
 
 fn profile_record(
@@ -13878,16 +13108,21 @@ fn summarize_profile(
                     return Err("resource-only profile summary encountered invalid scope, CPU time, or payload length".into());
                 }
                 cpu.push(cpu_seconds);
-                rss.push(parse_field_u64(row, "max_rss_kib")? as f64);
-                major_faults.push(parse_field_u64(row, "major_faults")? as f64);
-                minor_faults.push(parse_field_u64(row, "minor_faults")? as f64);
-                voluntary
-                    .push(parse_field_u64(row, "voluntary_context_switches")?
-                        as f64);
-                involuntary.push(parse_field_u64(
-                    row,
-                    "involuntary_context_switches",
-                )? as f64);
+                rss.push(parse_field_u64(row, "max_rss_kib")?.to_f64_rounded());
+                major_faults.push(
+                    parse_field_u64(row, "major_faults")?.to_f64_rounded(),
+                );
+                minor_faults.push(
+                    parse_field_u64(row, "minor_faults")?.to_f64_rounded(),
+                );
+                voluntary.push(
+                    parse_field_u64(row, "voluntary_context_switches")?
+                        .to_f64_rounded(),
+                );
+                involuntary.push(
+                    parse_field_u64(row, "involuntary_context_switches")?
+                        .to_f64_rounded(),
+                );
             }
             output.record([
                 "resource_only_actual_guest_command_tree".into(),
@@ -13949,21 +13184,6 @@ fn validate_profile_schedule_identity(
     Ok(())
 }
 
-const PROFILE_PROPOSITION_HEADER: [&str; 12] = [
-    "evidence_scope",
-    "declared_streams",
-    "expected_samples_per_size",
-    "observed_sizes",
-    "conservative_max_pair_slope_bytes_per_byte",
-    "max_allowed_pair_slope",
-    "largest_stream_bytes",
-    "largest_max_rss_kib",
-    "largest_rss_to_stream_ratio",
-    "max_allowed_largest_rss_ratio",
-    "profile_proposition_pass",
-    "failure_reason",
-];
-
 #[derive(Debug)]
 struct ProfileResourceOutcome {
     pass: bool,
@@ -14001,7 +13221,8 @@ fn profile_resource_outcome(
     let largest_ratio = if largest_stream_bytes == 0 {
         f64::INFINITY
     } else {
-        largest_max_rss_kib as f64 * 1024.0 / largest_stream_bytes as f64
+        largest_max_rss_kib.to_f64_rounded() * 1024.0
+            / largest_stream_bytes.to_f64_rounded()
     };
     let mut reasons = Vec::<String>::new();
     if declared_streams.len() < 2 {
@@ -14041,8 +13262,10 @@ fn profile_resource_outcome(
                 .saturating_mul(1024);
             let stream_growth = right_stream.saturating_sub(left_stream);
             if stream_growth > 0 {
-                max_pair_slope = max_pair_slope
-                    .max(rss_growth_bytes as f64 / stream_growth as f64);
+                max_pair_slope = max_pair_slope.max(
+                    rss_growth_bytes.to_f64_rounded()
+                        / stream_growth.to_f64_rounded(),
+                );
             }
         }
     }
@@ -14149,22 +13372,6 @@ fn write_dry_run_profile_proposition(config: &Config) -> AppResult<()> {
         "not_executed_dry_run".into(),
     ])
 }
-
-const PROFILE_CGROUP_PROPOSITION_HEADER: [&str; 13] = [
-    "evidence_scope",
-    "metric",
-    "declared_streams",
-    "expected_samples_per_size",
-    "observed_sizes",
-    "conservative_max_pair_slope_bytes_per_byte",
-    "max_allowed_pair_slope",
-    "largest_stream_bytes",
-    "largest_max_kib",
-    "largest_to_stream_ratio",
-    "max_allowed_largest_ratio",
-    "profile_cgroup_proposition_pass",
-    "failure_reason",
-];
 
 fn evaluate_profile_cgroup_scaling(
     raw_path: &Path,
@@ -14383,58 +13590,27 @@ fn add_hidden_common(
     Ok(())
 }
 
-fn internal_options(args: &[String]) -> AppResult<BTreeMap<String, String>> {
-    if !args.len().is_multiple_of(2) {
-        return Err("internal subcommand requires --key value pairs".into());
-    }
-    let mut map = BTreeMap::new();
-    for pair in args.chunks_exact(2) {
-        let key = pair[0]
-            .strip_prefix("--")
-            .ok_or_else(|| format!("invalid internal option {:?}", pair[0]))?;
-        if map.insert(key.to_string(), pair[1].clone()).is_some() {
-            return Err(format!("duplicate internal option --{key}"));
-        }
-    }
-    Ok(map)
-}
-
-fn internal<'a>(
-    map: &'a BTreeMap<String, String>,
-    key: &str,
-) -> AppResult<&'a str> {
-    map.get(key)
-        .map(String::as_str)
-        .ok_or_else(|| format!("internal option --{key} is required"))
-}
-
-fn hidden_profile_arm(args: &[String]) -> AppResult<()> {
-    let options = internal_options(args)?;
-    let cpus = parse_list("internal CPUs", internal(&options, "cpus")?, |v| {
+fn hidden_profile_arm(options: &ProfileArmOptions) -> AppResult<()> {
+    let common = &options.common;
+    let cpus = parse_list("internal CPUs", &common.cpus, |v| {
         parse_positive_or_zero("CPU", v)
     })?;
     set_affinity(&cpus)?;
-    let arm = Arm::parse(internal(&options, "arm")?)?;
-    let fold = Fold::parse(internal(&options, "fold")?)?;
-    let runner = Path::new(internal(&options, "runner")?);
-    let foldpipe = Path::new(internal(&options, "foldpipe")?);
-    let foldwindow = Path::new(internal(&options, "foldwindow")?);
-    let wasm = Path::new(internal(&options, "guest-wasm")?);
-    let aot = Path::new(internal(&options, "guest-aot")?);
-    let input = Path::new(internal(&options, "input")?);
-    let region = Path::new(internal(&options, "region")?);
-    let region_bytes =
-        parse_u64("region bytes", internal(&options, "region-bytes")?)?;
-    let chunk = parse_u64("chunk bytes", internal(&options, "chunk-bytes")?)?;
-    let capacity = parse_u64("capacity", internal(&options, "capacity")?)?;
-    let capability =
-        parse_u64("capability", internal(&options, "capability")?)?;
-    let peer_timeout =
-        parse_u64("peer timeout", internal(&options, "peer-timeout-ms")?)?;
-    let run_tag = canonical_decimal_u64(
-        "internal run tag",
-        internal(&options, "run-tag")?,
-    )?;
+    let arm: Arm = options.arm.parse()?;
+    let fold: Fold = common.fold.parse()?;
+    let runner = common.runner.as_path();
+    let foldpipe = common.foldpipe.as_path();
+    let foldwindow = common.foldwindow.as_path();
+    let wasm = common.guest_wasm.as_path();
+    let aot = common.guest_aot.as_path();
+    let input = common.input.as_path();
+    let region = common.region.as_path();
+    let region_bytes = parse_u64("region bytes", &common.region_bytes)?;
+    let chunk = parse_u64("chunk bytes", &common.chunk_bytes)?;
+    let capacity = parse_u64("capacity", &common.capacity)?;
+    let capability = parse_u64("capability", &common.capability)?;
+    let peer_timeout = parse_u64("peer timeout", &common.peer_timeout_ms)?;
+    let run_tag = canonical_decimal_u64("internal run tag", &options.run_tag)?;
     if run_tag == 0 {
         return Err("internal run tag must be nonzero".into());
     }
@@ -14467,33 +13643,32 @@ fn hidden_profile_arm(args: &[String]) -> AppResult<()> {
             run_tag,
             Duration::from_millis(parse_u64(
                 "readiness timeout",
-                internal(&options, "readiness-timeout-ms")?,
+                &common.readiness_timeout_ms,
             )?),
         ),
     };
     result?;
-    hidden_cgroup_completion_barrier(&options, "profile")
+    hidden_cgroup_completion_barrier(&options.barrier, "profile")
 }
 
-fn hidden_epipe_pair(args: &[String]) -> AppResult<()> {
-    let options = internal_options(args)?;
-    let cpus = parse_list("internal CPUs", internal(&options, "cpus")?, |v| {
+fn hidden_epipe_pair(options: &ArmOptions) -> AppResult<()> {
+    let cpus = parse_list("internal CPUs", &options.cpus, |v| {
         parse_positive_or_zero("CPU", v)
     })?;
     set_affinity(&cpus)?;
     run_epipe_pair(
-        Path::new(internal(&options, "runner")?),
+        &options.runner,
         Arm::Guest,
-        Path::new(internal(&options, "region")?),
-        Path::new(internal(&options, "input")?),
-        parse_u64("region bytes", internal(&options, "region-bytes")?)?,
-        parse_u64("chunk bytes", internal(&options, "chunk-bytes")?)?,
-        parse_u64("capacity", internal(&options, "capacity")?)?,
-        parse_u64("peer timeout", internal(&options, "peer-timeout-ms")?)?,
-        Fold::parse(internal(&options, "fold")?)?,
-        Path::new(internal(&options, "guest-wasm")?),
-        Path::new(internal(&options, "guest-aot")?),
-        parse_u64("capability", internal(&options, "capability")?)?,
+        &options.region,
+        &options.input,
+        parse_u64("region bytes", &options.region_bytes)?,
+        parse_u64("chunk bytes", &options.chunk_bytes)?,
+        parse_u64("capacity", &options.capacity)?,
+        parse_u64("peer timeout", &options.peer_timeout_ms)?,
+        options.fold.parse()?,
+        &options.guest_wasm,
+        &options.guest_aot,
+        parse_u64("capability", &options.capability)?,
         true,
     )
 }
@@ -14797,14 +13972,14 @@ fn tcp_listener_ready(port: u16, timeout: Duration) -> bool {
     let target = format!("0100007F:{port:04X}");
     let start = Instant::now();
     while start.elapsed() < timeout {
-        if let Ok(text) = fs::read_to_string("/proc/net/tcp") {
-            if text.lines().skip(1).any(|line| {
+        if let Ok(text) = fs::read_to_string("/proc/net/tcp")
+            && text.lines().skip(1).any(|line| {
                 let fields: Vec<&str> = line.split_whitespace().collect();
                 fields.get(1).is_some_and(|v| *v == target)
                     && fields.get(3) == Some(&"0A")
-            }) {
-                return true;
-            }
+            })
+        {
+            return true;
         }
         thread::sleep(Duration::from_millis(2));
     }
@@ -15454,39 +14629,8 @@ fn hash_fold_file_handle(
     reader
         .seek(SeekFrom::Start(0))
         .map_err(|error| format!("seek {scope}: {error}"))?;
-    let mut state = match fold {
-        Fold::Fnv => 0xcbf2_9ce4_8422_2325,
-        Fold::Crc32c => 0xffff_ffff,
-    };
-    let mut buffer = [0u8; 128 * 1024];
-    loop {
-        let count = reader
-            .read(&mut buffer)
-            .map_err(|error| format!("read {scope}: {error}"))?;
-        if count == 0 {
-            break;
-        }
-        match fold {
-            Fold::Fnv => {
-                for &byte in &buffer[..count] {
-                    state ^= u64::from(byte);
-                    state = state.wrapping_mul(0x0000_0100_0000_01b3);
-                }
-            }
-            Fold::Crc32c => {
-                let mut crc = state as u32;
-                for &byte in &buffer[..count] {
-                    crc ^= u32::from(byte);
-                    for _ in 0..8 {
-                        crc = (crc >> 1)
-                            ^ (0x82f6_3b78 & 0u32.wrapping_sub(crc & 1));
-                    }
-                }
-                state = u64::from(crc);
-            }
-        }
-    }
-    Ok(state)
+    fold.read(reader)
+        .map_err(|error| format!("read {scope}: {error}"))
 }
 
 #[derive(Debug)]
@@ -15715,11 +14859,12 @@ fn raw_string_end(bytes: &[u8], start: usize, hashes: usize) -> bool {
             .all(|offset| bytes.get(start + 1 + offset) == Some(&b'#'))
 }
 
-/// Answers whether the quote byte at `i` opens a lifetime, not a `char`.
+/// Answers whether the quote byte at `i` opens a lifetime rather than a
+/// `char`.
 ///
 /// `'name` is a lifetime while `'x'` and `'\n'` are char literals, so a quote
-/// followed by an identifier start that is not itself closed by a quote is the
-/// one that opens a lifetime.
+/// followed by an identifier start and then a byte other than a quote opens a
+/// lifetime.
 fn opens_lifetime(bytes: &[u8], i: usize) -> bool {
     i + 2 < bytes.len() && is_ident_start(bytes[i + 1]) && bytes[i + 2] != b'\''
 }
@@ -15865,7 +15010,7 @@ fn run_sweeps(config: &Config, logs: &Path) -> AppResult<(usize, usize)> {
             "internal: primary executable missing".to_string()
         })?);
         command.args(args);
-        eprintln!(
+        ::wasm_direct_core::tracing::info!(
             "[{}] {} sweep start {} class={evidence_class}",
             utc_unix_ns(),
             cell.kind,
@@ -15930,7 +15075,10 @@ fn run_sweeps(config: &Config, logs: &Path) -> AppResult<(usize, usize)> {
                 Ok(())
             });
             if let Err(error) = summary_result {
-                eprintln!("{} summary invalid: {error}", cell.label);
+                ::wasm_direct_core::tracing::warn!(
+                    "{} summary invalid: {error}",
+                    cell.label
+                );
                 cell_failed = true;
                 failure_reason = format!("primary_summary_error={error}");
             }
@@ -15962,7 +15110,7 @@ fn run_sweeps(config: &Config, logs: &Path) -> AppResult<(usize, usize)> {
                 geometry_failures += 1;
             }
         }
-        eprintln!(
+        ::wasm_direct_core::tracing::info!(
             "[{}] {} sweep done {} status={} wall={:.6}",
             utc_unix_ns(),
             cell.kind,
@@ -16188,7 +15336,7 @@ fn host_convergence_outcome(
         (maximum_guest_host_delta_seconds - minimum_guest_host_delta_seconds)
             .abs()
             * 1_000_000_000.0
-            / stream_span_bytes as f64
+            / stream_span_bytes.to_f64_rounded()
     };
     let slope_within_bound =
         absolute_endpoint_slope_ns_per_byte <= maximum_slope_ns_per_byte;
@@ -16289,7 +15437,7 @@ fn evaluate_size_host_convergence(
         if field(row, "evidence_class")? != "fair_assigned_auxiliary" {
             continue;
         }
-        let fold = Fold::parse(field(row, "fold")?)?;
+        let fold: Fold = field(row, "fold")?.parse()?;
         let stream = parse_field_u64(row, "stream_bytes")?;
         if !declared.contains(&stream) {
             return Err(format!(
@@ -16310,14 +15458,14 @@ fn evaluate_size_host_convergence(
     }
     let mut overheads = BTreeMap::<(Fold, u64, usize), i128>::new();
     for row in size_host_blocks {
-        let fold = Fold::parse(field(row, "fold")?)?;
+        let fold: Fold = field(row, "fold")?.parse()?;
         let stream = parse_field_u64(row, "stream_bytes")?;
-        let session = parse_field_u64(row, "session")? as usize;
+        let session = parse_field_u64(row, "session")?.to_usize();
         if !declared.contains(&stream)
             || session == 0
             || session > config.size_blocks
             || parse_field_u64(row, "paired_trials")?
-                != config.primary_rotations as u64
+                != config.primary_rotations.to_u64()
         {
             return Err(format!(
                 "host overhead block lies outside the declared size/session/paired-trial design: fold={} stream={stream} session={session}",
@@ -16562,7 +15710,7 @@ fn evaluate_size_crossover(
         if field(row, "evidence_class")? != "fair_assigned_auxiliary" {
             continue;
         }
-        let fold = Fold::parse(field(row, "fold")?)?;
+        let fold: Fold = field(row, "fold")?.parse()?;
         let stream = parse_field_u64(row, "stream_bytes")?;
         if !stream_set.contains(&stream) {
             return Err(format!(
@@ -16783,7 +15931,7 @@ fn evaluate_geometry_robustness(
         *summary_counts.entry(label.clone()).or_default() += 1;
         let control = field(row, "control")?;
         if matches!(control, "pipe" | "tcp") {
-            let fold = Fold::parse(field(row, "fold")?)?;
+            let fold: Fold = field(row, "fold")?.parse()?;
             let ratio = validated_finite_field(row, "geometric_mean_ratio")?;
             if ratios
                 .insert((label.clone(), fold, control.to_string()), ratio)
@@ -17140,7 +16288,7 @@ fn read_provenance_with_sha256(
             path.display()
         ));
     }
-    Ok((values, sha256_bytes(&bytes)))
+    Ok((values, sha256_hex(&bytes)))
 }
 
 fn read_provenance(path: &Path) -> AppResult<BTreeMap<String, String>> {
@@ -17312,13 +16460,7 @@ fn validate_nested_primary_timing_and_dynstat(
             source.display()
         )
     })?;
-    if bytes.as_slice() != linked_dynstat_source_bytes() {
-        return Err(
-            "nested Primary dynstat source differs from the linked dynstat source bytes"
-                .into(),
-        );
-    }
-    let hash = sha256_bytes(&bytes);
+    let hash = sha256_hex(&bytes);
     expect_provenance(values, "dynstat_source", path_arg(&source)?)?;
     for key in [
         "dynstat_source_embedded_sha256",
@@ -17614,12 +16756,6 @@ fn validate_nested_primary_evidence(
     }
     validate_nested_hashed_file(
         &values,
-        "source_patch",
-        "source_patch_sha256",
-        &result,
-    )?;
-    validate_nested_hashed_file(
-        &values,
         "logs_manifest",
         "logs_manifest_sha256",
         &result,
@@ -17788,11 +16924,12 @@ struct NestedScheduleRow {
 }
 
 fn primary_index(rng: &mut SplitMix64, upper: usize) -> usize {
-    let zone = u64::MAX - u64::MAX % upper as u64;
+    let upper = upper.to_u64();
+    let zone = u64::MAX - u64::MAX % upper;
     loop {
         let value = rng.next();
         if value < zone {
-            return (value % upper as u64) as usize;
+            return (value % upper).to_usize();
         }
     }
 }
@@ -17808,7 +16945,7 @@ fn expected_nested_schedule(
     config: &Config,
     cell: &SweepCell,
 ) -> AppResult<Vec<NestedScheduleRow>> {
-    if !config.primary_rotations.is_multiple_of(PROFILE_ARMS.len()) {
+    if !config.primary_rotations.is_multiple_of(ARMS.len()) {
         return Err("primary rotations must be a multiple of five".into());
     }
     let mut rng = SplitMix64::new(cell.seed);
@@ -17816,16 +16953,16 @@ fn expected_nested_schedule(
     for block in 1..=cell.blocks {
         let mut per_fold = BTreeMap::new();
         for fold in [Fold::Fnv, Fold::Crc32c] {
-            let mut order = PROFILE_ARMS;
+            let mut order = ARMS;
             primary_shuffle(&mut rng, &mut order);
             let mut rotations = Vec::with_capacity(
                 config.primary_warmups + config.primary_rotations,
             );
             for _ in 0..config.primary_warmups {
-                rotations.push(primary_index(&mut rng, PROFILE_ARMS.len()));
+                rotations.push(primary_index(&mut rng, ARMS.len()));
             }
-            for _ in 0..(config.primary_rotations / PROFILE_ARMS.len()) {
-                rotations.extend(0..PROFILE_ARMS.len());
+            for _ in 0..(config.primary_rotations / ARMS.len()) {
+                rotations.extend(0..ARMS.len());
             }
             primary_shuffle(&mut rng, &mut rotations[config.primary_warmups..]);
             per_fold.insert(fold, (order, rotations));
@@ -17988,11 +17125,11 @@ fn validate_nested_schedule_and_trials(
         result,
     )?;
     let trials = read_csv_maps_exact(&trials_path, &PRIMARY_TRIAL_HEADER)?;
-    if trials.len() != expected.len() * PROFILE_ARMS.len() {
+    if trials.len() != expected.len() * ARMS.len() {
         return Err(format!(
             "nested trials has {} rows, expected {}",
             trials.len(),
-            expected.len() * PROFILE_ARMS.len()
+            expected.len() * ARMS.len()
         ));
     }
     let requested = cell
@@ -18004,7 +17141,7 @@ fn validate_nested_schedule_and_trials(
         (Fold::Crc32c, hash_fold_file(input, Fold::Crc32c)?),
     ]);
     let input_sha256 = sha256_file(input)?;
-    for (wanted, group) in expected.iter().zip(trials.chunks_exact(5)) {
+    for (wanted, group) in expected.iter().zip(trials.as_chunks::<5>().0) {
         for (position, actual) in group.iter().enumerate() {
             let arm = wanted.order[(wanted.rotation + position) % 5];
             for (key, value) in [
@@ -18063,7 +17200,7 @@ fn validate_nested_schedule_and_trials(
                     "epipe-primary-v1\nseed={}\ninput={}\nlabel={label}\n",
                     cell.seed, input_sha256
                 );
-                let digest = sha256_bytes(material.as_bytes());
+                let digest = sha256_hex(material.as_bytes());
                 let derived =
                     u64::from_str_radix(&digest[..16], 16).map_err(|_| {
                         "cannot decode derived nested run tag".to_string()
@@ -18355,7 +17492,7 @@ fn median_integer_twice(values: &mut [i128]) -> AppResult<i128> {
 }
 
 fn scaled_ns_to_seconds(numerator: i128, denominator: u64) -> f64 {
-    numerator as f64 / denominator as f64 / 1_000_000_000.0
+    numerator.to_f64_rounded() / denominator.to_f64_rounded() / 1_000_000_000.0
 }
 
 fn append_size_host_overhead_blocks(
@@ -18375,18 +17512,19 @@ fn append_size_host_overhead_blocks(
         if field(row, "warmup")? != "0" {
             continue;
         }
-        let arm = Arm::parse(field(row, "arm")?)?;
+        let arm: Arm = field(row, "arm")?.parse()?;
         if !matches!(arm, Arm::Guest | Arm::Host) {
             continue;
         }
         let session =
             canonical_decimal_u64("size host session", field(row, "session")?)?
-                as usize;
-        let fold = Fold::parse(field(row, "fold")?)?;
+                .to_usize();
+        let fold: Fold = field(row, "fold")?.parse()?;
         let outer = canonical_decimal_u64(
             "size host outer_trial",
             field(row, "outer_trial")?,
-        )? as usize;
+        )?
+        .to_usize();
         let elapsed_ns = validate_primary_trial_timing(row)?;
         let pair = pairs.entry((session, fold, outer)).or_default();
         let slot = if arm == Arm::Guest {
@@ -18482,3150 +17620,5 @@ fn validated_finite_field(
         Ok(value)
     } else {
         Err(format!("primary {name} is not finite"))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
-
-    use super::*;
-
-    static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_path(label: &str) -> PathBuf {
-        wasm_direct_example_base::temporary_root().join(format!(
-            "epipe-auxiliary-test-{}-{}-{label}",
-            ::std::process::id(),
-            NEXT_TEMP.fetch_add(1, AtomicOrdering::Relaxed)
-        ))
-    }
-
-    fn two_allowed_cpus() -> Vec<usize> {
-        allowed_cpus().unwrap().into_iter().take(2).collect()
-    }
-
-    fn write_valid_integrity_fixture(
-        result: &Path,
-        confirmatory_pass: bool,
-    ) -> (PathBuf, String) {
-        fs::create_dir(result).unwrap();
-        let files = [
-            (
-                "schedule_sha256",
-                "epipe_primary_schedule.csv",
-                b"schedule\n".as_slice(),
-            ),
-            (
-                "summary_sha256",
-                "epipe_primary_summary.csv",
-                b"summary\n".as_slice(),
-            ),
-            (
-                "ratios_sha256",
-                "epipe_primary_ratios.csv",
-                b"ratios\n".as_slice(),
-            ),
-            (
-                "trials_sha256",
-                "epipe_primary_trials.csv",
-                b"trials\n".as_slice(),
-            ),
-            (
-                "provenance_sha256",
-                "epipe_primary.provenance.txt",
-                b"provenance\n".as_slice(),
-            ),
-        ];
-        let mut hashes = BTreeMap::new();
-        for (key, name, bytes) in files {
-            let path = result.join(name);
-            fs::write(&path, bytes).unwrap();
-            hashes.insert(key, sha256_file(&path).unwrap());
-        }
-        let dynstat_hash = "11".repeat(32);
-        let sentinel = [
-            PRIMARY_INTEGRITY_SENTINEL_HEADER.to_string(),
-            "evidence_scope=nested-integrity-only".into(),
-            "criterion=integrity-only".into(),
-            "timing_authority=dynstat".into(),
-            format!("timing_schema={PRIMARY_DYNSTAT_TRIAL_SCHEMA}"),
-            format!("timing_clock={PRIMARY_DYNSTAT_CLOCK_ID}"),
-            format!("timing_boundary={PRIMARY_TRIAL_TIMING_BOUNDARY}"),
-            "elapsed_ns_authority=1".into(),
-            "seconds_derived=1".into(),
-            "oracle_outside_timing=1".into(),
-            "output_semantic_self_read=1".into(),
-            "raw_to_summary_replay=1".into(),
-            format!("evidence_replay={PRIMARY_EVIDENCE_REPLAY}"),
-            format!("provenance_self_read={PRIMARY_PROVENANCE_SELF_READ}"),
-            format!("eligibility_sealing={PRIMARY_ELIGIBILITY_SEALING}"),
-            format!("dynstat_source_embedded_sha256={dynstat_hash}"),
-            "dynstat_source_byte_exact_start_finish=1".into(),
-            format!(
-                "timing_source_binding={PRIMARY_TRIAL_TIMING_SOURCE_BINDING}"
-            ),
-            format!(
-                "tcp_listener_preparation={PRIMARY_TCP_LISTENER_PREPARATION}"
-            ),
-            format!("tcp_readiness={PRIMARY_TCP_READINESS}"),
-            "artifact_mode=accept".into(),
-            format!(
-                "confirmatory_criterion_pass={}",
-                usize::from(confirmatory_pass)
-            ),
-            format!("schedule_sha256={}", hashes["schedule_sha256"]),
-            format!("summary_sha256={}", hashes["summary_sha256"]),
-            format!("ratios_sha256={}", hashes["ratios_sha256"]),
-            format!("trials_sha256={}", hashes["trials_sha256"]),
-            format!("provenance_sha256={}", hashes["provenance_sha256"]),
-        ]
-        .join("\n")
-            + "\n";
-        fs::write(result.join(PRIMARY_INTEGRITY_SENTINEL), sentinel).unwrap();
-        (result.join("epipe_primary.provenance.txt"), dynstat_hash)
-    }
-
-    fn valid_primary_timing_row() -> BTreeMap<String, String> {
-        BTreeMap::from([
-            ("timing_schema".into(), PRIMARY_DYNSTAT_TRIAL_SCHEMA.into()),
-            ("timing_clock".into(), PRIMARY_DYNSTAT_CLOCK_ID.into()),
-            (
-                "timing_boundary".into(),
-                PRIMARY_TRIAL_TIMING_BOUNDARY.into(),
-            ),
-            ("timing_status".into(), "complete".into()),
-            ("start_ns".into(), "1000000000".into()),
-            ("stop_ns".into(), "2500000000".into()),
-            ("elapsed_ns".into(), "1500000000".into()),
-            ("seconds_derived".into(), "1.500000000".into()),
-        ])
-    }
-
-    #[test]
-    fn byte_parser_accepts_binary_suffixes_and_rejects_overflow() {
-        assert_eq!(parse_bytes("64K").unwrap(), 65_536);
-        assert_eq!(parse_bytes("2MiB").unwrap(), 2_097_152);
-        assert_eq!(parse_bytes("1_024B").unwrap(), 1_024);
-        assert!(parse_bytes("18446744073709551615G").is_err());
-        assert!(parse_bytes("").is_err());
-    }
-
-    #[test]
-    fn list_parser_rejects_empty_and_normalized_duplicates() {
-        assert!(parse_list("sizes", "1M,,2M", parse_bytes).is_err());
-        assert!(parse_list("sizes", "1M,1024K", parse_bytes).is_err());
-        assert_eq!(
-            parse_list("sizes", "1M,2M", parse_bytes).unwrap(),
-            vec![1 << 20, 2 << 20]
-        );
-    }
-
-    #[test]
-    fn nested_provenance_requires_unique_keys_and_paired_opaque_sections() {
-        let path = temp_path("nested-provenance.txt");
-        fs::write(
-            &path,
-            concat!(
-                "alpha=1\n",
-                "git_status_porcelain_begin\n",
-                "alpha=opaque-duplicate\n",
-                "nested_end\n",
-                "git_status_porcelain_end\n",
-                "beta=2\n",
-            ),
-        )
-        .unwrap();
-        let (values, digest) = read_provenance_with_sha256(&path).unwrap();
-        assert_eq!(digest, sha256_file(&path).unwrap());
-        assert_eq!(values.len(), 2);
-        assert_eq!(values["alpha"], "1");
-        assert_eq!(values["beta"], "2");
-        fs::write(&path, "alpha=1\nalpha=2\n").unwrap();
-        assert!(read_provenance(&path).is_err());
-        fs::write(&path, "orphan_end\n").unwrap();
-        assert!(read_provenance(&path).is_err());
-        fs::write(&path, "raw_begin\nalpha=1\n").unwrap();
-        assert!(read_provenance(&path).is_err());
-        fs::write(&path, "raw_begin\nraw_end\nraw_begin\nraw_end\n").unwrap();
-        assert!(read_provenance(&path).is_err());
-        fs::write(
-            &path,
-            concat!(
-                "raw_begin\n",
-                "nested_begin\n",
-                "nested_end\n",
-                "raw_end\n",
-                "patch_begin\n",
-                "patch_end\n",
-                "alpha=1\n",
-            ),
-        )
-        .unwrap();
-        let values = read_provenance(&path).unwrap();
-        assert_eq!(values.get("alpha").map(String::as_str), Some("1"));
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn nested_source_watch_mode_vocabulary_matches_primary() {
-        let mut values = BTreeMap::from([(
-            "source_mutation_watch_mode".into(),
-            PRIMARY_SOURCE_WATCH_MODE_INOTIFY.into(),
-        )]);
-        assert!(validate_nested_source_watch_mode(&values).is_ok());
-
-        values.insert("source_mutation_watch_mode".into(), "inotify".into());
-        assert!(validate_nested_source_watch_mode(&values).is_err());
-
-        values.insert(
-            "source_mutation_watch_mode".into(),
-            PRIMARY_SOURCE_WATCH_MODE_FALLBACK.into(),
-        );
-        assert!(validate_nested_source_watch_mode(&values).is_err());
-        values.insert(
-            "source_mutation_watch_fallback_reason".into(),
-            "inotify unavailable".into(),
-        );
-        assert!(validate_nested_source_watch_mode(&values).is_ok());
-    }
-
-    #[test]
-    fn final_evidence_class_requires_all_phases_and_a_real_run() {
-        assert_eq!(overall_evidence_class(false, &ALL_PHASES, true), "final");
-        assert!(has_complete_final_phase_set(&ALL_PHASES));
-        assert_eq!(overall_evidence_class(true, &ALL_PHASES, true), "dry_run");
-        assert_eq!(
-            overall_evidence_class(false, &ALL_PHASES, false),
-            "diagnostic_contract_mismatch"
-        );
-        assert_eq!(
-            overall_evidence_class(
-                false,
-                &[Phase::Profile, Phase::Futex],
-                true,
-            ),
-            "diagnostic_subset"
-        );
-        assert!(!has_complete_final_phase_set(&[
-            Phase::Profile,
-            Phase::Futex,
-            Phase::Size,
-            Phase::Size,
-        ]));
-    }
-
-    #[test]
-    fn sweep_proposition_artifacts_are_phase_exact_and_fail_closed() {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let cases = [
-            (
-                "geometry",
-                vec![Phase::Geometry],
-                vec![
-                    SIZE_CROSSOVER_COMMON_ARTIFACT,
-                    SIZE_HOST_CONVERGENCE_ARTIFACT,
-                    GEOMETRY_ROBUSTNESS_ARTIFACT,
-                ],
-                vec![SIZE_CROSSOVER_ARTIFACT],
-            ),
-            (
-                "size",
-                vec![Phase::Size],
-                vec![
-                    SIZE_CROSSOVER_ARTIFACT,
-                    SIZE_CROSSOVER_COMMON_ARTIFACT,
-                    SIZE_HOST_CONVERGENCE_ARTIFACT,
-                ],
-                vec![GEOMETRY_ROBUSTNESS_ARTIFACT],
-            ),
-            (
-                "size,geometry",
-                vec![Phase::Size, Phase::Geometry],
-                vec![
-                    SIZE_CROSSOVER_ARTIFACT,
-                    SIZE_CROSSOVER_COMMON_ARTIFACT,
-                    SIZE_HOST_CONVERGENCE_ARTIFACT,
-                    GEOMETRY_ROBUSTNESS_ARTIFACT,
-                ],
-                vec![],
-            ),
-        ];
-        for (case_index, (phase_text, phases, required, forbidden)) in
-            cases.into_iter().enumerate()
-        {
-            let out =
-                temp_path(&format!("sweep-proposition-contract-{case_index}"));
-            let mut config = parse_cli(vec![
-                "--out".into(),
-                out.to_string_lossy().into_owned(),
-                "--phases".into(),
-                phase_text.into(),
-                "--cpus".into(),
-                join_numbers(&cpus),
-                "--geometry-max-transport-bytes".into(),
-                "16M".into(),
-                "--dry-run".into(),
-            ])
-            .unwrap();
-            config.phases = phases.clone();
-            fs::create_dir(&out).unwrap();
-            config.out = out.canonicalize().unwrap();
-            let (observed_required, observed_forbidden) =
-                sweep_proposition_artifact_contract(&phases).unwrap();
-            assert_eq!(observed_required, required);
-            assert_eq!(observed_forbidden, forbidden);
-            assert_eq!(
-                evaluate_auxiliary_propositions(
-                    &config,
-                    Path::new("unused-runs.csv"),
-                    Path::new("unused-summary.csv"),
-                )
-                .unwrap(),
-                (0, 0)
-            );
-            let initial =
-                snapshot_sweep_proposition_artifacts(&config).unwrap();
-            assert_eq!(initial.len(), required.len());
-
-            if let Some(name) = forbidden.first() {
-                fs::write(config.out.join(name), b"stale").unwrap();
-                assert!(snapshot_sweep_proposition_artifacts(&config).is_err());
-                fs::remove_file(config.out.join(name)).unwrap();
-            }
-
-            let principal = if phases.contains(&Phase::Geometry) {
-                GEOMETRY_ROBUSTNESS_ARTIFACT
-            } else {
-                SIZE_CROSSOVER_ARTIFACT
-            };
-            fs::remove_file(config.out.join(principal)).unwrap();
-            assert!(snapshot_sweep_proposition_artifacts(&config).is_err());
-            ::std::os::unix::fs::symlink(
-                config.out.join(SIZE_CROSSOVER_COMMON_ARTIFACT),
-                config.out.join(principal),
-            )
-            .unwrap();
-            assert!(snapshot_sweep_proposition_artifacts(&config).is_err());
-            fs::remove_file(config.out.join(principal)).unwrap();
-            fs::write(config.out.join(principal), principal.as_bytes())
-                .unwrap();
-
-            let before = snapshot_sweep_proposition_artifacts(&config).unwrap();
-            fs::write(config.out.join(principal), b"mutated").unwrap();
-            let after = snapshot_sweep_proposition_artifacts(&config).unwrap();
-            assert!(validate_sweep_proposition_snapshot_stable(
-                &before, &after
-            )
-            .is_err());
-            fs::remove_dir_all(out).unwrap();
-        }
-        assert!(sweep_proposition_artifact_contract(&[Phase::Futex]).is_err());
-    }
-
-    #[test]
-    fn splitmix_and_resource_schedule_are_reproducible_and_size_complete() {
-        let mut rng = SplitMix64::new(0);
-        assert_eq!(rng.next(), 0xe220_a839_7b1d_cdaf);
-        let streams = [64 << 20, 1 << 30];
-        let first =
-            profile_schedule(2, &[Fold::Fnv, Fold::Crc32c], &streams, 2501);
-        let second =
-            profile_schedule(2, &[Fold::Fnv, Fold::Crc32c], &streams, 2501);
-        assert_eq!(first, second);
-        assert_eq!(first.len(), 8);
-        for block in 1..=2 {
-            for fold in [Fold::Fnv, Fold::Crc32c] {
-                let mut observed: Vec<_> = first
-                    .iter()
-                    .filter(|row| row.block == block && row.fold == fold)
-                    .map(|row| row.stream_bytes)
-                    .collect();
-                observed.sort_unstable();
-                assert_eq!(observed, streams);
-                assert!(first
-                    .iter()
-                    .filter(|row| { row.block == block && row.fold == fold })
-                    .all(|row| row.arm == Arm::Guest));
-            }
-        }
-    }
-
-    #[test]
-    fn profile_evidence_identity_requires_the_full_predeclared_guest_schedule()
-    {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let config = parse_cli(vec![
-            "--out".into(),
-            temp_path("profile-schedule-identity")
-                .to_string_lossy()
-                .into_owned(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "1M".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        let schedule = profile_schedule(
-            config.profile_blocks,
-            &config.profile_folds,
-            &config.profile_streams,
-            config.profile_seed,
-        );
-        let rows = schedule
-            .iter()
-            .map(|row| {
-                BTreeMap::from([
-                    (
-                        "evidence_scope".into(),
-                        "resource_only_cgroup_v2_memory_peak".into(),
-                    ),
-                    ("block".into(), row.block.to_string()),
-                    ("fold".into(), row.fold.as_str().into()),
-                    ("rotation".into(), row.rotation.to_string()),
-                    ("position".into(), row.position.to_string()),
-                    ("arm".into(), row.arm.as_str().into()),
-                    ("bytes".into(), row.stream_bytes.to_string()),
-                ])
-            })
-            .collect::<Vec<_>>();
-        assert!(validate_profile_schedule_identity(
-            &rows,
-            &config,
-            "resource_only_cgroup_v2_memory_peak",
-        )
-        .is_ok());
-        let mut missing = rows.clone();
-        missing.pop();
-        assert!(validate_profile_schedule_identity(
-            &missing,
-            &config,
-            "resource_only_cgroup_v2_memory_peak",
-        )
-        .is_err());
-        let mut reordered = rows;
-        reordered[0].insert("arm".into(), "invalid".into());
-        assert!(validate_profile_schedule_identity(
-            &reordered,
-            &config,
-            "resource_only_cgroup_v2_memory_peak",
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn auxiliary_provenance_replay_rejects_one_field_mutation() {
-        let mut values = BTreeMap::from([
-            ("source_stable".into(), "1".into()),
-            ("artifacts_stable".into(), "1".into()),
-        ]);
-        let expected = [
-            ("source_stable", "1".to_string()),
-            ("artifacts_stable", "1".to_string()),
-        ];
-        assert!(expect_provenance_entries(&values, &expected).is_ok());
-        values.insert("source_stable".into(), "0".into());
-        assert!(expect_provenance_entries(&values, &expected).is_err());
-    }
-
-    #[test]
-    fn size_contract_provenance_writer_and_replay_bind_every_field() {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let out = temp_path("size-contract-provenance");
-        fs::create_dir(&out).unwrap();
-        let mut config = parse_cli(vec![
-            "--out".into(),
-            out.to_string_lossy().into_owned(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "16M".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        config.out = out.clone();
-        let provenance_path = out.join("provenance.txt");
-        write_provenance_start(&config, &provenance_path).unwrap();
-        let values = read_provenance(&provenance_path).unwrap();
-        expect_size_contract_provenance(&config, &values).unwrap();
-        for key in SIZE_CONTRACT_PROVENANCE_KEYS {
-            let mut mutated = values.clone();
-            mutated.insert((*key).into(), "__mutated__".into());
-            assert!(expect_size_contract_provenance(&config, &mutated).is_err());
-        }
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn auxiliary_profile_control_replay_rejects_one_field_mutation() {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let out = temp_path("profile-control-mutation");
-        fs::create_dir(&out).unwrap();
-        let mut config = parse_cli(vec![
-            "--out".into(),
-            out.to_string_lossy().into_owned(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "1M".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        config.out = out.clone();
-        fs::create_dir(out.join("logs")).unwrap();
-        fs::write(
-            out.join("logs/landlock-cgroup-control.scope"),
-            landlock_scope_record(true, true, true, true, true, true),
-        )
-        .unwrap();
-        let rule_sha256 = sha256_bytes(LANDLOCK_RULE_SCHEMA.as_bytes());
-        let mut row = BTreeMap::from([
-            (
-                "control".into(),
-                "landlock_direct_cgroup_file_write_open".into(),
-            ),
-            (
-                "landlock_abi".into(),
-                config.profile_landlock_abi.to_string(),
-            ),
-            ("minimum_abi".into(), LANDLOCK_MIN_ABI.to_string()),
-            ("handled_access".into(), "write-file".into()),
-            ("rule_schema".into(), LANDLOCK_RULE_SCHEMA.into()),
-            ("rule_sha256".into(), rule_sha256),
-            ("write_root".into(), path_arg(&config.out).unwrap()),
-            ("inherited_writable_cgroup_fds_zero".into(), "1".into()),
-            ("allowed_evidence_write".into(), "1".into()),
-            ("app_slice_cgroup_write_denied".into(), "1".into()),
-            ("own_scope_cgroup_write_denied".into(), "1".into()),
-            (
-                "parent_unrestricted_own_scope_write_open".into(),
-                "1".into(),
-            ),
-            ("scope_snapshot_valid".into(), "1".into()),
-            ("rc".into(), "0".into()),
-            ("timed_out".into(), "0".into()),
-            ("descendants_cleaned".into(), "0".into()),
-            ("status".into(), "ok".into()),
-            ("control_pass".into(), "1".into()),
-        ]);
-        assert_eq!(validate_landlock_control_row(&config, &row), Ok(true));
-        fs::write(
-            out.join("logs/landlock-cgroup-control.scope"),
-            landlock_scope_record(true, false, true, true, true, true),
-        )
-        .unwrap();
-        assert!(validate_landlock_control_row(&config, &row).is_err());
-        fs::write(
-            out.join("logs/landlock-cgroup-control.scope"),
-            landlock_scope_record(true, true, true, true, true, true),
-        )
-        .unwrap();
-        row.insert("rule_sha256".into(), "0".repeat(64));
-        assert!(validate_landlock_control_row(&config, &row).is_err());
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn auxiliary_profile_raw_replay_rejects_failure_reason_mutation() {
-        let schedule = ScheduleRow {
-            block: 1,
-            fold: Fold::Fnv,
-            rotation: 0,
-            position: 0,
-            arm: Arm::Guest,
-            stream_bytes: 4096,
-        };
-        let time = TimeRecord {
-            user_seconds: 0.25,
-            system_seconds: 0.125,
-            max_rss_kib: 1024,
-            major_faults: 1,
-            minor_faults: 2,
-            voluntary_switches: 3,
-            involuntary_switches: 4,
-            fs_inputs: 0,
-            fs_outputs: 5,
-            exit_status: 0,
-        };
-        let record = profile_record(
-            &schedule,
-            1.0,
-            Some(&time),
-            schedule.stream_bytes,
-            "ok",
-            "",
-            0,
-        );
-        let mut row = PROFILE_HEADER
-            .iter()
-            .zip(record)
-            .map(|(key, value)| ((*key).to_string(), value))
-            .collect::<BTreeMap<_, _>>();
-        assert!(
-            validate_profile_raw_success_row(&row, &schedule, &time).is_ok()
-        );
-        row.insert("failure_reason".into(), "forged".into());
-        assert!(
-            validate_profile_raw_success_row(&row, &schedule, &time).is_err()
-        );
-    }
-
-    #[test]
-    fn auxiliary_profile_residency_replay_rejects_every_single_field_mutation()
-    {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let out = temp_path("profile-residency-mutation");
-        fs::create_dir_all(&out).unwrap();
-        let mut config = parse_cli(vec![
-            "--out".into(),
-            out.to_string_lossy().into_owned(),
-            "--phases".into(),
-            "profile".into(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "16M".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        config.out = out.canonicalize().unwrap();
-        config.profile_streams = vec![4096];
-        config.profile_folds = vec![Fold::Fnv];
-        config.profile_blocks = 1;
-        let schedule = profile_schedule(
-            config.profile_blocks,
-            &config.profile_folds,
-            &config.profile_streams,
-            config.profile_seed,
-        );
-        let payload = config.out.join("profile_payload_4096.bin");
-        let payload_sha256 = ensure_payload(&payload, 4096, 77).unwrap();
-        let identity =
-            regular_file_identity(&fs::symlink_metadata(&payload).unwrap());
-        let page_size = system_page_size().unwrap();
-        let page_count = identity.length.div_ceil(page_size);
-        let locked_bytes = page_count * page_size;
-        let fold_value = hash_fold_file(&payload, Fold::Fnv).unwrap();
-        let evidence = ProfileInputResidencyEvidence {
-            payload_path: path_arg(&payload).unwrap(),
-            identity,
-            page_size,
-            page_count,
-            mapped_bytes: identity.length,
-            locked_bytes,
-            vmlck_baseline_bytes: 0,
-            vmlck_pinned_bytes: locked_bytes,
-            vmlck_restored_bytes: 0,
-            resident_pages_before: page_count,
-            resident_pages_after: page_count,
-            payload_sha256_before: payload_sha256.clone(),
-            payload_sha256_after: payload_sha256,
-            expected_fold_value: fold_value,
-            observed_fold_value_after: fold_value,
-        };
-        let record = profile_input_residency_record(1, &schedule[0], &evidence);
-        let row = PROFILE_INPUT_RESIDENCY_HEADER
-            .iter()
-            .zip(record)
-            .map(|(key, value)| ((*key).to_string(), value))
-            .collect::<BTreeMap<_, _>>();
-        assert!(validate_profile_input_residency_rows(
-            &config,
-            ::std::slice::from_ref(&row),
-            &schedule,
-        )
-        .is_ok());
-        for field_name in PROFILE_INPUT_RESIDENCY_HEADER {
-            let mut mutated = row.clone();
-            let original = mutated.get(field_name).unwrap();
-            mutated.insert(field_name.into(), format!("{original}x"));
-            assert!(
-                validate_profile_input_residency_rows(
-                    &config,
-                    ::std::slice::from_ref(&mutated),
-                    &schedule,
-                )
-                .is_err(),
-                "profile residency replay accepted a mutation of {field_name}",
-            );
-        }
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn auxiliary_profile_scope_identity_rejects_one_field_mutation() {
-        let run_tag = 77;
-        let unit = cgroup_scope_unit("profile", run_tag).unwrap();
-        let path = path_arg(&expected_user_scope_path(&unit)).unwrap();
-        let mut row = BTreeMap::from([
-            ("unit".into(), unit.clone()),
-            ("cgroup_path".into(), path.clone()),
-            ("integrity_errors".into(), "0".into()),
-            ("first_integrity_error".into(), String::new()),
-        ]);
-        assert!(validate_profile_scope_identity(&row, run_tag).is_ok());
-        row.insert("unit".into(), "epipe-profile-forged".into());
-        assert!(validate_profile_scope_identity(&row, run_tag).is_err());
-        row.insert("unit".into(), unit);
-        row.insert("cgroup_path".into(), "user.slice/forged.scope".into());
-        assert!(validate_profile_scope_identity(&row, run_tag).is_err());
-        row.insert("cgroup_path".into(), path);
-        row.insert("first_integrity_error".into(), "forged".into());
-        assert!(validate_profile_scope_identity(&row, run_tag).is_err());
-    }
-
-    #[test]
-    fn auxiliary_profile_scope_barriers_reject_one_field_mutation() {
-        let out = temp_path("profile-scope-barrier-mutation");
-        let logs = out.join("logs");
-        fs::create_dir_all(&logs).unwrap();
-        let scope_run_tag = 77;
-        let unit = cgroup_scope_unit("profile", scope_run_tag).unwrap();
-        let token = format!("{scope_run_tag:016x}");
-        let complete = logs.join(format!("{unit}.complete"));
-        let release = logs.join(format!("{unit}.release"));
-        fs::write(
-            &complete,
-            format!("EPIPE_CGROUP_COMPLETE v=1 kind=profile token={token}\n"),
-        )
-        .unwrap();
-        fs::write(
-            &release,
-            format!("EPIPE_CGROUP_RELEASE v=1 kind=profile token={token}\n"),
-        )
-        .unwrap();
-        assert!(validate_profile_scope_barriers(&out, scope_run_tag).is_ok());
-        fs::write(
-            &release,
-            "EPIPE_CGROUP_RELEASE v=1 kind=profile token=000000000000004e\n",
-        )
-        .unwrap();
-        assert!(validate_profile_scope_barriers(&out, scope_run_tag).is_err());
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn auxiliary_futex_replay_rejects_one_field_mutation() {
-        let mut row = BTreeMap::from([
-            ("rc".into(), "0".into()),
-            ("timed_out".into(), "0".into()),
-            ("descendants_cleaned".into(), "0".into()),
-            ("result".into(), "pass".into()),
-            ("failure_reason".into(), String::new()),
-        ]);
-        assert!(
-            validate_successful_row_lifecycle("futex mutation", &row).is_ok()
-        );
-        row.insert("timed_out".into(), "1".into());
-        assert!(
-            validate_successful_row_lifecycle("futex mutation", &row).is_err()
-        );
-    }
-
-    #[test]
-    fn auxiliary_sweep_replay_rejects_one_field_mutation() {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let out = temp_path("sweep-field-mutation");
-        fs::create_dir(&out).unwrap();
-        fs::create_dir(out.join("logs")).unwrap();
-        let mut config = parse_cli(vec![
-            "--out".into(),
-            out.to_string_lossy().into_owned(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "1M".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        config.out = out.clone();
-        let cell = SweepCell {
-            kind: "geometry",
-            label: "mutation-cell".into(),
-            stream_bytes: 4,
-            region_bytes: config.region_bytes,
-            chunk_bytes: 1,
-            capacity: 1,
-            blocks: 1,
-            seed: 1,
-        };
-        let result = out.join("geometry-mutation-cell");
-        let payload = out.join("geometry-mutation-cell.payload.bin");
-        let stdout = out.join("logs/geometry-mutation-cell.stdout");
-        let stderr = out.join("logs/geometry-mutation-cell.stderr");
-        fs::create_dir(&result).unwrap();
-        fs::write(&payload, b"data").unwrap();
-        fs::write(&stdout, b"").unwrap();
-        fs::write(&stderr, b"").unwrap();
-        let mut row = BTreeMap::from([
-            ("sweep".into(), cell.kind.into()),
-            ("label".into(), cell.label.clone()),
-            ("stream_bytes".into(), cell.stream_bytes.to_string()),
-            ("region_bytes".into(), config.region_bytes.to_string()),
-            ("chunk_bytes".into(), cell.chunk_bytes.to_string()),
-            ("capacity".into(), cell.capacity.to_string()),
-            ("declared_transport_bytes".into(), "1".into()),
-            (
-                "fair_envelope_bytes".into(),
-                config.geometry_max_transport_bytes.to_string(),
-            ),
-            ("evidence_class".into(), "fair_assigned_auxiliary".into()),
-            ("status".into(), "ok".into()),
-            ("failure_reason".into(), String::new()),
-            ("rc".into(), "0".into()),
-            ("timed_out".into(), "0".into()),
-            ("descendants_cleaned".into(), "0".into()),
-            ("wall_seconds".into(), "1.000000000".into()),
-            ("payload_sha256".into(), sha256_file(&payload).unwrap()),
-            ("result_directory".into(), path_arg(&result).unwrap()),
-            ("stdout".into(), path_arg(&stdout).unwrap()),
-            ("stderr".into(), path_arg(&stderr).unwrap()),
-        ]);
-        assert!(validate_successful_sweep_run_row(&config, &cell, &row).is_ok());
-        row.insert(
-            "evidence_class".into(),
-            "diagnostic_outside_fair_envelope".into(),
-        );
-        assert!(
-            validate_successful_sweep_run_row(&config, &cell, &row).is_err()
-        );
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn csv_round_trip_handles_quotes_commas_and_newlines() {
-        let fields = ["plain", "comma,value", "a\"b", "two\nlines", ""];
-        let mut bytes = Vec::new();
-        for (index, field) in fields.iter().enumerate() {
-            if index != 0 {
-                bytes.push(b',');
-            }
-            write_csv_field(&mut bytes, field).unwrap();
-        }
-        let encoded = String::from_utf8(bytes).unwrap();
-        assert_eq!(parse_csv_line(&encoded).unwrap(), fields);
-        assert!(parse_csv_line("\"unterminated").is_err());
-    }
-
-    #[test]
-    fn exact_csv_reader_rejects_every_noncanonical_byte_form() {
-        let path = temp_path("exact-csv.csv");
-        fs::write(&path, "a,b\n1,2\n").unwrap();
-        assert_eq!(read_csv_maps_exact(&path, &["a", "b"]).unwrap().len(), 1);
-        fs::write(&path, "a,b\r\n1,2\r\n").unwrap();
-        assert!(read_csv_maps_exact(&path, &["a", "b"]).is_err());
-        fs::write(&path, "a,b\n1,2").unwrap();
-        assert!(read_csv_maps_exact(&path, &["a", "b"]).is_err());
-        fs::write(&path, "a,b\n\"1\",2\n").unwrap();
-        assert!(read_csv_maps_exact(&path, &["a", "b"]).is_err());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn gnu_time_parser_checks_schema_and_numbers() {
-        let parsed =
-            parse_time_record("1.25,0.75,18400,1,2,3,4,5,6,0").unwrap();
-        assert_eq!(parsed.user_seconds, 1.25);
-        assert_eq!(parsed.system_seconds, 0.75);
-        assert_eq!(parsed.max_rss_kib, 18_400);
-        assert_eq!(parsed.exit_status, 0);
-        assert!(parse_time_record("1,2,3").is_err());
-        assert!(parse_time_record("bad,0,0,0,0,0,0,0,0,0").is_err());
-    }
-
-    #[test]
-    fn cgroup_peak_and_split_control_require_complete_kernel_snapshot() {
-        let status = Command::new("/usr/bin/true").status().unwrap();
-        let make = |peak: ProcessGroupMemoryPeak| RunResult {
-            status,
-            timed_out: false,
-            descendants_cleaned: false,
-            wall: Duration::from_millis(1),
-            memory_peak: Some(peak),
-        };
-        let single = make(ProcessGroupMemoryPeak {
-            sample_attempts: 10,
-            complete_samples: 10,
-            cgroup_unit: "epipe-memory-single-0000000000000001".into(),
-            cgroup_path: "user.slice/example.scope".into(),
-            cgroup_parent_write_open_control: true,
-            cgroup_peak_bytes: 40 << 20,
-            cgroup_max_members: 2,
-            cgroup_pids_peak: 2,
-            cgroup_observed: true,
-            completion_observed: true,
-            completion_sample_floor: 8,
-            release_written: true,
-            cgroup_removed: true,
-            ..ProcessGroupMemoryPeak::default()
-        });
-        assert!(memory_control_snapshot_pass(&single, false, 3));
-        let split = make(ProcessGroupMemoryPeak {
-            sample_attempts: 10,
-            complete_samples: 10,
-            cgroup_unit: "epipe-memory-split-0000000000000002".into(),
-            cgroup_path: "user.slice/example-split.scope".into(),
-            cgroup_parent_write_open_control: true,
-            cgroup_peak_bytes: 44 << 20,
-            cgroup_max_members: 3,
-            cgroup_pids_peak: 3,
-            cgroup_observed: true,
-            completion_observed: true,
-            completion_sample_floor: 8,
-            release_written: true,
-            cgroup_removed: true,
-            ..ProcessGroupMemoryPeak::default()
-        });
-        assert!(memory_control_snapshot_pass(&split, true, 3));
-        let blind = make(ProcessGroupMemoryPeak {
-            cgroup_observed: false,
-            ..split.memory_peak.clone().unwrap()
-        });
-        assert!(!memory_control_snapshot_pass(&blind, true, 3));
-        let faulting = make(ProcessGroupMemoryPeak {
-            cgroup_major_faults: 1,
-            ..single.memory_peak.clone().unwrap()
-        });
-        assert!(memory_control_snapshot_pass(&faulting, false, 3));
-        let no_unrestricted_write_control = make(ProcessGroupMemoryPeak {
-            cgroup_parent_write_open_control: false,
-            ..single.memory_peak.clone().unwrap()
-        });
-        assert!(!memory_control_snapshot_pass(
-            &no_unrestricted_write_control,
-            false,
-            3
-        ));
-    }
-
-    #[test]
-    fn cgroup_membership_requires_exact_bracketed_pid_and_start_tick_identity()
-    {
-        let stable = BTreeMap::from([(101, 1_001), (102, 1_002), (103, 1_003)]);
-        assert!(exact_bracketed_cgroup_membership(&stable, &stable, &stable)
-            .unwrap());
-
-        let mut churned = stable.clone();
-        churned.insert(104, 1_004);
-        assert!(
-            !exact_bracketed_cgroup_membership(&stable, &stable, &churned)
-                .unwrap()
-        );
-
-        let mut bracketed_transient = stable.clone();
-        bracketed_transient.insert(104, 1_004);
-        bracketed_transient.insert(105, 1_005);
-        assert!(!exact_bracketed_cgroup_membership(
-            &stable,
-            &bracketed_transient,
-            &stable,
-        )
-        .unwrap());
-
-        let mut escaped = stable.clone();
-        escaped.remove(&103);
-        assert!(
-            exact_bracketed_cgroup_membership(&stable, &escaped, &stable)
-                .is_err()
-        );
-
-        let mut reused = stable.clone();
-        reused.insert(103, 9_999);
-        assert!(exact_bracketed_cgroup_membership(&stable, &reused, &stable)
-            .is_err());
-
-        reused.insert(104, 1_004);
-        assert!(exact_bracketed_cgroup_membership(&stable, &reused, &stable)
-            .is_err());
-    }
-
-    #[test]
-    fn inherited_writable_cgroup_fd_gate_is_fail_closed() {
-        let cgroup = Path::new("/sys/fs/cgroup/example/cgroup.procs");
-        assert!(descriptor_vanished_during_scan(
-            &io::Error::from_raw_os_error(::libc::EBADF)
-        ));
-        assert!(descriptor_vanished_during_scan(
-            &io::Error::from_raw_os_error(::libc::ENOENT)
-        ));
-        assert!(!descriptor_vanished_during_scan(
-            &io::Error::from_raw_os_error(::libc::EACCES)
-        ));
-        assert!(process_entry_vanished_during_scan(
-            &io::Error::from_raw_os_error(::libc::ENOENT)
-        ));
-        assert!(process_entry_vanished_during_scan(
-            &io::Error::from_raw_os_error(::libc::ESRCH)
-        ));
-        assert!(!process_entry_vanished_during_scan(
-            &io::Error::from_raw_os_error(::libc::EACCES)
-        ));
-        assert!(inherited_writable_cgroup_fd_is_forbidden(
-            8,
-            0,
-            ::libc::O_WRONLY,
-            cgroup,
-        ));
-        assert!(inherited_writable_cgroup_fd_is_forbidden(
-            ::libc::STDOUT_FILENO,
-            ::libc::FD_CLOEXEC,
-            ::libc::O_RDWR,
-            cgroup,
-        ));
-        assert!(!inherited_writable_cgroup_fd_is_forbidden(
-            8,
-            ::libc::FD_CLOEXEC,
-            ::libc::O_WRONLY,
-            cgroup,
-        ));
-        assert!(!inherited_writable_cgroup_fd_is_forbidden(
-            8,
-            0,
-            ::libc::O_RDONLY,
-            cgroup,
-        ));
-        assert!(!inherited_writable_cgroup_fd_is_forbidden(
-            8,
-            0,
-            ::libc::O_WRONLY,
-            Path::new("/tmp/cgroup.procs"),
-        ));
-    }
-
-    #[test]
-    fn landlock_write_rule_allows_work_tree_and_denies_cgroup_write_open() {
-        let directory = temp_path("landlock-write-rule");
-        fs::create_dir(&directory).unwrap();
-        let allowed_path = directory.join("allowed");
-        File::create(&allowed_path).unwrap();
-        let ruleset = prepare_landlock_write_ruleset(&directory).unwrap();
-        let allowed =
-            CString::new(allowed_path.as_os_str().as_bytes()).unwrap();
-        let uid = unsafe { ::libc::geteuid() };
-        let forbidden_path = format!(
-            "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/cgroup.procs"
-        );
-        let forbidden = CString::new(forbidden_path).unwrap();
-        // SAFETY: the child performs only async-signal-safe syscalls before
-        // _exit; all C strings and the ruleset descriptor are prepared before
-        // fork.
-        let pid = unsafe { ::libc::fork() };
-        assert!(pid >= 0, "fork: {}", io::Error::last_os_error());
-        if pid == 0 {
-            let no_new_privileges = unsafe {
-                ::libc::prctl(::libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
-            };
-            let restricted = unsafe {
-                ::libc::syscall(
-                    ::libc::SYS_landlock_restrict_self,
-                    ruleset.as_raw_fd(),
-                    0u32,
-                )
-            };
-            let allowed_fd = unsafe {
-                ::libc::open(
-                    allowed.as_ptr(),
-                    ::libc::O_WRONLY | ::libc::O_CLOEXEC,
-                )
-            };
-            if allowed_fd >= 0 {
-                unsafe { ::libc::close(allowed_fd) };
-            }
-            let denied_fd = unsafe {
-                ::libc::open(
-                    forbidden.as_ptr(),
-                    ::libc::O_WRONLY | ::libc::O_CLOEXEC,
-                )
-            };
-            let denied_errno = unsafe { *::libc::__errno_location() };
-            if denied_fd >= 0 {
-                unsafe { ::libc::close(denied_fd) };
-            }
-            let success = no_new_privileges == 0
-                && restricted == 0
-                && allowed_fd >= 0
-                && denied_fd < 0
-                && denied_errno == ::libc::EACCES;
-            unsafe { ::libc::_exit(if success { 0 } else { 91 }) };
-        }
-        let mut status = 0;
-        assert_eq!(unsafe { ::libc::waitpid(pid, &mut status, 0) }, pid);
-        assert!(::libc::WIFEXITED(status));
-        assert_eq!(::libc::WEXITSTATUS(status), 0);
-        fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
-    fn landlock_scope_launcher_enforces_direct_cgroup_file_write_control() {
-        const CHILD_MODE: &str = "EPIPE_TEST_LANDLOCK_SCOPE_CHILD";
-        if wasm_direct_example_base::setting(CHILD_MODE)
-            .ok()
-            .as_deref()
-            == Some("1")
-        {
-            let expected = PathBuf::from(
-                wasm_direct_example_base::setting("EPIPE_TEST_EXPECTED_SCOPE")
-                    .unwrap(),
-            );
-            let observed = parse_unified_cgroup_path(
-                &fs::read_to_string("/proc/self/cgroup").unwrap(),
-            )
-            .unwrap();
-            assert_eq!(observed, expected);
-            let probe = PathBuf::from(
-                wasm_direct_example_base::setting("EPIPE_TEST_ALLOWED_PROBE")
-                    .unwrap(),
-            );
-            fs::write(&probe, b"allowed\n").unwrap();
-            let uid = unsafe { ::libc::geteuid() };
-            let root = Path::new("/sys/fs/cgroup");
-            expect_landlock_write_open_denied(&root.join(format!(
-                "user.slice/user-{uid}.slice/user@{uid}.service/app.slice/cgroup.procs"
-            )))
-            .unwrap();
-            expect_landlock_write_open_denied(
-                &root.join(&observed).join("cgroup.procs"),
-            )
-            .unwrap();
-            println!("EPIPE_TEST_LANDLOCK_SCOPE_CONTROL PASS");
-            let options = BTreeMap::from([
-                (
-                    "completion-barrier".into(),
-                    wasm_direct_example_base::setting("EPIPE_TEST_COMPLETION")
-                        .unwrap(),
-                ),
-                (
-                    "release-barrier".into(),
-                    wasm_direct_example_base::setting("EPIPE_TEST_RELEASE")
-                        .unwrap(),
-                ),
-                (
-                    "barrier-token".into(),
-                    wasm_direct_example_base::setting("EPIPE_TEST_TOKEN")
-                        .unwrap(),
-                ),
-                ("barrier-timeout-ms".into(), "5000".into()),
-            ]);
-            hidden_cgroup_completion_barrier(&options, "landlock-live-control")
-                .unwrap();
-            return;
-        }
-
-        let directory = temp_path("landlock-scope-live-control");
-        let logs = directory.join("logs");
-        fs::create_dir_all(&logs).unwrap();
-        let token = format!("{:016x}", fresh_nonzero_run_tag().unwrap());
-        let unit = cgroup_scope_unit(
-            "landlock-test",
-            fresh_nonzero_run_tag().unwrap(),
-        )
-        .unwrap();
-        let scope = cgroup_scope_spec(
-            &logs,
-            &directory,
-            unit,
-            "landlock-live-control",
-            &token,
-            Duration::from_secs(1),
-        );
-        let probe = logs.join("allowed.probe");
-        File::create(&probe).unwrap();
-        let stdout = logs.join("stdout");
-        let stderr = logs.join("stderr");
-        let mut command = Command::new("/usr/bin/systemd-run");
-        command
-            .args([
-                "--user",
-                "--scope",
-                "--quiet",
-                "--collect",
-                "--expand-environment=no",
-                "--slice=app.slice",
-            ])
-            .arg(format!("--unit={}", scope.unit))
-            .arg("--property=MemoryAccounting=yes")
-            .arg("--")
-            .arg(wasm_direct_example_base::current_executable().unwrap())
-            .args([
-                "--exact",
-                "tests::landlock_scope_launcher_enforces_direct_cgroup_file_write_control",
-                "--nocapture",
-            ])
-            .env(CHILD_MODE, "1")
-            .env("EPIPE_TEST_EXPECTED_SCOPE", &scope.expected_relative_path)
-            .env("EPIPE_TEST_ALLOWED_PROBE", &probe)
-            .env("EPIPE_TEST_COMPLETION", &scope.completion_path)
-            .env("EPIPE_TEST_RELEASE", &scope.release_path)
-            .env("EPIPE_TEST_TOKEN", &token);
-        let result = run_command_group_profiled(
-            command,
-            Duration::from_secs(10),
-            &stdout,
-            &stderr,
-            Duration::from_millis(2),
-            scope,
-        )
-        .unwrap();
-        assert!(result.status.success());
-        assert!(!result.timed_out);
-        assert!(!result.descendants_cleaned);
-        validate_cgroup_memory_peak(result.memory_peak.as_ref()).unwrap();
-        assert_eq!(fs::read_to_string(&probe).unwrap(), "allowed\n");
-        assert!(fs::read_to_string(&stdout)
-            .unwrap()
-            .contains("EPIPE_TEST_LANDLOCK_SCOPE_CONTROL PASS"));
-        assert!(fs::read(&stderr).unwrap().is_empty());
-        fs::remove_dir_all(&directory).unwrap();
-    }
-
-    #[test]
-    fn cgroup_event_parser_requires_the_complete_kernel_schema() {
-        let memory = concat!(
-            "low 0\n",
-            "high 0\n",
-            "max 0\n",
-            "oom 0\n",
-            "oom_kill 0\n",
-            "oom_group_kill 0\n",
-        );
-        let required =
-            ["low", "high", "max", "oom", "oom_kill", "oom_group_kill"];
-        let parsed =
-            parse_cgroup_events(memory, "memory.events", &required).unwrap();
-        assert_eq!(parsed.len(), required.len());
-        assert!(parse_cgroup_events(
-            memory.trim_end_matches("oom_group_kill 0\n"),
-            "memory.events",
-            &required,
-        )
-        .is_err());
-        assert!(parse_cgroup_events(
-            &format!("{memory}oom 0\n"),
-            "memory.events",
-            &required,
-        )
-        .is_err());
-        let swap = parse_cgroup_events(
-            "high 0\nmax 0\nfail 0\n",
-            "memory.swap.events",
-            &["high", "max", "fail"],
-        )
-        .unwrap();
-        assert_eq!(swap["fail"], 0);
-        let statistics = parse_cgroup_events(
-            "anon 4096\nfile 8192\npgfault 12\npgmajfault 0\n",
-            "memory.stat",
-            &["pgmajfault"],
-        )
-        .unwrap();
-        assert_eq!(statistics["pgmajfault"], 0);
-    }
-
-    #[test]
-    fn median_and_extrema_preserve_all_finite_observations() {
-        let mut odd = [9.0, 1.0, 3.0];
-        let mut even = [8.0, 2.0, 4.0, 6.0];
-        assert_eq!(median(&mut odd).unwrap(), 3.0);
-        assert_eq!(median(&mut even).unwrap(), 5.0);
-        assert_eq!(min_finite(&even).unwrap(), 2.0);
-        assert_eq!(max_finite(&even).unwrap(), 8.0);
-        assert!(median(&mut [f64::NAN]).is_err());
-    }
-
-    #[test]
-    fn resource_scaling_falsifier_accepts_bounded_growth() {
-        let streams = [64 << 20, 1 << 30];
-        let observations = BTreeMap::from([
-            (streams[0], vec![32_000, 33_000]),
-            (streams[1], vec![40_000, 41_000]),
-        ]);
-        let outcome =
-            profile_resource_outcome(&streams, 2, &observations, 0.25, 0.25);
-        assert!(outcome.pass, "{}", outcome.failure_reason);
-        assert!(outcome.max_pair_slope < 0.25);
-        assert!(outcome.largest_ratio < 0.25);
-    }
-
-    #[test]
-    fn resource_scaling_falsifier_rejects_payload_linear_rss() {
-        let streams = [64 << 20, 1 << 30];
-        let observations = BTreeMap::from([
-            (streams[0], vec![64 << 10, 64 << 10]),
-            (streams[1], vec![1 << 20, 1 << 20]),
-        ]);
-        let outcome =
-            profile_resource_outcome(&streams, 2, &observations, 0.25, 0.25);
-        assert!(!outcome.pass);
-        assert!(outcome.max_pair_slope >= 0.25);
-        assert!(outcome.largest_ratio >= 0.25);
-    }
-
-    #[test]
-    fn resource_scaling_falsifier_rejects_missing_declared_size() {
-        let streams = [64 << 20, 1 << 30];
-        let observations = BTreeMap::from([(streams[0], vec![32_000, 33_000])]);
-        let outcome =
-            profile_resource_outcome(&streams, 2, &observations, 0.25, 0.25);
-        assert!(!outcome.pass);
-        assert!(outcome.failure_reason.contains("samples_0_expected_2"));
-    }
-
-    #[test]
-    fn host_convergence_gate_accepts_fixed_activation_consequence() {
-        let outcome = host_convergence_outcome(HostConvergenceInput {
-            minimum_ratio: 1.10,
-            maximum_ratio: 1.01,
-            maximum_lower: 1.001,
-            maximum_upper: 1.019,
-            maximum_abs_log_ratio: 0.02,
-            minimum_guest_host_delta_seconds: 0.010,
-            maximum_guest_host_delta_seconds: 0.011,
-            stream_span_bytes: (1 << 30) - (1 << 20),
-            maximum_slope_ns_per_byte: 0.05,
-        });
-        assert!(outcome.pass, "{}", outcome.failure_reason);
-        assert!(!outcome.ci_contains_one);
-        assert!(outcome.converges);
-        assert!(outcome.within_bound);
-        assert!(outcome.slope_within_bound);
-    }
-
-    #[test]
-    fn host_convergence_gate_rejects_proportional_or_nonconvergent_penalty() {
-        let baseline = HostConvergenceInput {
-            minimum_ratio: 1.10,
-            maximum_ratio: 1.01,
-            maximum_lower: 0.99,
-            maximum_upper: 1.03,
-            maximum_abs_log_ratio: 0.02,
-            minimum_guest_host_delta_seconds: 0.010,
-            maximum_guest_host_delta_seconds: 0.011,
-            stream_span_bytes: (1 << 30) - (1 << 20),
-            maximum_slope_ns_per_byte: 0.05,
-        };
-        let proportional = host_convergence_outcome(HostConvergenceInput {
-            maximum_ratio: 1.10,
-            maximum_upper: 1.20,
-            ..baseline
-        });
-        assert!(!proportional.pass);
-        assert!(!proportional.converges);
-        assert!(!proportional.within_bound);
-        let nonconvergent = host_convergence_outcome(HostConvergenceInput {
-            minimum_ratio: 1.01,
-            maximum_ratio: 1.03,
-            maximum_upper: 1.04,
-            ..baseline
-        });
-        assert!(!nonconvergent.pass);
-        assert!(!nonconvergent.converges);
-        assert!(!nonconvergent.within_bound);
-        let proportional_time =
-            host_convergence_outcome(HostConvergenceInput {
-                maximum_guest_host_delta_seconds: 0.110,
-                ..baseline
-            });
-        assert!(!proportional_time.pass);
-        assert!(!proportional_time.slope_within_bound);
-    }
-
-    #[test]
-    fn sha256_matches_standard_vectors_and_incremental_updates() {
-        let empty = Sha256::new().finish();
-        assert_eq!(
-            hex(&empty),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        let mut abc = Sha256::new();
-        abc.update(b"a");
-        abc.update(b"bc");
-        assert_eq!(
-            hex(&abc.finish()),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn deterministic_payload_is_stable_and_refuses_length_mismatch() {
-        let path = temp_path("payload");
-        let first = ensure_payload(&path, 4097, 77).unwrap();
-        let second = ensure_payload(&path, 4097, 999).unwrap();
-        assert_eq!(first, second);
-        assert!(ensure_payload(&path, 4096, 77).is_err());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn pinned_profile_payload_guard_covers_success_failure_and_drop_paths() {
-        let path = temp_path("pinned-profile-cleanup");
-        let bytes = 4097;
-        let digest = ensure_payload(&path, bytes, 93).unwrap();
-        let fold = hash_fold_file(&path, Fold::Fnv).unwrap();
-        let baseline = current_vm_lck_bytes().unwrap();
-
-        let guard = PinnedProfilePayload::acquire(
-            &path,
-            bytes,
-            &digest,
-            Fold::Fnv,
-            fold,
-        )
-        .unwrap();
-        assert!(current_vm_lck_bytes().unwrap() > baseline);
-        let evidence = guard.finish().unwrap();
-        assert_eq!(evidence.resident_pages_before, evidence.page_count);
-        assert_eq!(evidence.resident_pages_after, evidence.page_count);
-        assert_eq!(evidence.vmlck_baseline_bytes, baseline);
-        assert_eq!(evidence.vmlck_restored_bytes, baseline);
-        assert_eq!(current_vm_lck_bytes().unwrap(), baseline);
-
-        assert!(PinnedProfilePayload::acquire(
-            &path,
-            bytes,
-            &"0".repeat(64),
-            Fold::Fnv,
-            fold,
-        )
-        .is_err());
-        assert_eq!(current_vm_lck_bytes().unwrap(), baseline);
-
-        let guard = PinnedProfilePayload::acquire(
-            &path,
-            bytes,
-            &digest,
-            Fold::Fnv,
-            fold,
-        )
-        .unwrap();
-        drop(guard);
-        assert_eq!(current_vm_lck_bytes().unwrap(), baseline);
-
-        let guard = PinnedProfilePayload::acquire(
-            &path,
-            bytes,
-            &digest,
-            Fold::Fnv,
-            fold,
-        )
-        .unwrap();
-        let replacement = temp_path("pinned-profile-replacement");
-        fs::copy(&path, &replacement).unwrap();
-        fs::rename(&replacement, &path).unwrap();
-        assert!(guard.finish().is_err());
-        assert_eq!(current_vm_lck_bytes().unwrap(), baseline);
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn futex_trace_parser_separates_wait_wake_and_success() {
-        let path = temp_path("futex.trace");
-        fs::write(
-            &path,
-            concat!(
-            "1 futex(0x1, FUTEX_WAIT_PRIVATE, 0, NULL) = 0\n",
-            "1 futex(0x1, FUTEX_WAIT_BITSET_PRIVATE, 0, NULL) = -1 EAGAIN\n",
-            "2 futex(0x1, FUTEX_WAKE_PRIVATE, 1) = 1\n",
-            "3 futex_waitv([{val=0, uaddr=0x1, flags=FUTEX_32}], 1, 0, NULL, CLOCK_MONOTONIC) = 0\n",
-            "2 write(1, \"FUTEX_WAIT\", 10) = 10\n",
-        ),
-        )
-        .unwrap();
-        assert_eq!(
-            parse_futex_trace(&path).unwrap(),
-            FutexCounts {
-                waits: 3,
-                successful_waits: 2,
-                wakes: 1
-            }
-        );
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn futex_trace_parser_pairs_unfinished_waits_with_pid_resumptions() {
-        let path = temp_path("futex-resumed.trace");
-        fs::write(
-            &path,
-            concat!(
-                "41 futex(0x1, FUTEX_WAIT_BITSET_PRIVATE, 0, NULL, FUTEX_BITSET_MATCH_ANY <unfinished ...>\n",
-                "40 futex(0x1, FUTEX_WAKE_PRIVATE, 1) = 1\n",
-                "40 futex(0x2, FUTEX_WAIT_BITSET|FUTEX_CLOCK_REALTIME, 41, NULL, FUTEX_BITSET_MATCH_ANY <unfinished ...>\n",
-                "41 <... futex resumed>) = 0\n",
-                "40 <... futex resumed>) = 0\n",
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            parse_futex_trace(&path).unwrap(),
-            FutexCounts {
-                waits: 2,
-                successful_waits: 2,
-                wakes: 1,
-            }
-        );
-        fs::write(
-            &path,
-            "41 futex(0x1, FUTEX_WAIT_PRIVATE, 0, NULL <unfinished ...>\n",
-        )
-        .unwrap();
-        assert!(parse_futex_trace(&path).is_err());
-        fs::write(
-            &path,
-            concat!(
-                "41 futex_waitv([{val=0, uaddr=0x1, flags=FUTEX_32}], 1, 0, NULL, CLOCK_MONOTONIC <unfinished ...>\n",
-                "42 futex(0x1, FUTEX_WAKE_PRIVATE, 1 <unfinished ...>\n",
-                "41 <... futex_waitv resumed>) = -1 ETIMEDOUT (Connection timed out)\n",
-                "42 <... futex resumed>) = 1\n",
-            ),
-        )
-        .unwrap();
-        assert_eq!(
-            parse_futex_trace(&path).unwrap(),
-            FutexCounts {
-                waits: 1,
-                successful_waits: 0,
-                wakes: 1,
-            }
-        );
-        fs::write(&path, "41 <... futex resumed>) = 0\n").unwrap();
-        assert!(parse_futex_trace(&path).is_err());
-        fs::write(
-            &path,
-            concat!(
-                "41 futex_waitv([{val=0, uaddr=0x1, flags=FUTEX_32}], 1, 0, NULL, CLOCK_MONOTONIC <unfinished ...>\n",
-                "41 <... futex resumed>) = 0\n",
-            ),
-        )
-        .unwrap();
-        assert!(parse_futex_trace(&path).is_err());
-        fs::write(
-            &path,
-            concat!(
-                "41 futex(0x1, FUTEX_WAIT_PRIVATE, 0, NULL <unfinished ...>\n",
-                "41 futex(0x1, FUTEX_WAKE_PRIVATE, 1) = 1\n",
-                "41 <... futex resumed>) = 0\n",
-            ),
-        )
-        .unwrap();
-        assert!(parse_futex_trace(&path).is_err());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn source_lexer_ignores_comments_strings_raw_strings_and_handles_lifetimes()
-    {
-        let source = r###"
-            // Mutex AtomicU64
-            /* RwLock */
-            const S: &str = "Condvar AtomicBool";
-            const R: &str = r#"Mutex AtomicPtr"#;
-            fn f<'a>(_: &'a u8) { let _x = AtomicU64::new(0); }
-            let _c = 'M';
-        "###;
-        let tokens = rust_identifiers(source);
-        assert_eq!(
-            tokens.iter().filter(|v| v.as_str() == "AtomicU64").count(),
-            1
-        );
-        assert!(!tokens.iter().any(|v| matches!(
-            v.as_str(),
-            "Mutex" | "RwLock" | "Condvar" | "AtomicBool" | "AtomicPtr"
-        )));
-        assert!(tokens.iter().any(|v| v == "a"));
-        assert!(
-            !tokens.iter().any(|v| v == "M"),
-            "the char literal 'M' was lexed as a lifetime, not a char"
-        );
-    }
-
-    #[test]
-    fn primary_template_expands_exactly_and_rejects_unknown_placeholders() {
-        let context = BTreeMap::from([
-            ("out".into(), "/tmp/result".into()),
-            ("seed".into(), "7".into()),
-        ]);
-        assert_eq!(
-            expand_primary_args(
-                &["--output={out}".into(), "{seed}".into()],
-                &context
-            )
-            .unwrap(),
-            vec!["--output=/tmp/result", "7"]
-        );
-        assert!(expand_primary_args(&["{missing}".into()], &context).is_err());
-    }
-
-    #[test]
-    fn nested_primary_template_uses_only_primary_v3_cli_options() {
-        let arguments = DEFAULT_PRIMARY_ARGS
-            .iter()
-            .map(|argument| (*argument).to_string())
-            .collect::<Vec<_>>();
-        validate_primary_argument_schema(&arguments).unwrap();
-        assert!(PRIMARY_VALUE_OPTIONS.contains(&"--source-path"));
-        assert!(!DEFAULT_PRIMARY_ARGS.contains(&"--readiness-timeout-ms"));
-        let mut obsolete = arguments.clone();
-        obsolete.extend(["--readiness-timeout-ms".into(), "1".into()]);
-        assert!(validate_primary_argument_schema(&obsolete).is_err());
-        let mut missing_value = arguments;
-        missing_value.push("--stream-bytes".into());
-        assert!(validate_primary_argument_schema(&missing_value).is_err());
-        assert_eq!(
-            PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS,
-            &[
-                "arm_timeout_ms",
-                "peer_timeout_ms",
-                "poll_ms",
-                "kill_grace_ms",
-            ]
-        );
-        assert!(!PRIMARY_DELEGATED_PROVENANCE_SCHEMA.contains("readiness"));
-    }
-
-    #[test]
-    fn transport_capacity_oracle_rejects_fallback_and_missing_records() {
-        let path = temp_path("transport.log");
-        let fair = concat!(
-            "exp-foldpipe: transport-buffer kind=pipe endpoint=stamp requested-bytes=65536 set=ok(65536) effective-bytes=65536\n",
-            "exp-foldpipe: transport-buffer kind=pipe endpoint=verify requested-bytes=65536 set=ok(65536) effective-bytes=65536\n",
-        );
-        fs::write(&path, fair).unwrap();
-        assert!(transport_capacity_ok(&path, Arm::Pipe, 65_536).is_ok());
-        fs::write(&path, "exp-foldpipe: transport-buffer kind=pipe endpoint=x requested-bytes=1048576 set=error(Operation not permitted) effective-bytes=65536\n").unwrap();
-        assert!(transport_capacity_ok(&path, Arm::Pipe, 1_048_576).is_err());
-        fs::write(&path, "unrelated output\n").unwrap();
-        assert!(transport_capacity_ok(&path, Arm::Tcp, 65_536).is_err());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn tcp_capacity_oracle_requires_exact_records_and_nodelay() {
-        let path = temp_path("tcp-transport.log");
-        let valid = concat!(
-            "exp-foldpipe: transport-option kind=tcp endpoint=connect option=TCP_NODELAY requested=true set=ok effective=true\n",
-            "exp-foldpipe: transport-buffer kind=tcp endpoint=connect direction=send requested-bytes=65536 set=ok(65536) effective-bytes=131072\n",
-            "exp-foldpipe: transport-buffer kind=tcp endpoint=connect direction=receive requested-bytes=65536 set=ok(65536) effective-bytes=131072\n",
-            "exp-foldpipe: transport-option kind=tcp endpoint=accept option=TCP_NODELAY requested=true set=ok effective=true\n",
-            "exp-foldpipe: transport-buffer kind=tcp endpoint=accept direction=send requested-bytes=65536 set=ok(65536) effective-bytes=131072\n",
-            "exp-foldpipe: transport-buffer kind=tcp endpoint=accept direction=receive requested-bytes=65536 set=ok(65536) effective-bytes=131072\n",
-        );
-        fs::write(&path, valid).unwrap();
-        assert!(transport_capacity_ok(&path, Arm::Tcp, 65_536).is_ok());
-        fs::write(&path, format!("{valid}{}", valid.lines().nth(1).unwrap()))
-            .unwrap();
-        assert!(transport_capacity_ok(&path, Arm::Tcp, 65_536).is_err());
-        fs::write(
-            &path,
-            valid.replace("set=ok effective=true", "set=error effective=false"),
-        )
-        .unwrap();
-        assert!(transport_capacity_ok(&path, Arm::Tcp, 65_536).is_err());
-        fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn terminal_schema_rejects_duplicates_missing_fields_and_wrong_run() {
-        let valid = concat!(
-            "EPIPE_TERMINAL v=1 role=producer origin=host run_tag=77 observed_bytes=4096 fold=crc32c fold_value=123 terminal=success\n",
-            "EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=77 observed_bytes=4096 fold=crc32c fold_value=123 terminal=success\n",
-        );
-        assert!(validate_terminal_records(
-            valid,
-            77,
-            4096,
-            Fold::Crc32c,
-            123,
-            Arm::Guest
-        )
-        .is_ok());
-        assert!(validate_terminal_records(
-            &format!("{valid}{}", valid.lines().next().unwrap()),
-            77,
-            4096,
-            Fold::Crc32c,
-            123,
-            Arm::Guest
-        )
-        .is_err());
-        assert!(validate_terminal_records(
-            &valid.replace("run_tag=77", "run_tag=78"),
-            77,
-            4096,
-            Fold::Crc32c,
-            123,
-            Arm::Guest
-        )
-        .is_err());
-        assert!(parse_terminal_record(
-            "EPIPE_TERMINAL role=producer v=1 origin=host run_tag=77 observed_bytes=4096 fold=crc32c fold_value=123 terminal=success"
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn guest_terminal_union_rejects_opposite_channel_duplicate_and_malformed_marker(
-    ) {
-        let stdout = temp_path("guest-terminals.stdout");
-        let stderr = temp_path("guest-terminals.stderr");
-        let valid = concat!(
-            "EPIPE_TERMINAL v=1 role=producer origin=host run_tag=77 observed_bytes=4096 fold=crc32c fold_value=123 terminal=success\n",
-            "EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=77 observed_bytes=4096 fold=crc32c fold_value=123 terminal=success\n",
-        );
-        fs::write(&stdout, valid).unwrap();
-        fs::write(&stderr, valid.lines().next().unwrap()).unwrap();
-        let union = read_terminal_union(&stdout, &stderr).unwrap();
-        assert!(validate_terminal_records(
-            &union,
-            77,
-            4096,
-            Fold::Crc32c,
-            123,
-            Arm::Guest,
-        )
-        .is_err());
-        fs::write(&stderr, "diagnostic EPIPE_TERMINAL forged\n").unwrap();
-        let union = read_terminal_union(&stdout, &stderr).unwrap();
-        assert!(validate_terminal_records(
-            &union,
-            77,
-            4096,
-            Fold::Crc32c,
-            123,
-            Arm::Guest,
-        )
-        .is_err());
-        fs::remove_file(stdout).unwrap();
-        fs::remove_file(stderr).unwrap();
-    }
-
-    #[test]
-    fn control_terminal_oracle_requires_exact_window_records() {
-        let stdout = temp_path("window-terminals.stdout");
-        let stderr = temp_path("window-terminals.stderr");
-        let valid = concat!(
-            "EPIPE_TERMINAL v=1 role=producer origin=window run_tag=77 observed_bytes=4096 fold=fnv fold_value=123 terminal=success transport=window endpoint=producer direction=send requested=65536 effective=65536 set_ok=true nodelay=na\n",
-            "EPIPE_TERMINAL v=1 role=consumer origin=window run_tag=77 observed_bytes=4096 fold=fnv fold_value=123 terminal=success transport=window endpoint=consumer direction=receive requested=65536 effective=65536 set_ok=true nodelay=na\n",
-        );
-        fs::write(&stdout, "").unwrap();
-        fs::write(&stderr, valid).unwrap();
-        assert_eq!(
-            validate_control_terminal_records(
-                (&stdout, &stderr),
-                Arm::Window,
-                77,
-                4096,
-                Fold::Fnv,
-                123,
-                65_536,
-            )
-            .unwrap(),
-            (77, 2)
-        );
-        fs::write(&stdout, valid.lines().next().unwrap()).unwrap();
-        assert!(validate_control_terminal_records(
-            (&stdout, &stderr),
-            Arm::Window,
-            77,
-            4096,
-            Fold::Fnv,
-            123,
-            65_536,
-        )
-        .is_err());
-        fs::write(&stdout, "prefix EPIPE_TERMINAL malformed\n").unwrap();
-        assert!(validate_control_terminal_records(
-            (&stdout, &stderr),
-            Arm::Window,
-            77,
-            4096,
-            Fold::Fnv,
-            123,
-            65_536,
-        )
-        .is_err());
-        fs::remove_file(stdout).unwrap();
-        fs::remove_file(stderr).unwrap();
-    }
-
-    #[test]
-    fn source_collection_rejects_symlinks_and_snapshot_is_exact_read_only() {
-        use std::os::unix::fs::symlink;
-
-        let root = temp_path("source-root");
-        let source = root.join("src");
-        fs::create_dir_all(&source).unwrap();
-        fs::write(source.join("untracked.rs"), b"fn untracked() {}\n").unwrap();
-        symlink("untracked.rs", source.join("alias.rs")).unwrap();
-        let mut files = BTreeSet::new();
-        assert!(collect_source_files(&source, &mut files).is_err());
-        fs::remove_file(source.join("alias.rs")).unwrap();
-        let manifest =
-            source_manifest(&root, ::std::slice::from_ref(&source)).unwrap();
-        assert!(manifest.contains_key("src/untracked.rs"));
-        let snapshot = temp_path("source-snapshot");
-        let frozen =
-            create_source_snapshot(&root, &snapshot, &manifest).unwrap();
-        assert_eq!(manifest, frozen);
-        let mode = fs::metadata(snapshot.join("src/untracked.rs"))
-            .unwrap()
-            .permissions()
-            .mode();
-        assert_eq!(mode & 0o222, 0);
-        fs::set_permissions(&snapshot, fs::Permissions::from_mode(0o755))
-            .unwrap();
-        fs::set_permissions(
-            snapshot.join("src"),
-            fs::Permissions::from_mode(0o755),
-        )
-        .unwrap();
-        fs::set_permissions(
-            snapshot.join("src/untracked.rs"),
-            fs::Permissions::from_mode(0o644),
-        )
-        .unwrap();
-        fs::remove_dir_all(snapshot).unwrap();
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn source_mutation_watcher_detects_change_then_restore() {
-        let root = temp_path("source-watch-root");
-        let source = root.join("src");
-        let nested = source.join("nested");
-        let file = nested.join("input.rs");
-        fs::create_dir_all(&nested).unwrap();
-        fs::write(&file, b"fn original() {}\n").unwrap();
-        let manifest =
-            source_manifest(&root, ::std::slice::from_ref(&source)).unwrap();
-        let fallback =
-            SourceMutationWatch::metadata_fallback(&root, &manifest).unwrap();
-        let transient = source.join("transient.rs");
-        fs::write(&transient, b"fn transient() {}\n").unwrap();
-        fs::remove_file(&transient).unwrap();
-        assert!(fallback.finish().unwrap());
-        let plan = source_watch_plan(&root, &manifest).unwrap();
-        assert!(plan.directories.contains(&root));
-        assert!(plan.directories.contains(&source));
-        assert!(plan.directories.contains(&nested));
-        let watcher =
-            SourceMutationWatch::start_with_plan(&root, &manifest, &plan)
-                .unwrap();
-        fs::create_dir(source.join("transient-directory")).unwrap();
-        fs::remove_dir(source.join("transient-directory")).unwrap();
-        assert_eq!(
-            source_manifest(&root, ::std::slice::from_ref(&source)).unwrap(),
-            manifest
-        );
-        assert!(watcher.finish().unwrap());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn size_proposition_requires_ci_and_holm_certified_sign_change_and_fast_tail(
-    ) {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let out = temp_path("size-proposition");
-        fs::create_dir(&out).unwrap();
-        let mut config = parse_cli(vec![
-            "--out".into(),
-            out.to_string_lossy().into_owned(),
-            "--phases".into(),
-            "size".into(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "16M".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        config.out = out.clone();
-        let mut rows = Vec::new();
-        for fold in ["fnv", "crc32c"] {
-            for control in ["pipe", "tcp"] {
-                for stream in &config.size_streams {
-                    let (lower, upper) =
-                        if *stream == config.size_crossover_lower_bytes {
-                            ("0.700000000", "0.900000000")
-                        } else {
-                            ("1.100000000", "1.300000000")
-                        };
-                    rows.push(BTreeMap::from([
-                        ("sweep".into(), "size".into()),
-                        ("fold".into(), fold.into()),
-                        ("control".into(), control.into()),
-                        ("stream_bytes".into(), stream.to_string()),
-                        (
-                            "evidence_class".into(),
-                            "fair_assigned_auxiliary".into(),
-                        ),
-                        ("pointwise_95_lower".into(), lower.into()),
-                        ("pointwise_95_upper".into(), upper.into()),
-                        ("holm_p".into(), "0.010000000".into()),
-                    ]));
-                }
-            }
-            for stream in &config.size_streams {
-                let at_minimum = *stream == config.size_streams[0];
-                let at_maximum = *stream == config.size_max_stream_bytes;
-                rows.push(BTreeMap::from([
-                    ("sweep".into(), "size".into()),
-                    ("fold".into(), fold.into()),
-                    ("control".into(), "host".into()),
-                    ("stream_bytes".into(), stream.to_string()),
-                    ("evidence_class".into(), "fair_assigned_auxiliary".into()),
-                    (
-                        "geometric_mean_ratio".into(),
-                        if at_minimum {
-                            "1.100000000"
-                        } else if at_maximum {
-                            "1.010000000"
-                        } else {
-                            "1.050000000"
-                        }
-                        .into(),
-                    ),
-                    (
-                        "pointwise_95_lower".into(),
-                        if at_maximum {
-                            "0.990000000"
-                        } else {
-                            "1.000000000"
-                        }
-                        .into(),
-                    ),
-                    (
-                        "pointwise_95_upper".into(),
-                        if at_maximum {
-                            "1.030000000"
-                        } else {
-                            "1.100000000"
-                        }
-                        .into(),
-                    ),
-                ]));
-            }
-        }
-        let mut size_host_blocks = Vec::new();
-        for fold in ["fnv", "crc32c"] {
-            for stream in &config.size_streams {
-                for session in 1..=config.size_blocks {
-                    let host_twice_ns = 2_000_000_000_i128;
-                    let delta_twice_ns =
-                        if *stream == config.size_max_stream_bytes {
-                            22_000_000_i128
-                        } else {
-                            20_000_000_i128
-                        };
-                    let guest_twice_ns = host_twice_ns + delta_twice_ns;
-                    size_host_blocks.push(BTreeMap::from([
-                        ("fold".into(), fold.into()),
-                        ("stream_bytes".into(), stream.to_string()),
-                        ("session".into(), session.to_string()),
-                        (
-                            "paired_trials".into(),
-                            config.primary_rotations.to_string(),
-                        ),
-                        (
-                            "median_guest_elapsed_ns_twice".into(),
-                            guest_twice_ns.to_string(),
-                        ),
-                        (
-                            "median_host_elapsed_ns_twice".into(),
-                            host_twice_ns.to_string(),
-                        ),
-                        (
-                            "median_guest_minus_host_elapsed_ns_twice".into(),
-                            delta_twice_ns.to_string(),
-                        ),
-                        (
-                            "median_guest_seconds".into(),
-                            format!(
-                                "{:.17}",
-                                scaled_ns_to_seconds(guest_twice_ns, 2)
-                            ),
-                        ),
-                        (
-                            "median_host_seconds".into(),
-                            format!(
-                                "{:.17}",
-                                scaled_ns_to_seconds(host_twice_ns, 2)
-                            ),
-                        ),
-                        (
-                            "median_guest_minus_host_seconds".into(),
-                            format!(
-                                "{:.17}",
-                                scaled_ns_to_seconds(delta_twice_ns, 2)
-                            ),
-                        ),
-                    ]));
-                }
-            }
-        }
-        assert_eq!(
-            evaluate_size_crossover(&config, &rows, &size_host_blocks).unwrap(),
-            0
-        );
-        let passing_rows = rows.clone();
-        let assigned_lower = config.size_crossover_lower_bytes.to_string();
-        let assigned_upper = config.size_crossover_upper_bytes.to_string();
-        let assigned_tail = config.size_max_stream_bytes.to_string();
-
-        let mut missing = passing_rows.clone();
-        let missing_index = missing
-            .iter()
-            .position(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_lower
-            })
-            .unwrap();
-        missing.remove(missing_index);
-        assert_eq!(
-            evaluate_size_crossover(&config, &missing, &size_host_blocks)
-                .unwrap(),
-            1
-        );
-
-        let mut duplicate = passing_rows.clone();
-        duplicate.push(duplicate[missing_index].clone());
-        assert!(evaluate_size_crossover(
-            &config,
-            &duplicate,
-            &size_host_blocks
-        )
-        .is_err());
-
-        for field in ["pointwise_95_lower", "pointwise_95_upper", "holm_p"] {
-            for value in ["NaN", "inf"] {
-                let mut nonfinite = passing_rows.clone();
-                nonfinite
-                    .iter_mut()
-                    .find(|row| {
-                        row["fold"] == "fnv"
-                            && row["control"] == "pipe"
-                            && row["stream_bytes"] == assigned_lower
-                    })
-                    .unwrap()
-                    .insert(field.into(), value.into());
-                assert!(evaluate_size_crossover(
-                    &config,
-                    &nonfinite,
-                    &size_host_blocks,
-                )
-                .is_err());
-            }
-        }
-
-        let mut lower_boundary = passing_rows.clone();
-        lower_boundary
-            .iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_lower
-            })
-            .unwrap()
-            .insert("pointwise_95_upper".into(), "1.000000000".into());
-        assert_eq!(
-            evaluate_size_crossover(
-                &config,
-                &lower_boundary,
-                &size_host_blocks,
-            )
-            .unwrap(),
-            1
-        );
-
-        let mut upper_boundary = passing_rows.clone();
-        upper_boundary
-            .iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_upper
-            })
-            .unwrap()
-            .insert("pointwise_95_lower".into(), "1.000000000".into());
-        assert_eq!(
-            evaluate_size_crossover(
-                &config,
-                &upper_boundary,
-                &size_host_blocks,
-            )
-            .unwrap(),
-            1
-        );
-
-        let mut tail_boundary = passing_rows.clone();
-        tail_boundary
-            .iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_tail
-            })
-            .unwrap()
-            .insert("pointwise_95_lower".into(), "1.000000000".into());
-        assert_eq!(
-            evaluate_size_crossover(
-                &config,
-                &tail_boundary,
-                &size_host_blocks,
-            )
-            .unwrap(),
-            1
-        );
-
-        rows.iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_lower
-            })
-            .unwrap()
-            .insert("pointwise_95_upper".into(), "1.300000000".into());
-        assert_eq!(
-            evaluate_size_crossover(&config, &rows, &size_host_blocks).unwrap(),
-            1
-        );
-        let broken = rows
-            .iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_lower
-            })
-            .unwrap();
-        broken.insert("pointwise_95_upper".into(), "0.900000000".into());
-        broken.insert("holm_p".into(), "0.050000000".into());
-        assert_eq!(
-            evaluate_size_crossover(&config, &rows, &size_host_blocks).unwrap(),
-            1
-        );
-        rows.iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_lower
-            })
-            .unwrap()
-            .insert("holm_p".into(), "0.010000000".into());
-        rows.iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_upper
-            })
-            .unwrap()
-            .insert("pointwise_95_lower".into(), "0.900000000".into());
-        assert_eq!(
-            evaluate_size_crossover(&config, &rows, &size_host_blocks).unwrap(),
-            1
-        );
-        let upper = rows
-            .iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_upper
-            })
-            .unwrap();
-        upper.insert("pointwise_95_lower".into(), "1.100000000".into());
-        upper.insert("holm_p".into(), "0.050000000".into());
-        assert_eq!(
-            evaluate_size_crossover(&config, &rows, &size_host_blocks).unwrap(),
-            1
-        );
-        rows.iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_upper
-            })
-            .unwrap()
-            .insert("holm_p".into(), "0.010000000".into());
-        rows.iter_mut()
-            .find(|row| {
-                row["fold"] == "fnv"
-                    && row["control"] == "pipe"
-                    && row["stream_bytes"] == assigned_tail
-            })
-            .unwrap()
-            .insert("pointwise_95_lower".into(), "0.900000000".into());
-        assert_eq!(
-            evaluate_size_crossover(&config, &rows, &size_host_blocks).unwrap(),
-            1
-        );
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn geometry_proposition_requires_complete_cell_and_four_mean_wins() {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let out = temp_path("geometry-proposition");
-        fs::create_dir(&out).unwrap();
-        let mut config = parse_cli(vec![
-            "--out".into(),
-            out.to_string_lossy().into_owned(),
-            "--phases".into(),
-            "geometry".into(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "1M".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        config.out = out.clone();
-        config.geometry_chunks = vec![4096];
-        config.geometry_capacities = vec![1];
-        config.geometry_max_transport_bytes = 4096;
-        let label = "chunk-4096-capacity-1";
-        let mut summaries = Vec::new();
-        for fold in ["fnv", "crc32c"] {
-            for control in ["host", "window", "pipe", "tcp"] {
-                summaries.push(BTreeMap::from([
-                    ("sweep".into(), "geometry".into()),
-                    ("label".into(), label.into()),
-                    ("fold".into(), fold.into()),
-                    ("control".into(), control.into()),
-                    ("evidence_class".into(), "fair_assigned_auxiliary".into()),
-                    ("geometric_mean_ratio".into(), "1.100000000".into()),
-                ]));
-            }
-        }
-        let runs = vec![BTreeMap::from([
-            ("sweep".into(), "geometry".into()),
-            ("label".into(), label.into()),
-            ("status".into(), "ok".into()),
-        ])];
-        assert_eq!(
-            evaluate_geometry_robustness(&config, &summaries, &runs).unwrap(),
-            0
-        );
-        summaries
-            .iter_mut()
-            .find(|row| row["fold"] == "fnv" && row["control"] == "tcp")
-            .unwrap()
-            .insert("geometric_mean_ratio".into(), "0.900000000".into());
-        assert_eq!(
-            evaluate_geometry_robustness(&config, &summaries, &runs).unwrap(),
-            1
-        );
-        fs::remove_dir_all(out).unwrap();
-    }
-
-    #[test]
-    fn dry_run_config_forbids_primary_overrides_and_detects_fair_ceiling() {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let out = temp_path("config-out");
-        let mut args = vec![
-            "--out".into(),
-            out.to_string_lossy().into_owned(),
-            "--phases".into(),
-            "size".into(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "1M".into(),
-            "--dry-run".into(),
-        ];
-        let config = parse_cli(args.clone()).unwrap();
-        assert!(config.dry_run);
-        assert_eq!(config.primary_args.len(), DEFAULT_PRIMARY_ARGS.len());
-        assert_eq!(config.geometry_max_transport_bytes, 1 << 20);
-        assert_eq!(config.size_blocks, 12);
-        assert_eq!(config.size_crossover_lower_bytes, 1 << 20);
-        assert_eq!(config.size_crossover_upper_bytes, 1 << 30);
-        assert_eq!(config.size_crossover_max_holm_p, 0.05);
-        let lower_index = config
-            .size_streams
-            .iter()
-            .position(|stream| *stream == config.size_crossover_lower_bytes)
-            .unwrap();
-        let upper_index = config
-            .size_streams
-            .iter()
-            .position(|stream| *stream == config.size_crossover_upper_bytes)
-            .unwrap();
-        assert!(upper_index > lower_index + 1);
-        assert!(config.size_streams.contains(&(16 << 20)));
-        let mut single_cpu = config.clone();
-        single_cpu.cpus = vec![cpus[0]];
-        validate_config(&mut single_cpu).unwrap();
-        let arbitrary: Vec<usize> =
-            allowed_cpus().unwrap().into_iter().take(3).collect();
-        if arbitrary.len() == 3 {
-            let mut three_cpus = config.clone();
-            three_cpus.cpus = arbitrary;
-            validate_config(&mut three_cpus).unwrap();
-        }
-        let mut adjacent_endpoints = config.clone();
-        adjacent_endpoints.size_crossover_lower_bytes = 16 << 20;
-        validate_config(&mut adjacent_endpoints).unwrap();
-        let mut missing_endpoint = config.clone();
-        missing_endpoint.size_crossover_lower_bytes = 2 << 20;
-        assert!(validate_config(&mut missing_endpoint).is_err());
-        let mut invalid_alpha = config.clone();
-        invalid_alpha.size_crossover_max_holm_p = 0.0;
-        assert!(validate_config(&mut invalid_alpha).is_err());
-        invalid_alpha.size_crossover_max_holm_p = 1.000000001;
-        assert!(validate_config(&mut invalid_alpha).is_err());
-        args.push("--primary-arg=--output".into());
-        assert!(parse_cli(args).is_err());
-    }
-
-    /// States that the observed contract carries the *frozen* configuration.
-    ///
-    /// The sysroot names one machine's home directory, so spelling it here
-    /// would turn this test into a fingerprint of the machine that wrote it.
-    /// The frozen contract says which sysroot it is, so the test asks the
-    /// contract rather than answering for it.
-    #[test]
-    fn source_frozen_final_contract_matches_only_the_assigned_configuration() {
-        let allowed = allowed_cpus().unwrap();
-        if !allowed.contains(&10) || !allowed.contains(&11) {
-            return;
-        }
-        let config = parse_cli(vec![
-            "--out".into(),
-            temp_path("contract-config").to_string_lossy().into_owned(),
-            "--cpus".into(),
-            "10,11".into(),
-            "--geometry-max-transport-bytes".into(),
-            "1G".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        assert_eq!(
-            parse_final_contract(EMBEDDED_FINAL_CONTRACT).unwrap().len(),
-            113
-        );
-        let observed = observed_final_contract(&config).unwrap();
-        assert_eq!(observed["build_environment_overrides"], "absent");
-        assert_eq!(observed["external_cargo_config"], "absent");
-        assert_eq!(observed["aot_mode"], "fresh");
-        assert_eq!(observed["input_mode"], "seed-generated");
-        assert_eq!(observed["primary_nested_trial_columns"], "26");
-        assert_eq!(observed["primary_timing_authority"], "dynstat");
-        assert_eq!(
-            observed["primary_timing_schema"],
-            PRIMARY_DYNSTAT_TRIAL_SCHEMA
-        );
-        assert_eq!(observed["primary_timing_clock"], PRIMARY_DYNSTAT_CLOCK_ID);
-        assert_eq!(observed["primary_timing_status"], "complete");
-        assert_eq!(observed["primary_timing_oracle"], "outside");
-        assert_eq!(
-            observed["primary_timing_source_binding"],
-            PRIMARY_TRIAL_TIMING_SOURCE_BINDING
-        );
-        assert_eq!(
-            observed["primary_evidence_replay"],
-            PRIMARY_EVIDENCE_REPLAY
-        );
-        assert_eq!(
-            observed["primary_provenance_self_read"],
-            PRIMARY_PROVENANCE_SELF_READ
-        );
-        assert_eq!(
-            observed["primary_eligibility_sealing"],
-            PRIMARY_ELIGIBILITY_SEALING
-        );
-        assert_eq!(
-            observed["primary_integrity_sentinel_lines"],
-            PRIMARY_INTEGRITY_SENTINEL_LINES.to_string()
-        );
-        assert_eq!(
-            observed["primary_integrity_hashes"],
-            "schedule,summary,ratios,trials,provenance"
-        );
-        assert_eq!(
-            observed["size_host_convergence"],
-            "absolute-log-band-and-slope"
-        );
-        assert_eq!(observed["size_host_ci_role"], "descriptive");
-        assert_eq!(observed["profile_max_cgroup_slope"], "0.100000000");
-        assert_eq!(observed["profile_max_largest_cgroup_ratio"], "0.100000000");
-        assert_eq!(
-            observed["profile_cgroup_metric"],
-            "aggregate-cgroup-accounted-memory-hwm"
-        );
-        assert_eq!(observed["profile_cgroup_memory_events"], "zero");
-        assert_eq!(observed["profile_cgroup_swap_peak_events"], "zero");
-        assert_eq!(
-            observed["profile_cgroup_major_faults"],
-            "descriptive-not-resource-validity"
-        );
-        assert_eq!(
-            observed["profile_input_preparation"],
-            "sha256-and-both-fold-full-read-before-scope"
-        );
-        assert_eq!(
-            observed["profile_input_residency_claim"],
-            "supervisor-pinned-same-inode-all-pages-resident-before-and-after"
-        );
-        assert_eq!(
-            observed["profile_measured_scope_major_faults"],
-            "descriptive-not-resource-validity"
-        );
-        assert_eq!(
-            observed["profile_measured_scope_block_inputs"],
-            "descriptive-not-resource-validity"
-        );
-        assert_eq!(
-            observed["eligibility_authority"],
-            "root-eligible-sentinel-plus-exact-evidence-manifest-replay"
-        );
-        assert_eq!(
-            observed["eligibility_sentinel_schema"],
-            AUXILIARY_ELIGIBILITY_HEADER
-        );
-        assert_eq!(
-            observed["evidence_manifest_scope"],
-            "exact-regular-file-tree-excluding-root-manifest-and-sentinel"
-        );
-        assert_eq!(
-            observed["evidence_manifest_replay"],
-            "required-path-set-and-sha256"
-        );
-        assert_eq!(
-            observed["eligibility_sentinel_order"],
-            "manifest-seal-replay-then-atomic-sentinel"
-        );
-        assert_eq!(
-            observed["profile_cgroup_membership_write_guard"],
-            "landlock-inherited-write-file-deny-by-default"
-        );
-        assert_eq!(
-            observed["profile_cgroup_guard_scope"],
-            "direct-cgroup-file-write-open"
-        );
-        assert_eq!(
-            observed["profile_cgroup_control_channel_assumption"],
-            "source-frozen-trusted-workload"
-        );
-        assert_eq!(observed["profile_landlock_min_abi"], "1");
-        assert_eq!(observed["profile_landlock_handled_access"], "write-file");
-        assert_eq!(
-            observed["profile_landlock_write_allowlist"],
-            "evidence-work-subtree,/dev/null"
-        );
-        assert_eq!(
-            observed["profile_landlock_rule_schema_sha256"],
-            "9f876b70d54aeb94025599650f90ee799b1b40d007cd551210c6b6b04480200e"
-        );
-        assert_eq!(
-            observed["profile_cgroup_membership"],
-            "direct-cgroup-procs-equals-bracketed-live-pgid-pid-start-ticks"
-        );
-        assert_eq!(observed["profile_memory_sample_interval_ms"], "2");
-        assert_eq!(observed["profile_memory_control_bytes"], "33554432");
-        assert_eq!(observed["time_tool"], "/usr/bin/time");
-        assert_eq!(observed["strace_tool"], "/usr/bin/strace");
-        assert_eq!(observed["systemd_run_tool"], "/usr/bin/systemd-run");
-        assert_eq!(
-            observed["toolchain_sysroot"],
-            parse_final_contract(EMBEDDED_FINAL_CONTRACT).unwrap()
-                ["toolchain_sysroot"]
-        );
-        assert_eq!(
-            observed["geometry_assigned_fair_cells"],
-            "16384:4,16384:16,16384:64,65536:4,65536:16,65536:64,262144:4,262144:16,262144:64"
-        );
-        assert_eq!(observed["geometry_excluded_diagnostic_cells"], "none");
-        assert!(
-            final_contract_configuration_match(&config).unwrap(),
-            "{}",
-            final_contract_differences(&config).unwrap()
-        );
-        assert!(final_contract_differences(&config).unwrap().is_empty());
-        let mut mismatch = config.clone();
-        mismatch.profile_max_rss_slope = 0.2;
-        assert!(!final_contract_configuration_match(&mismatch).unwrap());
-        assert!(final_contract_differences(&mismatch)
-            .unwrap()
-            .contains("profile_max_rss_slope"));
-        let mut incomplete_grid = config.clone();
-        incomplete_grid.geometry_max_transport_bytes = 1 << 20;
-        assert!(!final_contract_configuration_match(&incomplete_grid).unwrap());
-        let grid_differences =
-            final_contract_differences(&incomplete_grid).unwrap();
-        assert!(grid_differences.contains("geometry_assigned_fair_cells"));
-        assert!(grid_differences.contains("geometry_excluded_diagnostic_cells"));
-        assert!(parse_final_contract("key=value\nkey=duplicate\n").is_err());
-        assert!(parse_final_contract(" key=value\n").is_err());
-    }
-
-    #[test]
-    fn fresh_build_override_predicate_covers_rust_cargo_and_native_tools() {
-        for key in [
-            "RUSTC_BOOTSTRAP",
-            "CARGO_HOME",
-            "CARGO_INCREMENTAL",
-            "CARGO_BUILD_INCREMENTAL",
-            "CARGO_PROFILE_BENCH_LTO",
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
-            "HOST_CC",
-            "CC_x86_64_unknown_linux_gnu",
-            "x86_64_unknown_linux_gnu_CXX",
-            "TARGET_CFLAGS",
-            "CRATE_CC_NO_DEFAULTS",
-            "CC_SHELL_ESCAPED_FLAGS",
-        ] {
-            assert!(
-                is_codegen_override_environment_key(OsStr::new(key)),
-                "missed {key}"
-            );
-        }
-        for key in ["PATH", "HOME", "TERM", "CARGO_PKG_NAME"] {
-            assert!(!is_codegen_override_environment_key(OsStr::new(key)));
-        }
-    }
-
-    #[test]
-    fn fake_time_and_strace_overrides_are_rejected_before_execution() {
-        let cpus = two_allowed_cpus();
-        if cpus.is_empty() {
-            return;
-        }
-        let root = temp_path("fake-evidence-tools");
-        fs::create_dir(&root).unwrap();
-        let fake = root.join("fake-tool");
-        fs::write(&fake, b"#!/bin/sh\nprintf 'synthetic evidence\\n'\n")
-            .unwrap();
-        fs::set_permissions(&fake, fs::Permissions::from_mode(0o755)).unwrap();
-        for option in ["--time-tool", "--strace-tool"] {
-            let error = parse_cli(vec![
-                "--out".into(),
-                root.join(option.trim_start_matches("--"))
-                    .to_string_lossy()
-                    .into_owned(),
-                "--cpus".into(),
-                join_numbers(&cpus),
-                option.into(),
-                fake.to_string_lossy().into_owned(),
-                "--dry-run".into(),
-            ])
-            .unwrap_err();
-            assert!(
-                error.contains("custom evidence-producing tools are forbidden")
-            );
-        }
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn locked_metadata_closure_is_reachable_and_avoids_whole_wasmtime_tree() {
-        let repo = discover_workspace_root(
-            &wasm_direct_example_base::working_directory().unwrap(),
-        )
-        .unwrap();
-        let toolchain = ToolchainIdentity::capture(&repo).unwrap();
-        let closure = locked_metadata_closure(&repo, &toolchain).unwrap();
-        assert!(closure
-            .packages
-            .iter()
-            .any(|package| package.contains("cxl-experiments")));
-        assert!(closure
-            .packages
-            .iter()
-            .any(|package| package.contains("demo-cxl-guest-runner")));
-        assert!(closure
-            .packages
-            .iter()
-            .any(|package| package.contains("demo-epipe-guest")));
-        assert!(!closure
-            .scopes
-            .iter()
-            .any(|scope| scope == &repo.join("3rd/wasmtime")));
-        assert!(!closure.scopes.iter().any(|scope| {
-            !scope.starts_with(repo.join("3rd"))
-                && matches!(
-                    scope.extension().and_then(OsStr::to_str),
-                    Some("sh" | "py")
-                )
-        }));
-    }
-
-    #[test]
-    fn forged_summary_is_rejected_before_summary_read() {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let base = temp_path("forged-primary");
-        fs::create_dir(&base).unwrap();
-        let mut config = parse_cli(vec![
-            "--out".into(),
-            base.join("unused").to_string_lossy().into_owned(),
-            "--phases".into(),
-            "size".into(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "1M".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        config.out = base.canonicalize().unwrap();
-        let result = config.out.join("size-forged");
-        fs::create_dir(&result).unwrap();
-        fs::write(
-            result.join("epipe_primary_summary.csv"),
-            b"fold,control\nfnv,host\n",
-        )
-        .unwrap();
-        let input = config.out.join("payload.bin");
-        fs::write(&input, b"forged").unwrap();
-        let cell = SweepCell {
-            kind: "size",
-            label: "forged".into(),
-            stream_bytes: 6,
-            region_bytes: 1 << 20,
-            chunk_bytes: 4096,
-            capacity: 4,
-            blocks: 2,
-            seed: 7,
-        };
-        let error =
-            validate_nested_primary_evidence(&config, &cell, &result, &input)
-                .unwrap_err();
-        assert!(
-            error.contains("provenance")
-                || error.contains("epipe_primary.provenance")
-        );
-        fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn integrity_sentinel_enforces_exact_schema_and_all_five_file_hashes() {
-        let result = temp_path("integrity-sentinel");
-        let (provenance, dynstat_hash) =
-            write_valid_integrity_fixture(&result, true);
-        validate_primary_integrity_eligibility(
-            &result,
-            &provenance,
-            true,
-            &dynstat_hash,
-        )
-        .unwrap();
-        assert!(validate_primary_integrity_eligibility(
-            &result,
-            &provenance,
-            false,
-            &dynstat_hash,
-        )
-        .is_err());
-
-        let sentinel_path = result.join(PRIMARY_INTEGRITY_SENTINEL);
-        let valid_sentinel = fs::read_to_string(&sentinel_path).unwrap();
-        for name in [
-            "epipe_primary_schedule.csv",
-            "epipe_primary_summary.csv",
-            "epipe_primary_ratios.csv",
-            "epipe_primary_trials.csv",
-            "epipe_primary.provenance.txt",
-        ] {
-            let path = result.join(name);
-            let original = fs::read(&path).unwrap();
-            fs::write(&path, b"mutated\n").unwrap();
-            assert!(validate_primary_integrity_eligibility(
-                &result,
-                &provenance,
-                true,
-                &dynstat_hash,
-            )
-            .is_err());
-            fs::write(path, original).unwrap();
-        }
-
-        let missing = valid_sentinel
-            .replace(&format!("tcp_readiness={PRIMARY_TCP_READINESS}\n"), "");
-        fs::write(&sentinel_path, missing).unwrap();
-        assert!(validate_primary_integrity_eligibility(
-            &result,
-            &provenance,
-            true,
-            &dynstat_hash,
-        )
-        .is_err());
-        let duplicate = valid_sentinel.replace(
-            "artifact_mode=accept\n",
-            "artifact_mode=accept\nartifact_mode=accept\n",
-        );
-        fs::write(&sentinel_path, duplicate).unwrap();
-        assert!(validate_primary_integrity_eligibility(
-            &result,
-            &provenance,
-            true,
-            &dynstat_hash,
-        )
-        .is_err());
-        let forged = valid_sentinel
-            .replace(PRIMARY_TCP_READINESS, "userspace-readiness-polling");
-        fs::write(&sentinel_path, forged).unwrap();
-        assert!(validate_primary_integrity_eligibility(
-            &result,
-            &provenance,
-            true,
-            &dynstat_hash,
-        )
-        .is_err());
-        fs::write(&sentinel_path, valid_sentinel).unwrap();
-        fs::write(result.join("ELIGIBLE"), b"forged-final\n").unwrap();
-        assert!(validate_primary_integrity_eligibility(
-            &result,
-            &provenance,
-            true,
-            &dynstat_hash,
-        )
-        .is_err());
-        fs::remove_dir_all(result).unwrap();
-    }
-
-    #[test]
-    fn primary_trial_timing_rejects_missing_duplicate_forged_and_mutated_fields(
-    ) {
-        let row = valid_primary_timing_row();
-        assert_eq!(validate_primary_trial_timing(&row).unwrap(), 1_500_000_000);
-
-        let mut missing = row.clone();
-        missing.remove("elapsed_ns");
-        assert!(validate_primary_trial_timing(&missing).is_err());
-
-        for (key, value) in [
-            ("timing_schema", "forged-schema"),
-            ("timing_clock", "CLOCK_MONOTONIC"),
-            ("timing_boundary", "forged-boundary"),
-            ("timing_status", "unavailable"),
-            ("start_ns", "01000000000"),
-            ("stop_ns", "2500000001"),
-            ("elapsed_ns", "0"),
-            ("seconds_derived", "1.500000001"),
-        ] {
-            let mut mutated = row.clone();
-            mutated.insert(key.into(), value.into());
-            assert!(
-                validate_primary_trial_timing(&mutated).is_err(),
-                "mutation unexpectedly accepted: {key}={value}"
-            );
-        }
-
-        let csv = temp_path("duplicate-trial-header.csv");
-        let mut duplicate_header = PRIMARY_TRIAL_HEADER.to_vec();
-        duplicate_header[25] = "timing_schema";
-        fs::write(&csv, format!("{}\n", duplicate_header.join(","))).unwrap();
-        assert!(read_csv_maps_exact(&csv, &PRIMARY_TRIAL_HEADER).is_err());
-        fs::remove_file(csv).unwrap();
-    }
-
-    #[test]
-    fn nested_summary_preserves_a_measured_confirmatory_win() {
-        let base = temp_path("confirmatory-summary");
-        fs::create_dir(&base).unwrap();
-        let source = base.join("primary.csv");
-        let mut text = "fold,control,replicate_blocks,geometric_mean_ratio,pointwise_95_lower,pointwise_95_upper,sign_flip_method,sign_flip_draws,raw_p,holm_p,session_trend_correlation,lag1_correlation,min_ratio,max_ratio,transport_confirmatory_cell,transport_confirmatory_cell_pass,confirmatory_criterion_pass\n".to_string();
-        for fold in ["fnv", "crc32c"] {
-            for control in ["host", "window", "pipe", "tcp"] {
-                let transport = matches!(control, "pipe" | "tcp");
-                text.push_str(&format!(
-                    "{fold},{control},2,1.200000000,1.100000000,1.300000000,exact,4,0.010000000,0.020000000,na,na,1.000000000,1.400000000,{},{},1\n",
-                    usize::from(transport),
-                    usize::from(transport),
-                ));
-            }
-        }
-        fs::write(&source, text).unwrap();
-        let cell = SweepCell {
-            kind: "size",
-            label: "stream-test".into(),
-            stream_bytes: 1 << 20,
-            region_bytes: 1 << 20,
-            chunk_bytes: 4096,
-            capacity: 4,
-            blocks: 2,
-            seed: 7,
-        };
-        let output_path = base.join("aggregate.csv");
-        let mut output =
-            CsvWriter::create(&output_path, &PRIMARY_SUMMARY_HEADER).unwrap();
-        append_primary_summary(
-            &mut output,
-            &cell,
-            &base,
-            &source,
-            "fair_assigned_auxiliary",
-            true,
-        )
-        .unwrap();
-        drop(output);
-        let rows =
-            read_csv_maps_exact(&output_path, &PRIMARY_SUMMARY_HEADER).unwrap();
-        assert_eq!(rows.len(), 8);
-        assert!(rows.iter().all(|row| {
-            field(row, "confirmatory_criterion_pass").unwrap() == "1"
-        }));
-        let rejected_path = base.join("rejected.csv");
-        let mut rejected =
-            CsvWriter::create(&rejected_path, &PRIMARY_SUMMARY_HEADER).unwrap();
-        assert!(append_primary_summary(
-            &mut rejected,
-            &cell,
-            &base,
-            &source,
-            "fair_assigned_auxiliary",
-            false,
-        )
-        .is_err());
-        fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn bin_true_with_forged_depfile_fails_embedded_source_challenge() {
-        let cpus = two_allowed_cpus();
-        if cpus.len() < 2 {
-            return;
-        }
-        let base = temp_path("forged-binary");
-        let logs = base.join("logs");
-        fs::create_dir_all(&logs).unwrap();
-        let fake = base.join("exp-epipe-auxiliary");
-        fs::copy("/bin/true", &fake).unwrap();
-        fs::write(
-            fake.with_extension("d"),
-            format!(
-                "{}: {}\n",
-                fake.display(),
-                wasm_direct_example_base::working_directory()
-                    .unwrap()
-                    .join("examples/cxl-experiments/runner/src/bin/epipe_auxiliary_campaign.rs")
-                    .display()
-            ),
-        )
-        .unwrap();
-        let mut config = parse_cli(vec![
-            "--out".into(),
-            base.join("unused").to_string_lossy().into_owned(),
-            "--phases".into(),
-            "size".into(),
-            "--cpus".into(),
-            join_numbers(&cpus),
-            "--geometry-max-transport-bytes".into(),
-            "1M".into(),
-            "--dry-run".into(),
-        ])
-        .unwrap();
-        config.out = base.clone();
-        config.self_executable = fake;
-        let error = verify_fresh_auxiliary_binding(&config, &logs)
-            .expect_err("forged binary unexpectedly passed source binding");
-        assert!(
-            error.starts_with(
-                "fresh auxiliary embedded-source record mismatch:"
-            ),
-            "unexpected failure source: {error}"
-        );
-        fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn dependency_directories_expand_deterministically_and_reject_symlinks() {
-        let base = temp_path("dependency-directory");
-        let nested = base.join("nested");
-        fs::create_dir_all(&nested).unwrap();
-        fs::write(base.join("b.rs"), b"b\n").unwrap();
-        fs::write(nested.join("a.rs"), b"a\n").unwrap();
-        let files = regular_dependency_files("test", &base).unwrap();
-        assert_eq!(files, vec![base.join("b.rs"), nested.join("a.rs")]);
-        ::std::os::unix::fs::symlink(base.join("b.rs"), base.join("link.rs"))
-            .unwrap();
-        assert!(regular_dependency_files("test", &base).is_err());
-        fs::remove_file(base.join("link.rs")).unwrap();
-        let empty = base.join("empty");
-        fs::create_dir(&empty).unwrap();
-        assert!(regular_dependency_files("test", &base).is_err());
-        assert!(regular_dependency_files("test", &empty).is_err());
-        fs::remove_dir_all(base).unwrap();
-    }
-
-    #[test]
-    fn command_group_reports_success_and_timeout_with_cleanup() {
-        let stdout = temp_path("command.stdout");
-        let stderr = temp_path("command.stderr");
-        let success = run_command_group(
-            Command::new("/bin/true"),
-            Duration::from_secs(1),
-            &stdout,
-            &stderr,
-        )
-        .unwrap();
-        assert!(!success.timed_out && success.status.success());
-        let timeout = run_command_group(
-            Command::new("/bin/sleep").tap_arg("2"),
-            Duration::from_millis(20),
-            &stdout,
-            &stderr,
-        )
-        .unwrap();
-        assert!(timeout.timed_out);
-        discard_file(stdout);
-        discard_file(stderr);
-    }
-
-    #[test]
-    fn only_profiled_commands_require_a_live_captured_leader() {
-        let lookups = ::std::cell::Cell::new(0_u32);
-        let unprofiled = capture_profile_leader_identity(
-            41,
-            false,
-            |_| -> AppResult<Option<ProcProcessIdentity>> {
-                lookups.set(lookups.get() + 1);
-                Err("unprofiled lookup must not run".into())
-            },
-        )
-        .unwrap();
-        assert_eq!(unprofiled, None);
-        assert_eq!(lookups.get(), 0);
-
-        let identity = ProcProcessIdentity {
-            pid: 41,
-            parent: 7,
-            group: 41,
-            state: b'R',
-            start_ticks: 1,
-        };
-        assert_eq!(
-            capture_profile_leader_identity(identity.pid, true, |_| {
-                Ok(Some(identity))
-            })
-            .unwrap(),
-            Some(identity)
-        );
-        assert!(capture_profile_leader_identity(identity.pid, true, |_| {
-            Ok(None)
-        })
-        .is_err());
-        assert!(capture_profile_leader_identity(identity.pid, true, |_| {
-            Ok(Some(ProcProcessIdentity {
-                group: identity.group + 1,
-                ..identity
-            }))
-        })
-        .is_err());
-        for state in *b"ZXx" {
-            assert!(capture_profile_leader_identity(
-                identity.pid,
-                true,
-                |_| { Ok(Some(ProcProcessIdentity { state, ..identity })) }
-            )
-            .is_err());
-        }
-    }
-
-    #[test]
-    fn auxiliary_manifest_and_root_sentinel_bind_the_exact_tree() {
-        let root = temp_path("auxiliary-seal");
-        fs::create_dir_all(root.join("nested")).unwrap();
-        fs::write(root.join("alpha"), b"alpha\n").unwrap();
-        fs::write(root.join("nested/beta"), b"beta\n").unwrap();
-        let validated_alpha_sha256 = sha256_file(&root.join("alpha")).unwrap();
-        let (manifest, manifest_sha256) =
-            seal_evidence_manifest(&root).unwrap();
-        assert_eq!(manifest.len(), 2);
-        assert_eq!(verify_evidence_manifest(&root).unwrap().0, manifest);
-        verify_validated_file_manifest_binding(
-            &root,
-            &root.join("alpha"),
-            &validated_alpha_sha256,
-            &manifest,
-        )
-        .unwrap();
-        let provenance_sha256 = sha256_bytes(b"provenance");
-        let text = auxiliary_eligibility_text(
-            &sha256_bytes(b"contract"),
-            manifest.len(),
-            &manifest_sha256,
-            &provenance_sha256,
-            0,
-            0,
-            0,
-            0,
-        )
-        .unwrap();
-        assert_eq!(text.lines().count(), AUXILIARY_ELIGIBILITY_LINES);
-        publish_auxiliary_eligibility(
-            &root,
-            &text,
-            manifest.len(),
-            &manifest_sha256,
-        )
-        .unwrap();
-        assert_eq!(
-            fs::read_to_string(root.join(AUXILIARY_ELIGIBILITY_SENTINEL))
-                .unwrap(),
-            text
-        );
-        assert!(publish_auxiliary_eligibility(
-            &root,
-            &text,
-            manifest.len(),
-            &manifest_sha256,
-        )
-        .is_err());
-        assert_eq!(
-            fs::read_to_string(root.join(AUXILIARY_ELIGIBILITY_SENTINEL))
-                .unwrap(),
-            text
-        );
-        fs::write(root.join("alpha"), b"mutated\n").unwrap();
-        assert!(verify_validated_file_manifest_binding(
-            &root,
-            &root.join("alpha"),
-            &validated_alpha_sha256,
-            &manifest,
-        )
-        .is_err());
-        assert!(verify_evidence_manifest(&root).is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn auxiliary_sentinel_publication_rolls_back_every_failed_publish() {
-        let malformed_root = temp_path("auxiliary-publish-malformed");
-        fs::create_dir_all(&malformed_root).unwrap();
-        fs::write(malformed_root.join("data"), b"data\n").unwrap();
-        let (manifest, manifest_sha256) =
-            seal_evidence_manifest(&malformed_root).unwrap();
-        assert!(publish_auxiliary_eligibility(
-            &malformed_root,
-            "incomplete-sentinel\n",
-            manifest.len(),
-            &manifest_sha256,
-        )
-        .is_err());
-        assert!(fs::symlink_metadata(
-            malformed_root.join(AUXILIARY_ELIGIBILITY_SENTINEL)
-        )
-        .is_err());
-        assert!(verify_evidence_manifest(&malformed_root).is_ok());
-        fs::remove_dir_all(malformed_root).unwrap();
-
-        let mutated_root = temp_path("auxiliary-publish-mutated");
-        fs::create_dir_all(&mutated_root).unwrap();
-        fs::write(mutated_root.join("data"), b"data\n").unwrap();
-        let (manifest, manifest_sha256) =
-            seal_evidence_manifest(&mutated_root).unwrap();
-        fs::write(mutated_root.join("data"), b"mutated\n").unwrap();
-        assert!(publish_auxiliary_eligibility(
-            &mutated_root,
-            "incomplete-sentinel\n",
-            manifest.len(),
-            &manifest_sha256,
-        )
-        .is_err());
-        assert!(fs::symlink_metadata(
-            mutated_root.join(AUXILIARY_ELIGIBILITY_SENTINEL)
-        )
-        .is_err());
-        fs::remove_dir_all(mutated_root).unwrap();
-    }
-
-    #[test]
-    fn auxiliary_manifest_rejects_added_missing_and_special_nodes() {
-        let root = temp_path("auxiliary-seal-extra");
-        fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("data"), b"data\n").unwrap();
-        seal_evidence_manifest(&root).unwrap();
-        fs::write(root.join("added"), b"added\n").unwrap();
-        assert!(verify_evidence_manifest(&root).is_err());
-        fs::remove_file(root.join("added")).unwrap();
-        assert!(verify_evidence_manifest(&root).is_ok());
-        fs::remove_file(root.join("data")).unwrap();
-        assert!(verify_evidence_manifest(&root).is_err());
-        fs::remove_dir_all(&root).unwrap();
-
-        let symlink_root = temp_path("auxiliary-seal-symlink");
-        fs::create_dir_all(&symlink_root).unwrap();
-        fs::write(symlink_root.join("data"), b"data\n").unwrap();
-        ::std::os::unix::fs::symlink("data", symlink_root.join("alias"))
-            .unwrap();
-        assert!(seal_evidence_manifest(&symlink_root).is_err());
-        fs::remove_dir_all(&symlink_root).unwrap();
-
-        let fifo_root = temp_path("auxiliary-seal-fifo");
-        fs::create_dir_all(&fifo_root).unwrap();
-        let fifo = CString::new(fifo_root.join("pipe").as_os_str().as_bytes())
-            .unwrap();
-        assert_eq!(unsafe { ::libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
-        assert!(seal_evidence_manifest(&fifo_root).is_err());
-        fs::remove_dir_all(fifo_root).unwrap();
-    }
-
-    #[test]
-    fn auxiliary_manifest_rejects_noncanonical_rows_and_strict_provenance() {
-        let root = temp_path("auxiliary-seal-schema");
-        fs::create_dir_all(&root).unwrap();
-        fs::write(root.join("a"), b"a\n").unwrap();
-        seal_evidence_manifest(&root).unwrap();
-        let manifest = root.join(AUXILIARY_EVIDENCE_MANIFEST);
-        let original = fs::read(&manifest).unwrap();
-        fs::write(&manifest, b"path,sha256\na,UPPER\n").unwrap();
-        assert!(verify_evidence_manifest(&root).is_err());
-        fs::write(&manifest, &original).unwrap();
-        assert!(verify_evidence_manifest(&root).is_ok());
-
-        let provenance = root.join("strict.provenance.txt");
-        fs::write(&provenance, b"valid_key=value\nmalformed\n").unwrap();
-        assert!(read_provenance(&provenance).is_err());
-        fs::write(&provenance, b"BadKey=value\n").unwrap();
-        assert!(read_provenance(&provenance).is_err());
-        fs::write(&provenance, b"valid_key=value\n").unwrap();
-        assert_eq!(read_provenance(&provenance).unwrap()["valid_key"], "value");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    trait CommandArg {
-        fn tap_arg(self, argument: &str) -> Self;
-    }
-
-    impl CommandArg for Command {
-        fn tap_arg(mut self, argument: &str) -> Self {
-            self.arg(argument);
-            self
-        }
-    }
-
-    #[test]
-    fn positive_control_completes_without_lost_notification() {
-        hidden_futex_positive().unwrap();
     }
 }

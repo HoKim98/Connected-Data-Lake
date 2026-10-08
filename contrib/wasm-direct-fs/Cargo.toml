@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -25,6 +24,9 @@ test = false
 
 [features]
 default = []
+# `clap`: the command-line options a host process names the default root of
+# `store::attached_or_default` with (`store::StoreBuilder`).
+clap = ["dep:clap", "store"]
 # Host builds: `std` links `std`, and `wasm-direct-core` hands `panic_impl`
 # and the allocator to it. The polyasm32 guest build leaves it off.
 std = [
@@ -49,6 +51,7 @@ works = [
 
 [dependencies]
 base64 = { workspace = true, optional = true, features = ["alloc"] }
+clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
 # `marker::<Accelerator, arch::Host, _>` on the SHA-256 compression function.
 polyasm = { workspace = true }
 serde-json = { workspace = true, features = ["alloc"] }

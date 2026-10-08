@@ -18,20 +18,11 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use clap::{Args, Parser, Subcommand};
 use lakehouse_q6_evidence::{
     CAPTURE_CLIENT_IMAGE_ID_KEY, CAPTURE_CLIENT_IMAGE_KEY,
-    CAPTURE_ENVIRONMENT_KEYS, FROZEN_ENVIRONMENT_IDENTITIES,
-    PUBLISHED_ENVIRONMENT_IDENTITY_COUNT,
+    FrozenEnvironmentIdentities, PUBLISHED_ENVIRONMENT_IDENTITY_COUNT,
 };
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
 
-fn client_node() -> &'static str {
-    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| wasm_direct_example_base::setting("Q6_CLIENT_NODE").expect("configure Q6_CLIENT_NODE in .env"));
-    VALUE.as_str()
-}
-fn storage_node() -> &'static str {
-    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| wasm_direct_example_base::setting("Q6_STORAGE_NODE").expect("configure Q6_STORAGE_NODE in .env"));
-    VALUE.as_str()
-}
 const SAMPLE_TARGET_PERIOD_NS: u64 = 100_000_000;
 const MAX_SAMPLE_GAP_NS: u64 = 250_000_000;
 const MASTER_LINK_SPEED_BPS: u64 = 100_000_000_000;
@@ -40,41 +31,203 @@ const ENVIRONMENT_FINAL_FILE: &str = "environment-final.json";
 const CAPTURE_ADMISSION_FILE: &str = "CAPTURE-ADMISSION.json";
 const DEFAULT_KUBE_CONTEXT: &str = "default";
 
-/// Returns the kubeconfig every controller observation is made through.
-///
-/// `KUBECONFIG` selects it, so the multi-node schedule is reproducible on any
-/// operator's cluster instead of one workstation. The fallback is kubectl's
-/// own default, `$HOME/.kube/config`.
-fn required_kubeconfig() -> String {
-    wasm_direct_example_base::setting("KUBECONFIG")
-        .ok()
-        .filter(|kubeconfig| !kubeconfig.is_empty())
-        .unwrap_or_else(|| {
-            format!(
-                "{}/.kube/config",
-                wasm_direct_example_base::setting("HOME").unwrap_or_default()
-            )
-        })
-}
-
-/// Returns the kubectl context every controller observation is made through.
-///
-/// `KUBE_CONTEXT` selects it for the same reason `KUBECONFIG` selects the
-/// configuration: the multi-node schedule names its compute nodes with
-/// `kubectl get nodes -l node-role.kubernetes.io/kiss=Compute`, so pinning one
-/// cluster's context would hold the schedule to one cluster.
-fn required_kube_context() -> String {
-    wasm_direct_example_base::setting("KUBE_CONTEXT")
-        .ok()
-        .filter(|context| !context.is_empty())
-        .unwrap_or_else(|| String::from(DEFAULT_KUBE_CONTEXT))
-}
-
 #[derive(Debug, Parser)]
 #[command(about = "Fail-closed LAKEHOUSE Q6 evidence runner and validator")]
 struct Cli {
+    /// Node registered for the analytical client.
+    #[arg(long, env = "Q6_CLIENT_NODE")]
+    client_node: Option<String>,
+
+    /// Node registered for the storage server.
+    #[arg(long, env = "Q6_STORAGE_NODE")]
+    storage_node: Option<String>,
+
+    /// Frozen `iceberg_rust` software identity.
+    #[arg(long, env = "Q6_IDENTITY_ICEBERG_RUST")]
+    identity_iceberg_rust: Option<String>,
+
+    /// Frozen `iceberg_datafusion` software identity.
+    #[arg(long, env = "Q6_IDENTITY_ICEBERG_DATAFUSION")]
+    identity_iceberg_datafusion: Option<String>,
+
+    /// Frozen `datafusion` software identity.
+    #[arg(long, env = "Q6_IDENTITY_DATAFUSION")]
+    identity_datafusion: Option<String>,
+
+    /// Frozen `arrow` software identity.
+    #[arg(long, env = "Q6_IDENTITY_ARROW")]
+    identity_arrow: Option<String>,
+
+    /// Frozen `parquet` software identity.
+    #[arg(long, env = "Q6_IDENTITY_PARQUET")]
+    identity_parquet: Option<String>,
+
+    /// Frozen `wasmtime` software identity.
+    #[arg(long, env = "Q6_IDENTITY_WASMTIME")]
+    identity_wasmtime: Option<String>,
+
+    /// Frozen `versitygw` software identity.
+    #[arg(long, env = "Q6_IDENTITY_VERSITYGW")]
+    identity_versitygw: Option<String>,
+
+    /// Frozen `kubernetes` software identity.
+    #[arg(long, env = "Q6_IDENTITY_KUBERNETES")]
+    identity_kubernetes: Option<String>,
+
+    /// Frozen `rook` software identity.
+    #[arg(long, env = "Q6_IDENTITY_ROOK")]
+    identity_rook: Option<String>,
+
+    /// Frozen `ceph` software identity.
+    #[arg(long, env = "Q6_IDENTITY_CEPH")]
+    identity_ceph: Option<String>,
+
+    /// Frozen `rust` software identity.
+    #[arg(long, env = "Q6_IDENTITY_RUST")]
+    identity_rust: Option<String>,
+
+    /// Frozen `client_os` software identity.
+    #[arg(long, env = "Q6_IDENTITY_CLIENT_OS")]
+    identity_client_os: Option<String>,
+
+    /// Frozen `client_kernel` software identity.
+    #[arg(long, env = "Q6_IDENTITY_CLIENT_KERNEL")]
+    identity_client_kernel: Option<String>,
+
+    /// Frozen `storage_os` software identity.
+    #[arg(long, env = "Q6_IDENTITY_STORAGE_OS")]
+    identity_storage_os: Option<String>,
+
+    /// Frozen `storage_kernel` software identity.
+    #[arg(long, env = "Q6_IDENTITY_STORAGE_KERNEL")]
+    identity_storage_kernel: Option<String>,
+
+    /// Kubeconfig every controller observation is made through.
+    ///
+    /// It selects the cluster, so the multi-node schedule is reproducible on
+    /// any operator's cluster instead of one workstation. An empty or absent
+    /// value falls back to kubectl's own default, `$HOME/.kube/config`.
+    #[arg(long, env = "KUBECONFIG")]
+    kubeconfig: Option<String>,
+
+    /// Home directory holding kubectl's default `.kube/config`.
+    #[arg(long, env = "HOME")]
+    home: Option<String>,
+
+    /// Kubectl context every controller observation is made through.
+    ///
+    /// It selects the context for the same reason `--kubeconfig` selects the
+    /// configuration: the multi-node schedule names its compute nodes with
+    /// `kubectl get nodes -l node-role.kubernetes.io/kiss=Compute`, so pinning
+    /// one cluster's context would hold the schedule to one cluster. An empty
+    /// value answers the default.
+    #[arg(long, env = "KUBE_CONTEXT", default_value = DEFAULT_KUBE_CONTEXT)]
+    kube_context: String,
+
+    /// Node this command runs on, from the Kubernetes downward API.
+    #[arg(long, env = "NODE_NAME")]
+    node_name: Option<String>,
+
+    /// Pod this command runs in, from the Kubernetes downward API.
+    #[arg(long, env = "POD_NAME")]
+    pod_name: Option<String>,
+
+    /// Host name of the pod this command runs in.
+    #[arg(long, env = "HOSTNAME")]
+    hostname: Option<String>,
+
+    /// UID of the pod this command runs in, from the Kubernetes downward API.
+    #[arg(long, env = "POD_UID")]
+    pod_uid: Option<String>,
+
     #[command(subcommand)]
     command: Commands,
+}
+
+impl Cli {
+    /// Answers the registered cluster and the pod this command runs in.
+    fn site(&self) -> Site {
+        let identities = || {
+            Some(FrozenEnvironmentIdentities {
+                iceberg_rust: self.identity_iceberg_rust.clone()?,
+                iceberg_datafusion: self.identity_iceberg_datafusion.clone()?,
+                datafusion: self.identity_datafusion.clone()?,
+                arrow: self.identity_arrow.clone()?,
+                parquet: self.identity_parquet.clone()?,
+                wasmtime: self.identity_wasmtime.clone()?,
+                versitygw: self.identity_versitygw.clone()?,
+                kubernetes: self.identity_kubernetes.clone()?,
+                rook: self.identity_rook.clone()?,
+                ceph: self.identity_ceph.clone()?,
+                rust: self.identity_rust.clone()?,
+                client_os: self.identity_client_os.clone()?,
+                client_kernel: self.identity_client_kernel.clone()?,
+                storage_os: self.identity_storage_os.clone()?,
+                storage_kernel: self.identity_storage_kernel.clone()?,
+            })
+        };
+        let home = self.home.clone().unwrap_or_default();
+        Site {
+            client_node: self.client_node.clone(),
+            storage_node: self.storage_node.clone(),
+            identities: identities(),
+            kubeconfig: self
+                .kubeconfig
+                .clone()
+                .filter(|kubeconfig| !kubeconfig.is_empty())
+                .unwrap_or_else(|| format!("{home}/.kube/config")),
+            kube_context: Some(self.kube_context.clone())
+                .filter(|context| !context.is_empty())
+                .unwrap_or_else(|| String::from(DEFAULT_KUBE_CONTEXT)),
+            node_name: self.node_name.clone(),
+            pod_name: self.pod_name.clone(),
+            hostname: self.hostname.clone(),
+            pod_uid: self.pod_uid.clone(),
+        }
+    }
+}
+
+/// The registered cluster every check answers against, the kubectl access
+/// that observes it, and the pod this command runs in.
+#[derive(Clone, Debug, Default)]
+struct Site {
+    client_node: Option<String>,
+    storage_node: Option<String>,
+    identities: Option<FrozenEnvironmentIdentities>,
+    kubeconfig: String,
+    kube_context: String,
+    node_name: Option<String>,
+    pod_name: Option<String>,
+    hostname: Option<String>,
+    pod_uid: Option<String>,
+}
+
+impl Site {
+    /// Answers the node registered for the analytical client.
+    fn client_node(&self) -> &str {
+        self.client_node
+            .as_deref()
+            .expect("configure Q6_CLIENT_NODE in .env")
+    }
+
+    /// Answers the node registered for the storage server.
+    fn storage_node(&self) -> &str {
+        self.storage_node
+            .as_deref()
+            .expect("configure Q6_STORAGE_NODE in .env")
+    }
+
+    /// Answers the software identities frozen before the first warm-up.
+    fn identities(&self) -> &FrozenEnvironmentIdentities {
+        self.identities
+            .as_ref()
+            .expect("configure experiment software identities in .env")
+    }
+
+    /// Answers the pod name: `POD_NAME`, else the host name.
+    fn pod_name(&self) -> Option<&str> {
+        self.pod_name.as_deref().or(self.hostname.as_deref())
+    }
 }
 
 #[derive(Debug, Subcommand)]
@@ -1565,7 +1718,7 @@ fn validate_config_for_run_sheet(
     }
 }
 
-fn validate_config(config: &FrozenConfig) -> Result<()> {
+fn validate_config(config: &FrozenConfig, site: &Site) -> Result<()> {
     if config.schema_version != "lakehouse.evidence-config.v1" {
         bail!("unsupported frozen config schema");
     }
@@ -1588,8 +1741,8 @@ fn validate_config(config: &FrozenConfig) -> Result<()> {
         .expected_canonical_scaled_integer
         .parse::<i64>()
         .context("expected scalar is not a signed scale-4 i64")?;
-    if config.placement.client_node != client_node()
-        || config.placement.storage_node != storage_node()
+    if config.placement.client_node != site.client_node()
+        || config.placement.storage_node != site.storage_node()
     {
         bail!("frozen config contains the wrong fixed hosts");
     }
@@ -1717,9 +1870,11 @@ fn validate_config(config: &FrozenConfig) -> Result<()> {
     {
         bail!("prefreeze-oracle frozen identity is invalid");
     }
-    let expected_environment: BTreeMap<_, _> = FROZEN_ENVIRONMENT_IDENTITIES
-        .iter()
-        .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+    let expected_environment: BTreeMap<_, _> = site
+        .identities()
+        .pairs()
+        .into_iter()
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect();
     if expected_environment.iter().any(|(key, value)| {
         config.environment.identities.get(key) != Some(value)
@@ -1769,6 +1924,7 @@ fn reject_placeholder(name: &str, value: &str) -> Result<()> {
 fn validate_frozen_evidence_files(
     config: &FrozenConfig,
     evidence_dir: &Path,
+    site: &Site,
 ) -> Result<()> {
     let canonical_root = fs::canonicalize(evidence_dir).context(
         "canonicalize evidence root before frozen-evidence validation",
@@ -1823,7 +1979,7 @@ fn validate_frozen_evidence_files(
                 isolation.namespace.as_str(),
                 isolation.persistent_volume_claim.as_str(),
                 isolation.storage_class.as_str(),
-                storage_node(),
+                site.storage_node(),
                 isolation.namespace_uid.as_str(),
                 isolation.pvc_uid.as_str(),
                 isolation.pv_name.as_str(),
@@ -2214,6 +2370,7 @@ fn validate_measurement_round_ledger(
     ledger_path: &str,
     ledger_root: &Path,
     config: &FrozenConfig,
+    site: &Site,
 ) -> Result<()> {
     validate_invocation_round_registration(round_id, ledger_path)?;
     let number = round_id
@@ -2240,11 +2397,9 @@ fn validate_measurement_round_ledger(
     {
         bail!("measurement invocation ledger is not the active exact round");
     }
-    let kubeconfig = required_kubeconfig();
-    let kube_context = required_kube_context();
     for required in [
-        kubeconfig.as_str(),
-        kube_context.as_str(),
+        site.kubeconfig.as_str(),
+        site.kube_context.as_str(),
         config.placement.client_node.as_str(),
         config.placement.storage_node.as_str(),
     ] {
@@ -2307,17 +2462,21 @@ fn publish_invocation_round_value(
     Ok(path)
 }
 
-fn publish_invocation_round(args: &PublishInvocationRoundArgs) -> Result<()> {
+fn publish_invocation_round(
+    args: &PublishInvocationRoundArgs,
+    site: &Site,
+) -> Result<()> {
     require_direct_regular_file(&args.config, "frozen config")?;
     validate_frozen_config_path(&args.config, &args.evidence_dir)?;
     validate_round_publisher_layout(args)?;
     let config: FrozenConfig = read_json(&args.config)?;
-    validate_config(&config)?;
+    validate_config(&config, site)?;
     validate_analytical_client_execution_identity(
         &config,
-        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
-        wasm_direct_example_base::setting("HOSTNAME").ok().as_deref(),
-        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
+        site.node_name.as_deref(),
+        site.hostname.as_deref(),
+        site.pod_uid.as_deref(),
+        site,
     )?;
     validate_live_counter_interface(&config.network)?;
     validate_measurement_round_ledger(
@@ -2325,6 +2484,7 @@ fn publish_invocation_round(args: &PublishInvocationRoundArgs) -> Result<()> {
         &args.ledger_path,
         &args.ledger_root,
         &config,
+        site,
     )?;
     let _runner_lock = acquire_runner_lock(&args.evidence_dir)?;
     let sampled_monotonic_ns = monotonic_ns()?;
@@ -2442,6 +2602,7 @@ fn checked_client_args(args: &[String]) -> Result<()> {
         "--output",
         "--evidence-config",
         "--partitions",
+        "--phase",
     ];
     for value in args {
         if forbidden
@@ -2526,9 +2687,8 @@ fn run_client(
         .arg(&args.config)
         .arg("--output")
         .arg("-")
-        .env("LAKEHOUSE_PHASE", phase)
-        .env("LAKEHOUSE_GLOBAL_ORDER", row.global_order.to_string())
-        .env("LAKEHOUSE_WARMUP_ID", &row.warmup_id)
+        .arg("--phase")
+        .arg(phase)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = command.spawn().with_context(|| {
@@ -3238,8 +3398,8 @@ fn validate_flow_guard(value: &FlowGuard) -> Result<()> {
     if value.admitted != value.admission_failures.is_empty() {
         bail!("flow-guard admitted/failure invariant is invalid");
     }
-    if value.admitted {
-        if value.interface != "eth0"
+    if value.admitted
+        && (value.interface != "eth0"
             || value.ifindex == 0
             || value.start_monotonic_ns >= value.end_monotonic_ns
             || value.capture_source != "linux-af-packet-sock-raw-eth0"
@@ -3247,14 +3407,14 @@ fn validate_flow_guard(value: &FlowGuard) -> Result<()> {
             || !value.no_unrelated_flow
             || !allowed_peer_shape_is_valid(&value.allowed_peers)
             || !observed_flows_are_exact(value, &value.allowed_peers)
-            || !packet_classification_is_valid(value)
-        {
-            bail!("admitted flow guard does not reproduce its capture gates");
-        }
+            || !packet_classification_is_valid(value))
+    {
+        bail!("admitted flow guard does not reproduce its capture gates");
     }
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn validate_bound_flow_guard(
     value: &FlowGuard,
     row: &RunRow,
@@ -3294,6 +3454,7 @@ fn validate_bound_flow_guard(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_raw(
     row: &RunRow,
     config: &FrozenConfig,
@@ -3304,6 +3465,7 @@ fn build_raw(
     observation: &ClientObservation,
     flow_guard: &FlowGuard,
     flow_evidence_file: &str,
+    site: &Site,
 ) -> RawRecord {
     let (measurement, sequence_valid, gap_valid, counters_valid) =
         validate_samples(observation);
@@ -3382,8 +3544,8 @@ fn build_raw(
         ),
         (
             "fixed_hosts".to_owned(),
-            config.placement.client_node == client_node()
-                && config.placement.storage_node == storage_node(),
+            config.placement.client_node == site.client_node()
+                && config.placement.storage_node == site.storage_node(),
         ),
         (
             "direct_pod_ip".to_owned(),
@@ -3624,13 +3786,14 @@ fn validate_warmup_object(
     value: &WarmupEvidence,
     row: &RunRow,
     config: &FrozenConfig,
+    site: &Site,
 ) -> Result<()> {
     if value.schema_version != "lakehouse.warmup.v3"
         || value.warmup_id != row.warmup_id
         || value.record_id != row.record_id
         || value.path != row.path
-        || value.client_node != client_node()
-        || value.storage_node != storage_node()
+        || value.client_node != site.client_node()
+        || value.storage_node != site.storage_node()
         || value.client_pod_ip != config.network.client_pod_ip
         || value.storage_pod_ip != config.network.storage_pod_ip
         || value.s3_endpoint != config.network.s3_endpoint
@@ -3739,6 +3902,7 @@ fn validate_raw_object(
     config: &FrozenConfig,
     round: &InvocationRoundEvidence,
     warmup: &WarmupEvidence,
+    site: &Site,
 ) -> Result<()> {
     if value.schema_version != "lakehouse.raw-record.v2"
         || value.record_id != row.record_id
@@ -3763,7 +3927,7 @@ fn validate_raw_object(
     if !value.completed_at_utc.ends_with('Z') {
         bail!("raw completion time is not expressed as UTC Z");
     }
-    validate_warmup_object(warmup, row, config)?;
+    validate_warmup_object(warmup, row, config, site)?;
     if value.warmup.warmup_id != warmup.warmup_id
         || value.warmup.process_instance_id != warmup.process_instance_id
         || value.warmup.started_monotonic_ns != warmup.started_monotonic_ns
@@ -3791,8 +3955,8 @@ fn validate_raw_object(
     {
         bail!("raw admitted/failure invariant is invalid");
     }
-    if value.placement.client_node != client_node()
-        || value.placement.storage_node != storage_node()
+    if value.placement.client_node != site.client_node()
+        || value.placement.storage_node != site.storage_node()
         || value.placement.client_pod_name != config.placement.client_pod_name
         || value.placement.client_pod_uid != config.placement.client_pod_uid
         || value.placement.storage_pod_name != config.placement.storage_pod_name
@@ -4265,12 +4429,14 @@ fn validate_analytical_client_execution_identity(
     node_name: Option<&str>,
     pod_name: Option<&str>,
     pod_uid: Option<&str>,
+    site: &Site,
 ) -> Result<()> {
     validate_analytical_client_placement_identity(
         &config.placement,
         node_name,
         pod_name,
         pod_uid,
+        site,
     )
 }
 
@@ -4279,11 +4445,12 @@ fn validate_analytical_client_placement_identity(
     node_name: Option<&str>,
     pod_name: Option<&str>,
     pod_uid: Option<&str>,
+    site: &Site,
 ) -> Result<()> {
     if node_name != Some(placement.client_node.as_str())
         || pod_name != Some(placement.client_pod_name.as_str())
         || pod_uid != Some(placement.client_pod_uid.as_str())
-        || placement.client_node != client_node()
+        || placement.client_node != site.client_node()
     {
         bail!("command is not executing in the frozen analytical-client pod");
     }
@@ -4417,12 +4584,12 @@ fn pod_container_names(
     pod: &::serde_json::Value,
     pointer: &str,
 ) -> Result<BTreeSet<String>> {
-    Ok(json_array(pod, pointer, pointer)?
+    json_array(pod, pointer, pointer)?
         .iter()
         .map(|container| {
             json_string(container, "/name", "container name").map(str::to_owned)
         })
-        .collect::<Result<_>>()?)
+        .collect()
 }
 
 fn pod_restart_count(pod: &::serde_json::Value) -> Result<u64> {
@@ -4782,7 +4949,10 @@ fn controller_observations_from_snapshots(
         pod_container_image_identity(client, "client")?;
     if config.environment.identities.get(CAPTURE_CLIENT_IMAGE_KEY)
         != Some(&client_image)
-        || config.environment.identities.get(CAPTURE_CLIENT_IMAGE_ID_KEY)
+        || config
+            .environment
+            .identities
+            .get(CAPTURE_CLIENT_IMAGE_ID_KEY)
             != Some(&client_image_id)
     {
         bail!("client container image differs from the frozen identity");
@@ -4965,15 +5135,16 @@ fn controller_observations_from_snapshots(
     Ok((resource, environment))
 }
 
-fn kubectl_json(arguments: &[&str]) -> Result<::serde_json::Value> {
-    let kubeconfig = required_kubeconfig();
-    let kube_context = required_kube_context();
+fn kubectl_json(
+    arguments: &[&str],
+    site: &Site,
+) -> Result<::serde_json::Value> {
     let output = Command::new("kubectl")
         .args([
             "--kubeconfig",
-            kubeconfig.as_str(),
+            site.kubeconfig.as_str(),
             "--context",
-            kube_context.as_str(),
+            site.kube_context.as_str(),
         ])
         .args(arguments)
         .output()
@@ -5015,17 +5186,17 @@ fn validate_controller_output_locations(
     Ok(())
 }
 
-fn observe_controller(args: &ObserveControllerArgs) -> Result<()> {
+fn observe_controller(args: &ObserveControllerArgs, site: &Site) -> Result<()> {
     require_direct_regular_file(&args.run_sheet, "run sheet")?;
     require_direct_regular_file(&args.config, "frozen config")?;
     validate_frozen_config_path(&args.config, &args.evidence_dir)?;
     validate_controller_output_locations(args)?;
     let rows = load_run_sheet(&args.run_sheet)?;
     let config: FrozenConfig = read_json(&args.config)?;
-    validate_config(&config)?;
+    validate_config(&config, site)?;
     validate_config_for_run_sheet(&config, &rows)?;
-    validate_frozen_evidence_files(&config, &args.evidence_dir)?;
-    validate_complete_record_set(&rows, &config, &args.evidence_dir)?;
+    validate_frozen_evidence_files(&config, &args.evidence_dir, site)?;
+    validate_complete_record_set(&rows, &config, &args.evidence_dir, site)?;
     let final_row = rows.last().context("run sheet has no final record")?;
     let final_raw_bytes = fs::read(
         args.evidence_dir
@@ -5034,81 +5205,89 @@ fn observe_controller(args: &ObserveControllerArgs) -> Result<()> {
     )?;
     let final_raw_sha256 = sha256_hex(&final_raw_bytes);
 
-    let namespace = kubectl_json(&[
-        "get",
-        "namespace",
-        &config.resource_isolation.namespace,
-        "-o",
-        "json",
-    ])?;
-    let pvcs = kubectl_json(&[
-        "-n",
-        &config.resource_isolation.namespace,
-        "get",
-        "pvc",
-        "-o",
-        "json",
-    ])?;
-    let pv = kubectl_json(&[
-        "get",
-        "pv",
-        &config.resource_isolation.pv_name,
-        "-o",
-        "json",
-    ])?;
-    let storage_class = kubectl_json(&[
-        "get",
-        "storageclass",
-        &config.resource_isolation.storage_class,
-        "-o",
-        "json",
-    ])?;
+    let namespace = kubectl_json(
+        &[
+            "get",
+            "namespace",
+            &config.resource_isolation.namespace,
+            "-o",
+            "json",
+        ],
+        site,
+    )?;
+    let pvcs = kubectl_json(
+        &[
+            "-n",
+            &config.resource_isolation.namespace,
+            "get",
+            "pvc",
+            "-o",
+            "json",
+        ],
+        site,
+    )?;
+    let pv = kubectl_json(
+        &[
+            "get",
+            "pv",
+            &config.resource_isolation.pv_name,
+            "-o",
+            "json",
+        ],
+        site,
+    )?;
+    let storage_class = kubectl_json(
+        &[
+            "get",
+            "storageclass",
+            &config.resource_isolation.storage_class,
+            "-o",
+            "json",
+        ],
+        site,
+    )?;
     let rook_namespace = json_string(
         &storage_class,
         "/parameters/clusterID",
         "Rook cluster namespace",
     )?
     .to_owned();
-    let pods = kubectl_json(&[
-        "-n",
-        &config.resource_isolation.namespace,
-        "get",
-        "pods",
-        "-o",
-        "json",
-    ])?;
-    let client_node = kubectl_json(&[
-        "get",
-        "node",
-        &config.placement.client_node,
-        "-o",
-        "json",
-    ])?;
-    let storage_node = kubectl_json(&[
-        "get",
-        "node",
-        &config.placement.storage_node,
-        "-o",
-        "json",
-    ])?;
-    let kubernetes_version = kubectl_json(&["version", "-o", "json"])?;
-    let rook_operator = kubectl_json(&[
-        "-n",
-        &rook_namespace,
-        "get",
-        "deployment",
-        "rook-ceph-operator",
-        "-o",
-        "json",
-    ])?;
-    let ceph_clusters = kubectl_json(&[
-        "-n",
-        &rook_namespace,
-        "get",
-        "cephcluster",
-        "-o",
-        "json",
-    ])?;
+    let pods = kubectl_json(
+        &[
+            "-n",
+            &config.resource_isolation.namespace,
+            "get",
+            "pods",
+            "-o",
+            "json",
+        ],
+        site,
+    )?;
+    let client_node = kubectl_json(
+        &["get", "node", &config.placement.client_node, "-o", "json"],
+        site,
+    )?;
+    let storage_node = kubectl_json(
+        &["get", "node", &config.placement.storage_node, "-o", "json"],
+        site,
+    )?;
+    let kubernetes_version = kubectl_json(&["version", "-o", "json"], site)?;
+    let rook_operator = kubectl_json(
+        &[
+            "-n",
+            &rook_namespace,
+            "get",
+            "deployment",
+            "rook-ceph-operator",
+            "-o",
+            "json",
+        ],
+        site,
+    )?;
+    let ceph_clusters = kubectl_json(
+        &["-n", &rook_namespace, "get", "cephcluster", "-o", "json"],
+        site,
+    )?;
     let ceph_cluster_items =
         json_array(&ceph_clusters, "/items", "Ceph cluster list")?;
     if ceph_cluster_items.len() != 1 {
@@ -5120,15 +5299,18 @@ fn observe_controller(args: &ObserveControllerArgs) -> Result<()> {
         "Ceph cluster name",
     )?
     .to_owned();
-    let ceph_cluster = kubectl_json(&[
-        "-n",
-        &rook_namespace,
-        "get",
-        "cephcluster",
-        &ceph_cluster_name,
-        "-o",
-        "json",
-    ])?;
+    let ceph_cluster = kubectl_json(
+        &[
+            "-n",
+            &rook_namespace,
+            "get",
+            "cephcluster",
+            &ceph_cluster_name,
+            "-o",
+            "json",
+        ],
+        site,
+    )?;
     let snapshots = ControllerSnapshots {
         namespace: &namespace,
         pvcs: &pvcs,
@@ -5513,8 +5695,9 @@ fn validate_complete_record_set(
     rows: &[RunRow],
     config: &FrozenConfig,
     evidence_dir: &Path,
+    site: &Site,
 ) -> Result<(u64, BTreeMap<String, String>)> {
-    let prefix = existing_prefix(rows, config, evidence_dir)?;
+    let prefix = existing_prefix(rows, config, evidence_dir, site)?;
     if prefix != rows.len() {
         bail!(
             "capture finalization requires all {} admitted records",
@@ -5834,7 +6017,7 @@ fn validate_final_target_state(evidence_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn finalize_capture(args: &FinalizeCaptureArgs) -> Result<()> {
+fn finalize_capture(args: &FinalizeCaptureArgs, site: &Site) -> Result<()> {
     require_direct_regular_file(&args.run_sheet, "run sheet")?;
     require_direct_regular_file(&args.config, "frozen config")?;
     validate_finalizer_layout(args)?;
@@ -5856,22 +6039,23 @@ fn finalize_capture(args: &FinalizeCaptureArgs) -> Result<()> {
     let config_bytes = fs::read(&args.config)?;
     let config: FrozenConfig = ::serde_json::from_slice(&config_bytes)
         .context("parse frozen config")?;
-    validate_config(&config)?;
+    validate_config(&config, site)?;
     validate_config_for_run_sheet(&config, &rows)?;
-    validate_frozen_evidence_files(&config, &args.evidence_dir)?;
+    validate_frozen_evidence_files(&config, &args.evidence_dir, site)?;
     validate_preregistration(&args.ledger_root, &config)?;
     validate_analytical_client_execution_identity(
         &config,
-        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
-        wasm_direct_example_base::setting("HOSTNAME").ok().as_deref(),
-        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
+        site.node_name.as_deref(),
+        site.hostname.as_deref(),
+        site.pod_uid.as_deref(),
+        site,
     )?;
     validate_live_counter_interface(&config.network)?;
     let _runner_lock = acquire_runner_lock(&args.evidence_dir)?;
     validate_final_target_state(&args.evidence_dir)?;
 
     let (last_measurement_end_ns, measurement_rounds) =
-        validate_complete_record_set(&rows, &config, &args.evidence_dir)?;
+        validate_complete_record_set(&rows, &config, &args.evidence_dir, site)?;
     let rounds_template: CaptureRoundsTemplate =
         read_json(&args.rounds_template)?;
     let capture_rounds = capture_rounds_from_template(
@@ -6071,12 +6255,13 @@ struct OpeningGateObservation {
 
 fn validate_opening_gate_template(
     template: &FrozenConfigTemplate,
+    site: &Site,
 ) -> Result<()> {
     if template.schema_version != "lakehouse.evidence-config.v1"
         || !template.frozen_before_first_warmup
         || !template.opening_gate.resolved_before_first_warmup
-        || template.placement.client_node != client_node()
-        || template.placement.storage_node != storage_node()
+        || template.placement.client_node != site.client_node()
+        || template.placement.storage_node != site.storage_node()
     {
         bail!("opening-gate template identity or freeze policy is invalid");
     }
@@ -6154,8 +6339,9 @@ fn validate_opening_gate_template(
 fn validate_opening_gate_observation(
     template: &FrozenConfigTemplate,
     observation: &OpeningGateObservation,
+    site: &Site,
 ) -> Result<()> {
-    validate_opening_gate_template(template)?;
+    validate_opening_gate_template(template, site)?;
     if observation.client_pod_ip != template.network.client_pod_ip
         || observation.storage_pod_ip != template.network.storage_pod_ip
         || observation.counter_ifindex != template.network.counter_ifindex
@@ -6179,8 +6365,9 @@ fn opening_gate_value(
     template: &FrozenConfigTemplate,
     observation: &OpeningGateObservation,
     observed_monotonic_ns: u64,
+    site: &Site,
 ) -> Result<OpeningGateEvidence> {
-    validate_opening_gate_observation(template, observation)?;
+    validate_opening_gate_observation(template, observation, site)?;
     if observed_monotonic_ns == 0
         || observed_monotonic_ns <= template.opening_gate.observed_monotonic_ns
     {
@@ -6213,6 +6400,7 @@ fn opening_gate_value(
 fn validate_opening_gate_against_template(
     template: &FrozenConfigTemplate,
     value: &OpeningGateEvidence,
+    site: &Site,
 ) -> Result<()> {
     let observation = OpeningGateObservation {
         client_pod_ip: value.client_pod_ip.clone(),
@@ -6225,7 +6413,7 @@ fn validate_opening_gate_against_template(
         snat_observed: value.snat_observed,
         dnat_observed: value.dnat_observed,
     };
-    validate_opening_gate_observation(template, &observation)?;
+    validate_opening_gate_observation(template, &observation, site)?;
     if value.schema_version != "lakehouse.opening-gate.v1"
         || !value.complete
         || !value.admitted
@@ -6367,20 +6555,22 @@ fn probe_direct_endpoint(
     Ok(())
 }
 
-fn publish_opening_gate(args: &PublishOpeningGateArgs) -> Result<()> {
+fn publish_opening_gate(
+    args: &PublishOpeningGateArgs,
+    site: &Site,
+) -> Result<()> {
     require_direct_regular_file(&args.template, "opening-gate template")?;
     let template: FrozenConfigTemplate = read_json(&args.template)?;
-    validate_opening_gate_template(&template)?;
+    validate_opening_gate_template(&template, site)?;
     let output = opening_gate_output_path(&template, &args.evidence_dir)?;
     ensure_opening_output_absent(&output)?;
-    let pod_name = wasm_direct_example_base::setting("POD_NAME")
-        .ok()
-        .or_else(|| wasm_direct_example_base::setting("HOSTNAME").ok());
+    let pod_name = site.pod_name();
     validate_analytical_client_placement_identity(
         &template.placement,
-        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
-        pod_name.as_deref(),
-        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
+        site.node_name.as_deref(),
+        pod_name,
+        site.pod_uid.as_deref(),
+        site,
     )?;
     let observation = OpeningGateObservation {
         client_pod_ip: args.observed_client_pod_ip.clone(),
@@ -6395,7 +6585,7 @@ fn publish_opening_gate(args: &PublishOpeningGateArgs) -> Result<()> {
         snat_observed: args.observed_snat,
         dnat_observed: args.observed_dnat,
     };
-    validate_opening_gate_observation(&template, &observation)?;
+    validate_opening_gate_observation(&template, &observation, site)?;
     let client_ip: IpAddr = observation.client_pod_ip.parse()?;
     let storage_ip: IpAddr = observation.storage_pod_ip.parse()?;
     let s3 = direct_endpoint_socket(&template.network.s3_endpoint, storage_ip)?;
@@ -6407,21 +6597,23 @@ fn publish_opening_gate(args: &PublishOpeningGateArgs) -> Result<()> {
     probe_direct_endpoint(result_return, client_ip)?;
     validate_analytical_client_placement_identity(
         &template.placement,
-        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
-        pod_name.as_deref(),
-        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
+        site.node_name.as_deref(),
+        pod_name,
+        site.pod_uid.as_deref(),
+        site,
     )?;
     if current_interface_index("eth0")? != observation.counter_ifindex {
         bail!("counter interface identity changed during opening probes");
     }
-    validate_opening_gate_observation(&template, &observation)?;
-    let value = opening_gate_value(&template, &observation, monotonic_ns()?)?;
+    validate_opening_gate_observation(&template, &observation, site)?;
+    let value =
+        opening_gate_value(&template, &observation, monotonic_ns()?, site)?;
     atomic_publish_new(&output, &value)?;
     let readback: OpeningGateEvidence = read_json(&output)?;
     if readback != value {
         bail!("published opening gate failed exact typed read-back");
     }
-    validate_opening_gate_against_template(&template, &readback)?;
+    validate_opening_gate_against_template(&template, &readback, site)?;
     println!("published_opening_gate={}", output.display());
     println!("observed_monotonic_ns={}", readback.observed_monotonic_ns);
     Ok(())
@@ -6431,17 +6623,17 @@ fn publish_frozen_config(
     template_path: &Path,
     prefreeze_oracle_path: &Path,
     evidence_dir: &Path,
+    site: &Site,
 ) -> Result<()> {
-    let pod_name = wasm_direct_example_base::setting("POD_NAME")
-        .ok()
-        .or_else(|| wasm_direct_example_base::setting("HOSTNAME").ok());
+    let pod_name = site.pod_name();
     publish_frozen_config_with_identity(
         template_path,
         prefreeze_oracle_path,
         evidence_dir,
-        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
-        pod_name.as_deref(),
-        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
+        site.node_name.as_deref(),
+        pod_name,
+        site.pod_uid.as_deref(),
+        site,
     )
 }
 
@@ -6452,6 +6644,7 @@ fn publish_frozen_config_with_identity(
     node_name: Option<&str>,
     pod_name: Option<&str>,
     pod_uid: Option<&str>,
+    site: &Site,
 ) -> Result<()> {
     require_direct_regular_file(template_path, "frozen-config template")?;
     let template: FrozenConfigTemplate = read_json(template_path)?;
@@ -6465,6 +6658,7 @@ fn publish_frozen_config_with_identity(
         node_name,
         pod_name,
         pod_uid,
+        site,
     )?;
     validate_live_counter_interface(&template.network)?;
     let canonical_root = fs::canonicalize(evidence_dir)
@@ -6502,12 +6696,17 @@ fn publish_frozen_config_with_identity(
     )?;
     let opening_gate_evidence: OpeningGateEvidence =
         read_json(&opening_gate_path)?;
-    validate_opening_gate_against_template(&template, &opening_gate_evidence)?;
+    validate_opening_gate_against_template(
+        &template,
+        &opening_gate_evidence,
+        site,
+    )?;
     validate_analytical_client_placement_identity(
         &template.placement,
         node_name,
         pod_name,
         pod_uid,
+        site,
     )?;
     validate_live_counter_interface(&template.network)?;
     let published_monotonic_ns = monotonic_ns()?;
@@ -6554,8 +6753,8 @@ fn publish_frozen_config_with_identity(
             completed_monotonic_ns: oracle.completed_monotonic_ns,
         },
     };
-    validate_config(&config)?;
-    validate_frozen_evidence_files(&config, evidence_dir)?;
+    validate_config(&config, site)?;
+    validate_frozen_evidence_files(&config, evidence_dir, site)?;
     let final_path = evidence_dir.join("FROZEN-CONFIG.json");
     if fs::symlink_metadata(&final_path).is_ok() {
         bail!("immutable frozen config already exists");
@@ -6628,6 +6827,7 @@ fn existing_prefix(
     rows: &[RunRow],
     config: &FrozenConfig,
     evidence_dir: &Path,
+    site: &Site,
 ) -> Result<usize> {
     let mut prefix = 0;
     let mut found_gap = false;
@@ -6658,7 +6858,7 @@ fn existing_prefix(
                     &warmup,
                     config,
                 )?;
-                validate_raw_object(&raw, row, config, &round, &warmup)?;
+                validate_raw_object(&raw, row, config, &round, &warmup, site)?;
                 prefix += 1;
             }
             (true, false) => {
@@ -6815,7 +7015,7 @@ fn validate_scalar_cycle_groups(
     Ok(())
 }
 
-fn run(args: RunArgs) -> Result<()> {
+fn run(args: RunArgs, site: &Site) -> Result<()> {
     let experiment_invocation_started_monotonic_ns = monotonic_ns()?;
     checked_client_args(&args.client_arg)?;
     if args.max_records == 0 {
@@ -6824,14 +7024,15 @@ fn run(args: RunArgs) -> Result<()> {
     let rows = load_run_sheet(&args.run_sheet)?;
     validate_frozen_config_path(&args.config, &args.evidence_dir)?;
     let config: FrozenConfig = read_json(&args.config)?;
-    validate_config(&config)?;
+    validate_config(&config, site)?;
     validate_config_for_run_sheet(&config, &rows)?;
-    validate_frozen_evidence_files(&config, &args.evidence_dir)?;
+    validate_frozen_evidence_files(&config, &args.evidence_dir, site)?;
     validate_analytical_client_execution_identity(
         &config,
-        wasm_direct_example_base::setting("NODE_NAME").ok().as_deref(),
-        wasm_direct_example_base::setting("HOSTNAME").ok().as_deref(),
-        wasm_direct_example_base::setting("POD_UID").ok().as_deref(),
+        site.node_name.as_deref(),
+        site.hostname.as_deref(),
+        site.pod_uid.as_deref(),
+        site,
     )?;
     validate_live_counter_interface(&config.network)?;
     let round: InvocationRoundEvidence = read_json(&args.round_evidence)?;
@@ -6849,7 +7050,7 @@ fn run(args: RunArgs) -> Result<()> {
     fs::create_dir_all(args.evidence_dir.join("raw"))?;
     fs::create_dir_all(args.evidence_dir.join("flow"))?;
     let _runner_lock = acquire_runner_lock(&args.evidence_dir)?;
-    let prefix = existing_prefix(&rows, &config, &args.evidence_dir)?;
+    let prefix = existing_prefix(&rows, &config, &args.evidence_dir, site)?;
     let upper = (prefix + args.max_records).min(rows.len());
     for row in &rows[prefix..upper] {
         let warmup_output = run_client(&args, row, "warmup")?;
@@ -6881,7 +7082,7 @@ fn run(args: RunArgs) -> Result<()> {
             warmup_observation.as_ref(),
             warmup_flow.as_ref().is_some_and(|flow| flow.admitted),
         );
-        validate_warmup_object(&warmup, row, &config)?;
+        validate_warmup_object(&warmup, row, &config, site)?;
         let warmup_path = args
             .evidence_dir
             .join("warmup")
@@ -6923,10 +7124,11 @@ fn run(args: RunArgs) -> Result<()> {
             &observation,
             &flow,
             &flow_relative,
+            site,
         );
         validate_raw_invariants(&raw, row)?;
         if raw.admitted {
-            validate_raw_object(&raw, row, &config, &round, &warmup)?;
+            validate_raw_object(&raw, row, &config, &round, &warmup, site)?;
         }
         let raw_path = args
             .evidence_dir
@@ -6952,14 +7154,15 @@ fn validate_evidence(
     run_sheet: &Path,
     config_path: &Path,
     evidence_dir: &Path,
+    site: &Site,
 ) -> Result<()> {
     let rows = load_run_sheet(run_sheet)?;
     validate_frozen_config_path(config_path, evidence_dir)?;
     let config: FrozenConfig = read_json(config_path)?;
-    validate_config(&config)?;
+    validate_config(&config, site)?;
     validate_config_for_run_sheet(&config, &rows)?;
-    validate_frozen_evidence_files(&config, evidence_dir)?;
-    let prefix = existing_prefix(&rows, &config, evidence_dir)?;
+    validate_frozen_evidence_files(&config, evidence_dir, site)?;
+    let prefix = existing_prefix(&rows, &config, evidence_dir, site)?;
     validate_bc_identity(&rows, evidence_dir)?;
     if prefix == rows.len() {
         validate_scalar_equivalence(&rows, evidence_dir, &config)?;
@@ -6970,6 +7173,7 @@ fn validate_evidence(
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
+    let site = cli.site();
     match cli.command {
         Commands::ValidateRunSheet { run_sheet } => {
             let rows = load_run_sheet(&run_sheet)?;
@@ -6980,25 +7184,62 @@ fn main() -> Result<()> {
             template,
             prefreeze_oracle,
             evidence_dir,
-        } => publish_frozen_config(&template, &prefreeze_oracle, &evidence_dir),
-        Commands::PublishOpeningGate(args) => publish_opening_gate(&args),
-        Commands::PublishInvocationRound(args) => {
-            publish_invocation_round(&args)
+        } => publish_frozen_config(
+            &template,
+            &prefreeze_oracle,
+            &evidence_dir,
+            &site,
+        ),
+        Commands::PublishOpeningGate(args) => {
+            publish_opening_gate(&args, &site)
         }
-        Commands::Run(args) => run(args),
-        Commands::FinalizeCapture(args) => finalize_capture(&args),
-        Commands::ObserveController(args) => observe_controller(&args),
+        Commands::PublishInvocationRound(args) => {
+            publish_invocation_round(&args, &site)
+        }
+        Commands::Run(args) => run(args, &site),
+        Commands::FinalizeCapture(args) => finalize_capture(&args, &site),
+        Commands::ObserveController(args) => observe_controller(&args, &site),
         Commands::ValidateEvidence {
             run_sheet,
             config,
             evidence_dir,
-        } => validate_evidence(&run_sheet, &config, &evidence_dir),
+        } => validate_evidence(&run_sheet, &config, &evidence_dir, &site),
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use lakehouse_q6_evidence::CAPTURE_ENVIRONMENT_KEYS;
+
     use super::*;
+
+    /// The registered cluster the checks below answer against.
+    fn site() -> Site {
+        Site {
+            client_node: Some("client-node".to_owned()),
+            storage_node: Some("storage-node".to_owned()),
+            identities: Some(FrozenEnvironmentIdentities {
+                iceberg_rust: "0.10.0".to_owned(),
+                iceberg_datafusion: "0.10.0".to_owned(),
+                datafusion: "53.1.0".to_owned(),
+                arrow: "58.1.0".to_owned(),
+                parquet: "58.1.0".to_owned(),
+                wasmtime: "45.0.3".to_owned(),
+                versitygw: "1.4.1".to_owned(),
+                kubernetes: "1.34.3".to_owned(),
+                rook: "1.19.0".to_owned(),
+                ceph: "19.2.1".to_owned(),
+                rust: "1.98.0-nightly".to_owned(),
+                client_os: "Ubuntu 24.04".to_owned(),
+                client_kernel: "6.14.0-35".to_owned(),
+                storage_os: "Ubuntu 24.04.4".to_owned(),
+                storage_kernel: "6.17.0-35".to_owned(),
+            }),
+            kubeconfig: "/home/operator/.kube/config".to_owned(),
+            kube_context: DEFAULT_KUBE_CONTEXT.to_owned(),
+            ..Site::default()
+        }
+    }
 
     fn r11_tier_rows(tier: &str) -> Vec<RunRow> {
         let paired = [
@@ -7243,8 +7484,8 @@ mod tests {
             frozen_before_first_warmup: true,
             expected_canonical_scaled_integer: "170000".to_owned(),
             placement: FrozenPlacement {
-                client_node: client_node().to_owned(),
-                storage_node: storage_node().to_owned(),
+                client_node: site().client_node().to_owned(),
+                storage_node: site().storage_node().to_owned(),
                 client_pod_name: "client-pod".to_owned(),
                 client_pod_uid: "client-uid".to_owned(),
                 storage_pod_name: "storage-pod".to_owned(),
@@ -7348,9 +7589,11 @@ mod tests {
             environment: FrozenEnvironment {
                 frozen_before_first_warmup: true,
                 evidence_file: "frozen/environment.json".to_owned(),
-                identities: FROZEN_ENVIRONMENT_IDENTITIES
-                    .iter()
-                    .map(|(key, value)| ((*key).to_owned(), (*value).to_owned()))
+                identities: site()
+                    .identities()
+                    .pairs()
+                    .into_iter()
+                    .map(|(key, value)| (key.to_owned(), value.to_owned()))
                     .chain(
                         CAPTURE_ENVIRONMENT_KEYS
                             .iter()
@@ -7758,7 +8001,7 @@ mod tests {
                 )
                 .chain([
                     config.resource_isolation.storage_class.as_str(),
-                    storage_node(),
+                    site().storage_node(),
                     config.resource_isolation.namespace_uid.as_str(),
                     config.resource_isolation.pvc_uid.as_str(),
                     config.resource_isolation.pv_name.as_str(),
@@ -7836,7 +8079,8 @@ mod tests {
         raw_sha256: &str,
     ) -> ResourceFinalObservation {
         ResourceFinalObservation {
-            schema_version: "lakehouse.resource-final-observation.v1".to_owned(),
+            schema_version: "lakehouse.resource-final-observation.v1"
+                .to_owned(),
             controller_observation_complete: true,
             observed_after_record_id: record_id.to_owned(),
             observed_after_raw_sha256: raw_sha256.to_owned(),
@@ -8135,26 +8379,26 @@ mod tests {
     fn placeholder_route_is_rejected() {
         let mut config = config();
         config.network.route_mapping_evidence = "<PENDING>".to_owned();
-        assert!(validate_config(&config).is_err());
+        assert!(validate_config(&config, &site()).is_err());
     }
 
     #[test]
     fn frozen_config_accepts_only_registered_r09_resources() {
         let config = config();
-        validate_config(&config).unwrap();
+        validate_config(&config, &site()).unwrap();
 
         let mut prior_campaign = config;
         prior_campaign.resource_isolation.namespace =
             "lakehouse-q6-20260724-r08".to_owned();
         prior_campaign.resource_isolation.persistent_volume_claim =
             "iceberg-q6-sf100-r08".to_owned();
-        assert!(validate_config(&prior_campaign).is_err());
+        assert!(validate_config(&prior_campaign, &site()).is_err());
     }
 
     #[test]
     fn frozen_config_accepts_registered_r10_resources_only_as_one_set() {
         let config = config_r10();
-        validate_config(&config).unwrap();
+        validate_config(&config, &site()).unwrap();
         validate_config_for_run_sheet(&config, &rows_r10()).unwrap();
         assert!(validate_config_for_run_sheet(&config, &rows()).is_err());
 
@@ -8163,12 +8407,12 @@ mod tests {
             .resource_isolation
             .rejected_prior_resources
             .pop();
-        assert!(validate_config(&missing_prior).is_err());
+        assert!(validate_config(&missing_prior, &site()).is_err());
 
         let mut wrong_pvc = config;
         wrong_pvc.resource_isolation.persistent_volume_claim =
             "iceberg-q6-sf100-r09".to_owned();
-        assert!(validate_config(&wrong_pvc).is_err());
+        assert!(validate_config(&wrong_pvc, &site()).is_err());
     }
 
     #[test]
@@ -8179,7 +8423,8 @@ mod tests {
         assert_eq!(oracle.result_return_depth, 8);
         write_frozen_support_evidence(directory.path(), &config);
         write_and_bind_prefreeze_oracle(directory.path(), &mut config, &oracle);
-        validate_frozen_evidence_files(&config, directory.path()).unwrap();
+        validate_frozen_evidence_files(&config, directory.path(), &site())
+            .unwrap();
 
         let resource_path = directory
             .path()
@@ -8192,7 +8437,8 @@ mod tests {
         )
         .unwrap();
         assert!(
-            validate_frozen_evidence_files(&config, directory.path()).is_err()
+            validate_frozen_evidence_files(&config, directory.path(), &site())
+                .is_err()
         );
     }
 
@@ -8305,6 +8551,7 @@ mod tests {
             &template,
             &opening_observation(&template),
             template.opening_gate.observed_monotonic_ns + 1,
+            &site(),
         )
         .unwrap();
         fs::write(
@@ -8321,9 +8568,10 @@ mod tests {
             &template_path,
             &oracle_path,
             root,
-            Some(client_node()),
+            Some(site().client_node()),
             Some("client-pod"),
             Some("client-uid"),
+            &site(),
         )
         .unwrap();
         let published: FrozenConfig =
@@ -8347,9 +8595,10 @@ mod tests {
                 &template_path,
                 &oracle_path,
                 root,
-                Some(client_node()),
+                Some(site().client_node()),
                 Some("client-pod"),
                 Some("client-uid"),
+                &site(),
             )
             .is_err()
         );
@@ -8422,24 +8671,30 @@ mod tests {
         let observation = opening_observation(&template);
         let sampled = template.opening_gate.observed_monotonic_ns + 1;
         let value =
-            opening_gate_value(&template, &observation, sampled).unwrap();
+            opening_gate_value(&template, &observation, sampled, &site())
+                .unwrap();
         assert!(value.complete && value.admitted);
         assert!(value.admission_failures.is_empty());
         assert_eq!(value.observed_monotonic_ns, sampled);
         assert_eq!(value.counter_ifindex, template.network.counter_ifindex);
-        validate_opening_gate_against_template(&template, &value).unwrap();
+        validate_opening_gate_against_template(&template, &value, &site())
+            .unwrap();
         let mut legacy = value.clone();
         legacy.observed_monotonic_ns =
             template.opening_gate.observed_monotonic_ns;
         assert!(
-            validate_opening_gate_against_template(&template, &legacy).is_err()
+            validate_opening_gate_against_template(&template, &legacy, &site())
+                .is_err()
         );
-        assert!(opening_gate_value(&template, &observation, 0).is_err());
+        assert!(
+            opening_gate_value(&template, &observation, 0, &site()).is_err()
+        );
         assert!(
             opening_gate_value(
                 &template,
                 &observation,
                 template.opening_gate.observed_monotonic_ns,
+                &site(),
             )
             .is_err()
         );
@@ -8449,7 +8704,8 @@ mod tests {
     fn opening_gate_rejects_every_observation_mismatch() {
         let template = template_from_config(&config());
         let accepted = opening_observation(&template);
-        validate_opening_gate_observation(&template, &accepted).unwrap();
+        validate_opening_gate_observation(&template, &accepted, &site())
+            .unwrap();
 
         let mut candidates = Vec::new();
         let mut value = accepted.clone();
@@ -8485,8 +8741,12 @@ mod tests {
 
         for candidate in candidates {
             assert!(
-                validate_opening_gate_observation(&template, &candidate)
-                    .is_err()
+                validate_opening_gate_observation(
+                    &template,
+                    &candidate,
+                    &site()
+                )
+                .is_err()
             );
         }
     }
@@ -8516,7 +8776,9 @@ mod tests {
             "http://10.1.0.3:9000".to_owned();
         candidates.push(value);
         for candidate in candidates {
-            assert!(validate_opening_gate_template(&candidate).is_err());
+            assert!(
+                validate_opening_gate_template(&candidate, &site()).is_err()
+            );
         }
     }
 
@@ -8547,7 +8809,9 @@ mod tests {
             "staging/opening-gate.json".to_owned();
         candidates.push(value);
         for candidate in candidates {
-            assert!(validate_opening_gate_template(&candidate).is_err());
+            assert!(
+                validate_opening_gate_template(&candidate, &site()).is_err()
+            );
         }
     }
 
@@ -8580,7 +8844,8 @@ mod tests {
 
         let template = template_from_config(&config());
         let observation = opening_observation(&template);
-        let value = opening_gate_value(&template, &observation, 2).unwrap();
+        let value =
+            opening_gate_value(&template, &observation, 2, &site()).unwrap();
         atomic_publish_new(&output, &value).unwrap();
         let original = fs::read(&output).unwrap();
         assert!(ensure_opening_output_absent(&output).is_err());
@@ -8625,9 +8890,10 @@ mod tests {
         let placement = config().placement;
         validate_analytical_client_placement_identity(
             &placement,
-            Some(client_node()),
+            Some(site().client_node()),
             Some("client-pod"),
             Some("client-uid"),
+            &site(),
         )
         .unwrap();
         assert!(
@@ -8636,33 +8902,37 @@ mod tests {
                 None,
                 Some("client-pod"),
                 Some("client-uid"),
+                &site(),
             )
             .is_err()
         );
         assert!(
             validate_analytical_client_placement_identity(
                 &placement,
-                Some(client_node()),
+                Some(site().client_node()),
                 None,
                 Some("client-uid"),
+                &site(),
             )
             .is_err()
         );
         assert!(
             validate_analytical_client_placement_identity(
                 &placement,
-                Some(client_node()),
+                Some(site().client_node()),
                 Some("client-pod"),
                 None,
+                &site(),
             )
             .is_err()
         );
         assert!(
             validate_analytical_client_placement_identity(
                 &placement,
-                Some(storage_node()),
+                Some(site().storage_node()),
                 Some("client-pod"),
                 Some("client-uid"),
+                &site(),
             )
             .is_err()
         );
@@ -8774,8 +9044,8 @@ mod tests {
         let directory = ::tempfile::tempdir().unwrap();
         let config = config();
         let path = directory.path().join("TIME-LEDGER-ROUND-23.md");
-        let kubeconfig = required_kubeconfig();
-        let kube_context = required_kube_context();
+        let site = site();
+        let (kubeconfig, kube_context) = (&site.kubeconfig, &site.kube_context);
         let ledger = format!(
             "- Status: Round 23 active; invocation not yet published\n\
              - Active Kubernetes configuration: `{kubeconfig}`\n\
@@ -8790,6 +9060,7 @@ mod tests {
             "TIME-LEDGER-ROUND-23.md",
             directory.path(),
             &config,
+            &site,
         )
         .unwrap();
 
@@ -8801,6 +9072,7 @@ mod tests {
                 "TIME-LEDGER-ROUND-23.md",
                 directory.path(),
                 &config,
+                &site,
             )
             .is_err()
         );
@@ -8812,6 +9084,7 @@ mod tests {
                 "TIME-LEDGER-ROUND-23.md",
                 directory.path(),
                 &config,
+                &site,
             )
             .is_err()
         );
@@ -8821,6 +9094,7 @@ mod tests {
                 "TIME-LEDGER-ROUND-23.md",
                 directory.path(),
                 &config,
+                &site,
             )
             .is_err()
         );
@@ -9185,10 +9459,12 @@ mod tests {
         assert_eq!(warmup.result_return_scalar_only, Some(true));
         assert_eq!(warmup.trace_collected_after_boundary, Some(true));
         assert_eq!(warmup.trace_collection_started_monotonic_ns, Some(201));
-        validate_warmup_object(&warmup, row, &config).unwrap();
+        validate_warmup_object(&warmup, row, &config, &site()).unwrap();
 
         warmup.trace_collection_started_monotonic_ns = Some(200);
-        assert!(validate_warmup_object(&warmup, row, &config).is_err());
+        assert!(
+            validate_warmup_object(&warmup, row, &config, &site()).is_err()
+        );
     }
 
     #[test]
@@ -9244,7 +9520,7 @@ mod tests {
         assert!(warmup.admitted, "{:?}", warmup.admission_failures);
         assert!(warmup.operation.submission_sequence.is_empty());
         assert_eq!(warmup.result_return_scalar_only, None);
-        validate_warmup_object(&warmup, row, &config).unwrap();
+        validate_warmup_object(&warmup, row, &config, &site()).unwrap();
     }
 
     #[test]
@@ -9491,7 +9767,7 @@ mod tests {
         assert_eq!(resource.client_pod_restart_count, 0);
         assert_eq!(
             resource.pvc_mounted_by_pod_uids,
-            [config.placement.storage_pod_uid.clone()]
+            ::std::slice::from_ref(&config.placement.storage_pod_uid)
         );
         assert!(resource.only_storage_pod_mounted_pvc);
         assert!(resource.client_had_no_volume_mount);
@@ -9576,35 +9852,39 @@ mod tests {
         let config = config();
         validate_analytical_client_execution_identity(
             &config,
-            Some(client_node()),
+            Some(site().client_node()),
             Some(&config.placement.client_pod_name),
             Some(&config.placement.client_pod_uid),
+            &site(),
         )
         .unwrap();
         assert!(
             validate_analytical_client_execution_identity(
                 &config,
-                Some(storage_node()),
+                Some(site().storage_node()),
                 Some(&config.placement.client_pod_name),
                 Some(&config.placement.client_pod_uid),
+                &site(),
             )
             .is_err()
         );
         assert!(
             validate_analytical_client_execution_identity(
                 &config,
-                Some(client_node()),
+                Some(site().client_node()),
                 None,
                 Some(&config.placement.client_pod_uid),
+                &site(),
             )
             .is_err()
         );
         assert!(
             validate_analytical_client_execution_identity(
                 &config,
-                Some(client_node()),
+                Some(site().client_node()),
                 Some(&config.placement.client_pod_name),
                 None,
+                &site(),
             )
             .is_err()
         );

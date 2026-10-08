@@ -38,10 +38,10 @@ pub trait Property {
     /// record is this constant.
     ///
     /// A property the record format states no bit for answers
-    /// [`::polyasm_format::ir::Attributes::NONE`], which is the same answer a
-    /// frontend that proved nothing gives. That is deliberate: the format's
-    /// claim set is small on purpose, and a property outside it is proven at
-    /// compile time and asks nothing of a placement.
+    /// [`::polyasm_format::ir::Attributes::NONE`], the same answer a frontend
+    /// that proved nothing gives: the format's claim set stays small, and a
+    /// property outside it is proven at compile time and asks nothing of a
+    /// placement.
     const REQUEST: ::polyasm_format::ir::Attributes;
 
     /// Optional numerical request retained alongside the marked body.
@@ -112,12 +112,10 @@ pub trait Architecture {
 mod architecture_seal {
     /// The seal on [`super::StaticClockArchitecture`].
     ///
-    /// Private to this module and named in that trait's supertrait list, so a
-    /// type outside this crate cannot implement it and therefore cannot
-    /// implement the public trait either. A clock rate is target ABI data:
-    /// without the seal an application could declare a board at whatever
-    /// frequency suited it, and every schedule comparison downstream would
-    /// be against a number nobody verified.
+    /// Private to this module and named in that trait's supertrait list, so
+    /// this crate alone implements the public trait. A clock rate is target
+    /// ABI data, and the seal keeps every schedule comparison downstream on
+    /// the registered board frequencies.
     pub trait StaticClockArchitecture {}
 }
 
@@ -158,12 +156,10 @@ pub mod arch {
                 impl Architecture for $name {
                     /// The row the record format spells this architecture in.
                     ///
-                    /// Named by this type's own name and never by a second
-                    /// table: the record format's rows carry the same
-                    /// spellings as the types here, so an architecture added
-                    /// in one place and missed in the other fails to compile
-                    /// at this line instead of encoding as whatever row a
-                    /// hand-written table happened to pair it with.
+                    /// Named by this type's own name: the record format's rows
+                    /// carry the same spellings as the types here, so an
+                    /// architecture added in one place alone stops the build
+                    /// at this line.
                     const REQUEST: ::polyasm_format::ir::Architecture =
                         ::polyasm_format::ir::Architecture::$name;
                 }
@@ -250,9 +246,10 @@ pub mod arch {
 
     cfg_select! {
         not(target_abi = "polyasm") => {
-            /// The architecture selected by the active Rust compilation adapter.
+            /// The architecture selected by the active Rust compilation
+            /// adapter.
             pub type Current = Host;
-        },
+        }
         _ => {
             /// The architecture selected by `polyasm-unknown-unknown`.
             pub type Current = Polyasm;
@@ -264,14 +261,13 @@ pub use self::arch::Current;
 
 cfg_select! {
     not(target_abi = "polyasm") => {
-        /// Asserts that `Current` really is `Host` off the PolyASM target.
+        /// Asserts that `Current` is `Host` off the PolyASM target.
         ///
-        /// Anonymous because nothing reads it: the point is the type check.
-        /// `Current` is what every unparameterised proof defaults to, so a
-        /// `cfg_select` arm that drifted would silently retarget every such
-        /// proof at an architecture the code is not being built for.
+        /// Anonymous, because the type check is the whole statement.
+        /// `Current` is what every unparameterised proof defaults to, so this
+        /// holds every such proof on the architecture the code builds for.
         const _: arch::Current = arch::Host;
-    },
+    }
     _ => {
         /// The same assertion for the `polyasm-unknown-unknown` arm, so
         /// whichever arm is compiled is the one that gets checked.
@@ -345,13 +341,15 @@ pub unsafe trait CompilerStaticClockEvidence<
 
 cfg_select! {
     not(target_abi = "polyasm") => {
-        /// Compiler-issued evidence that a scope always satisfies `T` on `Arch`.
+        /// Compiler-issued evidence that a scope always satisfies `T` on
+        /// `Arch`.
         ///
-        /// Ordinary host Rust does not own PolyASM's generic auto-trait lang item.
-        /// Host-side analyzers therefore return a typed, method-free verified function
-        /// or scope value through this compatibility bound. The built-in
-        /// `polyasm-unknown-unknown` target uses the compiler-owned [`Always`] auto
-        /// trait below and derives it directly from normalized MIR. The exact property
+        /// Ordinary host Rust does not own PolyASM's generic auto-trait lang
+        /// item. Host-side analyzers therefore return a typed,
+        /// method-free verified function or scope value through this
+        /// compatibility bound. The built-in `polyasm-unknown-unknown`
+        /// target uses the compiler-owned [`Always`] auto trait below
+        /// and derives it directly from normalized MIR. The exact property
         /// proof remains the low-level token used when evidence must cross the
         /// compiler/runtime crate boundary.
         ///
@@ -376,13 +374,14 @@ cfg_select! {
             Arch: Architecture,
         {
         }
-    },
+    }
     _ => {
         /// Compiler-derived auto trait for a source scope on one architecture.
         ///
-        /// Unlike structural auto traits, this compiler-owned generic auto trait is
-        /// implemented only when rustc's normalized MIR analysis proves `T` for the
-        /// concrete function item or closure on `Arch`.
+        /// Unlike structural auto traits, this compiler-owned generic auto
+        /// trait is implemented only when rustc's normalized MIR
+        /// analysis proves `T` for the concrete function item or
+        /// closure on `Arch`.
         #[diagnostic::on_unimplemented(
             message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
             label = "this code does not satisfy the requested PolyASM property",
@@ -542,16 +541,17 @@ pub struct ClockSchedule {
 impl ClockSchedule {
     /// Returns the conservative whole-nanosecond execution bound.
     ///
-    /// Exact comparison remains rational; this conversion is only intended for
-    /// integer-nanosecond cost interfaces.
+    /// The bound rounds up: a body that takes any part of a nanosecond takes
+    /// that nanosecond. Exact comparison stays rational; this conversion
+    /// serves integer-nanosecond cost interfaces.
     #[inline]
     pub const fn nanoseconds_ceil(&self) -> Option<u128> {
-        let Some(numerator) =
-            u128::from(self.cycles).checked_mul(NANOSECONDS_PER_SECOND)
-        else {
-            return None;
-        };
-        checked_ceil_div(numerator, u128::from(self.clock_hz.get()))
+        match u128::from(self.cycles).checked_mul(NANOSECONDS_PER_SECOND) {
+            Some(numerator) => {
+                Some(numerator.div_ceil(u128::from(self.clock_hz.get())))
+            }
+            None => None,
+        }
     }
 }
 
@@ -800,22 +800,6 @@ where
         };
         Some(delta)
     }
-}
-
-/// Divides rounding up, and answers `None` for a zero denominator.
-///
-/// Rounding up rather than to nearest because the only caller converts a cycle
-/// count to nanoseconds: a body that takes any part of a nanosecond takes that
-/// nanosecond, and rounding down would let a schedule claim a deadline it
-/// misses. The zero check answers `None` for a clock of zero hertz, keeping a
-/// division fault out of const evaluation.
-const fn checked_ceil_div(numerator: u128, denominator: u128) -> Option<u128> {
-    if denominator == 0 {
-        return None;
-    }
-    let quotient = numerator / denominator;
-    let remainder = numerator % denominator;
-    quotient.checked_add(u128::from(remainder != 0))
 }
 
 /// Compares two schedules exactly, by cross-multiplication rather than by

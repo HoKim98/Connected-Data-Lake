@@ -69,7 +69,7 @@ pub fn prepare(args: &Arguments, store: &Store) -> io::Result<PathBuf> {
         .vm_modules
         .as_ref()
         .ok_or(io::ErrorKind::InvalidInput)?;
-    let executable = std::env::current_exe()?;
+    let executable = wasm_direct_example_base::current_executable()?;
     let mut command = vec![
         executable.display().to_string(),
         "--guest".to_owned(),
@@ -87,6 +87,7 @@ pub fn prepare(args: &Arguments, store: &Store) -> io::Result<PathBuf> {
         "--goal".to_owned(),
         args.goal.to_string(),
     ];
+    command.extend(args.lane_words.iter().cloned());
     command.shrink_to_fit();
     let command = command
         .iter()
@@ -94,7 +95,6 @@ pub fn prepare(args: &Arguments, store: &Store) -> io::Result<PathBuf> {
         .collect::<Vec<_>>()
         .join(" ");
     let share_point = quote(&format!("/hostroot{}", share.display()));
-    let cache = quote(&format!("XDG_CACHE_HOME={}/cache", share.display()));
     let init = format!(
         r#"#!/bin/sh
 export PATH=/bin
@@ -109,7 +109,7 @@ mount -t 9p -o trans=virtio,version=9p2000.L,cache=mmap,msize=262144,ro hostroot
 for point in proc sys dev tmp; do mount --bind /$point /hostroot/$point; done
 mount -t tmpfs -o size=64M tmpfs /hostroot/run
 mount -t 9p -o trans=virtio,version=9p2000.L,cache=mmap,msize=262144 operators {share_point}
-chroot /hostroot /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin {cache} {command}
+chroot /hostroot /usr/bin/env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin {command}
 rc=$?
 echo "OPERATORS_EXIT $rc"
 poweroff -f

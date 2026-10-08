@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -37,9 +36,8 @@ cuda = ["wasm-direct-transcriber-rt/cuda"]
 minimal = []
 # Common hardware acceleration.
 openblas = ["wasm-direct-transcriber-rt/openblas"]
-# `std` gates no item: the GStreamer bindings and `serde-json` below require
-# the standard library unconditionally. The feature exists so a consumer
-# reaches no `std` suite through this plugin.
+# `std` stays empty: the GStreamer bindings and `serde-json` below link the
+# standard library in every build, so the plugin always has it.
 std = []
 # Common hardware acceleration.
 vulkan = ["wasm-direct-transcriber-rt/vulkan"]

@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = "Fail-closed device artifact runners for Polytime machines"
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }

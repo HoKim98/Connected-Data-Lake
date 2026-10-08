@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = "Furiosa RNGD machine: device discovery, the compiler from PolyASM to device stages, and the resident runtime"
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = "README.md"
@@ -62,15 +61,25 @@ polyasm-format = { workspace = true, optional = true, features = ["std"] }
 polylogy = { workspace = true, optional = true }
 polylogy-control = { workspace = true, optional = true }
 polylogy-graph = { workspace = true, optional = true }
-polytime = { workspace = true, optional = true, features = ["runtime-interpreter", "std"] }
-polytime-backend-interpret = { workspace = true, optional = true, features = ["std"] }
+polytime = { workspace = true, optional = true, features = [
+    "runtime-interpreter",
+    "std",
+] }
+polytime-backend-interpret = { workspace = true, optional = true, features = [
+    "std",
+] }
 polytime-core = { workspace = true, optional = true, features = ["std"] }
-polytime-machine-host = { workspace = true, optional = true, features = ["std"] }
+polytime-machine-host = { workspace = true, optional = true, features = [
+    "std",
+] }
 polytime-machine-polyasm = { workspace = true, optional = true }
 rayon = { workspace = true, optional = true }
 serde-json = { workspace = true, optional = true, features = ["std"] }
 wasm-direct-core = { workspace = true }
-wasm-direct-fs = { workspace = true, optional = true, features = ["std", "store"] }
+wasm-direct-fs = { workspace = true, optional = true, features = [
+    "std",
+    "store",
+] }
 
 [[example]]
 name = "discover"

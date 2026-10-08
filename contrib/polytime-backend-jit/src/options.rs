@@ -10,7 +10,7 @@ extern crate alloc;
 
 use alloc::string::{String, ToString};
 
-use crate::analysis::ShapeOptions;
+use crate::{analysis::ShapeOptions, consts::NAME};
 
 /// The policy one compilation is asked for.
 #[derive(Clone, Debug)]
@@ -26,7 +26,7 @@ pub struct JitOptions {
         arg(
             long = "polytime-jit-name",
             env = "POLYTIME_JIT_NAME",
-            default_value = "lazy"
+            default_value = NAME
         )
     )]
     pub name: String,
@@ -50,7 +50,7 @@ impl Default for JitOptions {
     fn default() -> Self {
         Self {
             shape: ShapeOptions::default(),
-            name: "lazy".to_string(),
+            name: NAME.to_string(),
             open_entry_at_load: false,
         }
     }

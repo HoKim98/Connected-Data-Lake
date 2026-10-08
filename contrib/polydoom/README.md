@@ -178,7 +178,7 @@ DOOM은 현재 트리에서 CPU 위에서 돈다. NPU 표시 호출 네 개는 �
   2. 장치 명령: linear 클래스는 DOOM 클로저를 PE의 AArch64 코어에서 스칼라 코드로 돌린다. NPU가 가속하는 기능은 NPU 명령(DPE·vector·tensor 유닛의 TUC EXEC, DMA_W)으로 간다는 규칙에 맞추려면, polytime이 렌더러의 컬럼·스팬 그리기 같은 패턴을 찾아 장치 명령으로 내리는 하강이 필요하다.
   3. 실행 도구: 노드의 모든 측정은 `examples/furiosa-npu-driver-rngd` 러너의 `experiment` 하나로 돈다. 그 `experiment`는 모델 arm(`--model`, `/v1/completions`)을 서빙하고, `wasm-direct run`의 `.poly` work(파일 프로토콜, `-polydoom-watch` 창)를 카드 위에서 돌리는 모드를 기다린다.
   4. 하드웨어: NPU 0, 1번 카드(0000:9d, 0000:9e)는 다른 작업 체계가 쓰고, 그 작업이 카드를 돌려준 뒤 DOOM 실행이 카드를 받는다.
-- PE 에뮬레이터: polydoom의 크레이트와 스크립트는 CPU 경로와 실제 카드 경로만 쓴다. 승인의 기준 결과는 PolyASM 인터프리터가 내고, `contrib/polytime-pe-emulate`(Unicorn)를 의존하는 polydoom 크레이트는 0개다.
+- 실행 경로: polydoom의 크레이트와 스크립트는 CPU 경로와 실제 카드 경로만 쓴다. 승인의 기준 결과는 PolyASM 인터프리터가 낸다.
 
 ## 프로토콜 요약
 

@@ -60,23 +60,24 @@ fn prefer_self_consistent_libclang() {
     unsafe { env::set_var("LIBCLANG_PATH", &libdir) };
 }
 
-/// A candidate is usable only when it answers **both** headers this build
-/// needs: `ioengines.h` (the ABI version) and `config-host.h` (the configured
-/// build).  A source tree that carries the checkout without the configuration
-/// answers only the first, so accepting it here moves the failure to the
-/// `config-host.h` assertion in [`main`].
+/// A candidate serves this build when it carries **both** headers the build
+/// reads: `ioengines.h` (the ABI version) and `config-host.h` (the configured
+/// build). A checkout before `./configure` carries the first alone.
 fn is_fio_src(path: &Path) -> bool {
     path.join("ioengines.h").exists() && path.join("config-host.h").exists()
 }
 
-#[cfg(unix)]
+/// The `fio` source tree: `FIO_SRC`, else the vendored checkout under an
+/// ancestor of this crate, else `/usr/src/fio`; each one carries both headers
+/// [`is_fio_src`] names.
 fn find_fio_src() -> PathBuf {
     // use an environment variable ahead
     if let Ok(path) = env::var("FIO_SRC") {
         let path = PathBuf::from(path);
         assert!(
-            path.join("ioengines.h").exists(),
-            "`fio` source code not found in {path:?}"
+            is_fio_src(&path),
+            "`fio` source code with `ioengines.h` and `config-host.h` not \
+             found in {path:?}"
         );
         return path;
     }
@@ -100,13 +101,15 @@ fn find_fio_src() -> PathBuf {
         }
     }
 
-    // not found
+    // every candidate misses a header
     panic!(
         "`fio` source code not found; set `FIO_SRC`, or configure the vendored \
          checkout so that it carries both `ioengines.h` and `config-host.h`"
     )
 }
 
+/// The engine ABI version: `FIO_IOOPS_VERSION`, else the `#define` of that
+/// name in `ioengines.h`.
 fn extract_ioops_version(fio_src: &Path) -> u32 {
     // use an environment variable ahead
     if let Ok(version) = env::var("FIO_IOOPS_VERSION") {
@@ -115,17 +118,16 @@ fn extract_ioops_version(fio_src: &Path) -> u32 {
             .expect("invalid `FIO_IOOPS_VERSION` environment variable");
     }
 
-    // validate the file
-    let path = fio_src.join("ioengines.h");
-    assert!(path.exists(), "{path:?} not found");
-
-    // parse
-    let data = fs::read_to_string(&path).unwrap();
+    // parse the header [`find_fio_src`] answers with
+    let data = fs::read_to_string(fio_src.join("ioengines.h"))
+        .expect("`ioengines.h` reads as text");
     let re = Regex::new(
         r"(\n|^)#define[ \t]+FIO_IOOPS_VERSION[ \t]+([0-9]+)[ \t]*(\n|$)",
     )
     .unwrap();
-    let c = re.captures(&data).expect("FIO_IOOPS_VERSION not found");
+    let c = re
+        .captures(&data)
+        .expect("`ioengines.h` defines `FIO_IOOPS_VERSION`");
     let version = c.get(2).unwrap();
     version
         .as_str()
@@ -133,27 +135,21 @@ fn extract_ioops_version(fio_src: &Path) -> u32 {
         .expect("invalid `FIO_IOOPS_VERSION` value")
 }
 
+/// Writes the `fio` bindings into `OUT_DIR/bindings.rs`.
 fn main() {
     // choose a `libclang` before anything asks one to parse
     prefer_self_consistent_libclang();
 
-    // find a source code
+    // find a configured source tree
     let fio_src = find_fio_src();
-
-    // validate the build status
     let cfg_host = fio_src.join("config-host.h");
-    assert!(
-        cfg_host.exists(),
-        "{cfg_host:?} not found; you may want to build it ahead",
-    );
 
     // detect the version
     let version = extract_ioops_version(&fio_src);
 
-    // propagate to the cargo
+    // propagate to the cargo; `CargoCallbacks` below names every header the
+    // parse reads
     directive(format_args!("cargo:rustc-env=FIO_IOOPS_VERSION={version}"));
-    directive(format_args!("cargo:rerun-if-changed=src/shim-common.c"));
-    directive(format_args!("cargo:rerun-if-changed=src/shim-common.h"));
     directive(format_args!("cargo:rerun-if-env-changed=FIO_SRC"));
 
     // create builders
@@ -161,15 +157,11 @@ fn main() {
 
     // apply features
     let bindgen = cfg_select! {
-        feature = "ioengine" => {{
-            directive(format_args!("cargo:rerun-if-changed=src/shim-ioengine.c"));
-            directive(format_args!("cargo:rerun-if-changed=src/shim-ioengine.h"));
-            bindgen
-                .allowlist_item(r"ioengine_\w")
-                .allowlist_item(r"opt_\w+")
-                .allowlist_type(r"ioengine_ops")
-                .header("src/shim-ioengine.h")
-        }}
+        feature = "ioengine" => bindgen
+            .allowlist_item(r"ioengine_\w")
+            .allowlist_item(r"opt_\w+")
+            .allowlist_type(r"ioengine_ops")
+            .header("src/shim-ioengine.h"),
         _ => bindgen,
     };
 
@@ -193,11 +185,11 @@ fn main() {
         .parse_callbacks(Box::new(::bindgen::CargoCallbacks::default()))
         .use_core()
         .generate()
-        .expect("unable to generate bindings");
+        .expect("`bindgen` reads the `fio` headers");
 
     // export
     let out_path = PathBuf::from(env::var("OUT_DIR").unwrap());
     bindings
         .write_to_file(out_path.join("bindings.rs"))
-        .expect("could not write bindings");
+        .expect("`OUT_DIR` takes the bindings");
 }

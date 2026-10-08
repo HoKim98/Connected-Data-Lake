@@ -22,7 +22,7 @@ use crate::{
 };
 
 /// How one command ended.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) enum Outcome {
     Ok,
     Failed(ErrorKind),

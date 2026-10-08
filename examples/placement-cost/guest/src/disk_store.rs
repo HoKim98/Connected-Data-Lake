@@ -1,528 +1,480 @@
-//! Disk-backed committed snapshots. Base relations never enter Store.
-//! WAL publication precedes streaming merge; acknowledgements follow snapshot
-//! rename and directory fsync. Recovery replays any published WAL tail.
-use crate::{
-    durable::{self, Retention},
-    engine::{self, Delta},
-    snapshot_stream, spill,
-};
+//! A single-writer disk store: the relations in one snapshot file that each
+//! delta streams into, so the base relations stay on disk.
+//!
+//! A commit publishes the delta as a journal segment first, then merges it
+//! into a new snapshot ([`crate::snapshot::merge`]), renames that over
+//! `snapshot.pcd` and syncs the directory before it acknowledges. Opening the
+//! store replays every published segment past the snapshot, so a commit an
+//! interruption left between its segment and its merge completes on the
+//! next open. The journal keeps the segments its [`Retention`] allows and
+//! always the last one.
+//!
+//! Installing a streamed snapshot opens a new journal epoch: the store first
+//! publishes `install-sequence`, then renames the snapshot in, then removes
+//! the segments the snapshot covers and the marker. An open that finds the
+//! marker finishes that removal once the snapshot reached the marked
+//! sequence.
+
+use alloc::{boxed::Box, vec::Vec};
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, BufReader, Read, Write},
-    os::fd::AsRawFd,
+    fs::{self, File},
+    io::{self, BufWriter, Read, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
 };
-unsafe extern "C" {
-    fn flock(fd: i32, operation: i32) -> i32;
-}
-static NEXT: AtomicU64 = AtomicU64::new(0);
-pub const MAX_DELTA: usize = 16 * 1024 * 1024;
-pub const MAX_CHANGES: usize = 500_000;
-fn invalid(s: impl ToString) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, s.to_string())
-}
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub struct Metadata {
-    pub sequence: u64,
-    pub pipeline: u64,
-    pub minimum: i64,
-    pub rows: u64,
-}
-pub fn validate(path: &Path) -> io::Result<Metadata> {
-    let mut r = BufReader::with_capacity(65536, File::open(path)?);
-    let mut h = [0; 36];
-    r.read_exact(&mut h)?;
-    if &h[..4] != b"PCD1" {
-        return Err(invalid("bad snapshot magic"));
-    }
-    let n = |i| u64::from_le_bytes(h[i..i + 8].try_into().unwrap());
-    let m = Metadata {
-        sequence: n(4),
-        pipeline: n(12),
-        minimum: n(20) as i64,
-        rows: n(28),
-    };
-    if m.rows.checked_mul(26).and_then(|v| v.checked_add(36))
-        != Some(r.get_ref().metadata()?.len())
-    {
-        return Err(invalid("snapshot size/count mismatch"));
-    }
-    let mut previous = None;
-    for _ in 0..m.rows {
-        let mut b = [0; 26];
-        r.read_exact(&mut b)?;
-        let id = (b[0], u64::from_le_bytes(b[1..9].try_into().unwrap()));
-        if b[0] > 1
-            || b[9] > 1
-            || (b[9] == 0 && b[10..18].iter().any(|&v| v != 0))
-            || previous.is_some_and(|p| p >= id)
-        {
-            return Err(invalid("snapshot identity/null/order invalid"));
-        }
-        previous = Some(id);
-    }
-    let mut b = [0];
-    if r.read(&mut b)? != 0 {
-        return Err(invalid("snapshot grew during validation"));
-    }
-    Ok(m)
-}
+
+use ::wasm_direct_core::{
+    error::bail, primitive::U64Primitive, result::Result,
+};
+
+use crate::{
+    consts::{
+        disk_store::{CHANGE_LIMIT, DELTA_LIMIT},
+        durable::MINIMUM_RETAINED_BYTES,
+        files::{DISK_SNAPSHOT, INSTALL_MARKER, STREAM_BUFFER},
+    },
+    durable::{lock, pack, segment_name, segments, unpack},
+    engine::{Delta, Header},
+    files,
+    medium::{Answered, Emit, Medium, Retained, Retention},
+    snapshot::{self, Metadata},
+    spill::{self, Stats},
+};
+
+/// The disk store of one directory.
+#[derive(Debug)]
 pub struct DiskStore {
-    pub directory: PathBuf,
+    directory: PathBuf,
     _lock: File,
-    pub meta: Metadata,
+    metadata: Metadata,
     retention: Retention,
-    pub oldest_cursor: u64,
-    segments: usize,
+    oldest_cursor: u64,
+    segments: u64,
     bytes: u64,
-    unhealthy: bool,
+    uncertain: bool,
 }
+
 impl DiskStore {
-    pub fn snapshot(&self) -> PathBuf {
-        self.directory.join("snapshot.pcd")
-    }
-
-    pub fn temporary(&self, label: &str) -> PathBuf {
-        self.directory.join(format!(
-            "{label}-{}-{}.pending",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ))
-    }
-
+    /// Opens the store of `directory`, bootstrapping it from the snapshot
+    /// file `initial` when it lacks a snapshot, and replays its journal.
     pub fn open(
         directory: &Path,
         initial: Option<&Path>,
         retention: Retention,
-    ) -> io::Result<Self> {
+    ) -> Result<Self> {
         if retention.segments == 0
-            || retention.bytes < 52
-            || retention.bytes > MAX_DELTA as u64
+            || retention.bytes < MINIMUM_RETAINED_BYTES
+            || retention.bytes > DELTA_LIMIT.to_u64()
         {
-            return Err(invalid("invalid disk retention limits"));
+            bail!(InvalidInput, "disk retention {retention:?}")
         }
-        fs::create_dir_all(directory)?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(directory.join("writer.lock"))?;
-        if unsafe { flock(lock.as_raw_fd(), 2 | 4) } != 0 {
-            return Err(io::Error::last_os_error());
+        let lock = lock(directory)?;
+        let path = directory.join(DISK_SNAPSHOT);
+        if !path.exists() {
+            let Some(initial) = initial else {
+                bail!(NotFound, "{} lacks a snapshot", directory.display())
+            };
+            let pending = files::pending(directory, "bootstrap");
+            let mut source = File::open(initial)?;
+            let mut target = File::create_new(&pending)?;
+            io::copy(&mut source, &mut target)?;
+            target.sync_all()?;
+            drop(target);
+            snapshot::scan(&pending)?;
+            fs::rename(&pending, &path)?;
+            files::sync_directory(directory)?;
         }
-        let mut s = Self {
-            directory: directory.into(),
+        let mut store = Self {
+            directory: directory.to_path_buf(),
             _lock: lock,
-            meta: Metadata {
-                sequence: 0,
-                pipeline: 0,
-                minimum: i64::MIN,
-                rows: 0,
-            },
+            metadata: snapshot::scan(&path)?,
             retention,
             oldest_cursor: 0,
             segments: 0,
             bytes: 0,
-            unhealthy: false,
+            uncertain: false,
         };
-        if !s.snapshot().exists() {
-            let input = initial
-                .ok_or_else(|| invalid("initial disk snapshot required"))?;
-            let pending = s.temporary("bootstrap");
-            let mut src = File::open(input)?;
-            let mut dst = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&pending)?;
-            io::copy(&mut src, &mut dst)?;
-            dst.sync_all()?;
-            drop(dst);
-            validate(&pending)?;
-            fs::rename(&pending, s.snapshot())?;
-            File::open(directory)?.sync_all()?;
-        }
-        s.meta = validate(&s.snapshot())?;
-        s.finish_install()?;
-        for (sequence, path, _) in s.logs()? {
-            let d = s.read_delta(&path)?;
-            if sequence != d.sequence {
-                return Err(invalid("journal filename/sequence mismatch"));
+        store.finish_install()?;
+        for (sequence, path, _) in segments(directory)? {
+            let delta = store.read_segment(&path)?;
+            if delta.header.sequence != sequence {
+                bail!(InvalidData, "{} holds {sequence}", path.display())
             }
-            if sequence > s.meta.sequence {
-                s.merge(&d)?;
+            if sequence > store.metadata.header.sequence {
+                store.merge(&delta)?;
             }
         }
-        s.prune()?;
-        Ok(s)
+        store.prune()?;
+        Ok(store)
     }
 
-    fn logs(&self) -> io::Result<Vec<(u64, PathBuf, u64)>> {
-        let mut v = Vec::new();
-        for e in fs::read_dir(&self.directory)? {
-            let e = e?;
-            let name = e.file_name();
-            let name = name.to_string_lossy();
-            if let Some(n) = name.strip_suffix(".delta") {
-                v.push((
-                    n.parse().map_err(invalid)?,
-                    e.path(),
-                    e.metadata()?.len(),
-                ));
-            }
-        }
-        v.sort_by_key(|x| x.0);
-        Ok(v)
+    /// Answers the committed snapshot file.
+    #[inline]
+    pub fn snapshot_path(&self) -> PathBuf {
+        self.directory.join(DISK_SNAPSHOT)
     }
 
-    fn read_delta(&self, path: &Path) -> io::Result<Delta> {
-        if path.metadata()?.len() > MAX_DELTA as u64 {
-            return Err(invalid("disk journal exceeds input cap"));
-        }
-        let d = durable::read(path)?;
-        if d.changes.len() > MAX_CHANGES {
-            return Err(invalid("disk journal exceeds change cap"));
-        }
-        Ok(d)
+    /// Answers the directory of this store.
+    #[inline]
+    pub fn directory(&self) -> &Path {
+        &self.directory
     }
 
-    pub fn healthy(&self) -> io::Result<()> {
-        if self.unhealthy {
-            Err(invalid("reopen disk store after uncertain commit"))
-        } else {
-            Ok(())
+    /// Answers the committed header and row counts.
+    #[inline]
+    pub const fn metadata(&self) -> Metadata {
+        self.metadata
+    }
+
+    /// Answers the journal this store retains.
+    #[inline]
+    pub const fn retained(&self) -> Retained {
+        Retained {
+            segments: self.segments,
+            bytes: self.bytes,
+            base: self.metadata.header.sequence,
         }
     }
 
-    fn merge(&mut self, d: &Delta) -> io::Result<()> {
-        let pending = self.temporary("merged");
-        let a =
-            snapshot_stream::apply(&self.snapshot(), d, &pending, MAX_CHANGES)?;
-        fs::rename(&pending, self.snapshot())?;
-        File::open(&self.directory)?.sync_all()?;
-        self.meta = Metadata {
-            sequence: a.sequence,
-            pipeline: a.pipeline,
-            minimum: d.minimum,
-            rows: a.rows,
-        };
+    /// Answers an error once a commit left the store uncertain; reopening it
+    /// recovers the acknowledged state.
+    fn settled(&self) -> Result<()> {
+        if self.uncertain {
+            bail!(
+                Other,
+                "reopen {} after its uncertain commit",
+                self.directory.display(),
+            )
+        }
         Ok(())
     }
 
-    pub fn commit(&mut self, d: &Delta) -> io::Result<bool> {
-        self.healthy()?;
-        if d.sequence == self.meta.sequence {
-            let path = self.directory.join(format!("{:020}.delta", d.sequence));
-            if path.exists() && self.read_delta(&path)? == *d {
+    /// Reads one segment within the disk limits.
+    fn read_segment(&self, path: &Path) -> Result<Delta> {
+        let delta = unpack(path, DELTA_LIMIT.to_u64())?;
+        if delta.changes.len() > CHANGE_LIMIT {
+            bail!(
+                QuotaExceeded,
+                "{} holds over {CHANGE_LIMIT} changes",
+                path.display()
+            )
+        }
+        Ok(delta)
+    }
+
+    /// Merges one delta into the snapshot.
+    fn merge(&mut self, delta: &Delta) -> Result<()> {
+        let pending = files::pending(&self.directory, "merged");
+        let merged = snapshot::merge(
+            &self.snapshot_path(),
+            delta,
+            &pending,
+            CHANGE_LIMIT,
+        )?;
+        fs::rename(&pending, self.snapshot_path())?;
+        files::sync_directory(&self.directory)?;
+        self.metadata = merged.metadata;
+        Ok(())
+    }
+
+    /// Commits one delta; answers `false` for an exact replay of the last
+    /// one.
+    pub fn commit(&mut self, delta: &Delta) -> Result<bool> {
+        self.settled()?;
+        let header = self.metadata.header;
+        if delta.header.sequence == header.sequence {
+            let path = self.directory.join(segment_name(header.sequence));
+            if path.exists() && self.read_segment(&path)? == *delta {
                 return Ok(false);
             }
-            return Err(invalid("conflicting or unverifiable replay"));
+            bail!(InvalidData, "a changed replay of {}", header.sequence)
         }
-        if self.meta.sequence.checked_add(1) != Some(d.sequence)
-            || d.pipeline < self.meta.pipeline
-            || d.pipeline > self.meta.pipeline.saturating_add(1)
-            || (d.pipeline == self.meta.pipeline
-                && d.minimum != self.meta.minimum)
-        {
-            return Err(invalid("invalid sequence or pipeline transition"));
+        if !header.leads_to(&delta.header) {
+            bail!(InvalidData, "delta {:?} after {header:?}", delta.header)
         }
-        if d.changes.len() > MAX_CHANGES {
-            return Err(invalid("transaction exceeds change cap"));
+        if delta.changes.len() > CHANGE_LIMIT {
+            bail!(
+                QuotaExceeded,
+                "{} changes over {CHANGE_LIMIT}",
+                delta.changes.len()
+            )
         }
-        let bytes = durable::packed(d);
-        if bytes.len() as u64 > self.retention.bytes {
-            return Err(invalid("transaction exceeds journal byte budget"));
+        let bytes = pack(delta);
+        if bytes.len().to_u64() > self.retention.bytes {
+            bail!(
+                QuotaExceeded,
+                "a segment of {} bytes over the journal budget",
+                bytes.len()
+            )
         }
-        let result = (|| {
-            let pending = self.temporary("wal");
-            let mut f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&pending)?;
-            f.write_all(&bytes)?;
-            f.sync_all()?;
-            drop(f);
-            fs::hard_link(
-                &pending,
-                self.directory.join(format!("{:020}.delta", d.sequence)),
-            )?;
-            File::open(&self.directory)?.sync_all()?;
-            fs::remove_file(pending)?;
-            self.merge(d)?;
-            self.prune()
-        })();
-        if let Err(e) = result {
-            self.unhealthy = true;
-            return Err(e);
+        let path = self.directory.join(segment_name(delta.header.sequence));
+        let committed = files::publish(&path, |out| Ok(out.write_all(&bytes)?))
+            .and_then(|()| self.merge(delta))
+            .and_then(|()| self.prune());
+        if committed.is_err() {
+            self.uncertain = true;
         }
-        Ok(true)
+        committed.map(|()| true)
     }
 
-    fn prune(&mut self) -> io::Result<()> {
-        let logs = self.logs()?;
-        self.segments = logs.len();
-        self.bytes = logs.iter().map(|x| x.2).sum();
-        for (seq, path, size) in &logs {
-            if self.segments <= self.retention.segments
-                && self.bytes <= self.retention.bytes
-            {
-                break;
+    /// Removes the oldest segments past the retention and answers the
+    /// oldest cursor the remaining journal replays from.
+    fn prune(&mut self) -> Result<()> {
+        let held = segments(&self.directory)?;
+        let mut count = held.len().to_u64();
+        let mut bytes = held.iter().map(|segment| segment.2).sum::<u64>();
+        let sequence = self.metadata.header.sequence;
+        let mut kept = Vec::new();
+        for (number, path, length) in held {
+            let over = count > self.retention.segments.to_u64()
+                || bytes > self.retention.bytes;
+            if over && number < sequence {
+                fs::remove_file(&path)?;
+                count = count.saturating_sub(1);
+                bytes = bytes.saturating_sub(length);
+            } else {
+                kept.push(number);
             }
-            if *seq >= self.meta.sequence {
-                return Err(invalid(
-                    "cannot prune unmerged or last transaction",
-                ));
-            }
-            fs::remove_file(path)?;
-            self.segments -= 1;
-            self.bytes -= size;
         }
-        let logs = self.logs()?;
-        let mut expected = self.meta.sequence;
-        for (seq, _, _) in logs.iter().rev() {
-            if *seq != expected {
-                return Err(invalid("retained journal gap"));
+        let mut cursor = sequence;
+        for number in kept.into_iter().rev() {
+            if number != cursor {
+                bail!(InvalidData, "a journal gap at {cursor}")
             }
-            expected = expected.saturating_sub(1);
+            cursor = cursor.saturating_sub(1);
         }
-        self.oldest_cursor = expected;
-        File::open(&self.directory)?.sync_all()
+        self.segments = count;
+        self.bytes = bytes;
+        self.oldest_cursor = cursor;
+        files::sync_directory(&self.directory)
     }
 
-    pub fn retained(&self) -> (usize, u64) {
-        (self.segments, self.bytes)
-    }
-
+    /// Hands every delta after `cursor` to `emit`, read from the journal.
     pub fn visit(
         &self,
         cursor: u64,
-        mut emit: impl FnMut(Delta) -> io::Result<()>,
-    ) -> io::Result<()> {
-        self.healthy()?;
-        if cursor < self.oldest_cursor || cursor > self.meta.sequence {
-            return Err(invalid("cursor expired or ahead"));
+        emit: &mut dyn FnMut(&Delta) -> Result<()>,
+    ) -> Result<()> {
+        self.settled()?;
+        let sequence = self.metadata.header.sequence;
+        if cursor < self.oldest_cursor || cursor > sequence {
+            bail!(
+                InvalidInput,
+                "cursor {cursor} outside {}..={sequence}",
+                self.oldest_cursor,
+            )
         }
-        let mut n = cursor;
-        while n < self.meta.sequence {
-            n += 1;
-            let d = self
-                .read_delta(&self.directory.join(format!("{n:020}.delta")))?;
-            if d.sequence != n {
-                return Err(invalid("journal cursor mismatch"));
+        for next in cursor.saturating_add(1)..=sequence {
+            let path = self.directory.join(segment_name(next));
+            let delta = self.read_segment(&path)?;
+            if delta.header.sequence != next {
+                bail!(InvalidData, "{} holds {next}", path.display())
             }
-            emit(d)?;
+            emit(&delta)?;
         }
         Ok(())
     }
 
-    pub fn install(&mut self, pending: &Path) -> io::Result<()> {
-        self.healthy()?;
-        let meta = validate(pending)?;
-        if meta.sequence < self.meta.sequence {
-            return Err(invalid("snapshot would move disk replica backwards"));
+    /// Installs the snapshot file at `pending`, which moves the store
+    /// forward.
+    pub fn install(&mut self, pending: &Path) -> Result<()> {
+        self.settled()?;
+        let metadata = snapshot::scan(pending)?;
+        if metadata.header.sequence < self.metadata.header.sequence {
+            bail!(
+                InvalidInput,
+                "snapshot {} under committed {}",
+                metadata.header.sequence,
+                self.metadata.header.sequence,
+            )
         }
-        // Snapshot replacement marks a new journal epoch. Publish the clearing
-        // marker first; recovery can safely drop old deltas only after checking
-        // the snapshot reached the marker sequence.
-        let marker = self.directory.join("install-sequence");
-        let result = (|| {
-            let tmp = self.temporary("install-marker");
-            let mut f =
-                OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-            f.write_all(&meta.sequence.to_le_bytes())?;
-            f.sync_all()?;
-            drop(f);
-            fs::rename(tmp, &marker)?;
-            File::open(&self.directory)?.sync_all()?;
-            fs::rename(pending, self.snapshot())?;
-            File::open(&self.directory)?.sync_all()?;
-            self.meta = meta;
+        let installed = self.mark(metadata.header.sequence).and_then(|()| {
+            fs::rename(pending, self.snapshot_path())?;
+            files::sync_directory(&self.directory)?;
+            self.metadata = metadata;
             self.finish_install()?;
             self.prune()
-        })();
-        if let Err(e) = result {
-            self.unhealthy = true;
-            return Err(e);
+        });
+        if installed.is_err() {
+            self.uncertain = true;
         }
-        Ok(())
+        installed
     }
 
-    fn finish_install(&self) -> io::Result<()> {
-        let marker = self.directory.join("install-sequence");
-        if marker.exists() {
-            let b = fs::read(&marker)?;
-            let seq =
-                u64::from_le_bytes(b.as_slice().try_into().map_err(invalid)?);
-            if self.meta.sequence >= seq {
-                for (n, p, _) in self.logs()? {
-                    if n <= seq {
-                        fs::remove_file(p)?;
-                    }
+    /// Publishes the install marker of `sequence`.
+    fn mark(&self, sequence: u64) -> Result<()> {
+        let pending = files::pending(&self.directory, INSTALL_MARKER);
+        let mut file = File::create_new(&pending)?;
+        file.write_all(&sequence.to_le_bytes())?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&pending, self.directory.join(INSTALL_MARKER))?;
+        files::sync_directory(&self.directory)
+    }
+
+    /// Finishes an install the marker names: once the snapshot reached the
+    /// marked sequence, the segments up to it leave with the marker.
+    fn finish_install(&self) -> Result<()> {
+        let marker = self.directory.join(INSTALL_MARKER);
+        if !marker.exists() {
+            return Ok(());
+        }
+        let bytes = files::read_limited(&marker, 8)?;
+        let Ok(sequence) = <[u8; 8]>::try_from(bytes.as_slice()) else {
+            bail!(
+                InvalidData,
+                "{} holds {} bytes",
+                marker.display(),
+                bytes.len()
+            )
+        };
+        let sequence = u64::from_le_bytes(sequence);
+        if self.metadata.header.sequence >= sequence {
+            for (number, path, _) in segments(&self.directory)? {
+                if number <= sequence {
+                    fs::remove_file(path)?;
                 }
             }
-            fs::remove_file(marker)?;
-            File::open(&self.directory)?.sync_all()?;
         }
-        Ok(())
+        fs::remove_file(marker)?;
+        files::sync_directory(&self.directory)
     }
 
+    /// Runs the disk-partitioned join over the snapshot under `budget`
+    /// operator bytes, in batches of `batch` rows.
+    ///
+    /// The scratch partitions of a completed join leave with it; a failed
+    /// join keeps them for inspection.
     pub fn query(
         &self,
         budget: usize,
         batch: usize,
-        emit: impl FnMut(&[engine::Joined]) -> io::Result<()>,
-    ) -> io::Result<spill::Stats> {
-        self.healthy()?;
-        let root = self.temporary("query");
-        let s =
-            spill::snapshot_join(&self.snapshot(), &root, budget, batch, emit)?;
-        // Completed scratch partitions are disposable; failure scratch remains.
-        fs::remove_dir_all(root)?;
-        Ok(s)
+        emit: Emit<'_>,
+    ) -> Result<Stats> {
+        self.settled()?;
+        let scratch = files::pending(&self.directory, "query");
+        let stats =
+            spill::join(&self.snapshot_path(), &scratch, budget, batch, emit)?;
+        fs::remove_dir_all(scratch)?;
+        Ok(stats)
     }
 }
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::{Change, Row, Store};
-    fn root() -> PathBuf {
-        let p = wasm_direct_example_base::temporary_root().join(format!(
-            "disk-test-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir(&p).unwrap();
-        p
-    }
-    fn d(n: u64) -> Delta {
-        Delta {
-            sequence: n,
-            pipeline: n,
-            minimum: n as i64,
-            changes: vec![Change::Upsert {
-                right: false,
-                row: Row {
-                    id: n,
-                    key: Some(n % 3),
-                    value: n as i64,
-                },
-            }],
+
+/// A streamed snapshot landing in a pending file of a disk store.
+#[derive(Debug)]
+pub struct Landing {
+    path: PathBuf,
+    file: BufWriter<File>,
+    declared: u64,
+    written: u64,
+}
+
+impl Write for Landing {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        let written = self.file.write(bytes)?;
+        self.written = self
+            .written
+            .saturating_add(u64::try_from(written).unwrap_or(u64::MAX));
+        if self.written > self.declared {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "the snapshot passes its declared length",
+            ));
         }
+        Ok(written)
     }
-    fn init(root: &Path) -> PathBuf {
-        let p = root.join("initial.pcd");
-        fs::write(&p, engine::encode(&Store::new().snapshot())).unwrap();
-        p
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.file.flush()
     }
-    fn limits() -> Retention {
-        Retention {
-            segments: 2,
-            bytes: 300,
+}
+
+impl Medium for DiskStore {
+    type Landing = Landing;
+
+    #[inline]
+    fn header(&self) -> Header {
+        self.metadata.header
+    }
+
+    #[inline]
+    fn oldest_cursor(&self) -> u64 {
+        self.oldest_cursor
+    }
+
+    #[inline]
+    fn retained(&self) -> Retained {
+        Self::retained(self)
+    }
+
+    #[inline]
+    fn healthy(&self) -> Result<()> {
+        self.settled()
+    }
+
+    #[inline]
+    fn commit(&mut self, delta: &Delta) -> Result<bool> {
+        Self::commit(self, delta)
+    }
+
+    #[inline]
+    fn visit(
+        &self,
+        cursor: u64,
+        emit: &mut dyn FnMut(&Delta) -> Result<()>,
+    ) -> Result<()> {
+        Self::visit(self, cursor, emit)
+    }
+
+    fn snapshot(&self) -> Result<(u64, Box<dyn Read + '_>)> {
+        let file = File::open(self.snapshot_path())?;
+        Ok((file.metadata()?.len(), Box::new(file)))
+    }
+
+    fn land(&mut self, bytes: u64) -> Result<Landing> {
+        let path = files::pending(&self.directory, "receive");
+        let file = File::create_new(&path)?;
+        Ok(Landing {
+            path,
+            file: BufWriter::with_capacity(STREAM_BUFFER, file),
+            declared: bytes,
+            written: 0,
+        })
+    }
+
+    fn install(&mut self, landing: Landing, sequence: u64) -> Result<()> {
+        let Landing {
+            path,
+            file,
+            declared,
+            written,
+        } = landing;
+        if written != declared {
+            bail!(UnexpectedEof, "{written} of {declared} snapshot bytes")
         }
-    }
-    #[test]
-    fn disk_replay_retention_and_exact_streamed_state() {
-        let p = root();
-        let input = init(&p);
-        let mut r =
-            DiskStore::open(&p.join("store"), Some(&input), limits()).unwrap();
-        assert!(DiskStore::open(&p.join("store"), None, limits()).is_err());
-        let mut expected = Store::new();
-        for n in 1..=9 {
-            r.commit(&d(n)).unwrap();
-            expected.apply(&d(n)).unwrap();
-            assert_eq!(
-                fs::read(r.snapshot()).unwrap(),
-                engine::encode(&expected.snapshot())
-            );
-            assert!(r.retained().0 <= 2);
-            assert!(r.retained().1 <= 300);
+        let file = file.into_inner().map_err(io::IntoInnerError::into_error)?;
+        file.sync_all()?;
+        drop(file);
+        let metadata = snapshot::scan(&path)?;
+        if metadata.header.sequence != sequence {
+            bail!(
+                InvalidData,
+                "snapshot {} announced as {sequence}",
+                metadata.header.sequence,
+            )
         }
-        assert!(!r.commit(&d(9)).unwrap());
-        assert!(r.visit(0, |_| Ok(())).is_err());
-        drop(r);
-        let mut r = DiskStore::open(&p.join("store"), None, limits()).unwrap();
-        assert!(!r.commit(&d(9)).unwrap());
-        r.commit(&d(10)).unwrap();
+        Self::install(self, &path)
     }
-    #[test]
-    fn disk_published_wal_recovers_and_pending_survives() {
-        let p = root();
-        let input = init(&p);
-        let r =
-            DiskStore::open(&p.join("store"), Some(&input), limits()).unwrap();
-        fs::write(
-            r.directory.join("00000000000000000001.delta"),
-            durable::packed(&d(1)),
-        )
-        .unwrap();
-        fs::write(r.directory.join("interrupted.pending"), b"partial").unwrap();
-        drop(r);
-        let r = DiskStore::open(&p.join("store"), None, limits()).unwrap();
-        assert_eq!(r.meta.sequence, 1);
-        assert_eq!(
-            fs::read(r.directory.join("interrupted.pending")).unwrap(),
-            b"partial"
-        );
-    }
-    #[test]
-    fn disk_rejects_gap_corruption_and_uncertain_publish() {
-        let p = root();
-        let input = init(&p);
-        let mut r =
-            DiskStore::open(&p.join("store"), Some(&input), limits()).unwrap();
-        assert!(r.commit(&d(2)).is_err());
-        assert!(r.healthy().is_ok());
-        let path = r.directory.join("00000000000000000001.delta");
-        fs::write(&path, durable::packed(&d(1))).unwrap();
-        assert!(r.commit(&d(1)).is_err());
-        assert!(r.healthy().is_err());
-        drop(r);
-        let mut b = fs::read(&path).unwrap();
-        b[20] ^= 1;
-        fs::write(&path, &b).unwrap();
-        assert!(DiskStore::open(&p.join("store"), None, limits()).is_err());
-        assert_eq!(fs::read(path).unwrap(), b);
-    }
-    #[test]
-    fn disk_install_interruption_before_and_after_publication() {
-        for published in [false, true] {
-            let p = root();
-            let input = init(&p);
-            let mut r =
-                DiskStore::open(&p.join("store"), Some(&input), limits())
-                    .unwrap();
-            r.commit(&d(1)).unwrap();
-            fs::write(r.directory.join("install-sequence"), 2u64.to_le_bytes())
-                .unwrap();
-            if published {
-                let mut state = Store::new();
-                state.apply(&d(1)).unwrap();
-                state.apply(&d(2)).unwrap();
-                fs::write(r.snapshot(), engine::encode(&state.snapshot()))
-                    .unwrap();
-            }
-            drop(r);
-            let mut r =
-                DiskStore::open(&p.join("store"), None, limits()).unwrap();
-            assert_eq!(r.meta.sequence, if published { 2 } else { 1 });
-            assert_eq!(r.retained().0, if published { 0 } else { 1 });
-            r.commit(&d(if published { 3 } else { 2 })).unwrap();
-        }
-    }
-    #[test]
-    fn disk_malformed_install_keeps_committed_snapshot() {
-        let p = root();
-        let input = init(&p);
-        let mut r =
-            DiskStore::open(&p.join("store"), Some(&input), limits()).unwrap();
-        let pending = r.temporary("bad");
-        fs::write(&pending, b"truncated").unwrap();
-        assert!(r.install(&pending).is_err());
-        assert!(r.healthy().is_ok());
-        assert_eq!(r.meta.sequence, 0);
-        assert_eq!(fs::read(r.snapshot()).unwrap(), fs::read(input).unwrap());
-        assert!(pending.exists());
+
+    fn query(
+        &self,
+        batch: usize,
+        budget: usize,
+        emit: Emit<'_>,
+    ) -> Result<Answered> {
+        let stats = Self::query(self, budget, batch, emit)?;
+        Ok(Answered {
+            rows: stats.result_rows,
+            buffer_bound: stats.buffer_bound,
+        })
     }
 }

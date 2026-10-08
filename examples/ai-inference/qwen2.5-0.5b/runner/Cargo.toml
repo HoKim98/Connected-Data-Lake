@@ -1,11 +1,10 @@
 [package]
 name = "wasm-direct-example-ai-inference-qwen2-5-0-5b"
-description = "Send the same completions to the official serve and to the gateway serving the Qwen2.5-0.5B guest, and compare every step's token id and log-probability bits"
 
 authors = { workspace = true }
+description = "Send the same completions to the official serve and to the gateway serving the Qwen2.5-0.5B guest, and compare every step's token id and log-probability bits"
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }

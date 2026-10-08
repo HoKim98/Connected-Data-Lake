@@ -9,16 +9,16 @@ use crate::lease::Availability;
 
 /// Whether polylogy controls a vertex.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
     Default,
-    Deserialize,
-    Eq,
-    Ord,
     PartialEq,
+    Eq,
     PartialOrd,
+    Ord,
     Serialize,
+    Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Realm {
@@ -50,7 +50,7 @@ impl Realm {
 }
 
 /// One observed object.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Vertex {
     pub id: String,
     /// Inside or outside polylogy's control; a source that leaves it unset
@@ -329,7 +329,7 @@ fn pci_text(pci: &PciInfo) -> String {
 
 /// The kind of a vertex, its data left aside.
 #[derive(
-    Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize,
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Kind {
@@ -381,7 +381,7 @@ impl Kind {
 }
 
 /// The data of a vertex, tagged by its kind.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Body {
     Machine(Machine),
@@ -462,16 +462,16 @@ impl Body {
 
 /// Where a machine vertex comes from.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
     Default,
-    Deserialize,
-    Eq,
-    Ord,
     PartialEq,
+    Eq,
     PartialOrd,
+    Ord,
     Serialize,
+    Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Origin {
@@ -494,12 +494,12 @@ impl Origin {
     Clone,
     Debug,
     Default,
-    Deserialize,
-    Eq,
-    Ord,
     PartialEq,
+    Eq,
     PartialOrd,
+    Ord,
     Serialize,
+    Deserialize,
 )]
 pub struct NodeAddress {
     /// `InternalIP`, `ExternalIP`, `Hostname`, `InternalDNS`, `ExternalDNS`.
@@ -509,7 +509,7 @@ pub struct NodeAddress {
 }
 
 /// A host, keyed by `/etc/machine-id`.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Machine {
     pub machine_id: String,
     #[serde(default)]
@@ -655,7 +655,7 @@ pub fn quantity_count(text: &str) -> Option<u64> {
 }
 
 /// A NUMA node with its CPU list, memory and SLIT row.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Numa {
     pub node: u32,
     #[serde(default)]
@@ -670,16 +670,16 @@ pub struct Numa {
 
 /// The tier a memory range belongs to.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
     Default,
-    Deserialize,
-    Eq,
-    Ord,
     PartialEq,
+    Eq,
     PartialOrd,
+    Ord,
     Serialize,
+    Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum MemoryTier {
@@ -694,7 +694,7 @@ pub enum MemoryTier {
 
 /// One memory tier of a NUMA node (a CPU-less node with CXL memory is its
 /// own node with its own tier).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Memory {
     pub node: u32,
     #[serde(default)]
@@ -706,7 +706,7 @@ pub struct Memory {
 }
 
 /// A PCI host bridge (`/sys/devices/pci<domain>:<bus>`).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RootComplex {
     /// `<domain>:<bus>` as the directory names it.
     pub domain: String,
@@ -716,7 +716,7 @@ pub struct RootComplex {
 
 /// The negotiated (current) and the maximum state of one PCIe link, read at
 /// the device below the link.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LinkState {
     pub speed_gts: f64,
     pub width: u32,
@@ -764,7 +764,7 @@ impl LinkState {
 }
 
 /// The identity and state every PCI function carries.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PciInfo {
     /// `<domain>:<bus>:<device>.<function>`.
     pub bdf: String,
@@ -811,7 +811,7 @@ pub struct PciInfo {
 /// The role a bridge function plays, from the PCIe capability's
 /// device/port type.
 #[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum PortRole {
@@ -841,7 +841,7 @@ impl PortRole {
 
 /// The ACS capability and control bits, in the register's bit order.
 #[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 pub struct AcsBits {
     #[serde(default)]
@@ -909,7 +909,7 @@ impl AcsBits {
 }
 
 /// The ACS state of one port: where the capability sits and what it holds.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct AcsState {
     /// Config-space offset of the ACS extended capability.
     pub offset: u16,
@@ -918,7 +918,7 @@ pub struct AcsState {
 }
 
 /// A bridge function: a root port, a switch port or a PCI bridge.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PciPort {
     pub pci: PciInfo,
     #[serde(default)]
@@ -932,7 +932,7 @@ pub struct PciPort {
 }
 
 /// An endpoint function.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PciFunction {
     pub pci: PciInfo,
     /// The accelerator class the function matches, when one does.
@@ -947,7 +947,7 @@ pub struct PciFunction {
 }
 
 /// An IOMMU group.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct IommuGroup {
     pub group: u32,
     /// Member BDFs, in the order `devices/` lists them.
@@ -956,7 +956,7 @@ pub struct IommuGroup {
 }
 
 /// A loaded kernel module.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Module {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -972,7 +972,7 @@ pub struct Module {
 }
 
 /// A class device (`/sys/class/<class>/<name>`).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClassDevice {
     pub class: String,
     pub name: String,
@@ -982,7 +982,7 @@ pub struct ClassDevice {
 }
 
 /// A network interface.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NetInterface {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1009,7 +1009,7 @@ pub struct NetInterface {
 }
 
 /// An InfiniBand (or RoCE) port.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct IbPort {
     pub device: String,
     pub port: u32,
@@ -1028,7 +1028,7 @@ pub struct IbPort {
 }
 
 /// A network switch (or any LLDP/SNMP-speaking chassis).
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct NetSwitch {
     pub chassis_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1043,7 +1043,7 @@ pub struct NetSwitch {
 }
 
 /// One port of a switch.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SwitchPort {
     pub chassis_id: String,
     pub port_id: String,
@@ -1060,7 +1060,7 @@ pub struct SwitchPort {
 }
 
 /// A virtual machine polylogy runs for a lease.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Vm {
     /// SMBIOS uuid, equal to the lease id.
     pub uuid: String,
@@ -1074,7 +1074,7 @@ pub struct Vm {
 }
 
 /// A Kubernetes cluster polylogy reads through its API.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Cluster {
     /// The context name the polylogy config gives the cluster.
     pub name: String,
@@ -1084,7 +1084,7 @@ pub struct Cluster {
     /// The API server's `gitVersion`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    /// Whether polylogy may write objects there; a read-only cluster takes
+    /// Whether the cluster lets polylogy write objects; a read-only one takes
     /// get, list and watch alone, and polylogy's own ledger holds the claims
     /// on its devices.
     #[serde(default)]
@@ -1095,7 +1095,7 @@ pub struct Cluster {
 }
 
 /// An L3 hop by its address, as a trace sees it.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Router {
     pub address: String,
     /// The reverse name the address resolves to.
@@ -1110,7 +1110,7 @@ pub struct Router {
 /// One region of the internet a path crosses: the hops between the last
 /// router polylogy reaches and the next one it knows, unanswered hops
 /// included.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Internet {
     pub region: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1126,7 +1126,7 @@ pub struct Internet {
 /// A device a Kubernetes node advertises: one device of a ResourceSlice, or
 /// one unit of an extended resource. A demand takes it like a PCI function,
 /// with its node as the machine.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct KubeDevice {
     /// The cluster vertex id.
     pub cluster: String,

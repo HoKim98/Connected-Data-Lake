@@ -50,6 +50,7 @@
 //! off leaves `()` in the type parameter it would have filled, so no caller
 //! asks with a `cfg` whether a boundary exists.
 
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate alloc;

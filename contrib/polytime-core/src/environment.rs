@@ -6,21 +6,22 @@
 //! first half under its own name, and [`crate::machine::Machine`] is this trait
 //! plus the second.
 //!
-//! A backend written against [`Environment`] *cannot* emit, because there is
-//! no `emit_*` in scope for it to call, and a reader sees that from the
-//! signature instead of by auditing the body. That is the whole reason the
-//! name exists: an interpreter reads a step and performs it, and the type it
-//! is handed says so.
+//! A backend written against [`Environment`] emits nothing, because its scope
+//! holds no `emit_*` to call, and a reader sees that from the signature
+//! instead of by auditing the body. That is the whole reason the name exists:
+//! an interpreter reads a step and performs it, and the type it is handed says
+//! so.
 //!
-//! # Why this is the supertrait and not a view of `Machine`
+//! # Why this is the supertrait rather than a view of `Machine`
 //!
-//! The direction is `Machine: Environment` and not the reverse. A machine that
-//! only selected and finished would be a `&self` interface, and no signature on
-//! it could hand out linear memory; the state would then have nowhere to live
-//! and every implementor would have to be written twice. With the state as the
-//! supertrait, a machine is an environment that also emits, `capabilities` is
-//! declared here and inherited there (declaring it on both would make every
-//! call site ambiguous), and an interpreting backend names this trait alone.
+//! The direction is `Machine: Environment` rather than the reverse. A machine
+//! that only selected and finished would be a `&self` interface, and a `&self`
+//! signature lends out no mutable linear memory; the state would then have
+//! nowhere to live and every implementor would be written twice. With the state
+//! as the supertrait, a machine is an environment that also emits,
+//! `capabilities` is declared here and inherited there (declaring it on both
+//! would make every call site ambiguous), and an interpreting backend names
+//! this trait alone.
 //!
 //! [`Environment::registers`] answers a slice, and no fixed-size array,
 //! because the width is a property of the machine and
@@ -36,12 +37,11 @@ use crate::{Result, capability::Capabilities};
 
 /// One range of guest bytes, named by where it starts and how far it runs.
 ///
-/// Two open integers stood side by side, and a call that handed the length
-/// where the address belongs compiled at every one of the six frames that
-/// declare or forward these two methods. The widths differ today and that is
-/// not what keeps them apart: a `u64` address and a `usize` length are both
-/// numbers a caller holds, and the conversion between them is one the caller
-/// writes anyway.
+/// Two bare integers side by side let a call that hands the length where the
+/// address belongs compile at every frame that declares or forwards these two
+/// methods. The name keeps them apart rather than the width: a `u64` address
+/// and a `usize` length are both numbers a caller holds, and the conversion
+/// between them is one the caller writes anyway.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Ranged {
     /// The guest address the range begins at.
@@ -53,10 +53,9 @@ pub struct Ranged {
 
 /// One host call, whole: which one, what it is handed, and where it answers.
 ///
-/// The two slices are the same element type and differ only in whether they
-/// are held mutably, so a call that swapped them was stopped by a borrow rule
-/// and not by anything that says which is which. Named, the reading side and
-/// the writing side are told apart on the page.
+/// The two slices share one element type and differ only in whether they are
+/// held mutably, so a borrow rule alone would stop a call that swapped them.
+/// Named, the reading side and the writing side are told apart on the page.
 #[derive(Debug)]
 pub struct Calling<'a> {
     /// Which host call the guest syscall names.
@@ -65,17 +64,18 @@ pub struct Calling<'a> {
     /// What the guest handed over.
     pub arguments: &'a [u64],
 
-    /// Where the answer is written, so an environment without a heap can
-    /// serve one.
+    /// Where the answer is written, so an environment without a heap serves
+    /// one.
     pub answers: &'a mut [u64],
 }
 
 /// A guest's vector register file, and the width of one of its registers.
 ///
 /// The third file [`::polyasm_format::bank::Bank`] names, and the one that
-/// cannot be a `&mut [u64]` the way the other two are: a vector register is
-/// sixteen, thirty-two or sixty-four bytes wide, so the element a slice of the
-/// file would carry is not a word and its width is the machine's own property.
+/// needs a shape beside the `&mut [u64]` the other two are: a vector register
+/// is sixteen, thirty-two or sixty-four bytes wide, so the element a slice of
+/// the file would carry is wider than a word and its width is the machine's
+/// own property.
 /// A pair of accessors, one answering the bytes and one answering the width,
 /// would let a machine state two numbers that disagree; this carries both, and
 /// [`Vectors::try_whole_registers`] is the one place they are held to each
@@ -95,11 +95,10 @@ pub struct Vectors<'a> {
 
 /// A vector register file offered for checking, before it is one.
 ///
-/// The bytes and the width stood as two parameters, and the two are the whole
-/// content of the type they build: a caller holding them apart is a caller
-/// that can hand them over in an order, and this is the type that gives the
-/// order a name instead. [`Vectors::try_whole_registers`] is what turns one
-/// of these into a file, and it is the only thing that does.
+/// The bytes and the width are the whole content of the type they build: a
+/// caller holding them apart hands them over in some order, and this type
+/// gives that order a name instead. [`Vectors::try_whole_registers`] alone
+/// turns one of these into a file.
 #[derive(Debug)]
 pub struct VectorFile<'a> {
     /// Every register's bytes, laid end to end.
@@ -114,11 +113,11 @@ impl<'a> Vectors<'a> {
     ///
     /// The stop is what makes the two numbers one statement. A `file` whose
     /// length is no whole multiple of `width` has a final register that runs
-    /// off its end, and every answer this could give about that register is a
+    /// off its end, and every answer this would give about that register is a
     /// wrong one: a short slice would let a machine read fewer bytes than the
     /// opcode moves, and rounding the count down would silently shrink the
     /// file a machine declared. So it is stopped here, once, and the accessors
-    /// below never have to say it again.
+    /// below rely on it.
     ///
     /// A zero-length `file` is accepted and is a file of no registers, which
     /// is what a machine carrying the vector bank with nothing in it holds.
@@ -129,7 +128,7 @@ impl<'a> Vectors<'a> {
     #[inline]
     pub fn try_whole_registers(file: VectorFile<'a>) -> Option<Self> {
         let VectorFile { file, width } = file;
-        (file.len() % width.get() == 0).then_some(Self { file, width })
+        (file.len() % width == 0).then_some(Self { file, width })
     }
 
     /// Answers how many registers this file carries.
@@ -146,7 +145,7 @@ impl<'a> Vectors<'a> {
 
     /// Answers where one register's bytes begin and end.
     ///
-    /// Checked throughout, so a register number a decode could hold answers
+    /// Checked throughout, so every register number a decode holds answers
     /// nothing here rather than forming a span that wraps.
     #[inline]
     fn span(&self, register: usize) -> Option<::core::ops::Range<usize>> {
@@ -171,7 +170,7 @@ impl<'a> Vectors<'a> {
 
 /// Where a guest's state lives while it runs.
 pub trait Environment {
-    /// Answers what this environment can do.
+    /// Answers the capabilities this environment carries.
     ///
     /// Declared here and nowhere else. A machine inherits it, so a backend
     /// that reads capabilities before it walks asks the same method whether it
@@ -185,20 +184,20 @@ pub trait Environment {
     /// Answers the `len` bytes one guest address names, wherever they live.
     ///
     /// A guest addresses more than one extent. PolyASM puts the private
-    /// execution stack at the top of what a guest can name and the linear
+    /// execution stack at the top of what a guest addresses and the linear
     /// memory at the bottom, and the two are separate allocations: the
-    /// address is not an offset into either one until it has been decided
-    /// which of them it belongs to. An environment that answers `linear`
+    /// address becomes an offset into one of them once it is decided which
+    /// of them it belongs to. An environment that answers `linear`
     /// alone leaves that decision to its reader, and a reader that indexes
     /// the linear slice by the address stops every stack access there is —
     /// which is every prologue of every body, so nothing runs at all.
     ///
-    /// The default is that decision made the only way an environment with one
-    /// extent can make it, so an environment that carries no private stack
+    /// The default makes that decision the one way an environment with one
+    /// extent makes it, so an environment that carries no private stack
     /// keeps exactly the meaning it had. An environment that carries one
     /// states it here.
     ///
-    /// Nothing where the range is not wholly inside an extent this
+    /// Nothing unless the range lies wholly inside one extent this
     /// environment lends, which is what a caller reads as out of bounds.
     #[inline]
     fn read_at(&mut self, ranged: Ranged) -> Option<&[u8]> {
@@ -222,11 +221,11 @@ pub trait Environment {
         linear.get_mut(start..end)
     }
 
-    /// Lends one validated packet context independently of guest memory.
+    /// Lends one checked packet context apart from guest memory.
     ///
     /// Absence means this environment has no context with the requested
-    /// address. It is a context lookup failure, not a packet read range
-    /// failure. A machine validates the context before executing packet rows.
+    /// address. It is a context lookup failure, apart from a packet read range
+    /// failure. A machine checks the context before executing packet rows.
     #[inline]
     fn packet(
         &mut self,
@@ -254,10 +253,10 @@ pub trait Environment {
     /// took one for the other would answer whatever the integer register
     /// beside it happened to hold.
     ///
-    /// An `Option` and never an empty slice, because a machine whose floating
-    /// file is genuinely zero registers wide and one that has no floating file
-    /// at all are different things, and a walk has to be able to tell a
-    /// stop from a register that is out of range.
+    /// An `Option` rather than an empty slice, because a machine whose
+    /// floating file is genuinely zero registers wide and one that has no
+    /// floating file at all are different things, and a walk tells a stop
+    /// apart from a register that is out of range.
     ///
     /// The default is absence, so an environment that names no floating file
     /// keeps the meaning it carries.
@@ -274,12 +273,12 @@ pub trait Environment {
     /// beside the bytes and [`Vectors`] is where the two are held to each
     /// other. A walk over a step naming a vector slot reads it out of this and
     /// stops by name where it is absent, exactly as it does for a floating
-    /// slot, and never out of the integer file at the same number.
+    /// slot, and leaves the integer file at the same number alone.
     ///
     /// An `Option` for the reason [`Environment::floats`] is one: a machine
     /// carrying the vector bank with no register in it and a machine carrying
-    /// no vector bank at all are different, and a walk has to be able to tell
-    /// a stop from a register that is out of range.
+    /// no vector bank at all are different, and a walk tells a stop apart from
+    /// a register that is out of range.
     ///
     /// The default is absence, so an environment that names no vector file
     /// keeps the meaning it carries.
@@ -291,7 +290,7 @@ pub trait Environment {
     /// Enters one record and answers the status it returned.
     fn enter(&mut self, record: u32) -> Result<u32>;
 
-    /// Runs a proved record on a placed accelerator at an ordinary call site.
+    /// Runs a placed record on its accelerator at an ordinary call site.
     /// The host answers `true` only after completing the record and publishing
     /// its writes; the interpreter then resumes after the call.
     #[inline]
@@ -313,8 +312,8 @@ pub trait Environment {
     ) -> Result<u64> {
         ::wasm_direct_core::error::bail!(
             Unsupported,
-            "`{opcode:?}` requires the runtime-work host, which this \
-             environment does not carry"
+            "`{opcode:?}` requires the runtime-work host, and this \
+             environment carries none"
         )
     }
 
@@ -339,7 +338,7 @@ pub trait Environment {
     /// Answers the host call one guest syscall names.
     ///
     /// The answer is written into `answers` and its length returned, so an
-    /// environment without a heap can serve one.
+    /// environment without a heap serves one.
     fn call(&mut self, calling: Calling<'_>) -> Result<usize>;
 }
 
@@ -351,7 +350,7 @@ pub trait Environment {
 /// names `()`, with no `cfg` asking whether one exists.
 impl Environment for () {
     /// The empty capability set, so a backend that reads capabilities before
-    /// walking finds nothing it may use and takes its most conservative path.
+    /// walking finds nothing to use and takes its most conservative path.
     #[inline]
     fn capabilities(&self) -> Capabilities {
         Capabilities::default()
@@ -447,7 +446,7 @@ impl<T: Environment + ?Sized> Environment for &mut T {
     /// floating file" for a value that carries one, and every floating step
     /// reached through a borrow would be stopped by name while the same step
     /// on the value itself ran. A default that is a legitimate answer is one
-    /// a forwarding implementation can never leave alone.
+    /// a forwarding implementation always writes out.
     #[inline]
     fn floats(&mut self) -> Option<&mut [u64]> {
         (**self).floats()

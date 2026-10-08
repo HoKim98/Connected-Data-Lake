@@ -5,13 +5,12 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-include = ["Cargo.toml", "src/**/*.rs"]
+include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -19,17 +18,11 @@ workspace = true
 
 [features]
 default = []
-# The clap declaration every price is named through links `std`
-# unconditionally, so this crate has no `core`-only lane to turn on or off.
-# What the gate does carry is `foreign-lang-items`, which hands `panic_impl`
-# and the global allocator over to that linked `std`. Without it
-# `wasm-direct-core` defines `panic_impl` itself and the two definitions
-# clash, so nothing of this crate builds.
-std = ["wasm-direct-core/foreign-lang-items"]
-tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
+std = []
+tracing = ["polytime-core/tracing", "wasm-direct-core/tracing"]
 tracing-debug = [
-    "tracing",
     "polytime-core/tracing-debug",
+    "tracing",
     "wasm-direct-core/tracing-debug",
 ]
 
@@ -37,10 +30,6 @@ tracing-debug = [
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
-tracing = { workspace = true, features = ["attributes"], optional = true }
-# `clap` above is not optional and links `std`, which owns `panic_impl` and the
-# global allocator, so there is no configuration of this crate in which those
-# lang items lack an owner. `foreign-lang-items` hands them over. It is named
-# here rather than behind a feature because a feature would leave the empty
-# default this crate declares refusing to compile with E0152.
+# `clap` links `std`, which owns `panic_impl` and the global allocator in every
+# configuration of this crate, so `foreign-lang-items` hands both over here.
 wasm-direct-core = { workspace = true, features = ["foreign-lang-items"] }

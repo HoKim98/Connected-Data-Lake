@@ -22,7 +22,7 @@ cargo build --offline -p wasm-direct-example-web-converged-nvme-websocket
 
 ## 전용 파일 실행
 
-새 파일 경로를 지정합니다. 기존 파일·링크·장치를 덮어쓰지 않습니다.
+새 파일 경로를 지정합니다. runner는 그 경로에 새 파일을 만들고 기존 파일·링크·장치는 그대로 둡니다.
 파일 크기는 16 MiB, 블록은 4096바이트, namespace ID는 1입니다.
 
 ```sh

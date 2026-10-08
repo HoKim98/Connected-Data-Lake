@@ -4,7 +4,20 @@ The counter walks the text: string and character literals and braced `const`
 items go first, so every count covers the code a crate ships, and doc
 comments and brackets that index nothing stay out of the columns.
 """
-import re, sys, os, glob
+import glob
+import os
+import re
+import sys
+
+CLAIMS = re.compile(
+    r'\b(unreachable|assert|assert_eq|assert_ne'
+    r'|debug_assert|debug_assert_eq|debug_assert_ne)!'
+)
+COMMENT = re.compile(r'//')
+ENDS = re.compile(r'\b(panic|todo|unimplemented)!')
+ENDS_METHOD = re.compile(r'\.(unwrap|expect|unwrap_err|expect_err)\s*\(')
+IDENT_END = re.compile(r'[A-Za-z0-9_\)\]\?]$')
+
 
 def strip_literals(src):
     """Replaces string and char literal bodies, keeping length and newlines."""
@@ -24,7 +37,9 @@ def strip_literals(src):
                 term = '"' + '#' * hashes
                 k = src.find(term, j + 1)
                 k = n if k < 0 else k + len(term)
-                out.append(''.join(ch if ch == '\n' else ' ' for ch in src[i:k]))
+                out.append(
+                    ''.join(ch if ch == '\n' else ' ' for ch in src[i:k])
+                )
                 i = k
                 continue
         if c == '"':
@@ -63,6 +78,7 @@ def strip_literals(src):
         i += 1
     return ''.join(out)
 
+
 def strip_const_items(text):
     """Drops every braced `const` item body, which the compiler evaluates.
 
@@ -92,9 +108,9 @@ def strip_const_items(text):
         i += 1
     return '\n'.join(out)
 
-COMMENT = re.compile(r'//')
+
 def count_comments(text):
-    """Counts line comments that are neither doc comments nor `// SAFETY:`.
+    """Counts the line comments outside doc comments and `// SAFETY:` notes.
 
     A `// SAFETY:` note runs to as many lines as the argument needs, so a bare
     `//` line directly under one continues it and is part of the same note.
@@ -125,7 +141,7 @@ def count_comments(text):
         bad.append((no, line.strip()))
     return bad
 
-IDENT_END = re.compile(r'[A-Za-z0-9_\)\]\?]$')
+
 def count_indexes(text):
     """Splits index expressions into literal, ranged and variable subscripts.
 
@@ -157,12 +173,7 @@ def count_indexes(text):
                 variable.append((no, inner))
     return literal, ranged, variable
 
-ENDS = re.compile(r'\b(panic|todo|unimplemented)!')
-ENDS_METHOD = re.compile(r'\.(unwrap|expect|unwrap_err|expect_err)\s*\(')
-CLAIMS = re.compile(
-    r'\b(unreachable|assert|assert_eq|assert_ne'
-    r'|debug_assert|debug_assert_eq|debug_assert_ne)!'
-)
+
 def count_panics(text):
     """Splits panicking sites into those that end a run and those that claim.
 
@@ -191,11 +202,13 @@ def count_panics(text):
             ends.append((no, '.' + m.group(1) + '()'))
     return ends, claims
 
+
 def scan(crate):
     files = glob.glob(os.path.join(crate, 'src', '**', '*.rs'), recursive=True)
     cm = lit = rng = var = end = claim = 0
     for f in files:
-        text = strip_const_items(strip_literals(open(f).read()))
+        with open(f, encoding='utf-8') as source:
+            text = strip_const_items(strip_literals(source.read()))
         cm += len(count_comments(text))
         a, b, c = count_indexes(text)
         lit += len(a)
@@ -205,6 +218,7 @@ def scan(crate):
         end += len(d)
         claim += len(e)
     return cm, lit, rng, var, end, claim
+
 
 if __name__ == '__main__':
     roots = sys.argv[1:]
@@ -221,5 +235,5 @@ if __name__ == '__main__':
         print(f"{os.path.basename(c):<30}{cm:>10}{lit:>10}{rng:>12}{var:>11}"
               f"{end:>12}{claim:>14}")
     for c in unread:
-        print(f'{c}: holds no `src`', file=sys.stderr)
+        print(f'{c}: lacks `src`', file=sys.stderr)
     sys.exit(1 if unread else 0)

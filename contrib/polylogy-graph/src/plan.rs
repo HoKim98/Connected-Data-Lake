@@ -39,7 +39,7 @@ use crate::{
 
 /// One task of a step: a region of the work with what it keeps, reads and
 /// writes.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Task {
     pub id: u32,
     /// Position in one step; tasks run in this order.
@@ -72,12 +72,12 @@ const fn one() -> f64 {
     Clone,
     Debug,
     Default,
-    Deserialize,
-    Eq,
-    Ord,
     PartialEq,
+    Eq,
     PartialOrd,
+    Ord,
     Serialize,
+    Deserialize,
 )]
 pub struct Shape {
     pub class: String,
@@ -86,7 +86,7 @@ pub struct Shape {
 }
 
 /// What one call of a task takes on one shape.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Cost {
     /// Device seconds of one call.
     pub seconds: f64,
@@ -114,7 +114,7 @@ pub trait Costs {
 
 /// What a plan minimizes.
 #[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Objective {
@@ -126,7 +126,7 @@ pub enum Objective {
 }
 
 /// What a work asks the plan for.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlanDemand {
     pub tasks: Vec<Task>,
     /// Only devices below a vertex this selector names.
@@ -166,7 +166,7 @@ pub struct PlanDemand {
 }
 
 /// Where a task's constants live.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier {
     /// Resident on the group's devices.
@@ -183,7 +183,7 @@ pub enum Tier {
 }
 
 /// One group of devices the plan deploys.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Group {
     pub id: u32,
     pub shape: Shape,
@@ -200,7 +200,7 @@ pub struct Group {
 }
 
 /// Where one task runs.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Assignment {
     pub task: u32,
     /// The group; `None` runs the task on the host lane.
@@ -213,7 +213,7 @@ pub struct Assignment {
 
 /// How bytes cross between two places of a plan.
 #[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum PathKind {
@@ -227,7 +227,7 @@ pub enum PathKind {
 }
 
 /// Bytes one step moves into a group.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Transfer {
     pub bytes_per_step: u64,
     /// The group the bytes come from; `None` is host memory.
@@ -241,7 +241,7 @@ pub struct Transfer {
 }
 
 /// A layout the plan weighed and left.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Alternative {
     pub class: String,
     pub machine: String,
@@ -252,7 +252,7 @@ pub struct Alternative {
 }
 
 /// The answer to a plan demand.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     pub groups: Vec<Group>,
     pub assignments: Vec<Assignment>,
@@ -282,7 +282,7 @@ impl Plan {
 }
 
 /// Costs read from a table: rows a measurement or a cost model wrote.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Table {
     pub rows: Vec<Row>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -290,7 +290,7 @@ pub struct Table {
 }
 
 /// One call of a task on one shape of a class.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     /// The task; absent answers every task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -304,7 +304,7 @@ pub struct Row {
 }
 
 /// One call of a task on the host lane.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct HostRow {
     /// The task; absent answers every task.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -322,7 +322,7 @@ impl Row {
     }
 }
 
-/// The classes a table row may name a shape's class by.
+/// The classes a table row names a shape's class by.
 pub struct TableCosts<'t> {
     pub table: &'t Table,
     pub classes: &'t [AcceleratorClass],
@@ -399,7 +399,7 @@ struct Layout<'g, 'c> {
 }
 
 /// What one segment adds up while it grows.
-#[derive(Clone, Copy, Default)]
+#[derive(Copy, Clone, Default)]
 struct Segment {
     seconds: f64,
     calls: f64,
@@ -408,7 +408,7 @@ struct Segment {
 }
 
 /// One cell of the dynamic program.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Cell {
     value: f64,
     peak: u64,

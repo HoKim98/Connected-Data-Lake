@@ -1,41 +1,43 @@
-#![feature(type_alias_impl_trait)]
-#![cfg_attr(not(feature = "std"), no_std)]
-extern crate alloc;
-use wasm_direct_core as _;
-#[cfg(feature = "std")]
-mod admission;
-#[cfg(feature = "std")]
-#[wasm_direct_core::export(namespace = "retention", name = "admission")]
-pub async fn admission() -> wasm_direct_core::result::Result<()> {
-    admission::run().map_err(|e| {
-        eprintln!("retention admission: {e}");
-        wasm_direct_core::error::Error::InvalidData(format_args!(
-            "inspect preserved result"
-        ))
-    })
-}
-#[cfg(feature = "std")]
-mod experiment;
-#[cfg(feature = "std")]
-#[wasm_direct_core::export(namespace = "retention", name = "batch-stream")]
-pub async fn batch_stream() -> wasm_direct_core::result::Result<()> {
-    experiment::run().map_err(|e| {
-        eprintln!("retention experiment: {e}");
-        wasm_direct_core::error::Error::InvalidData(format_args!(
-            "inspect preserved result"
-        ))
-    })
-}
+//! Batch sorting over slices retained from the ePipe buffer pool, measured
+//! under each copying policy.
 
-#[cfg(feature = "std")]
-mod dataset;
-#[cfg(feature = "std")]
-#[wasm_direct_core::export(namespace = "retention", name = "dataset")]
-pub async fn dataset() -> wasm_direct_core::result::Result<()> {
-    dataset::run().map_err(|e| {
-        eprintln!("retention dataset: {e}");
-        wasm_direct_core::error::Error::InvalidData(format_args!(
-            "inspect preserved result"
-        ))
-    })
+#![cfg_attr(not(feature = "std"), no_std)]
+#![cfg_attr(feature = "std", feature(type_alias_impl_trait))]
+
+extern crate alloc;
+
+use wasm_direct_core as _;
+
+cfg_select! {
+    feature = "std" => {
+        mod admission;
+        mod consts;
+        mod dataset;
+        mod experiment;
+
+        /// Measures one heterogeneous admission stream.
+        #[::wasm_direct_core::export(
+            namespace = "retention",
+            name = "admission"
+        )]
+        pub async fn admission() -> ::wasm_direct_core::result::Result<()> {
+            experiment::measure("retention admission", admission::execute)
+        }
+
+        /// Measures one batch stream.
+        #[::wasm_direct_core::export(
+            namespace = "retention",
+            name = "batch-stream"
+        )]
+        pub async fn batch_stream() -> ::wasm_direct_core::result::Result<()> {
+            experiment::measure("retention experiment", experiment::execute)
+        }
+
+        /// Measures one pass over the relational dataset.
+        #[::wasm_direct_core::export(namespace = "retention", name = "dataset")]
+        pub async fn dataset() -> ::wasm_direct_core::result::Result<()> {
+            experiment::measure("retention dataset", dataset::execute)
+        }
+    }
+    _ => {}
 }

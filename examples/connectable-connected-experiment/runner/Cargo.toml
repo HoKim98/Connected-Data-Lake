@@ -1,21 +1,34 @@
 [package]
 name = "wasm-direct-example-connectable-connected-experiment"
-description = "Placement-crossover experiment for the Connectable-to-Connected handoff"
-edition = "2024"
-license = "GPL-3.0-or-later WITH Classpath-exception-2.0"
-publish = false
-version = "0.1.0"
 
-# Keep this experiment independent from the parent workspace.  In particular,
-# building it cannot resolve the parent's remote or patched dependencies.
+authors = { workspace = true }
+description = "Placement-crossover experiment for the Connectable-to-Connected handoff"
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+publish = false
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
 
 [features]
 default = []
-# `std` gates no item: this experiment is its own workspace and declares
-# no dependencies, so there is no `wasm-direct-core` feature to draw on
-# and no suite to forward.  It is never enabled by default.
-std = []
+tracing = [
+    "wasm-direct-core/clap",
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/opentelemetry",
+    "wasm-direct-core/tracing",
+]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
+hex ={ workspace = true, features = ["alloc"] }
+sha2 = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["std"] }
 wasm-direct-example-base = { workspace = true }

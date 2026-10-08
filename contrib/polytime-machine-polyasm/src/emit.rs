@@ -4,43 +4,43 @@
 //! written as. Here the target is PolyASM itself, so what a directive becomes
 //! is one named instruction and the operand bytes its schema asks for: the
 //! directive already carries the opcode tag, and the whole of selection is
-//! filling the schema [`Opcode::operand_layout`] names. Nothing is
-//! interpreted here and nothing is timed here.
+//! filling the schema [`Opcode::operand_layout`] names. This machine
+//! interprets nothing and times nothing.
 //!
-//! # What is written and what is not
+//! # What is written here and what is written elsewhere
 //!
 //! Every instruction is written as its opcode's own operand schema, read off
 //! [`Opcode::operand_layout`], and the bytes go into a caller-sized arena this
-//! machine is built with. What is **not** written is the canonical frame
-//! header `polyasm-format` wraps each instruction in: that header's width is
-//! that crate's constant and its only writer is
+//! machine is built with. The canonical frame header `polyasm-format` wraps
+//! each instruction in is written **elsewhere**: that header's width is that
+//! crate's constant and its one writer is
 //! [`::polyasm_format::executable::InstructionStream`], which owns a `Vec`. A
-//! machine can be hardware and hardware has no heap, so the framing stays where
-//! the format is and this machine answers a [`Frame`] per instruction instead,
-//! exactly the four fields
+//! machine is hardware as often as software and hardware has no heap, so the
+//! framing stays where the format is and this machine answers a [`Frame`] per
+//! instruction instead, exactly the four fields
 //! [`::polyasm_format::executable::InstructionRecord::new`] asks for.
-//! [`crate::image`] is the half that may allocate and does the framing.
+//! [`crate::image`] is the half that allocates and does the framing.
 //!
 //! # Where a target is written
 //!
-//! A transfer names the ordinal of a directed step, and the step it names may
-//! not are directed yet. Each transfer therefore leaves four zero bytes
-//! and a note of where they are; [`PolyasmMachine::close`] walks the notes and
+//! A transfer names the ordinal of a directed step, and the step it names is
+//! often directed later. Each transfer therefore leaves four zero bytes and a
+//! note of where they are; [`PolyasmMachine::close`] walks the notes and
 //! writes each distance once every landing in the record is known. A call
-//! leaves the same four bytes and a [`Called`], because one record cannot
-//! know where another is placed and the distance is a linker's to write.
+//! leaves the same four bytes and a [`Called`], because one record stays
+//! blind to where another is placed and the distance is a linker's to write.
 //!
-//! # What the directive stream cannot carry back
+//! # What the directive stream carries and what it drops
 //!
-//! This machine is the identity case, and it needs naming where the
-//! identity is not exact. Three directives arrive with less than the
+//! This machine is the identity case, and it names where a directive walk
+//! departs from the identity. Three directives arrive with less than the
 //! instruction they came from carried: [`Machine::emit_trap`] loses its kind
-//! and its program counter, because PolyASM's `Trap` has no operands; a
+//! and its program counter, because PolyASM's `Trap` has zero operands; a
 //! guarded access carries its displacement in an operand the load and store
-//! directives do not carry; and no directive carries a record's name. So a
-//! walk and a re-encode is semantically the same program
-//! and not the same bytes, which is the whole argument for
-//! [`crate::identity`] existing beside this.
+//! directives leave out; and every directive leaves a record's name out. So a
+//! directive walk and a re-encode is semantically the same program with
+//! other bytes, which is why [`Machine::region`] takes the identity road
+//! ([`crate::identity`]) for a program that carries its container.
 
 use ::core::num::NonZeroU32;
 
@@ -52,7 +52,7 @@ use ::polyasm_format::{
         Opcode, PACKED_REGISTER_BITS, PACKED_SHIFT_AMOUNT_MASK, RelocationKind,
         RelocationTarget,
     },
-    ir::{Program, Request},
+    ir::{Program, Request, Site},
     saved::{FrameSave, carried},
 };
 use ::polytime_core::{
@@ -60,7 +60,8 @@ use ::polytime_core::{
     capability::{Capabilities, Instructions},
     environment::{Calling, Environment},
     machine::{
-        Bounding, Emitter, Finishing, Labeled, Machine, Selecting, Trapped,
+        Bounding, Emitter, Finishing, Labeled, Machine, Regioning, Selecting,
+        Trapped,
     },
 };
 use ::wasm_direct_core::{
@@ -69,7 +70,9 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
+    body::PacketRow,
     consts::{DISPLACEMENT_BYTES, NOTHING_RESERVED, OPCODE_TAG_BYTES, SCRATCH},
+    identity::passes_through,
     select::{self, Selected},
 };
 
@@ -78,7 +81,7 @@ use crate::{
 ///
 /// The counter it is measured from and the step it names are both `u32`, so a
 /// positional list let a call state the step where the origin belonged and
-/// leave a distance measured from a step that is not the transfer's own.
+/// leave a distance measured from a step other than the transfer's own.
 #[derive(Copy, Clone, Debug)]
 struct Noting {
     /// Where in the arena the distance bytes stand.
@@ -135,7 +138,7 @@ impl AddressRelocation {
 ///
 /// The four fields are what
 /// [`::polyasm_format::executable::InstructionRecord::new`] takes, so a
-/// caller that may allocate hands these straight to the format's own encoder
+/// caller that allocates hands these straight to the format's own encoder
 /// and gets canonically framed bytes back.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Frame {
@@ -154,7 +157,7 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// The frame that carries nothing, for an arena that has not been written.
+    /// The frame that carries nothing, for an arena slot still unwritten.
     pub const EMPTY: Self = Self {
         opcode: Opcode::Nop,
         advance: 0,
@@ -165,7 +168,7 @@ impl Frame {
     };
 }
 
-/// One transfer whose landing is not known when it is written.
+/// One transfer whose landing is unknown when it is written.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Fixup {
     /// Where the four target bytes sit in the arena.
@@ -181,10 +184,10 @@ impl Fixup {
     ///
     /// Zero in every field, like [`Called::EMPTY`] and [`Opened::EMPTY`]: the
     /// arena is fixed and `fixup_count` says how much of it is live, so a
-    /// slot past the count is never read and needs no value meaning
-    /// "absent". A reserved ordinal here would be one, and anything that
-    /// walked the array rather than the count would read it as a step this
-    /// record transfers to.
+    /// slot past the count stays unread and needs no value meaning "absent".
+    /// A reserved ordinal here would be one, and anything that walked the
+    /// array rather than the count would read it as a step this record
+    /// transfers to.
     pub const EMPTY: Self = Self {
         at: 0,
         origin: 0,
@@ -192,20 +195,19 @@ impl Fixup {
     };
 }
 
-/// One call whose record this machine cannot place.
+/// One call whose record this machine leaves to the linker.
 ///
 /// A machine is opened one record at a time and a call names another, so the
-/// distance between them is a linker's to write and not this machine's. It is
-/// named for what it records (that a record is called) rather than
-/// `Relocation`, because [`::polyasm_format::executable::Relocation`] is the
-/// relocation the format carries and [`crate::image`] builds one of those from
-/// this.
+/// distance between them is a linker's to write. It is named for what it
+/// records (that a record is called) rather than `Relocation`, because
+/// [`::polyasm_format::executable::Relocation`] is the relocation the format
+/// carries and [`crate::image`] builds one of those from this.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Called {
     /// Where this call's operand bytes begin in the arena.
     ///
-    /// The first operand and not the four a linker fills, because a call that
-    /// passes registers names them first and this is what identifies the
+    /// The first operand rather than the four a linker fills, because a call
+    /// that passes registers names them first and this is what identifies the
     /// instruction the note belongs to. Where inside those operands the
     /// distance sits is the row's own operand schema, and
     /// [`crate::image::envelope`] reads it there.
@@ -260,7 +262,7 @@ impl Marked {
 }
 
 impl Opened {
-    /// The record that is never opened.
+    /// The record that stays unopened.
     pub const EMPTY: Self = Self {
         record: 0,
         first: 0,
@@ -273,10 +275,10 @@ impl Opened {
 /// The machine PolyASM is, on the side that writes instructions.
 ///
 /// Every buffer is a const-generic array, so this machine allocates nothing and
-/// can be built wherever a `Machine` is asked for, including where there is no
-/// heap to ask. `REGISTERS` is the guest file the trait carries, `CODE` bounds
+/// builds wherever a `Machine` is asked for, including where there is no heap
+/// to ask. `REGISTERS` is the guest file the trait carries, `CODE` bounds
 /// every operand byte of every record together, and `STEPS` bounds the
-/// instructions, landings, transfers, calls and records one emission may hold.
+/// instructions, landings, transfers, calls and records one emission holds.
 #[derive(Clone, Debug)]
 pub struct PolyasmMachine<
     const REGISTERS: usize,
@@ -291,8 +293,8 @@ pub struct PolyasmMachine<
     /// `None` until [`PolyasmMachine::emit_label`] marks the step, because a
     /// counter of zero is a landing a real step takes (the first step of every
     /// record takes it), so a reserved ordinal here would be a landing this
-    /// machine could not tell from an unmarked step, and one addition on a
-    /// target would turn a real landing into an unmarked one.
+    /// machine mistakes for an unmarked step, and one addition on a target
+    /// would turn a real landing into an unmarked one.
     labels: [Option<u32>; STEPS],
     fixups: [Fixup; STEPS],
     relocations: [Called; STEPS],
@@ -544,6 +546,19 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         Ok(distance)
     }
 
+    /// Writes one packet row through [`PacketRow::write`], the spelling every
+    /// frontend shares, and steps past it.
+    #[inline]
+    fn packet(&mut self, row: PacketRow) -> Result<()> {
+        let mut bytes = [0_u8; SCRATCH];
+        let length = row.write(&mut bytes)?;
+        let Some(spelled) = bytes.get(..length) else {
+            bail!(OutOfMemory, "{:?} spells {length} bytes", row.opcode)
+        };
+        self.put(row.opcode, spelled)?;
+        self.step()
+    }
+
     /// Writes one instruction whose operands are `operand_bytes`, and
     /// answers where those bytes begin in the arena.
     #[inline]
@@ -745,7 +760,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Environment
     for PolyasmMachine<REGISTERS, CODE, STEPS>
 {
-    /// Answers what PolyASM can be spelled, not what a host can do.
+    /// Answers what PolyASM spells, apart from what a host does.
     ///
     /// Two answers differ from [`Capabilities::POLYASM64`] and both are
     /// spelling facts rather than preferences. A bytecode target expands no
@@ -753,15 +768,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Environment
     /// arithmetic family the ISA names has an immediate form beside its
     /// register form, so an immediate is folded rather than materialised.
     ///
-    /// A third answer stood here and no longer does. One capability bit
-    /// claimed the counted runs for all four rows at once, and this machine
-    /// cleared it on the ground that the registry named none of them. The
-    /// registry names `MemoryCopy`, `MemoryMove`, `MemorySet` and
-    /// `MemoryCompare`, and this machine answers each of the four with a
-    /// method of its own, so there is nothing left for one bit to claim on
-    /// their behalf: a machine that spells three of them and not the fourth
-    /// says exactly that, at the three methods it wrote and the one that
-    /// answers an error.
+    /// The four counted runs, `MemoryCopy`, `MemoryMove`, `MemorySet` and
+    /// `MemoryCompare`, each answer at a method of their own on this machine,
+    /// so the answer for each stands at its method: a machine that spells
+    /// three of them says exactly that, at the three methods it wrote and the
+    /// one that answers an error.
     #[inline]
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -840,16 +851,15 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// One PolyASM instruction, named rather than encoded.
     ///
     /// This machine's target is PolyASM, so a selected instruction carries
-    /// what a step carries. It is not the step itself: which opcode spells a
-    /// constant is this machine's decision, and [`Selected`] is what that
-    /// decision is.
+    /// what a step carries. It stands apart from the step itself: which
+    /// opcode spells a constant is this machine's decision, and [`Selected`]
+    /// is what that decision is.
     type Emit = Selected;
 
     /// The width of the register file this machine holds.
     ///
     /// The machine's own parameter, so the file it hands out through
-    /// [`Environment::registers`] and the width stated here are one value
-    /// and cannot drift apart.
+    /// [`Environment::registers`] and the width stated here are one value.
     const REGISTERS: usize = REGISTERS;
 
     ::polyasm_format::operator_table!(operator_rows);
@@ -11471,19 +11481,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.put(
-            Opcode::PacketDataLoad8Abs,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad8Abs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11491,19 +11495,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.put(
-            Opcode::PacketDataLoad16BeAbs,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad16BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11511,19 +11509,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.put(
-            Opcode::PacketDataLoad32BeAbs,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad32BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11531,15 +11523,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketDataLoad8Ind,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad8Ind,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11547,15 +11537,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketDataLoad16BeInd,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad16BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11563,15 +11551,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketDataLoad32BeInd,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad32BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11579,19 +11565,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.put(
-            Opcode::PacketMacLoad8Abs,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad8Abs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11599,19 +11579,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.put(
-            Opcode::PacketMacLoad16BeAbs,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad16BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11619,19 +11593,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.put(
-            Opcode::PacketMacLoad32BeAbs,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad32BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11639,15 +11607,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketMacLoad8Ind,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad8Ind,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11655,15 +11621,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketMacLoad16BeInd,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad16BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11671,15 +11635,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketMacLoad32BeInd,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad32BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11687,19 +11649,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.put(
-            Opcode::PacketNetworkLoad8Abs,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad8Abs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11707,19 +11663,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.put(
-            Opcode::PacketNetworkLoad16BeAbs,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad16BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11727,19 +11677,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.put(
-            Opcode::PacketNetworkLoad32BeAbs,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad32BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11747,15 +11691,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketNetworkLoad8Ind,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad8Ind,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11763,15 +11705,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketNetworkLoad16BeInd,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad16BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11779,15 +11719,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketNetworkLoad32BeInd,
-            &[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad32BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11818,11 +11756,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataStart<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketDataStart,
-            &[row.answer.register.number(), row.context.register.number()],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataStart,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11830,11 +11770,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
     ) -> Result<()> {
-        self.put(
-            Opcode::PacketDataEnd,
-            &[row.answer.register.number(), row.context.register.number()],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataEnd,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11842,20 +11784,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.length.to_le_bytes();
-        self.put(
-            Opcode::PacketDataRange,
-            &[
-                row.answer.register.number(),
-                row.start.register.number(),
-                row.end.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ],
-        )?;
-        self.step()
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.length),
+            context: row.start.register,
+            opcode: Opcode::PacketDataRange,
+            operand: Some(row.end.register),
+        })
     }
 
     /// Selects the instruction one step becomes.
@@ -11867,14 +11802,13 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// source language, and it is why the identity path carries meaning
     /// through rather than bytes.
     ///
-    /// Only the opcode is weighed here. Whether the operands fit the encoding
-    /// is [`Machine::finish`]'s question, because that is where the encoding
-    /// happens.
+    /// The opcode alone is weighed here. Whether the operands fit the
+    /// encoding is [`Machine::finish`]'s question, because that is where the
+    /// encoding happens.
     ///
     /// A lane order travels in the row that names one, so a shuffle reaches
-    /// this carrying its own order and nothing beside the instruction has to
-    /// be consulted for it. Everything a row does not name keeps
-    /// [`Selected`]'s empty value.
+    /// this carrying its own order and the instruction alone answers for it.
+    /// Everything a row leaves unnamed keeps [`Selected`]'s empty value.
     #[inline]
     fn select(
         &self,
@@ -11929,7 +11863,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
     /// operand bytes its schema names; a transfer's tail is the signed
     /// distance from its own first byte to the first byte of the step it
     /// reaches. That distance is why this walks the selection more than once:
-    /// what lies between two instructions is not known while either of them
+    /// what lies between two instructions stays unknown while either of them
     /// is being encoded. It keeps no map beside the emits, because an
     /// instruction's length is decided by its opcode and its operands alone,
     /// so walking again reproduces the same offsets.
@@ -12064,12 +11998,12 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         Ok(bytes)
     }
 
-    /// Marks where the step a transfer names will be fetched.
+    /// Marks where the step a transfer names is fetched.
     ///
-    /// A label is not a step, so it advances no program counter and takes no
-    /// ordinal. A label naming any step other than the one it stands before
-    /// ends with an error here rather than discovered as a body that lands in
-    /// the wrong place.
+    /// A label is a mark between steps, so it advances no program counter and
+    /// takes no ordinal. A label naming any step other than the one it stands
+    /// before ends with an error here, ahead of a body that lands in the wrong
+    /// place.
     #[inline]
     fn emit_label(&mut self, labeled: Labeled) -> Result<()> {
         let Labeled { step } = labeled;
@@ -12093,11 +12027,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
         Ok(())
     }
 
-    /// Stops with an error at a call of a record this container does not hold.
+    /// Stops with an error at a call of a record outside this container.
     ///
     /// One `.poly` container is one image, and every call this machine writes
     /// leaves a relocation against a record defined in it. A record placed on
-    /// another machine is defined nowhere in what this writes, so writing the
+    /// another machine is defined outside what this writes, so writing the
     /// same `Call` would leave a distance the linker resolves against the
     /// wrong body, and PolyASM spells no handshake to write instead.
     #[inline]
@@ -12116,10 +12050,9 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize> Emitter
 
     /// Writes an error.
     ///
-    /// PolyASM's `Trap` carries no operand: which error it is and where it
-    /// stood are the image's to record, not the instruction's, and inventing
-    /// operands for them would be spelling an instruction the ISA has not
-    /// got.
+    /// PolyASM's `Trap` carries zero operands: which error it is and where it
+    /// stood are the image's to record, and inventing operands for them would
+    /// spell an instruction outside the ISA.
     #[inline]
     fn emit_trap(&mut self, _trapped: Trapped) -> Result<()> {
         self.put(Opcode::Trap, &[])?;
@@ -12136,6 +12069,59 @@ impl<
     const STEPS: usize,
 > Machine<P> for PolyasmMachine<REGISTERS, CODE, STEPS>
 {
+    /// Selects one whole record, on the identity road where the program
+    /// carries its container.
+    ///
+    /// A program that answers [`Program::encoded`] spells every step exactly
+    /// as its container does, so each step becomes the selection its own
+    /// operands spell, [`select::flattened`], and keeps the spelling its
+    /// frontend chose: bytes in, the same bytes out. Every other program
+    /// walks [`Emitter::select`], which applies this machine's spelling
+    /// choices.
+    fn region(&self, regioning: Regioning<'_, P, Self::Emit>) -> Result<usize> {
+        let Regioning {
+            into,
+            program,
+            record,
+        } = regioning;
+        let identity = passes_through(program);
+        let steps = program.length(record);
+        let mut written = 0_usize;
+        for index in 0..steps {
+            let opcode =
+                program.at(Site { record, index }).ok_or_else(|| {
+                    error!(
+                        InvalidData,
+                        "record {record} names {steps} steps and has no step \
+                     {index}"
+                    )
+                })?;
+            let rest = into.get_mut(written..).ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "a record is lent room for {written} emits and needs more"
+                )
+            })?;
+            written += if identity {
+                let Some(slot) = rest.first_mut() else {
+                    bail!(
+                        InvalidInput,
+                        "a record is lent room for {written} emits and needs \
+                         more"
+                    )
+                };
+                *slot = select::flattened(&opcode);
+                1
+            } else {
+                self.select(Selecting {
+                    into: rest,
+                    opcode: &opcode,
+                })?
+            };
+        }
+        Ok(written)
+    }
+
     /// One instruction per step, because this machine spells PolyASM.
     ///
     /// Exact rather than generous: every selection below answers one

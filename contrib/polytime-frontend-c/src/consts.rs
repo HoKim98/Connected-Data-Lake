@@ -1,26 +1,28 @@
 //! Every constant this crate defines.
 //!
-//! Three families meet here, and they are sorted together
-//! because a reader looking for one value should not first have to decide which
-//! family it belongs to. A handful are clang's own enumerator values, restated
-//! once so that [`crate::clang`] never spells a bare number at a call site. A
-//! handful more are the placement policy (which register carries what, how wide
-//! a frame slot is) stated here rather than inside the lowering so the whole
-//! policy is one screen. The rest are the defaults [`crate::Options`] parses
-//! when a command line names nothing, because a tuning value is a constant and
-//! a constant lives here.
+//! Three families meet here, and they are sorted together because a reader
+//! looking for one value goes straight to it, whichever family it belongs to.
+//! A handful are clang's own enumerator values, restated once so that
+//! [`crate::clang`] spells zero bare numbers at a call site. A handful more are
+//! the placement policy (which register carries what, how wide a frame slot
+//! is) stated here rather than inside the lowering so the whole policy is one
+//! screen. The rest are the defaults [`crate::Options`] answers when a command
+//! line names nothing, because a tuning value is a constant and a constant
+//! lives here.
 //!
 //! Every PolyASM number this crate needs is taken from `polyasm-format` or
-//! `polytime-portable` and is never restated here.
+//! `polytime-portable` and stated there alone.
+
+use ::polyasm_format::register::Register;
 
 use crate::layout::Scalar;
 
 /// The register an address is computed in when a spelling needs one.
 ///
 /// Fifteen: immediately above [`TEMPORARY_REGISTERS`] counted from
-/// [`FIRST_TEMPORARY`], so an address never competes with the value being
-/// stored through it and never overlaps a temporary.
-pub const ADDRESS_REGISTER: &str = "15";
+/// [`FIRST_TEMPORARY`], so an address stays clear of the value being stored
+/// through it and of every temporary.
+pub const ADDRESS_REGISTER: Register = Register::R15;
 
 /// The byte C's `\\b` escape stands for.
 ///
@@ -73,23 +75,23 @@ pub const ASCII_VERTICAL_TAB: u8 = 11;
 ///
 /// Clang answers a field's offset in bits and this frontend places fields at
 /// byte offsets, so every conversion between the two divides by this. Named
-/// because it is a fact of the machine model and not a number the lowering
-/// picked.
+/// because it is a fact of the machine model rather than a number the
+/// lowering picked.
 pub const BITS_PER_BYTE: i64 = 8;
 
 /// The guest address the program's read-only data is placed at.
 ///
-/// Sixty-four kibibytes, which is above any page a null dereference would
-/// reach and below anything a frame occupies, so an address materialised for
-/// a string literal is never confusable with either. It is a constant and
-/// not a relocation because [`::polyasm_format::ir::Program`] carries the
-/// bytes of a program's constants but says nothing about where they land.
+/// Sixty-four kibibytes, which is above every page a null dereference reaches
+/// and below everything a frame occupies, so an address materialised for a
+/// string literal stays distinct from both. It is a constant rather than a
+/// relocation because [`::polyasm_format::ir::Program`] carries the bytes of
+/// a program's constants and leaves where they land to the frontend.
 pub const CONSTANTS_BASE: u64 = 0x1_0000;
 
 /// The C++ standard a `.cpp` unit is read under.
 ///
-/// C++20, the newest standard clang implements completely, so a unit is not
-/// refused for a construct the compiler on the machine understands.
+/// C++20, the newest standard clang implements completely, so a unit lowers
+/// every construct the compiler on the machine understands.
 pub const CXX_STANDARD: &str = "c++20";
 
 /// How many digits the decimal notation has.
@@ -106,9 +108,9 @@ pub const DECIMAL_DIGIT_COUNT: u32 = 10;
 /// the table stops costing more than the chain it replaces.
 pub const DENSE_TABLE_RATIO: usize = 2;
 
-/// The clang diagnostic severity at which a parse is refused.
+/// The clang diagnostic severity at which a parse stops.
 ///
-/// Three, `CXDiagnostic_Error`. A warning is not a refusal because a C
+/// Three, `CXDiagnostic_Error`. A warning lets the parse go on because a C
 /// translation unit that warns still has one meaning, and a fatal diagnostic
 /// is four and so is caught by the same comparison.
 pub const DIAGNOSTIC_ERROR: i32 = 3;
@@ -144,18 +146,17 @@ pub const EVALUATION_INT: i32 = 1;
 /// Four, `CXEval_StrLiteral`.
 pub const EVALUATION_STR_LIT: i32 = 4;
 
-/// The lowest register a temporary can be taken from.
+/// The lowest register a temporary is taken from.
 ///
-/// One, so the result register is never chosen for a temporary and the value
-/// a record is about to answer is never overwritten by the work that
-/// computes the next one.
-pub const FIRST_TEMPORARY: &str = "1";
+/// One, so the result register stays out of the temporaries and the value a
+/// record is about to answer survives the work that computes the next one.
+pub const FIRST_TEMPORARY: Register = Register::R1;
 
 /// The alignment a record's frame is rounded up to.
 ///
 /// Sixteen, which is the widest alignment any scalar this frontend places
-/// asks for, so a frame rounded to it can hold any object at its natural
-/// alignment without the placement having to know which.
+/// asks for, so a frame rounded to it holds any object at its natural
+/// alignment without the placement knowing which.
 pub const FRAME_ALIGNMENT: u32 = 16;
 
 /// The radix a `\\x` escape is read in.
@@ -168,12 +169,12 @@ pub const HEXADECIMAL_RADIX: u32 = 16;
 ///
 /// Two hundred and fifty-six bytes: thirty-two register-wide moves, which is
 /// past what a structure assignment in ordinary C costs and short of a size
-/// where a reader would expect a loop. Above it the copy is refused rather
-/// than turned into a loop, because a loop the frontend wrote would put
-/// instructions in a record that the C never spelled.
+/// where a reader would expect a loop. Above it the copy stops the
+/// translation rather than becoming a loop, because a loop the frontend wrote
+/// would put instructions in a record beyond what the C spelled.
 pub const INLINE_COPY_BYTES: u32 = 256;
 
-/// The most arms one `switch` may lower into a jump table.
+/// The most arms one `switch` lowers into a jump table.
 ///
 /// One thousand and twenty-four arms, four kibibytes of table, which is the
 /// point past which a dense `switch` costs more to lay out than the chain of
@@ -188,11 +189,11 @@ pub const LANGUAGE_CXX: &str = "c++";
 
 /// The shared objects the clang index API is looked for in, in order.
 ///
-/// A search list rather than one path, because distributions ship
-/// `libclang` under a version-stamped soname and often no unversioned one,
-/// so a single spelling that works everywhere does not exist. Unversioned
-/// names come first so a host that has one is believed, and the versioned
-/// ones descend so the newest clang present is preferred.
+/// A search list rather than one path, because distributions ship `libclang`
+/// under a version-stamped soname and often without an unversioned one, so
+/// one spelling falls short somewhere. Unversioned names come first so a host
+/// that has one is believed, and the versioned ones descend so the newest
+/// clang present is preferred.
 pub const LIBCLANG_SEARCH: &str = "libclang.so.1:libclang.so:\
                                    libclang-21.so.21:libclang-19.so.19:\
                                    libclang-18.so.1:libclang-18.so";
@@ -204,12 +205,11 @@ pub const LIBCLANG_SEARCH: &str = "libclang.so.1:libclang.so:\
 /// pinning one library writes one entry.
 pub const LIBRARY_SEPARATOR: char = ':';
 
-/// The least alignment interning can be asked for.
+/// The least alignment interning is asked for.
 ///
-/// Every byte is aligned to one, so an alignment below this names no
-/// constraint at all; raising a request to it keeps the padding loop from
-/// dividing by zero without inventing an alignment the caller did not ask
-/// for.
+/// Every byte is aligned to one, so an alignment below this names zero
+/// constraints; raising a request to it keeps the padding loop from dividing
+/// by zero and invents no alignment beyond what the caller asked for.
 pub const MINIMUM_ALIGNMENT: u32 = 1;
 
 /// The displacement of a place that is addressed by its base alone.
@@ -221,8 +221,8 @@ pub const NO_DISPLACEMENT: u32 = 0;
 
 /// [`NO_DISPLACEMENT`] in the width a load and a store carry.
 ///
-/// A displacement is signed on the wire because a place may sit below its
-/// base, so the same distance is declared once in each width rather than
+/// A displacement is signed on the wire because a place sits below its base
+/// at times, so the same distance is declared once in each width rather than
 /// converted at every place that builds one.
 pub const NO_DISPLACEMENT_SIGNED: i32 = 0;
 
@@ -242,17 +242,17 @@ pub const NO_STEPS: u32 = 0;
 
 /// The byte interning writes to reach an alignment boundary.
 ///
-/// Padding is never read, so its value is arbitrary; zero is named here so
-/// that a reader of the constant pool can tell padding from data a lowering
-/// actually placed.
+/// Padding stays unread, so its value is arbitrary; zero is named here so that
+/// a reader of the constant pool tells padding from data a lowering actually
+/// placed.
 pub const PADDING_BYTE: u8 = 0;
 
 /// The clang parse options one unit is read under.
 ///
 /// `CXTranslationUnit_KeepGoing`, so a unit whose later declarations depend
 /// on an earlier failure still produces the diagnostics that name the first
-/// failure rather than stopping at it; the refusal is then this frontend's,
-/// with clang's own message in it.
+/// failure rather than stopping at it; the stop is then this frontend's, with
+/// clang's own message in it.
 pub const PARSE_OPTIONS: u32 = 0x200;
 
 /// What a comparison answers.
@@ -272,19 +272,18 @@ pub const PREDICATE: Scalar = Scalar::Integer {
 /// register and the granularity a saved register costs in a frame.
 pub const REGISTER_BYTES: u32 = 8;
 
-/// How many locals a record may keep in registers.
+/// How many locals a record keeps in registers.
 ///
 /// Fourteen, the width of [`crate::global::CALLEE_SAVED`], so the ceiling is
-/// the register set and not a guess. Above it a local is given a frame slot
-/// instead, which costs a load and a store per use and never a refusal.
+/// the register set itself. Above it a local is given a frame slot instead,
+/// which costs a load and a store per use and still lowers.
 pub const REGISTER_LOCALS: u8 = 14;
 
 /// The largest object still placed in a register when it is eligible.
 ///
-/// Eight bytes, one register's worth, so the ceiling is
-/// [`REGISTER_BYTES`] and never a second opinion about it. An object wider
-/// than this is a record or an array and lives in the frame whatever else is
-/// true of it.
+/// Eight bytes, one register's worth, so the ceiling is [`REGISTER_BYTES`]
+/// itself. An object wider than this is a record or an array and lives in
+/// the frame whatever else is true of it.
 pub const REGISTER_OBJECT_BYTES: u32 = REGISTER_BYTES;
 
 /// The register a record answers its result in.
@@ -292,12 +291,12 @@ pub const REGISTER_OBJECT_BYTES: u32 = REGISTER_BYTES;
 /// Zero, matching where [`::polytime_core::portable::abi`] places the
 /// first argument, so a one-argument record that answers its argument moves
 /// nothing.
-pub const RESULT_REGISTER: &str = "0";
+pub const RESULT_REGISTER: Register = Register::R0;
 
 /// The C standard a `.c` unit is read under.
 ///
 /// C17, the last standard with no optional-feature surface, so what a unit
-/// means does not depend on which of clang's C23 features are finished.
+/// means stays the same whichever of clang's C23 features are finished.
 pub const STANDARD: &str = "c17";
 
 /// The byte a C string literal is terminated by.
@@ -307,41 +306,40 @@ pub const STANDARD: &str = "c17";
 /// language, and no choice this frontend makes.
 pub const STRING_TERMINATOR: u8 = 0;
 
-/// How many registers above [`FIRST_TEMPORARY`] temporaries may use.
+/// How many registers above [`FIRST_TEMPORARY`] temporaries use.
 ///
-/// Fourteen, which leaves `x1` through `x14` for temporaries: enough that
-/// the argument registers are usable for them between calls, and stopping
-/// below [`ADDRESS_REGISTER`].
+/// Fourteen, which leaves `x1` through `x14` for temporaries: enough that the
+/// argument registers serve them between calls, and stopping below
+/// [`ADDRESS_REGISTER`].
 pub const TEMPORARY_REGISTERS: u8 = 14;
 
 /// The target triple clang lays types out for.
 ///
 /// It decides how wide a `long` is, how a `struct` is padded and what `sizeof`
-/// folds to, so it (and not this crate) is the authority on every C layout
+/// folds to, so it (rather than this crate) is the authority on every C layout
 /// question. A sixty-four bit little-endian target with no operating system,
-/// matching PolyASM's own pointer width and carrying no platform's headers into
+/// matching PolyASM's own pointer width and carrying zero platform headers into
 /// the unit.
 pub const TRIPLE: &str = "x86_64-unknown-none";
 
 /// The byte a constant image begins every object with.
 ///
 /// C says an object with no initialiser at file scope holds zero, and an
-/// object whose initialiser this frontend could not fold is left holding the
-/// same, so the image is filled with this before any initialiser is written
-/// over it.
+/// object whose initialiser stays unfolded holds the same, so the image is
+/// filled with this before any initialiser is written over it.
 pub const UNINITIALISED_BYTE: u8 = 0;
 
 /// The name the parser gives a unit that arrived as bytes.
 ///
-/// `unit`, which is what every diagnostic and every refusal names, so a
-/// caller that translated a buffer and named no file still reads a message
-/// with a name in it.
+/// `unit`, which is what every diagnostic and every stop names, so a caller
+/// that translated a buffer and named no file still reads a message with a
+/// name in it.
 pub const UNIT_NAME: &str = "unit";
 
 /// The clang visitor answer that takes the next sibling.
 ///
 /// One, `CXChildVisit_Continue`. This frontend collects one level at a time
-/// and recurses itself, because a callback that recursed could not carry a
+/// and recurses itself, because a callback that recursed would lose its
 /// borrow of the collector across the C frames between the levels.
 pub const VISIT_CONTINUE: i32 = 1;
 

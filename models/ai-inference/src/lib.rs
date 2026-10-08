@@ -1,0 +1,85 @@
+//! The model crate of every AI inference service: what each machine-
+//! translated model crate repeats, defined once.
+//!
+//! A service crate holds one model's translated code alone, its `XxxConfig`
+//! implementing [`config::Config`] and its `XxxForCausalLM` implementing
+//! [`model::Model`] over the blocks of [`layer`], and one [`serve!`]
+//! invocation. This crate supplies the rest: the OpenAI request and response
+//! encodings ([`request`], [`response`], [`stream`], [`error`]), the
+//! `tokenizer.json` reader ([`tokenizer`]), the chat templates
+//! ([`template`]), the log-probability report ([`sampling`]), the checkpoint
+//! placement ([`checkpoint`]), the generation loop ([`generate`]) and the
+//! HTTP serving ([`serve`]).
+#![feature(core_float_math)]
+#![feature(decl_macro)]
+#![no_std]
+
+extern crate alloc;
+
+pub mod checkpoint;
+pub mod config;
+pub mod consts;
+pub mod error;
+pub mod generate;
+pub mod layer;
+pub mod model;
+pub mod prompt;
+pub mod request;
+pub mod response;
+pub mod sampling;
+pub mod serve;
+pub mod stream;
+pub mod template;
+pub mod tokenizer;
+
+/// Registers the one HTTP handler of a model crate: `POST` on
+/// `^/v1/chat/completions/?$` over `L7/http`, serving `model` under `name`
+/// from the checkpoint directory `checkpoint` through `template`.
+///
+/// ```ignore
+/// ::cdl_model_ai_inference::serve! {
+///     model = model::GptOssForCausalLM,
+///     template = ::cdl_model_ai_inference::template::Harmony,
+///     name = "furiosa-ai/gpt-oss-120b",
+///     checkpoint = "/mnt/build/models/furiosa-ai/gpt-oss-120b",
+/// }
+/// ```
+///
+/// The crate's `export` feature publishes the handler record and its route
+/// manifest; a crate that links the model alone leaves it off.
+pub macro serve(
+    model = $model:ty,
+    template = $template:path $({ $($field:tt)* })?,
+    name = $name:literal,
+    checkpoint = $checkpoint:literal $(,)?
+) {
+    #[cfg(feature = "export")]
+    use $crate::serve::__private::{
+        LazyHttpHandle, Result, export, wasm_direct_core,
+    };
+
+    static SERVICE: $crate::serve::Service<$model, $template> =
+        $crate::serve::Service::new(
+            $name,
+            $checkpoint,
+            $template $({ $($field)* })?,
+        );
+
+    /// The one record `wasm-direct gateway` enters for every request this
+    /// container's manifest selects.
+    #[cfg_attr(
+        feature = "export",
+        $crate::serve::__private::offload(
+            route = r"^/v1/chat/completions/?$",
+            method = "POST",
+            protocol = "L7/http"
+        )
+    )]
+    pub async fn handle(
+        handle: $crate::serve::__private::HttpHandle,
+    ) -> $crate::serve::__private::Result<
+        $crate::serve::__private::HttpResponse,
+    > {
+        SERVICE.handle(handle).await
+    }
+}

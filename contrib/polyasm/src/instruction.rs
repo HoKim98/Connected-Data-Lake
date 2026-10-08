@@ -20,8 +20,8 @@ macro_rules! value_types {
 
             /// An explicit byte order for observable scalar-memory conversions.
             ///
-            /// PolyASM intentionally has no native-endian variant. Every guest memory
-            /// operation must select one of these two portable orders.
+            /// Every guest memory operation selects one of these two portable
+            /// orders.
             #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
             pub enum ByteOrder: u8 {
                 Little = 0,
@@ -187,13 +187,7 @@ impl Syscall {
 
     /// Returns how many argument registers this operation reads.
     ///
-    /// The parameter slice's own length and not a number beside it. It was a
-    /// number beside it — a `u16` constant per family, narrowed by hand and
-    /// held to the slice by a compile-time assertion — because the arity was
-    /// written into the instruction's third register slot and had to fit that
-    /// slot's width. Nothing carries an arity on the wire any more, so the
-    /// second statement of it has no reason to exist and the assertion that
-    /// guarded the two has nothing left to guard.
+    /// The parameter slice's own length, so the arity has one statement.
     #[inline]
     pub const fn arity(self) -> usize {
         self.parameters().len()
@@ -208,29 +202,19 @@ impl Syscall {
 
 /// A fixed-width, hardware-friendly PolyASM instruction.
 ///
-/// # Why there are no constructors
+/// # The literal is the constructor
 ///
-/// There were seventeen, and each took its operands positionally:
-/// `binary(opcode, ty, dst, lhs, rhs)` put three same-typed registers side by
-/// side, where a caller that swapped two wrote a well-formed instruction that
-/// meant something else. A struct literal names every field it fills, so the
-/// same mistake stops being writable — the fields are public and the literal
-/// is the constructor.
+/// The fields are public and a caller writes the struct literal, which names
+/// every field it fills, so three same-typed registers stay in their named
+/// slots. The opcode carries its byte order: `LoadLittle` *is* the
+/// little-endian load, so a caller that names the opcode states the order
+/// once.
 ///
-/// The constructors were also where the opcode was chosen from a separate
-/// [`ByteOrder`] argument, which is a second statement of a fact the opcode
-/// already carries: `LoadLittle` *is* the little-endian load. A caller that
-/// names the opcode states the order once.
+/// # Every register slot is an [`Option`]
 ///
-/// # Why every register slot is an [`Option`]
-///
-/// A slot that carried a plain number carried anything sixteen bits can
-/// spell, and three things that are not registers were riding in
-/// register-shaped storage: a call's argument count and a syscall's arity
-/// both sat in `src1`, and a fourth register sat in `immediate`. Each was a
-/// slot doing two jobs, and each type-checked. [`Register`] is a register and
-/// nothing else, and an empty slot is [`None`] rather than a reserved number
-/// a reader could spend as an index.
+/// [`Register`] is a register and nothing else, and an empty slot is
+/// [`None`], so a call's argument count, a syscall's arity and an immediate
+/// each stay in their own typed field.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 #[repr(C)]
 pub struct Instruction {
@@ -252,9 +236,7 @@ pub struct Instruction {
     /// The immediate this instruction carries: a constant's bits, a branch
     /// target, a memory offset, a callee index or a syscall number.
     ///
-    /// Never a register. A fourth register operand rode here once, and the
-    /// only thing standing between that and a register allocator reading it
-    /// as a signed offset was that nobody had tried.
+    /// Always a value, and every register operand stands in a register slot.
     pub immediate: i64,
 }
 

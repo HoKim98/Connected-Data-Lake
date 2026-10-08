@@ -268,17 +268,8 @@ pub const fn steps_and_branches(opcode: Opcode) -> bool {
 /// answers the row with its own engines answers that same call.
 #[inline]
 pub const fn calls(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::Call
-            | Opcode::Call1
-            | Opcode::Call2
-            | Opcode::Call3
-            | Opcode::Call4
-            | Opcode::CallIndirect
-            | Opcode::CallIndirectHost
-            | crate::operator_rows!()
-    )
+    calls_direct(opcode)
+        || matches!(opcode, Opcode::CallIndirect | Opcode::CallIndirectHost)
 }
 
 /// Answers whether one opcode enters a body named at compile time.

@@ -1,25 +1,28 @@
 //! The check that prices what a body does.
 //!
 //! Reached through [`::polytime_core::plugin::Guard`] like every other check,
-//! and never linked into a benchmark: a measurement that carries a price is
-//! measuring the price. Nothing here may appear in a benchmark target, in
-//! `benches/`, or in `benchmarks/progressing`, in any form and behind any
-//! feature, a build that would run for a number must not be able to reach this
-//! crate at all.
+//! and kept out of every benchmark: a measurement that carries a price
+//! measures the price. Benchmark targets, `benches/` and
+//! `benchmarks/progressing` stay clear of this crate in every form and behind
+//! every feature, so a build that runs for a number reaches it nowhere.
 //!
 //! Pricing is one table and one ledger. [`CostClass`] is what an opcode from
-//! the PolyASM registry is priced under, [`CostOptions`] is what each class
-//! costs and what a body may spend, and [`CostPlugin`] is the running total
-//! that admits a body while it is inside its budget and refuses it once it is
-//! not. Every number a price is read from is an option, so a price is a
-//! decision the caller named rather than one this crate hid.
+//! the PolyASM registry is priced under, the board schedule's
+//! [`::polyasm_format::board::InstructionClass`] wherever the two
+//! taxonomies name the same work, [`CostOptions`] is what each class costs
+//! and what a body spends at most, and [`CostPlugin`] is the running total
+//! that admits a body while it is inside its budget and stops it once it
+//! spends past it. Every number a price is read from is an option, so a
+//! price is a decision the caller named, in plain sight.
 //!
-//! A runtime that wants this check beside another names the pair through
-//! [`::polytime_core::plugin::ChainPlugin`], and a runtime that wants no
-//! check at all names [`::polytime_core::plugin::()`]: this crate
-//! writes no no-op of its own.
+//! [`CostPlugin`] is a [`Plugin`] over every IR with the default
+//! [`Plugin::transform`], so it is the `G` of a `polytime::Runtime` on its
+//! own, and a runtime that wants this check beside another names the pair
+//! through [`ChainPlugin`]. A runtime that runs unchecked names `()`, the
+//! identity every boundary carries, so the identity keeps one home.
 
 #![feature(const_trait_impl)]
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate alloc;
@@ -32,11 +35,11 @@ pub mod options;
 pub mod plugin;
 
 pub use ::polytime_core::plugin::{
-    ChainPlugin, Guard, Refusal, Refused, Stretch, Touched,
+    ChainPlugin, Guard, Plugin, Stop, Stopped, Stretch, Touched,
 };
 
 pub use self::{
     class::CostClass,
     options::CostOptions,
-    plugin::{CostPlugin, CostRefusal},
+    plugin::{CostCause, CostPlugin},
 };

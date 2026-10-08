@@ -9,7 +9,12 @@ use alloc::{format, vec, vec::Vec};
 
 use base64::{Engine, engine::general_purpose::STANDARD};
 use sha1::{Digest, Sha1};
-use wasm_direct_core::{builtins::socket, error::bail, result::Result};
+use wasm_direct_core::{
+    builtins::socket,
+    error::{ErrorKind, bail},
+    primitive::{Primitive, U64Primitive},
+    result::Result,
+};
 
 use self::protocol::*;
 
@@ -25,11 +30,12 @@ async fn receive(fd: i32, mut dst: &mut [u8]) -> Result<()> {
             socket::recv_raw(
                 fd,
                 dst.as_mut_ptr().cast(),
-                dst.len() as u64,
+                dst.len().to_u64(),
                 false,
             )
             .await?
-        } as usize;
+        }
+        .to_usize_or_max();
         if n == 0 {
             bail!(UnexpectedEof, "peer closed while receiving");
         }
@@ -43,7 +49,9 @@ async fn receive(fd: i32, mut dst: &mut [u8]) -> Result<()> {
 /// Writes all of `src` to socket `fd`, tolerating short writes.
 async fn send(fd: i32, mut src: &[u8]) -> Result<()> {
     while !src.is_empty() {
-        let n = socket::send(src, fd, src.len() as u64, false).await? as usize;
+        let n = socket::send(src, fd, src.len().to_u64(), false)
+            .await?
+            .to_usize_or_max();
         if n == 0 || n > src.len() {
             bail!(WriteZero, "eDMA send made invalid progress");
         }
@@ -122,14 +130,17 @@ async fn upgrade(fd: i32) -> Result<()> {
 /// Writes one unmasked WebSocket frame of opcode `op`.
 async fn frame(fd: i32, op: u8, data: &[u8]) -> Result<()> {
     let mut header = vec![0x80 | op];
-    if data.len() < 126 {
-        header.push(data.len() as u8);
-    } else if data.len() <= 65535 {
+    let length = data.len();
+    if let Ok(n) = u8::try_from(length)
+        && n < 126
+    {
+        header.push(n);
+    } else if let Ok(n) = u16::try_from(length) {
         header.push(126);
-        header.extend_from_slice(&(data.len() as u16).to_be_bytes());
+        header.extend_from_slice(&n.to_be_bytes());
     } else {
         header.push(127);
-        header.extend_from_slice(&(data.len() as u64).to_be_bytes());
+        header.extend_from_slice(&length.to_u64().to_be_bytes());
     }
     send(fd, &header).await?;
     send(fd, data).await
@@ -151,7 +162,7 @@ fn trace(conn: u32, id: u32, stage: &str) {
 }
 
 /// Borrowed host descriptors: the runner owns them through completion/trap.
-/// Geometry is sent by the backend before any request can be submitted.
+/// The backend sends the geometry ahead of the first request.
 #[wasm_direct_core::export(namespace = "converged", name = "serve")]
 pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
     let mut geometry = [0; 24];
@@ -250,11 +261,13 @@ pub async fn serve(fd: i32, backend: i32, conn: u32) -> Result<u32> {
             Ok(expected) => {
                 trace(conn, request.id, "wasm-admit");
                 trace(conn, request.id, "edma-submit");
-                send(backend, &(data.len() as u32).to_le_bytes()).await?;
+                let length = u32::try_from(data.len())
+                    .map_err(|_| ErrorKind::InvalidData)?;
+                send(backend, &length.to_le_bytes()).await?;
                 send(backend, &data).await?;
                 let mut size = [0; 4];
                 receive(backend, &mut size).await?;
-                let size = u32::from_le_bytes(size) as usize;
+                let size = u32::from_le_bytes(size).to_usize_or_max();
                 if !(HEADER..=MAX_MESSAGE).contains(&size) {
                     bail!(InvalidData, "invalid backend completion length");
                 }

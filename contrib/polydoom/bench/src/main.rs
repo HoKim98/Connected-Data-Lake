@@ -27,6 +27,7 @@ mod consts;
 
 use std::{io::Write, path::PathBuf, process::ExitCode, time::Instant};
 
+use clap::{Parser, ValueEnum};
 use polydoom_engine::GameState;
 use polydoom_pure::{
     W1_TICS,
@@ -39,6 +40,40 @@ use polydoom_pure::{
 use wasm_direct_core::tracing::error;
 
 use self::consts::{DEFAULT_OUT, DEFAULT_WAD, W1_ARGS, W2_ARGS};
+
+/// One polydoom workload as a plain x86_64 executable
+#[derive(Debug, Parser)]
+#[command(args_override_self = true)]
+struct Arguments {
+    /// The workload this run times
+    #[arg(value_enum, default_value_t = Workload::W1)]
+    workload: Workload,
+
+    /// The IWAD file
+    #[arg(long, value_name = "PATH", default_value = DEFAULT_WAD)]
+    wad: PathBuf,
+
+    /// The directory of the final frame and the console log
+    #[arg(long, value_name = "PATH", default_value = DEFAULT_OUT)]
+    out: PathBuf,
+
+    /// The tic limit of `w1`
+    #[arg(long, value_name = "N", default_value_t = W1_TICS)]
+    tics: u32,
+
+    /// The repetition index in the console log name
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    rep: u32,
+}
+
+/// The workloads of one run.
+#[derive(Copy, Clone, Debug, ValueEnum)]
+enum Workload {
+    /// `-warp 1 1 -skill 3` to the tic limit, one tic per step
+    W1,
+    /// `-timedemo demo1` to the demo's end on the wall clock
+    W2,
+}
 
 /// Moves the console text into the memory log.
 #[inline]
@@ -72,32 +107,16 @@ fn ms(duration: std::time::Duration) -> f64 {
 }
 
 fn main() -> ExitCode {
-    let mut argv = std::env::args().skip(1);
-    let workload = argv.next().unwrap_or_else(|| String::from("w1"));
-    let mut wad_path = PathBuf::from(DEFAULT_WAD);
-    let mut out = PathBuf::from(DEFAULT_OUT);
-    let mut tics: u32 = W1_TICS;
-    let mut rep: u32 = 0;
-    while let Some(flag) = argv.next() {
-        let value = argv.next().unwrap_or_default();
-        match flag.as_str() {
-            "--wad" => wad_path = PathBuf::from(value),
-            "--out" => out = PathBuf::from(value),
-            "--tics" => tics = value.parse().unwrap_or(W1_TICS),
-            "--rep" => rep = value.parse().unwrap_or(0),
-            other => {
-                error!("polydoom-bench: unknown option {other}");
-                return ExitCode::from(2);
-            }
-        }
-    }
-    let (text, timedemo) = match workload.as_str() {
-        "w1" => (W1_ARGS, false),
-        "w2" => (W2_ARGS, true),
-        other => {
-            error!("polydoom-bench: workload {other}: w1 or w2");
-            return ExitCode::from(2);
-        }
+    let Arguments {
+        workload,
+        wad: wad_path,
+        out,
+        tics,
+        rep,
+    } = Arguments::parse();
+    let (text, timedemo) = match workload {
+        Workload::W1 => (W1_ARGS, false),
+        Workload::W2 => (W2_ARGS, true),
     };
 
     // The IWAD, read once before any timing; extra preload files (a demo

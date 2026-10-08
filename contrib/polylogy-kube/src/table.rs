@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// What a Table row carries as `object`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Include {
     None,
     Metadata,
@@ -37,7 +37,7 @@ impl Include {
 }
 
 /// Which representation an `Accept` header asks for.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Form {
     Object,
     Table,
@@ -1136,11 +1136,11 @@ fn pod_cells(object: &Value, name: Value, age: Value) -> Vec<Value> {
             if let Some(waiting) =
                 json::str_at(status, &["state", "waiting", "reason"])
             {
-                reason = waiting.to_owned();
+                waiting.clone_into(&mut reason);
             } else if let Some(terminated) =
                 json::str_at(status, &["state", "terminated", "reason"])
             {
-                reason = terminated.to_owned();
+                terminated.clone_into(&mut reason);
             } else if json::at(status, &["state", "terminated"]).is_some() {
                 let code =
                     json::int_at(status, &["state", "terminated", "exitCode"])

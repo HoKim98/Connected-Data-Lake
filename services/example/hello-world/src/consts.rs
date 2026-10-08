@@ -1,4 +1,4 @@
-//! Constants of the hello-world guest.
+//! Every constant this crate defines.
 
 /// The record every request receives.
 pub(crate) const BODY: &[u8] = br#"{"name":"Alice","age":42}"#;

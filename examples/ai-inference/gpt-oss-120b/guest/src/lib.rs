@@ -53,7 +53,7 @@ use wasm_direct_service_ai_inference_protocol::{
     stream::{Chunk, Delta},
 };
 
-/// Answers one refusal as the status code and the JSON error body the client
+/// Answers one rejection as the status code and the JSON error body the client
 /// receives.
 async fn failure(
     handle: HttpHandle,
@@ -127,12 +127,12 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         response.append_header("X-Polytime-Control", "no-decoder");
         return response.body(body.as_bytes()).await;
     }
-    if let Err(refusal) = checkpoint::ensure_loaded().await {
+    if let Err(rejection) = checkpoint::ensure_loaded().await {
         return failure(
             handle,
-            refusal.status(),
-            refusal.message(),
-            refusal.kind(),
+            rejection.status(),
+            rejection.message(),
+            rejection.kind(),
         )
         .await;
     }
@@ -140,8 +140,8 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         .map_err(|_| ErrorKind::InvalidData)?;
     let output = match engine::infer(&request, created) {
         Ok(output) => output,
-        Err(refusal) => {
-            if refusal == engine::Refusal::UnencodablePrompt {
+        Err(rejection) => {
+            if rejection == engine::Rejection::UnencodablePrompt {
                 let tokenizer =
                     checkpoint::held().map(|placement| &placement.tokenizer);
                 if let (Ok(prompt), Some(tokenizer)) =
@@ -168,9 +168,9 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
             }
             return failure(
                 handle,
-                refusal.status(),
-                refusal.message(),
-                refusal.kind(),
+                rejection.status(),
+                rejection.message(),
+                rejection.kind(),
             )
             .await;
         }

@@ -58,15 +58,18 @@ use wasm_direct_core::{
 };
 
 use crate::consts::TAIL;
+pub use crate::{
+    clock::hex,
+    key::ContentKey,
+    layout::missing,
+    parquet::{ColumnExtent, Physical},
+    rows::Values,
+    side::Ordered,
+};
 use crate::{
     lock::Lock,
     parquet::Extents,
     stats::{Event, Outcome},
-};
-pub use crate::{
-    parquet::{ColumnExtent, Physical},
-    rows::Values,
-    side::Ordered,
 };
 
 /// The table row of one file.
@@ -109,7 +112,7 @@ pub struct Columns {
 }
 
 /// The content-addressed filesystem rooted at one directory.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Filesystem {
     root: &'static str,
 }
@@ -189,9 +192,9 @@ impl Filesystem {
     }
 
     /// The host path of the published object `key`: an immutable file whose
-    /// bytes hash to `key`, for `dlopen`, file mappings and the edge to a
-    /// host tool. `None` when no object stands under `key`, which includes
-    /// contents a table row carries itself.
+    /// bytes have the SHA-256 `key`, for `dlopen`, file mappings and the edge
+    /// to a host tool. `None` when no object stands under `key`, which
+    /// includes contents a table row carries itself.
     #[cfg(feature = "std")]
     pub fn object_path(&self, key: &str) -> Option<String> {
         if !object::is_key(key) {

@@ -1,10 +1,12 @@
 //! Borrowed byte-level `vocab.json` lookup with caller-owned index storage.
 
+use wasm_direct_core::math::consts::ZERO;
+
 use crate::{
     json::{Cursor, Text},
-    token::ByteLevel,
+    once,
+    token::{ByteLevel, search},
 };
-use wasm_direct_core::math::consts::ZERO;
 
 /// One JSON-escaped vocabulary spelling, borrowed from the source document.
 #[derive(Copy, Clone, Debug)]
@@ -28,19 +30,10 @@ pub struct Index<'a, B> {
 impl<'a, B: AsRef<[Option<Entry<'a>>]>> Index<'a, B> {
     /// Finds the lowest matching ID in O(log n) spelling comparisons.
     pub fn find(&self, bytes: &[u8]) -> Option<usize> {
-        let entries = &self.entries.as_ref()[..self.count];
-        let compare = |entry: &Option<Entry<'a>>| {
-            entry
-                .as_ref()
-                .unwrap()
-                .piece
-                .0
-                .chars()
-                .cmp(bytes.iter().copied().map(ByteLevel::encode))
-        };
-        let index = entries.partition_point(|entry| compare(entry).is_lt());
-        let entry = entries.get(index)?;
-        compare(entry).is_eq().then(|| entry.as_ref().unwrap().id)
+        search(&self.entries.as_ref()[..self.count], |entry| {
+            ByteLevel::compare(entry.piece.0.chars(), bytes)
+        })
+        .map(|entry| entry.id)
     }
 }
 
@@ -121,30 +114,16 @@ impl<'a, B: AsRef<[Option<Piece<'a>>]> + AsMut<[Option<Piece<'a>>]>>
     Vocabulary<'a, B>
 {
     /// Reads an entire spelling-to-ID JSON object, and answers `None` for
-    /// duplicate IDs, out-of-range IDs and malformed JSON. Distinct IDs may
-    /// alias a spelling.
-    /// Storage is reset first and may contain a parsed prefix on failure.
+    /// duplicate IDs, out-of-range IDs and malformed JSON. Distinct IDs share
+    /// a spelling freely.
+    /// Storage is reset first and keeps the parsed prefix on failure.
     /// This reads `vocab.json` itself; `tokenizer.json` wraps it.
     pub fn new(document: &'a str, mut entries: B) -> Option<Self> {
         entries.as_mut().fill(None);
         let mut cursor = Cursor::new(document);
-        cursor.require('{')?;
-        if !cursor.take('}') {
-            loop {
-                let piece = Piece(cursor.text()?);
-                cursor.require(':')?;
-                let id = cursor.integer()?;
-                let slot = entries.as_mut().get_mut(id)?;
-                if slot.is_some() {
-                    return None;
-                }
-                *slot = Some(piece);
-                if cursor.take('}') {
-                    break;
-                }
-                cursor.require(',')?;
-            }
-        }
+        cursor.object(|cursor, piece| {
+            once(entries.as_mut().get_mut(cursor.integer()?)?, Piece(piece))
+        })?;
         cursor.done().then_some(Self {
             entries,
             lifetime: core::marker::PhantomData,

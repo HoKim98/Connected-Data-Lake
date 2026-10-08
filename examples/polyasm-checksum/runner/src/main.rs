@@ -1,6 +1,4 @@
-//! Runs the byte checksum guest with native Rust inputs.
-
-use std::io::Write;
+//! The byte checksum guest running on native Rust inputs.
 
 use clap::Parser;
 
@@ -10,15 +8,23 @@ struct Args {
     /// Text whose bytes the checksum sums.
     #[arg(default_value = "hello-world", env = "EXAMPLE_TEXT")]
     text: String,
+
+    /// Log level and export of every event the runner records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
-/// Sums the bytes of the text and writes the checksum to stdout.
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let bytes = Args::parse().text;
-    writeln!(
-        std::io::stdout(),
-        "{}",
-        wasm_direct_example_polyasm_checksum_guest::checksum(bytes.as_bytes())
-    )?;
-    Ok(())
+/// Sums the bytes of the text and reports the checksum.
+fn main() {
+    let args = Args::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(args.runtime.edma.openark);
+
+    let text = args.text;
+    let checksum =
+        ::wasm_direct_example_polyasm_checksum_guest::checksum(text.as_bytes());
+    ::wasm_direct_core::tracing::info!(checksum, "the bytes sum up");
 }

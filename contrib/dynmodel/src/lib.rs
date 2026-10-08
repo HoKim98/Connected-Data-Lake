@@ -23,3 +23,9 @@ pub mod source;
 pub mod token;
 pub mod unicode;
 pub mod vocabulary;
+
+/// Fills an empty slot with `value`, and answers `None` where the slot
+/// already holds one, so a field a document spells twice stops the parse.
+pub(crate) fn once<T>(slot: &mut Option<T>, value: T) -> Option<()> {
+    slot.is_none().then(|| *slot = Some(value))
+}

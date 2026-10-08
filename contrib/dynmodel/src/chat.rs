@@ -1,13 +1,17 @@
 //! Borrowed text-chat formatting with explicit template token boundaries.
 
-use crate::consts::*;
 use wasm_direct_core::math::consts::ONE;
+
+use crate::consts::*;
 
 /// The speaker of one chat message.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Role {
+    /// The model's own turn.
     Assistant,
+    /// The instructions that frame the conversation.
     System,
+    /// The person's turn.
     User,
 }
 
@@ -25,8 +29,14 @@ impl Role {
 /// One chat message with optional assistant reasoning.
 #[derive(Copy, Clone, Debug)]
 pub struct Message<'a> {
+    /// Who speaks.
     pub role: Role,
+
+    /// What the message says.
     pub content: &'a str,
+
+    /// The assistant's reasoning, when the message carries it apart from
+    /// `content`.
     pub reasoning: Option<&'a str>,
 }
 
@@ -34,16 +44,25 @@ pub struct Message<'a> {
 /// boundary. A tokenizer keeps text apart from the template control tokens.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Part<'a> {
+    /// Text the tokenizer segments and encodes.
     Text(&'a str),
+    /// A control token ID the tokenizer passes through.
     Token(usize),
 }
 
 /// Runtime IDs of the template control tokens.
 #[derive(Copy, Clone, Debug)]
 pub struct Tokens {
+    /// The token that opens a message.
     pub start: usize,
+
+    /// The token that closes a message.
     pub end: usize,
+
+    /// The token that opens a reasoning block.
     pub think_start: usize,
+
+    /// The token that closes a reasoning block.
     pub think_end: usize,
 }
 

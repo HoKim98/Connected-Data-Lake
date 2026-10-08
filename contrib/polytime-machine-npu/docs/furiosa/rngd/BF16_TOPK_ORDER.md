@@ -1,6 +1,6 @@
 # BF16 top-k heap 순서
 
-`services/ai-inference/protocol/src/sampling.rs::sift_min`은 응답의 top-k 순서를 만든다. 확률 값과 순서키는 [BF16_ORDERED_SELECTION.md](BF16_ORDERED_SELECTION.md)에 있다.
+`models/ai-inference/src/sampling.rs::sift_min`은 응답의 top-k 순서를 만든다. 확률 값과 순서키는 [BF16_ORDERED_SELECTION.md](BF16_ORDERED_SELECTION.md)에 있다.
 
 `sift_min`은 `(token ordinal,BF16 probability bits)`를 최소 heap에 놓는다. 0 이상의 BF16 확률은 u16 bit 순서로 크기를 비교한다. heap의 씨앗은 ordinal `0..k`이고 두 자식의 확률이 같으면 왼쪽 자식을 택한다. 나머지 ordinal은 확률이 root보다 크면 root를 교체한다. 순서키가 크면 확률도 같거나 크므로, 순회는 64개 block마다 root 인코딩의 순서키를 넘는 키가 있는 block만 ordinal 순서로 비교한다. heap의 정렬 출력은 선택 토큰을 한 번 실은 순위 배열을 만든다. `k=0`이면 배열 길이는 0이다. 확률 BF16 저장 경계가 동률을 결정한다.
 

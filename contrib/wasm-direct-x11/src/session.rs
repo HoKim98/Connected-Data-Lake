@@ -41,7 +41,7 @@ use crate::{
 };
 
 /// The window a [`Session`] opens.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct WindowSpec<'a> {
     /// `WM_NAME` and `_NET_WM_NAME`.
     pub title: &'a str,
@@ -81,7 +81,7 @@ impl<'a> WindowSpec<'a> {
 }
 
 /// One input or window event, in arrival order.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Event {
     /// A key by keysym: `keysym` of the plain level, `shifted` of the
     /// shifted level. A held key reports one press (autorepeat stays
@@ -105,7 +105,7 @@ pub enum Event {
 }
 
 /// Transfer counters of a session.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 pub struct Stats {
     /// `present_*` calls.
     pub presented: u64,
@@ -121,7 +121,7 @@ pub struct Stats {
     pub errors: u32,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Kind {
     Indexed,
     Rgba,
@@ -393,7 +393,7 @@ impl Session {
                     )
                 };
                 bail!(
-                    ConnectionRefused,
+                    NotConnected,
                     "X11 connect {target} failed ({error}): {hint}",
                 )
             }
@@ -423,7 +423,7 @@ impl Session {
             .setup(auth_name, auth_data, display.name.screen)
             .await
             .map_err(|error| {
-                error!(ConnectionRefused, "{error} ({})", display.describe())
+                error!(NotConnected, "{error} ({})", display.describe())
             })?;
         Self::create(conn, setup, display, spec).await
     }

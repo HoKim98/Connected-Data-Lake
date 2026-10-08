@@ -25,7 +25,7 @@ fn trim(path: &str) -> &str {
 }
 
 /// One Filesystem with the host data path its root stands for.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Volume {
     fs: Filesystem,
     data: &'static str,

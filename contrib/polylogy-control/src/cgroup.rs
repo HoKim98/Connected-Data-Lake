@@ -17,7 +17,7 @@ use crate::{
 };
 
 /// One cgroup and the limits it carries.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Group {
     /// The path below the cgroup mount, `cgroup_parent/<name>` by default.

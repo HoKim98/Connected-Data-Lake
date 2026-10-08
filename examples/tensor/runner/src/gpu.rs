@@ -1,241 +1,203 @@
-//! Single-thread CUDA validation of emitted tensor guests.
-#![no_std]
-extern crate alloc;
+//! The guest image on a GPU: PTX through `Runtime<PolyasmFrontend, (),
+//! AheadOfTime, ()>` and `GpuMachine`, and a CUDA launch through
+//! `polytime-machine-device`.
 
-#[path = "gpu/consts.rs"]
-mod consts;
+use std::{ffi::OsString, io::Write, path::PathBuf};
 
-use alloc::format;
-use consts::{ENTRY, ONE, Stage, ZERO};
-use core::{
-    ffi::{c_char, c_void},
-    ptr::NonNull,
+use clap::Args;
+use polyasm_format::{executable::Opcode, frame::frames_cell};
+use polytime::Runtime;
+use polytime_backend_aot::{
+    AotBackend, JitBackend, Reach, options::AotBackendOptions,
 };
+use polytime_frontend_polyasm::{PolyasmFrontend, PolyasmFrontendOptions};
+use polytime_machine_device::{
+    ExternalCommand,
+    gpu::{CudaRun, CudaTools, PtxAssemble, run_cuda},
+    target::{ComputeCapability, ExpectedExit, Identifier, PtxOptimization},
+};
+use polytime_machine_gpu::{Environment, GpuMachine, GpuMachineOptions};
 use wasm_direct_core::{
-    error::{ErrorKind, bail},
-    fs,
-    path::Path,
+    error::{ErrorKind, bail, error},
+    math::consts::BENCH_MEMORY_BYTES,
     result::Result,
 };
+use wasm_direct_example_tensor_guest::kernels;
 
-type Handle = Option<NonNull<c_void>>;
+use crate::{
+    consts::{
+        DEFAULT_CUBIN, DEFAULT_DEVICE, DEFAULT_GPU_MEMORY, DEFAULT_PTX,
+        GPU_ENTRY_SUFFIX, GPU_OBJECT_BYTES, GPU_RECORDS, GPU_REGISTERS,
+        GPU_STACK_ALIGNMENT, PTX_TARGET_PREFIX,
+    },
+    works::{Image, memory},
+};
 
-// The validation executable binds the installed NVIDIA driver directly.
-// No CUDA dependency is linked by the default tensor or dynmodel builds.
-#[link(name = "cuda")]
-unsafe extern "C" {
-    fn cuInit(flags: u32) -> u32;
-    fn cuDeviceGet(device: *mut i32, ordinal: i32) -> u32;
-    fn cuCtxGetCurrent(context: *mut Handle) -> u32;
-    fn cuDevicePrimaryCtxRetain(context: *mut Handle, device: i32) -> u32;
-    fn cuCtxSetCurrent(context: Handle) -> u32;
-    fn cuModuleLoadData(module: *mut Handle, image: *const c_void) -> u32;
-    fn cuModuleGetFunction(
-        function: *mut Handle,
-        module: Handle,
-        name: *const c_char,
-    ) -> u32;
-    fn cuMemAlloc_v2(memory: *mut u64, bytes: usize) -> u32;
-    fn cuMemcpyHtoD_v2(
-        destination: u64,
-        source: *const c_void,
-        bytes: usize,
-    ) -> u32;
-    fn cuMemcpyDtoH_v2(
-        destination: *mut c_void,
-        source: u64,
-        bytes: usize,
-    ) -> u32;
-    fn cuLaunchKernel(
-        function: Handle,
-        gx: u32,
-        gy: u32,
-        gz: u32,
-        bx: u32,
-        by: u32,
-        bz: u32,
-        shared: u32,
-        stream: Handle,
-        arguments: *mut *mut c_void,
-        extra: *mut *mut c_void,
-    ) -> u32;
-    fn cuCtxSynchronize() -> u32;
-    fn cuMemFree_v2(memory: u64) -> u32;
-    fn cuModuleUnload(module: Handle) -> u32;
-    fn cuDevicePrimaryCtxRelease_v2(device: i32) -> u32;
+/// Options of the GPU command.
+#[derive(Clone, Debug, Args)]
+pub struct Gpu {
+    #[command(flatten)]
+    image: Image,
+    /// PTX the GPU machine writes.
+    #[arg(long, default_value = DEFAULT_PTX)]
+    ptx: PathBuf,
+    /// Linear memory the launch maps: linked data, then the stack below its
+    /// top.
+    #[arg(long, default_value = DEFAULT_GPU_MEMORY)]
+    memory: PathBuf,
+    /// Bytes of that linear memory.
+    #[arg(long, default_value_t = BENCH_MEMORY_BYTES)]
+    memory_bytes: usize,
+    /// Record the launch enters; the image's entry record otherwise.
+    #[arg(long)]
+    record: Option<u32>,
+    /// `sm_MM` architecture the PTX names; the machine's own otherwise.
+    #[arg(long)]
+    architecture: Option<String>,
+    /// Bytes of per-thread frame one body reserves; the machine's own
+    /// otherwise.
+    #[arg(long)]
+    frame_bytes: Option<u32>,
+    /// CUDA launcher executable; emission runs alone otherwise.
+    ///
+    /// The launcher receives `--device N --module CUBIN --entry NAME --
+    /// MEMORY ORDINAL` and writes the entry's answer.
+    #[arg(long)]
+    launcher: Option<PathBuf>,
+    /// CUDA binary `ptxas` assembles for the launch.
+    #[arg(long, default_value = DEFAULT_CUBIN)]
+    cubin: PathBuf,
+    /// CUDA device ordinal of the launch.
+    #[arg(long, default_value_t = DEFAULT_DEVICE)]
+    device: u32,
+    /// PolyASM frontend options.
+    #[command(flatten)]
+    frontend: PolyasmFrontendOptions,
+    /// Ahead-of-time backend options.
+    #[command(flatten)]
+    backend: AotBackendOptions,
 }
 
-pub struct Run<'a> {
-    pub device: i32,
-    pub expected: u64,
-    pub image: &'a Path,
-    pub memory: &'a Path,
-    pub ordinal: u32,
-    pub output: &'a Path,
-}
-
-#[derive(Debug)]
-struct Failure {
-    stage: Stage,
-    status: u32,
-}
-
-struct Session {
-    device: Option<i32>,
-    memory: Option<u64>,
-    module: Handle,
-    output: Option<u64>,
-    previous: Handle,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        // SAFETY: these are only handles successfully acquired by execute;
-        // every acquisition is released once, on this same host thread.
-        unsafe {
-            if let Some(output) = self.output.take() {
-                cuMemFree_v2(output);
-            }
-            if let Some(memory) = self.memory.take() {
-                cuMemFree_v2(memory);
-            }
-            if let Some(module) = self.module.take() {
-                cuModuleUnload(Some(module));
-            }
-            if let Some(device) = self.device.take() {
-                cuCtxSetCurrent(self.previous);
-                cuDevicePrimaryCtxRelease_v2(device);
-            }
-        }
-    }
-}
-
-fn execute(
-    device: i32,
-    mut ordinal: u32,
-    image: &[u8],
-    initial: &[u8],
-) -> core::result::Result<u64, Failure> {
-    macro_rules! check {
-        ($stage:ident, $call:expr) => {
-            // SAFETY: each call receives live borrowed buffers or handles
-            // returned by a successful preceding driver call. Copies and
-            // synchronization complete before those buffers are released.
-            let status = unsafe { $call };
-            if status != ZERO {
-                return Err(Failure {
-                    stage: Stage::$stage,
-                    status,
-                });
-            }
-        };
-    }
-    let mut session = Session {
-        device: None,
-        memory: None,
-        module: None,
-        output: None,
-        previous: None,
-    };
-    let mut selected = ZERO as i32;
-    let mut context = None;
-    let mut module = None;
-    let mut function = None;
-    let mut memory = ZERO as u64;
-    let mut output = ZERO as u64;
-    let mut value = ZERO as u64;
-    check!(Initialize, cuInit(ZERO));
-    check!(Device, cuDeviceGet(&mut selected, device));
-    check!(PreviousContext, cuCtxGetCurrent(&mut session.previous));
-    check!(
-        RetainContext,
-        cuDevicePrimaryCtxRetain(&mut context, selected)
-    );
-    session.device = Some(selected);
-    check!(SelectContext, cuCtxSetCurrent(context));
-    check!(Module, cuModuleLoadData(&mut module, image.as_ptr().cast()));
-    session.module = module;
-    check!(
-        Function,
-        cuModuleGetFunction(&mut function, session.module, ENTRY.as_ptr())
-    );
-    check!(AllocateMemory, cuMemAlloc_v2(&mut memory, initial.len()));
-    session.memory = Some(memory);
-    check!(
-        UploadMemory,
-        cuMemcpyHtoD_v2(memory, initial.as_ptr().cast(), initial.len())
-    );
-    check!(AllocateOutput, cuMemAlloc_v2(&mut output, size_of::<u64>()));
-    session.output = Some(output);
-    check!(
-        InitializeOutput,
-        cuMemcpyHtoD_v2(output, (&raw const value).cast(), size_of::<u64>())
-    );
-    let mut arguments = [
-        (&raw mut memory).cast(),
-        (&raw mut ordinal).cast(),
-        (&raw mut output).cast(),
-    ];
-    check!(
-        Launch,
-        cuLaunchKernel(
-            function,
-            ONE,
-            ONE,
-            ONE,
-            ONE,
-            ONE,
-            ONE,
-            ZERO,
-            None,
-            arguments.as_mut_ptr(),
-            core::ptr::null_mut()
+/// Answers the compute capability an `sm_MM` architecture names.
+fn capability(architecture: &str) -> Result<ComputeCapability> {
+    match architecture
+        .strip_prefix(PTX_TARGET_PREFIX)
+        .map(str::as_bytes)
+    {
+        Some(&[major, minor]) => ComputeCapability::checked(
+            major.wrapping_sub(b'0'),
+            minor.wrapping_sub(b'0'),
         )
-    );
-    check!(Synchronize, cuCtxSynchronize());
-    check!(
-        Download,
-        cuMemcpyDtoH_v2((&raw mut value).cast(), output, size_of::<u64>())
-    );
-    Ok(u64::from_le(value))
+        .ok_or_else(|| error!(InvalidInput, "{architecture} names sm_MM")),
+        _ => bail!(InvalidInput, "{architecture} names sm_MM"),
+    }
 }
 
-pub async fn run(run: Run<'_>) -> Result<()> {
-    let mut image = fs::read(run.image).await?;
-    let memory = fs::read(run.memory).await?;
-    if image.is_empty() || memory.is_empty() || run.device < ZERO as i32 {
-        bail!(
-            InvalidInput,
-            "CUDA validation requires an image, memory and nonnegative device ordinal"
+impl Gpu {
+    /// Emits the image as PTX, writes its memory, and launches the entry
+    /// where a launcher stands.
+    pub fn run(self, output: &mut dyn Write) -> Result<()> {
+        let (bytes, image) = self.image.open(self.frontend.heap_end)?;
+        let record = match self.record.or(image.entry()) {
+            Some(record) => record,
+            None => bail!(InvalidInput, "the image names an entry record"),
+        };
+        let linear = memory(&image, self.memory_bytes)?;
+        let stack_top = u64::try_from(linear.len())
+            .map_err(|_| ErrorKind::InvalidInput)?
+            & !(GPU_STACK_ALIGNMENT - 1);
+        let mut options = GpuMachineOptions::default();
+        if let Some(architecture) = &self.architecture {
+            options.target.clone_from(architecture);
+        }
+        if let Some(frame_bytes) = self.frame_bytes {
+            options.frame_bytes = frame_bytes;
+        }
+        let entry = format!("{}{GPU_ENTRY_SUFFIX}", options.module_prefix);
+        let architecture = options.target.clone();
+        let runtime = Runtime::new(
+            PolyasmFrontend::new(self.frontend),
+            (),
+            AotBackend::new(JitBackend::default(), self.backend),
+            (),
         );
-    }
-    if core::str::from_utf8(&image).is_err() || image.contains(&(ZERO as u8)) {
-        bail!(
-            InvalidInput,
-            "CUDA validation requires UTF-8 PTX without embedded NUL bytes"
+        let mut object = vec![u8::MIN; GPU_OBJECT_BYTES];
+        let mut machine = GpuMachine::<GPU_REGISTERS, GPU_RECORDS>::new(
+            &mut object,
+            options,
+        )?;
+        let stack_pointer = frames_cell(Opcode::PushFrame)
+            .ok_or_else(|| error!(InvalidData, "PushFrame names a cell"))?;
+        *machine
+            .registers()
+            .get_mut(usize::from(stack_pointer.number()))
+            .ok_or(ErrorKind::InvalidData)? = stack_top;
+        let records = runtime.run(&bytes, Reach::Loaded, &mut machine)?;
+        machine.emit_entry()?;
+        let ordinal = machine.entry_ordinal(record)?;
+        std::fs::write(&self.ptx, machine.emitted())?;
+        std::fs::write(&self.memory, &linear)?;
+        let native = kernels::combined();
+        ::wasm_direct_core::tracing::info!(
+            records,
+            record,
+            ordinal,
+            native,
+            ptx = %self.ptx.display(),
+            "GPU machine emitted the guest image"
         );
-    }
-    image
-        .try_reserve(ONE as usize)
-        .map_err(|_| ErrorKind::OutOfMemory)?;
-    image.push(ZERO as u8);
-    let result = execute(run.device, run.ordinal, &image, &memory);
-    let report = match &result {
-        Ok(value) => format!(
-            "{{\"device\":{},\"ordinal\":{},\"result\":{},\"expected\":{},\"error\":null}}\n",
-            run.device, run.ordinal, value, run.expected
-        ),
-        Err(error) => format!(
-            "{{\"device\":{},\"ordinal\":{},\"result\":null,\"expected\":{},\"error\":{{\"stage\":\"{:?}\",\"status\":{}}}}}\n",
-            run.device, run.ordinal, run.expected, error.stage, error.status
-        ),
-    };
-    let file = fs::File::create(run.output, false).await?;
-    let written = file.write_all(report.as_bytes()).await;
-    file.close().await?;
-    written?;
-    match result {
-        Ok(value) if value == run.expected => Ok(()),
-        _ => Err(ErrorKind::InvalidData.into()),
+        writeln!(
+            output,
+            "{{\"ptx\":\"{}\",\"memory\":\"{}\",\"records\":{records},\
+             \"record\":{record},\"ordinal\":{ordinal},\"native\":{native}}}",
+            self.ptx.display(),
+            self.memory.display(),
+        )?;
+        let Some(launcher) = self.launcher else {
+            return Ok(());
+        };
+        let tools = CudaTools::default();
+        let device_error = |error| error!(Other, "{error}");
+        let module = tools
+            .assemble(PtxAssemble {
+                source: &self.ptx,
+                output: &self.cubin,
+                capability: capability(&architecture)?,
+                optimization: PtxOptimization::O3,
+                relocatable: false,
+            })
+            .map_err(device_error)?
+            .module;
+        let devices = tools.devices().map_err(device_error)?;
+        let Some(device) = devices
+            .iter()
+            .find(|device| device.ordinal() == self.device)
+        else {
+            bail!(NotFound, "the CUDA inventory names device {}", self.device)
+        };
+        let launched = run_cuda(CudaRun {
+            launcher: &ExternalCommand {
+                executable: launcher,
+                ..ExternalCommand::default()
+            },
+            module: &module,
+            entry: &Identifier::checked(&entry).ok_or_else(|| {
+                error!(InvalidInput, "{entry} names an entry")
+            })?,
+            device,
+            arguments: &[
+                OsString::from(&self.memory),
+                OsString::from(ordinal.to_string()),
+            ],
+            expected: ExpectedExit::Success,
+        })
+        .map_err(device_error)?;
+        ::wasm_direct_core::tracing::info!(
+            device = launched.device_ordinal,
+            native,
+            "CUDA launch answered"
+        );
+        output.write_all(&launched.process.stdout)?;
+        Ok(())
     }
 }

@@ -10,8 +10,20 @@ use std::{
 use base64::{Engine, engine::general_purpose::STANDARD};
 pub use serde_json as json;
 use sha1::{Digest, Sha1};
+use wasm_direct_core::primitive::{Primitive, U64Primitive};
 
+use self::consts::WEBSOCKET_GUID;
+
+mod consts;
 pub mod demo;
+pub mod workspace;
+
+/// Installs the subscriber that prints every event of a web runner to the
+/// terminal.
+pub fn init() {
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(Default::default());
+}
 
 /// Builds an `InvalidData` error carrying `message`.
 pub fn invalid(message: &str) -> io::Error {
@@ -121,9 +133,7 @@ impl Request {
         {
             return Err(invalid("invalid WebSocket upgrade"));
         }
-        let accept = STANDARD.encode(Sha1::digest(format!(
-            "{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        )));
+        let accept = accept(key);
         write!(
             stream,
             "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: {accept}\r\n"
@@ -133,6 +143,11 @@ impl Request {
         }
         stream.write_all(b"\r\n")
     }
+}
+
+/// Answers the `Sec-WebSocket-Accept` value of the handshake key `key`.
+fn accept(key: &str) -> String {
+    STANDARD.encode(Sha1::digest(format!("{key}{WEBSOCKET_GUID}")))
 }
 
 /// Writes one complete HTTP response of `status` and `kind` carrying
@@ -188,16 +203,17 @@ pub fn send(
 ) -> io::Result<()> {
     let mask_bit = if masked { 128 } else { 0 };
     stream.write_all(&[128 | op])?;
-    match bytes.len() {
-        n @ 0..126 => stream.write_all(&[mask_bit | n as u8])?,
-        n @ 126..=65535 => {
-            stream.write_all(&[mask_bit | 126])?;
-            stream.write_all(&(n as u16).to_be_bytes())?;
-        }
-        n => {
-            stream.write_all(&[mask_bit | 127])?;
-            stream.write_all(&(n as u64).to_be_bytes())?;
-        }
+    let length = bytes.len();
+    if let Ok(n) = u8::try_from(length)
+        && n < 126
+    {
+        stream.write_all(&[mask_bit | n])?;
+    } else if let Ok(n) = u16::try_from(length) {
+        stream.write_all(&[mask_bit | 126])?;
+        stream.write_all(&n.to_be_bytes())?;
+    } else {
+        stream.write_all(&[mask_bit | 127])?;
+        stream.write_all(&length.to_u64().to_be_bytes())?;
     }
     if masked {
         let mut mask = [0; 4];
@@ -244,7 +260,7 @@ pub fn receive(
             }
             n => u64::from(n),
         };
-        if size > maximum.saturating_sub(result.len()) as u64
+        if size > maximum.saturating_sub(result.len()).to_u64()
             || (op >= 8 && (!fin || size > 125))
         {
             return Err(invalid("invalid frame length"));
@@ -253,7 +269,7 @@ pub fn receive(
         if masked {
             stream.read_exact(&mut mask)?;
         }
-        let mut data = vec![0; size as usize];
+        let mut data = vec![0; size.to_usize_or_max()];
         stream.read_exact(&mut data)?;
         if masked {
             for (i, b) in data.iter_mut().enumerate() {
@@ -310,9 +326,7 @@ impl Client {
         }
         stream.write_all(b"\r\n")?;
         let reply = header(&mut stream)?;
-        let accept = STANDARD.encode(Sha1::digest(format!(
-            "{key}258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
-        )));
+        let accept = accept(&key);
         let fields: BTreeMap<_, _> = reply
             .split("\r\n")
             .skip(1)

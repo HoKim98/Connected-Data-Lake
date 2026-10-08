@@ -440,7 +440,7 @@ async fn stateful_sets(
                 break;
             }
         }
-        let extra: Vec<String> = super::owned_pods(store, &set)
+        let last = super::owned_pods(store, &set)
             .into_iter()
             .filter(|(_, pod)| {
                 json::name(pod)
@@ -450,8 +450,8 @@ async fn stateful_sets(
                     && !json::deleting(pod)
             })
             .map(|(pod_key, _)| pod_key)
-            .collect();
-        if let Some(last) = extra.into_iter().max() {
+            .max();
+        if let Some(last) = last {
             super::remove(store, ctx, &pods, &last)?;
         }
         super::put_status(

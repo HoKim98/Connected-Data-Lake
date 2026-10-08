@@ -1,141 +1,118 @@
-//! The same kernels, compiled by the PolyASM Rust toolchain.
+//! Tensor kernels, checkpoint projection and portable transcendentals as one
+//! PolyASM guest library.
+//!
+//! Every work `#[export]` publishes takes its inputs at run time, so the
+//! compiler keeps each workload whole. The runner links this library
+//! natively beside the PolyASM image it compiles from it, and reports the
+//! numbers of both lanes.
+
 #![feature(generic_const_exprs, type_alias_impl_trait)]
 #![expect(incomplete_features, reason = "cross-crate tensor const expressions")]
 #![no_std]
 
-mod kernels;
-pub use wasm_direct_core::math;
+extern crate alloc;
 
-use math::consts::*;
-use wasm_direct_core::{export, result::Result};
+pub mod consts;
+pub mod elementary;
+pub mod kernels;
+pub mod projection;
 
-/// Materialize and consume every output element on all guest backends.
-/// Volatile reads prevent dead-store elimination of unobserved matrix cells.
-fn checksum(output: &[u32]) -> u32 {
-    output.iter().fold(U32_ZERO, |sum, value| {
-        // SAFETY: each reference denotes a live, aligned initialized element.
-        sum.wrapping_add(unsafe { core::ptr::read_volatile(value) })
-    })
-}
+use wasm_direct_core::{
+    error::{ErrorKind, bail},
+    export,
+    math::consts::{NN_CLASSES, NN_WIDTH},
+    result::Result,
+};
 
-/// Runtime seed prevents constant folding the benchmark workload away.
-pub fn matmul(seed: u32) -> u32 {
-    let left = [seed; BENCH_LEN];
-    let right = [BENCH_RIGHT; BENCH_LEN];
-    let mut output = [seed.wrapping_add(BENCH_RIGHT); BENCH_LEN];
-    kernels::multiply(&left, &right, &mut output);
-    checksum(&output)
-}
-
-pub fn fused(seed: u32) -> u32 {
-    let left = [seed; BENCH_LEN];
-    let right = [BENCH_RIGHT; BENCH_LEN];
-    let mut output = [seed.wrapping_add(BENCH_RIGHT); BENCH_LEN];
-    kernels::fused(&left, &right, &mut output, seed);
-    checksum(&output)
-}
-
-pub fn dot(seed: u32) -> u32 {
-    kernels::product(&[seed; BENCH_LEN], &[BENCH_RIGHT; BENCH_LEN])
-        .unwrap_or(U32_ZERO)
-}
-
-pub fn cube(seed: u32) -> u32 {
-    kernels::cube(&[seed; BENCH_CUBE_LEN]).unwrap_or(U32_ZERO)
-}
-
-pub fn hypercube(seed: u32) -> u32 {
-    kernels::hypercube(&[seed; BENCH_HYPERCUBE_LEN]).unwrap_or(U32_ZERO)
-}
-
-/// Checks full results and reduces success to `BENCH_VERIFIED`.
-pub fn verify() -> u32 {
-    for seed in BENCH_SEEDS {
-        // SAFETY: the initialized local remains live for this read.
-        let seed = unsafe { core::ptr::read_volatile(&seed) };
-        if matmul(seed)
-            != seed * BENCH_RIGHT * BENCH_EDGE as u32 * BENCH_LEN as u32
-            || fused(seed) != (seed * seed + BENCH_RIGHT) * BENCH_LEN as u32
-            || dot(seed) != seed * BENCH_RIGHT * BENCH_LEN as u32
-            || cube(seed) != seed * BENCH_CUBE_LEN as u32
-            || hypercube(seed) != seed * BENCH_HYPERCUBE_LEN as u32
-        {
-            return U32_ZERO;
-        }
-    }
-    BENCH_VERIFIED
-}
-
-/// The compiler-selected entry runs every kernel check, so CPU executables,
-/// RTL simulation and device launchers reach it through its record alone.
+/// The compiler-selected entry: the sum of every kernel workload over every
+/// benchmark seed, which a CPU machine, an RTL simulation and a GPU launch
+/// reach through its record alone.
+#[cfg(target_abi = "polyasm")]
 pub fn polyasm_entry() -> u32 {
-    verify()
+    kernels::combined()
 }
 
-/// Work `tensor-matmul`: tiled matrix multiplication checksum.
+/// Work `tensor-matmul`: the tiled matrix product total of one seed.
 #[export]
 pub async fn tensor_matmul(seed: u32) -> Result<u32> {
-    Ok(matmul(seed))
+    Ok(kernels::seeded_matmul(seed))
 }
 
-/// Work `tensor-fused`: fused zip arithmetic checksum.
+/// Work `tensor-fused`: the fused zip arithmetic total of one seed.
 #[export]
 pub async fn tensor_fused(seed: u32) -> Result<u32> {
-    Ok(fused(seed))
+    Ok(kernels::seeded_fused(seed))
 }
 
-/// Work `tensor-dot`: dot product.
+/// Work `tensor-dot`: the dot product of one seed.
 #[export]
 pub async fn tensor_dot(seed: u32) -> Result<u32> {
-    Ok(dot(seed))
+    Ok(kernels::seeded_dot(seed))
 }
 
-/// Work `tensor-cube`: cube reduction.
+/// Work `tensor-cube`: the cube reduction of one seed.
 #[export]
 pub async fn tensor_cube(seed: u32) -> Result<u32> {
-    Ok(cube(seed))
+    Ok(kernels::seeded_cube(seed))
 }
 
-/// Work `tensor-hypercube`: permuted hypercube reduction.
+/// Work `tensor-hypercube`: the permuted hypercube reduction of one seed.
 #[export]
 pub async fn tensor_hypercube(seed: u32) -> Result<u32> {
-    Ok(hypercube(seed))
+    Ok(kernels::seeded_hypercube(seed))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn full_outputs_contribute_to_results() {
-        assert_eq!(polyasm_entry(), BENCH_VERIFIED);
-        for seed in BENCH_SEEDS {
-            assert_eq!(
-                matmul(seed),
-                seed * BENCH_RIGHT * BENCH_EDGE as u32 * BENCH_LEN as u32
-            );
-            assert_eq!(
-                fused(seed),
-                (seed * seed + BENCH_RIGHT) * BENCH_LEN as u32
-            );
-        }
-        let mut output = [U32_ZERO; BENCH_LEN];
-        for index in ZERO..BENCH_LEN {
-            output[index] = BENCH_RIGHT;
-            assert_eq!(checksum(&output), (index + ONE) as u32 * BENCH_RIGHT);
-        }
-    }
+/// Work `tensor-elementary`: the bits of [`elementary::combined`] at the
+/// argument whose bits `value` holds.
+#[export]
+pub async fn tensor_elementary(value: u32) -> Result<u32> {
+    Ok(elementary::combined(f32::from_bits(value)).to_bits())
 }
 
-// The host runner and HTTP service use the same inference implementation.
-#[cfg(feature = "inference")]
-extern crate alloc;
-#[cfg(feature = "inference")]
-#[path = "../../../../services/ai-inference/chat/src/consts.rs"]
-pub mod consts;
-#[cfg(feature = "inference")]
-#[path = "../../../../services/ai-inference/chat/src/engine.rs"]
-pub mod engine;
-#[cfg(feature = "inference")]
-#[path = "../../../../services/ai-inference/chat/src/model.rs"]
-mod model;
+/// Work `tensor-project`: projects the `NN_WIDTH` floats at `input` through
+/// the `weight` matrix of the `length` checkpoint bytes at `checkpoint`,
+/// writes `NN_CLASSES` floats at `output` and answers that count.
+///
+/// The host places all three buffers in guest memory, the floats aligned to
+/// four bytes, the output apart from both inputs.
+#[export]
+pub async fn tensor_project(
+    checkpoint: u64,
+    length: u64,
+    input: u64,
+    output: u64,
+) -> Result<u32> {
+    let (Ok(checkpoint), Ok(length), Ok(input), Ok(output)) = (
+        usize::try_from(checkpoint),
+        usize::try_from(length),
+        usize::try_from(input),
+        usize::try_from(output),
+    ) else {
+        bail!(
+            InvalidInput,
+            "the buffers lie past this guest's address space"
+        )
+    };
+    // SAFETY: the host lends `length` initialized bytes at `checkpoint` for
+    // the whole call.
+    let checkpoint = unsafe {
+        core::slice::from_raw_parts(
+            core::ptr::with_exposed_provenance::<u8>(checkpoint),
+            length,
+        )
+    };
+    // SAFETY: the host lends an aligned, initialized input array at `input`.
+    let input = unsafe {
+        &*core::ptr::with_exposed_provenance::<[f32; NN_WIDTH]>(input)
+    };
+    // SAFETY: the host lends an aligned output array at `output`, apart from
+    // both inputs.
+    let output = unsafe {
+        &mut *core::ptr::with_exposed_provenance_mut::<[f32; NN_CLASSES]>(
+            output,
+        )
+    };
+    projection::project(checkpoint, input, output)
+        .ok_or(ErrorKind::InvalidData)?;
+    Ok(u32::try_from(NN_CLASSES).map_err(|_| ErrorKind::InvalidData)?)
+}

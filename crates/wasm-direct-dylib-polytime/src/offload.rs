@@ -361,11 +361,13 @@ fn merge_range(ranges: &mut Vec<(u64, u64)>, (mut start, mut end): (u64, u64)) {
 /// kernel agrees with ([`native`]) and every device candidate the lift
 /// discovers; an image with a bound call answers a module. `linear` names a
 /// lane whose call sites hand every argument register and the guest stack
-/// pointer (the linear call protocol).
+/// pointer (the linear call protocol). `wait` holds each work boundary until
+/// the deployment serves.
 pub(crate) fn open(
     bytes: &[u8],
     lazy: bool,
     linear: bool,
+    wait: bool,
 ) -> Result<Option<OffloadModule>, String> {
     let image = polytime_machine_npu::compiler::decode_image(bytes)?;
     let native = native::open(bytes, &image);
@@ -383,7 +385,7 @@ pub(crate) fn open(
                 .map(|binding| (binding.caller_record, binding.call_pc))
         })
         .collect::<std::collections::BTreeSet<_>>();
-    let device = match open_device(bytes, image, lazy, linear, &served) {
+    let device = match open_device(bytes, image, lazy, linear, wait, &served) {
         Ok(device) => device,
         Err(error) if native.is_some() || !hinted => {
             ::wasm_direct_core::tracing::warn!(
@@ -420,6 +422,7 @@ fn open_device(
     image: polytime::RuntimeImage,
     _lazy: bool,
     _linear: bool,
+    _wait: bool,
     _served: &std::collections::BTreeSet<(u32, u32)>,
 ) -> Result<Option<OffloadModule>, String> {
     if !polytime_machine_npu::compiler::trace::carries_hint(
@@ -441,6 +444,7 @@ fn open_device(
     image: polytime::RuntimeImage,
     lazy: bool,
     linear: bool,
+    wait: bool,
     served: &std::collections::BTreeSet<(u32, u32)>,
 ) -> Result<Option<OffloadModule>, String> {
     let started = std::time::Instant::now();
@@ -536,7 +540,7 @@ fn open_device(
         );
     }
     let linear = (linear && !held.is_empty())
-        .then(|| linear::open(bytes, &image, &held))
+        .then(|| linear::open(bytes, &image, &held, wait))
         .transpose()?;
     if ports.is_empty() && linear.is_none() {
         return Ok(None);
@@ -601,6 +605,7 @@ fn open_device(
         reported: Mutex::new([0; 7]),
         heap_end,
         lazy,
+        wait,
         observing: AtomicBool::new(observing),
         profile,
         closures: ports
@@ -1441,6 +1446,8 @@ struct Execution {
     /// bytes below it reach the guest through closed pages only.
     heap_end: u64,
     lazy: bool,
+    /// The host holds each work boundary until the deployment serves.
+    wait: bool,
     /// Port callees observe warm-up: guest file reads are recorded.
     observing: AtomicBool,
     /// Calls and inclusive time per candidate ordinal, and the selection.
@@ -1865,9 +1872,7 @@ impl OffloadModule {
             }
             // A host that requests resident placement waits at the work
             // boundary, while the captured guest memory stays available.
-            if std::env::var_os("POLYTIME_NPU_WAIT")
-                .is_some_and(|value| value != "0")
-            {
+            if execution.wait {
                 let handle = execution
                     .deploying
                     .lock()

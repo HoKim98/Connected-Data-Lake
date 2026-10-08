@@ -2,9 +2,6 @@
 
 #![no_std]
 
-#[cfg(feature = "std")]
-extern crate std;
-
 use wasm_direct_core as _;
 
 /// Shades one pixel from its horizontal coordinate in `[0, 1]`.

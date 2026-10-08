@@ -1,5 +1,6 @@
 use std::{
-    fmt, fs, io,
+    fs,
+    io::Write as _,
     path::{Path, PathBuf},
     process::{Command, Stdio, exit},
     sync::atomic::{AtomicU32, Ordering},
@@ -15,15 +16,17 @@ use sysinfo::{
     MINIMUM_CPU_UPDATE_INTERVAL, Pid, ProcessRefreshKind, ProcessStatus,
     ProcessesToUpdate, System,
 };
-use wasm_direct_core::primitive::UnsignedPrimitive;
+use wasm_direct_core::primitive::{SplitPrimitive, UnsignedPrimitive};
 
 /// The `numactl` options the command runs under.
 #[derive(Debug, Serialize, Parser)]
 #[group(skip)]
 struct NumaArgs {
+    /// Runs on every CPU, ignoring the cpuset of the caller.
     #[arg(env = "BENCH_NUMA_ALL", short = 'a', long = "all", global = true)]
     all: bool,
 
+    /// Turns on NUMA balancing.
     #[arg(
         env = "BENCH_NUMA_BALANCING",
         short = 'b',
@@ -32,6 +35,7 @@ struct NumaArgs {
     )]
     balancing: bool,
 
+    /// Interleaves memory across these nodes.
     #[arg(
         env = "BENCH_NUMA_INTERLEAVE",
         short = 'i',
@@ -41,6 +45,7 @@ struct NumaArgs {
     )]
     interleave: Vec<String>,
 
+    /// Prefers memory on this node.
     #[arg(
         env = "BENCH_NUMA_PREFERRED",
         short = 'p',
@@ -50,8 +55,9 @@ struct NumaArgs {
     )]
     preferred: Option<String>,
 
+    /// Prefers memory on these nodes.
     #[arg(
-        env = "BENCH_NUMA_PREFERRED",
+        env = "BENCH_NUMA_PREFERRED_MANY",
         short = 'P',
         long = "preferred-many",
         value_name = "node",
@@ -59,6 +65,7 @@ struct NumaArgs {
     )]
     preferred_many: Vec<String>,
 
+    /// Runs on these CPUs alone.
     #[arg(
         env = "BENCH_NUMA_PHYS_CPU_BIND",
         short = 'C',
@@ -68,6 +75,7 @@ struct NumaArgs {
     )]
     physcpubind: Vec<String>,
 
+    /// Runs on the CPUs of these nodes alone.
     #[arg(
         env = "BENCH_NUMA_CPU_NODE_BIND",
         short = 'N',
@@ -77,6 +85,7 @@ struct NumaArgs {
     )]
     cpunodebind: Vec<String>,
 
+    /// Takes memory from these nodes alone.
     #[arg(
         env = "BENCH_NUMA_MEM_BIND",
         short = 'm',
@@ -86,6 +95,7 @@ struct NumaArgs {
     )]
     membind: Vec<String>,
 
+    /// Takes memory from the local node.
     #[arg(
         env = "BENCH_NUMA_LOCAL_ALLOC",
         short = 'l',
@@ -148,6 +158,7 @@ impl NumaArgs {
 #[derive(Debug, Serialize, Parser)]
 #[group(skip)]
 struct StatArgs {
+    /// Captures the standard output of the command into `stdout.log`.
     #[arg(
         env = "BENCH_STAT_CAPTURE_STDOUT",
         long = "capture-stdout",
@@ -155,18 +166,20 @@ struct StatArgs {
     )]
     capture_stdout: bool,
 
+    /// The milliseconds between two samples.
     #[arg(
-        short = 'I',
         env = "BENCH_STAT_INTERVAL_MS",
+        short = 'I',
         long = "interval-ms",
-        default_value_t = MINIMUM_CPU_UPDATE_INTERVAL.as_millis() as _,
+        default_value_t = MINIMUM_CPU_UPDATE_INTERVAL.as_millis().low_half(),
         global = true
     )]
     interval_ms: u64,
 
+    /// The directory every record and log lands in.
     #[arg(
-        short = 'o',
         env = "BENCH_STAT_OUTPUT_DIR",
+        short = 'o',
         long = "output-dir",
         value_name = "PATH",
         global = true
@@ -178,15 +191,19 @@ struct StatArgs {
 #[derive(Debug, Serialize, Parser)]
 #[command(about, author, long_about = None, version)]
 struct Args {
+    /// The command to run and sample.
     #[arg(last = true)]
     command: Vec<String>,
 
+    /// The `numactl` options the command runs under.
     #[command(flatten)]
     numa: NumaArgs,
 
+    /// Where and how often the statistics land.
     #[command(flatten)]
     stat: StatArgs,
 
+    /// Exits with the status code of the command.
     #[arg(
         env = "BENCH_USE_STATUS_CODE",
         long = "use-status-code",
@@ -198,83 +215,79 @@ struct Args {
 /// The first record: the arguments and the start time.
 #[derive(Serialize)]
 struct Metadata {
+    /// The command line.
     #[serde(flatten)]
     args: Args,
+    /// The instant the command starts.
     started_at: Zoned,
 }
 
 /// The last record: the completion time and the exit status.
 #[derive(Serialize)]
 struct Finalize {
+    /// The instant the command exits.
     completed_at: Zoned,
+    /// The status code of the command.
     status_code: i32,
 }
 
-/// The sink every record goes to.
-enum StatWriter {
-    File(fs::File),
-    Stderr(io::Stderr),
+/// The sink every record goes to: `stat.jsons` under the output directory,
+/// or one info event per record without one.
+struct StatWriter {
+    /// The JSON line each record serializes into on its way to the file.
+    buf: Vec<u8>,
+    /// `stat.jsons` under the output directory.
+    file: Option<fs::File>,
 }
 
 impl StatWriter {
-    /// Opens `stat.jsons` under `output_dir`, or stderr without one.
+    /// Opens `stat.jsons` under `output_dir`, or reports through events
+    /// without one.
     fn new(output_dir: Option<&Path>) -> Self {
-        match output_dir {
-            Some(path) => Self::File(
+        Self {
+            buf: Vec::new(),
+            file: output_dir.map(|path| {
                 fs::File::create(path.join("stat.jsons"))
-                    .expect("cannot create a stat file"),
+                    .expect("the output directory takes `stat.jsons`")
+            }),
+        }
+    }
+
+    /// Writes `value` as one JSON line; the event route serializes it only
+    /// when a subscriber records the event.
+    fn write<T>(&mut self, value: &T)
+    where
+        T: Serialize,
+    {
+        match &mut self.file {
+            Some(file) => {
+                self.buf.clear();
+                ::serde_json::to_writer(&mut self.buf, value)
+                    .expect("every stat record serializes into JSON");
+                self.buf.push(b'\n');
+                file.write_all(&self.buf)
+                    .expect("`stat.jsons` takes every stat record");
+            }
+            None => ::wasm_direct_core::tracing::info!(
+                "{}",
+                ::serde_json::to_string(value)
+                    .expect("every stat record serializes into JSON"),
             ),
-            None => Self::Stderr(io::stderr()),
         }
     }
 }
 
-impl io::Write for StatWriter {
-    #[inline]
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        match self {
-            Self::File(writer) => writer.write(buf),
-            Self::Stderr(writer) => writer.write(buf),
-        }
-    }
-
-    #[inline]
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::File(writer) => writer.flush(),
-            Self::Stderr(writer) => writer.flush(),
-        }
-    }
-
-    #[inline]
-    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
-        match self {
-            Self::File(writer) => writer.write_all(buf),
-            Self::Stderr(writer) => writer.write_all(buf),
-        }
-    }
-
-    #[inline]
-    fn write_fmt(&mut self, args: fmt::Arguments<'_>) -> io::Result<()> {
-        match self {
-            Self::File(writer) => writer.write_fmt(args),
-            Self::Stderr(writer) => writer.write_fmt(args),
-        }
-    }
-}
-
-/// Writes `value` as one JSON line.
-fn write<T, W>(mut writer: W, value: &T)
-where
-    T: Serialize,
-    W: io::Write,
-{
-    ::serde_json::to_writer(&mut writer, value).expect("cannot write a stat");
-    writer.write_all(b"\n").expect("cannot write a newline");
-}
-
+/// Runs the command under `numactl` and samples its statistics until it
+/// exits.
 fn main() {
+    /// The process the signal handler passes every signal on to.
     static CHILD_PID: AtomicU32 = AtomicU32::new(0);
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::tracing_subscriber::fmt()
+        .with_writer(::std::io::stderr)
+        .init();
 
     // Parse arguments
     let args = Args::parse();
@@ -292,14 +305,14 @@ fn main() {
 
     // Create an output directory
     if let Some(path) = output_dir.as_deref() {
-        fs::create_dir_all(path).expect("cannot create an output directory");
+        fs::create_dir_all(path).expect("the output directory opens");
     }
 
     // Create a stdout file
     let stdout = match output_dir.as_deref() {
         Some(path) if capture_stdout => {
             fs::File::create(path.join("stdout.log"))
-                .expect("cannot create a stdout file")
+                .expect("the output directory takes `stdout.log`")
                 .into()
         }
         Some(_) | None => Stdio::inherit(),
@@ -308,7 +321,7 @@ fn main() {
     // Create a stderr file
     let stderr = match output_dir.as_deref() {
         Some(path) => fs::File::create(path.join("stderr.log"))
-            .expect("cannot create a stderr file")
+            .expect("the output directory takes `stderr.log`")
             .into(),
         None => Stdio::null(),
     };
@@ -321,7 +334,7 @@ fn main() {
         .stdout(stdout)
         .stderr(stderr)
         .spawn()
-        .expect("cannot create a process");
+        .expect("the command spawns");
 
     // Start estimating the elapsed time
     let started_at = SystemTime::now();
@@ -330,7 +343,7 @@ fn main() {
     let pid = Pid::from_u32(child.id());
     CHILD_PID.store(pid.as_u32(), Ordering::SeqCst);
 
-    // Define a signal action
+    /// Passes `signal` on to the command.
     extern "C" fn handle_signal(signal: i32) {
         let pid = CHILD_PID.load(Ordering::SeqCst).to_signed();
         if pid != 0
@@ -341,6 +354,8 @@ fn main() {
             let _ = signal::kill(pid, Some(signal));
         }
     }
+
+    // Define a signal action
     let handler = signal::SigHandler::Handler(handle_signal);
     let flags = signal::SaFlags::empty();
     let mask = signal::SigSet::empty();
@@ -376,7 +391,7 @@ fn main() {
             timestamp.to_zoned(TimeZone::system())
         },
     };
-    write(&mut writer, &metadata);
+    writer.write(&metadata);
 
     // Collect system information
     let processes_to_update = ProcessesToUpdate::Some(&[pid]);
@@ -412,7 +427,7 @@ fn main() {
         };
 
         // Serialize
-        write(&mut writer, proc);
+        writer.write(proc);
 
         // Stop if terminated
         if matches!(proc.status(), ProcessStatus::Zombie) {
@@ -422,7 +437,7 @@ fn main() {
     drop(sys);
 
     // Wait
-    let status = child.wait().expect("cannot wait");
+    let status = child.wait().expect("the command exits");
     let completed_at = Timestamp::now();
     let status_code = status.code().unwrap_or_default();
 
@@ -431,7 +446,7 @@ fn main() {
         completed_at: completed_at.to_zoned(TimeZone::system()),
         status_code,
     };
-    write(&mut writer, &metadata);
+    writer.write(&metadata);
     drop(writer);
 
     // Exit

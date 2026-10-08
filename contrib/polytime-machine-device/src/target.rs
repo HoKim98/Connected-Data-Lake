@@ -61,10 +61,12 @@ pub struct ComputeCapability {
 }
 
 impl ComputeCapability {
-    /// Accepts the one-digit major/minor form named by PTX `sm_MM` targets.
+    /// Accepts the major/minor form PTX `sm_MM` and `sm_MMM` targets name:
+    /// a major of one or two digits and a one-digit minor, as Blackwell's
+    /// `12.0` and `sm_120` spell it.
     #[inline]
     pub const fn checked(major: u8, minor: u8) -> Option<Self> {
-        if major == 0 || major > 9 || minor > 9 {
+        if major == 0 || major > 99 || minor > 9 {
             return None;
         }
         Some(Self { major, minor })
@@ -82,10 +84,14 @@ impl ComputeCapability {
         self.minor
     }
 
-    /// Writes the `sm_MM` target without relying on host formatting.
+    /// Writes the `sm_MM` or `sm_MMM` target without relying on host
+    /// formatting.
     pub fn ptx_target(self) -> String {
         let mut target = String::from("sm_");
-        target.push(char::from(b'0' + self.major));
+        if self.major > 9 {
+            target.push(char::from(b'0' + self.major / 10));
+        }
+        target.push(char::from(b'0' + self.major % 10));
         target.push(char::from(b'0' + self.minor));
         target
     }

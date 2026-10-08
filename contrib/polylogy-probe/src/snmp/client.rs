@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// Request timing and size.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Options {
     /// Time one transmission waits for an answer.
@@ -49,7 +49,7 @@ impl Default for Options {
 }
 
 /// One decoded response PDU.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Response {
     pub pdu: u8,
     pub request_id: i64,
@@ -60,7 +60,7 @@ pub struct Response {
 
 /// Counters of one session.
 #[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 pub struct Stats {
     pub requests: u64,

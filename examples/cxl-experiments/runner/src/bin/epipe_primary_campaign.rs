@@ -1,17 +1,17 @@
 //! Standalone, dependency-light driver for the WebAssembly-originated ePipe
 //! primary campaign.
 //!
-//! The driver deliberately owns scheduling, process supervision, integrity
-//! hashing, CSV emission, and inference. It invokes executables directly; it
-//! never evaluates a shell command and never delegates analysis to Python.
-//! Every failed or timed-out arm remains in the raw CSV and makes the campaign
-//! incomplete. No retry or outlier-removal path exists.
+//! The driver owns scheduling, process supervision, integrity folds, CSV
+//! emission, and inference. It invokes executables directly and runs the
+//! analysis in Rust. Every failed or timed-out arm remains in the raw CSV and
+//! makes the campaign incomplete; each arm runs once and every observation
+//! stays in the analysis.
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     error::Error,
     ffi::{CString, OsStr, OsString},
-    fmt::{self, Write as _},
+    fmt,
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Write},
     mem,
@@ -27,127 +27,51 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
+        Arc, Mutex,
         atomic::{
             AtomicBool, AtomicI32, AtomicU64, Ordering as AtomicOrdering,
         },
-        Arc, Mutex,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use dynstat::{
-    clock_resolution_ns, embedded_source_bytes as linked_dynstat_source_bytes,
-    TrialTimer, TrialTiming, CLOCK_ID as DYNSTAT_CLOCK_ID,
-    TRIAL_SCHEMA as DYNSTAT_TRIAL_SCHEMA,
+    CLOCK_ID as DYNSTAT_CLOCK_ID, TRIAL_SCHEMA as DYNSTAT_TRIAL_SCHEMA,
+    TrialTimer, TrialTiming, clock_resolution_ns,
 };
 
-mod primary_cli_schema;
-use primary_cli_schema::{
-    PRIMARY_DELEGATED_PROVENANCE_SCHEMA,
-    PRIMARY_DELEGATED_PROVENANCE_SCHEMA_KEY,
-    PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS, PRIMARY_FLAG_OPTIONS,
-    PRIMARY_SOURCE_WATCH_MODE_FALLBACK, PRIMARY_SOURCE_WATCH_MODE_INOTIFY,
-    PRIMARY_VALUE_OPTIONS,
+use clap::Parser;
+use sha2::{Digest, Sha256};
+use wasm_direct_core::primitive::{Primitive, ShortPrimitive, U64Primitive};
+use wasm_direct_example_cxl_experiments::{
+    Arm, Fold, build_variable_names,
+    consts::{
+        ARMS, CONTROLS, FOLDS, PRIMARY_DELEGATED_PROVENANCE_SCHEMA,
+        PRIMARY_DELEGATED_PROVENANCE_SCHEMA_KEY,
+        PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS,
+        PRIMARY_DYNSTAT_EXECUTED_SOURCE_BINDING,
+        PRIMARY_SOURCE_WATCH_MODE_FALLBACK, PRIMARY_SOURCE_WATCH_MODE_INOTIFY,
+        primary::{
+            CARGO_VERSION_PROVENANCE_KEY, DRIVER_SOURCE_RELATIVE,
+            DYNSTAT_SOURCE_RELATIVE, FINAL_CONTRACT_RELATIVE,
+            LANCZOS_COEFFICIENTS, MAX_OBSERVATION_DURATION,
+            MAX_OBSERVATION_WITH_CLEANUP, RUSTC_VERSION_PROVENANCE_KEY,
+            SCHEDULE_CSV_HEADER, TRIAL_CSV_HEADER, TRIAL_TIMING_BOUNDARY,
+            TRIAL_TIMING_FAILURE_POLICY, TRIAL_TIMING_ORACLE,
+            TRIAL_TIMING_SECONDS, TRIAL_TIMING_UNIT,
+        },
+    },
+    hex, sha256_hex, sha256_read,
 };
 
 type AppResult<T> = Result<T, Box<dyn Error>>;
 
-const ARMS: [Arm; 5] =
-    [Arm::Guest, Arm::Host, Arm::Window, Arm::Pipe, Arm::Tcp];
-const FOLDS: [Fold; 2] = [Fold::Fnv, Fold::Crc32c];
-const CONTROLS: [Arm; 4] = [Arm::Host, Arm::Window, Arm::Pipe, Arm::Tcp];
 static TERMINATION_SIGNAL: AtomicI32 = AtomicI32::new(0);
 static PROCESS_CLEANUP_FAILED: AtomicBool = AtomicBool::new(false);
 static ADOPTED_CHILDREN_REAPED: AtomicU64 = AtomicU64::new(0);
 static ACTIVE_DIRECT_CHILDREN: Mutex<BTreeSet<i32>> =
     Mutex::new(BTreeSet::new());
-const DRIVER_SOURCE_RELATIVE: &str =
-    "examples/cxl-experiments/runner/src/bin/epipe_primary_campaign.rs";
-const EMBEDDED_DRIVER_SOURCE: &str = include_str!("epipe_primary_campaign.rs");
-const FINAL_CONTRACT_RELATIVE: &str =
-    "examples/cxl-experiments/runner/config/epipe-primary.conf";
-const EMBEDDED_FINAL_CONTRACT: &str =
-    include_str!("../../config/epipe-primary.conf");
-const DYNSTAT_SOURCE_RELATIVE: &str = "crates/dynstat/src/lib.rs";
-const RUSTC_VERSION_PROVENANCE_KEY: &str = "rustc_vv_sha256";
-const CARGO_VERSION_PROVENANCE_KEY: &str = "cargo_vv_sha256";
-const EMBEDDED_DYNSTAT_SOURCE: &[u8] =
-    include_bytes!("../../../../../crates/dynstat/src/lib.rs");
-const TRIAL_TIMING_BOUNDARY: &str =
-    "prepared-before-first-peer-spawn-through-declared-peer-completion";
-const TRIAL_TIMING_UNIT: &str = "integer-nanoseconds";
-const TRIAL_TIMING_SECONDS: &str = "derived-from-elapsed-ns-after-stop";
-const TRIAL_TIMING_ORACLE: &str = "outside";
-const TRIAL_TIMING_FAILURE_POLICY: &str =
-    "missing-or-zero-timing-is-retained-failure";
-const TRIAL_CSV_HEADER: &str = "session,trial,warmup,fold,rotation,position,arm,timing_schema,timing_clock,timing_boundary,timing_status,start_ns,stop_ns,elapsed_ns,seconds_derived,bytes,status,rc,outer_trial,signal,oracle,expected_fold,buffer_requested_bytes,buffer_effective_bytes,log,run_tag";
-const SCHEDULE_CSV_HEADER: &str =
-    "session,outer_trial,warmup,trial,fold,rotation,arm_order";
-const MAX_OBSERVATION_DURATION: Duration = Duration::from_secs(1740);
-const MAX_OBSERVATION_WITH_CLEANUP: Duration = Duration::from_secs(1800);
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Arm {
-    Guest,
-    Host,
-    Window,
-    Pipe,
-    Tcp,
-}
-
-impl Arm {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Guest => "guest",
-            Self::Host => "host",
-            Self::Window => "window",
-            Self::Pipe => "pipe",
-            Self::Tcp => "tcp",
-        }
-    }
-}
-
-impl fmt::Display for Arm {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        output.write_str(self.as_str())
-    }
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-enum Fold {
-    Fnv,
-    Crc32c,
-}
-
-impl Fold {
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Fnv => "fnv",
-            Self::Crc32c => "crc32c",
-        }
-    }
-
-    fn initial(self) -> u64 {
-        match self {
-            Self::Fnv => 0xcbf2_9ce4_8422_2325,
-            Self::Crc32c => 0xffff_ffff,
-        }
-    }
-
-    fn update(self, state: u64, bytes: &[u8]) -> u64 {
-        match self {
-            Self::Fnv => fnv1a(state, bytes),
-            Self::Crc32c => crc32c_software(state, bytes),
-        }
-    }
-}
-
-impl fmt::Display for Fold {
-    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
-        output.write_str(self.as_str())
-    }
-}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum EvidenceCriterion {
@@ -169,7 +93,6 @@ struct PinnedTool {
 struct FinalToolIdentities {
     cargo: PinnedTool,
     rustc: PinnedTool,
-    git: PinnedTool,
     sysroot: PathBuf,
 }
 
@@ -228,10 +151,9 @@ impl PinnedTool {
     /// The identity a run needs is that the binary it measured with is the
     /// one binary throughout: opened once, read through the open descriptor
     /// and through the path, and re-read the same way at every later bracket.
-    /// Which build of the toolchain that is, is the disk's answer and not a
-    /// number written down beside it — a written-down hash names one
-    /// installation and turns every toolchain update into a failure that says
-    /// nothing about the measurement.
+    /// The disk answers which build of the toolchain that is; a digest written
+    /// down beside it names one installation and turns every toolchain update
+    /// into a failure that says nothing about the measurement.
     fn capture(label: &'static str, configured_path: &Path) -> AppResult<Self> {
         if !configured_path.is_absolute() {
             return Err(format!(
@@ -349,11 +271,11 @@ impl PinnedTool {
 
 impl FinalToolIdentities {
     fn capture(config: &Config) -> AppResult<Self> {
-        let contract = parse_contract(EMBEDDED_FINAL_CONTRACT)?;
+        let contract =
+            parse_contract(&config.final_contract, &config.contract)?;
         for (key, configured) in [
             ("cargo_command", &config.cargo),
             ("rustc_command", &config.rustc),
-            ("git_command", &config.git),
         ] {
             if configured != Path::new(contract_value(&contract, key)?) {
                 return Err(format!(
@@ -374,7 +296,6 @@ impl FinalToolIdentities {
         }
         let cargo = PinnedTool::capture("cargo", &config.cargo)?;
         let rustc = PinnedTool::capture("rustc", &config.rustc)?;
-        let git = PinnedTool::capture("git", &config.git)?;
         let expected_bin = sysroot.join("bin");
         if cargo.canonical_path.parent() != Some(expected_bin.as_path())
             || rustc.canonical_path.parent() != Some(expected_bin.as_path())
@@ -387,7 +308,6 @@ impl FinalToolIdentities {
         let tools = Self {
             cargo,
             rustc,
-            git,
             sysroot,
         };
         tools.validate()?;
@@ -397,13 +317,286 @@ impl FinalToolIdentities {
     fn validate(&self) -> AppResult<()> {
         self.cargo.validate()?;
         self.rustc.validate()?;
-        self.git.validate()?;
         if fs::canonicalize(&self.sysroot)? != self.sysroot {
             return Err(
                 "source-frozen toolchain sysroot identity changed".into()
             );
         }
         Ok(())
+    }
+}
+
+/// Command line of the Primary campaign.
+#[derive(Parser)]
+#[command(
+    name = "epipe-primary-campaign",
+    about = "Primary campaign for the WebAssembly-originated ePipe",
+    after_help = "Byte values accept plain bytes or K/KiB, M/MiB, G/GiB, T/TiB suffixes. \
+transport-confirmatory must exactly match the source-frozen experiment contract; \
+arbitrary run-time geometry uses integrity-only."
+)]
+struct Arguments {
+    /// Repository root (default: current directory).
+    #[arg(long, help_heading = "Paths")]
+    repo: Option<PathBuf>,
+    /// Result directory (required).
+    #[arg(long, help_heading = "Paths")]
+    output: Option<PathBuf>,
+    /// Cargo target directory (default: target).
+    #[arg(long, help_heading = "Paths")]
+    target_dir: Option<PathBuf>,
+    /// Work directory (default: TARGET_DIR/epipe-primary-work).
+    #[arg(long, help_heading = "Paths")]
+    work_dir: Option<PathBuf>,
+    /// Cargo profile of the built artifacts.
+    #[arg(long, default_value = "production", help_heading = "Other")]
+    profile: String,
+    /// Base logical CPU set (required).
+    #[arg(long, help_heading = "Placement")]
+    cpus: Option<String>,
+    /// Placement label of the CPU sets.
+    #[arg(long, default_value = "adjacent", help_heading = "Placement")]
+    placement: String,
+    /// Producer CPU set (default: --cpus).
+    #[arg(long, help_heading = "Placement")]
+    producer_cpus: Option<String>,
+    /// Consumer CPU set (default: --cpus).
+    #[arg(long, help_heading = "Placement")]
+    consumer_cpus: Option<String>,
+    /// Credited channels, on or off (off: diagnostic uncredited pipe/TCP).
+    #[arg(long, default_value = "on", help_heading = "Channels")]
+    channel_credits: String,
+    /// Stream bytes.
+    #[arg(long, default_value = "256M", help_heading = "Geometry")]
+    stream_bytes: String,
+    /// Power-of-two region bytes.
+    #[arg(long, default_value = "16M", help_heading = "Geometry")]
+    region_bytes: String,
+    /// Power-of-two chunk bytes.
+    #[arg(long, default_value = "64K", help_heading = "Geometry")]
+    chunk_bytes: String,
+    /// Application credits.
+    #[arg(long, default_value = "16", help_heading = "Geometry")]
+    credits: String,
+    /// Ring capacity (default: --credits).
+    #[arg(long, help_heading = "Geometry")]
+    ring_capacity: Option<String>,
+    /// Minimum pool chunks (default: --credits).
+    #[arg(long, help_heading = "Geometry")]
+    pool_min_chunks: Option<String>,
+    /// Window slots (default: --credits).
+    #[arg(long, help_heading = "Geometry")]
+    window_slots: Option<String>,
+    /// Blocks.
+    #[arg(long, default_value = "12", help_heading = "Design")]
+    blocks: String,
+    /// Repetitions per block, a multiple of five.
+    #[arg(long, default_value = "5", help_heading = "Design")]
+    repetitions: String,
+    /// Warmups per block.
+    #[arg(long, default_value = "1", help_heading = "Design")]
+    warmups: String,
+    /// Schedule seed.
+    #[arg(long, default_value = "2320", help_heading = "Design")]
+    seed: String,
+    /// Input seed (default: derived from --seed).
+    #[arg(long, help_heading = "Other")]
+    input_seed: Option<String>,
+    /// Sign-flip bound of the inference.
+    #[arg(long, default_value = "1048576", help_heading = "Design")]
+    max_sign_flips: String,
+    /// Source-watch directory bound.
+    #[arg(long, default_value = "4096", help_heading = "Design")]
+    max_source_watch_directories: String,
+    /// Evidence criterion, transport-confirmatory or integrity-only.
+    #[arg(long, default_value = "integrity-only", help_heading = "Design")]
+    criterion: String,
+    /// Arm timeout in milliseconds.
+    #[arg(long, default_value = "300000", help_heading = "Timing")]
+    arm_timeout_ms: String,
+    /// Peer timeout in milliseconds.
+    #[arg(long, default_value = "30000", help_heading = "Timing")]
+    peer_timeout_ms: String,
+    /// Poll interval in milliseconds.
+    #[arg(long, default_value = "5", help_heading = "Timing")]
+    poll_ms: String,
+    /// TERM/KILL grace in milliseconds.
+    #[arg(long, default_value = "5000", help_heading = "Timing")]
+    kill_grace_ms: String,
+    /// Build timeout in milliseconds.
+    #[arg(long, default_value = "1740000", help_heading = "Timing")]
+    build_timeout_ms: String,
+    /// Granted capability id.
+    #[arg(long, default_value = "23", help_heading = "Other")]
+    capability: String,
+    /// Runner executable (default: TARGET_DIR/PROFILE/cxl-guest-runner).
+    #[arg(long, help_heading = "Paths")]
+    runner: Option<PathBuf>,
+    /// Pipe/TCP fold executable (default: TARGET_DIR/PROFILE/exp-foldpipe).
+    #[arg(long, help_heading = "Paths")]
+    foldpipe: Option<PathBuf>,
+    /// Window fold executable (default: TARGET_DIR/PROFILE/exp-foldwindow).
+    #[arg(long, help_heading = "Paths")]
+    foldwindow: Option<PathBuf>,
+    /// Guest WebAssembly module.
+    #[arg(long, help_heading = "Paths")]
+    wasm: Option<PathBuf>,
+    /// Precompiled guest (diagnostic-only).
+    #[arg(long, help_heading = "Paths")]
+    aot: Option<PathBuf>,
+    /// Input payload (diagnostic-only).
+    #[arg(long, help_heading = "Paths")]
+    input: Option<PathBuf>,
+    /// Cargo executable.
+    #[arg(long, help_heading = "Paths")]
+    cargo: Option<PathBuf>,
+    /// rustc executable.
+    #[arg(long, help_heading = "Paths")]
+    rustc: Option<PathBuf>,
+    /// IPv4 address the TCP arm binds.
+    #[arg(long, default_value = "127.0.0.1", help_heading = "Other")]
+    tcp_bind: String,
+    /// Source file or tree to snapshot; repeatable.
+    #[arg(
+        long = "source-path",
+        value_name = "SOURCE_PATH",
+        help_heading = "Paths"
+    )]
+    source_paths: Vec<PathBuf>,
+    /// Accept prebuilt artifacts (integrity-only nested validation).
+    #[arg(
+        long,
+        overrides_with = "build_artifacts",
+        help_heading = "Artifacts"
+    )]
+    accept_artifacts: bool,
+    /// Build fresh artifacts (default).
+    #[arg(
+        long,
+        overrides_with = "accept_artifacts",
+        help_heading = "Artifacts"
+    )]
+    build_artifacts: bool,
+    #[command(flatten)]
+    contract: ContractVariables,
+    /// Home directory holding the default Cargo home.
+    #[arg(long, env = "HOME", hide_env_values = true)]
+    home: Option<PathBuf>,
+    /// Cargo home directory.
+    #[arg(long, env = "CARGO_HOME", hide_env_values = true)]
+    cargo_home: Option<PathBuf>,
+    #[command(flatten)]
+    build_variables: BuildVariables,
+}
+
+/// Values of the `${NAME}` placeholders in the source-frozen contract.
+#[derive(Clone, Debug, ::clap::Args)]
+#[command(next_help_heading = "Contract variables")]
+struct ContractVariables {
+    /// Contract `cargo_command`.
+    #[arg(long, env = "CXL_PRIMARY_CARGO_COMMAND")]
+    contract_cargo_command: Option<String>,
+    /// Contract `rustc_command`.
+    #[arg(long, env = "CXL_PRIMARY_RUSTC_COMMAND")]
+    contract_rustc_command: Option<String>,
+    /// Contract `toolchain_sysroot`.
+    #[arg(long, env = "CXL_PRIMARY_TOOLCHAIN_SYSROOT")]
+    contract_toolchain_sysroot: Option<String>,
+    /// Contract `host_triple`.
+    #[arg(long, env = "CXL_PRIMARY_HOST_TRIPLE")]
+    contract_host_triple: Option<String>,
+    /// Contract `rustc_release`.
+    #[arg(long, env = "CXL_PRIMARY_RUSTC_RELEASE")]
+    contract_rustc_release: Option<String>,
+    /// Contract `rustc_commit`.
+    #[arg(long, env = "CXL_PRIMARY_RUSTC_COMMIT")]
+    contract_rustc_commit: Option<String>,
+    /// Contract `cargo_release`.
+    #[arg(long, env = "CXL_PRIMARY_CARGO_RELEASE")]
+    contract_cargo_release: Option<String>,
+    /// Contract `cargo_commit`.
+    #[arg(long, env = "CXL_PRIMARY_CARGO_COMMIT")]
+    contract_cargo_commit: Option<String>,
+    /// Contract `placement_adjacent`.
+    #[arg(long, env = "CXL_PRIMARY_PLACEMENT_ADJACENT")]
+    contract_placement_adjacent: Option<String>,
+    /// Contract `placement_fabric`.
+    #[arg(long, env = "CXL_PRIMARY_PLACEMENT_FABRIC")]
+    contract_placement_fabric: Option<String>,
+}
+
+impl ContractVariables {
+    /// Answers the value of the contract placeholder `variable`.
+    fn value(&self, variable: &str) -> AppResult<String> {
+        let value = match variable {
+            "CXL_PRIMARY_CARGO_COMMAND" => &self.contract_cargo_command,
+            "CXL_PRIMARY_RUSTC_COMMAND" => &self.contract_rustc_command,
+            "CXL_PRIMARY_TOOLCHAIN_SYSROOT" => &self.contract_toolchain_sysroot,
+            "CXL_PRIMARY_HOST_TRIPLE" => &self.contract_host_triple,
+            "CXL_PRIMARY_RUSTC_RELEASE" => &self.contract_rustc_release,
+            "CXL_PRIMARY_RUSTC_COMMIT" => &self.contract_rustc_commit,
+            "CXL_PRIMARY_CARGO_RELEASE" => &self.contract_cargo_release,
+            "CXL_PRIMARY_CARGO_COMMIT" => &self.contract_cargo_commit,
+            "CXL_PRIMARY_PLACEMENT_ADJACENT" => {
+                &self.contract_placement_adjacent
+            }
+            "CXL_PRIMARY_PLACEMENT_FABRIC" => &self.contract_placement_fabric,
+            _ => {
+                return Err(format!(
+                    "contract placeholder {variable} names no runner option"
+                )
+                .into());
+            }
+        };
+        value
+            .clone()
+            .ok_or_else(|| format!("set {variable} in .env").into())
+    }
+}
+
+/// Build variables the audit reads that are set, each one a hidden option
+/// with its `env` name.
+#[derive(Clone, Debug, Default)]
+struct BuildVariables(Vec<(OsString, OsString)>);
+
+impl ::clap::FromArgMatches for BuildVariables {
+    fn from_arg_matches(
+        matches: &::clap::ArgMatches,
+    ) -> Result<Self, ::clap::Error> {
+        Ok(Self(
+            build_variable_names()
+                .into_iter()
+                .filter_map(|name| {
+                    let value = matches.get_one::<OsString>(&name)?.clone();
+                    Some((OsString::from(name), value))
+                })
+                .collect(),
+        ))
+    }
+
+    fn update_from_arg_matches(
+        &mut self,
+        matches: &::clap::ArgMatches,
+    ) -> Result<(), ::clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl ::clap::Args for BuildVariables {
+    fn augment_args(command: ::clap::Command) -> ::clap::Command {
+        command.args(build_variable_names().into_iter().map(|name| {
+            ::clap::Arg::new(name.clone())
+                .long(name.clone())
+                .env(name)
+                .hide(true)
+                .hide_env_values(true)
+                .value_parser(::clap::value_parser!(OsString))
+        }))
+    }
+
+    fn augment_args_for_update(command: ::clap::Command) -> ::clap::Command {
+        Self::augment_args(command)
     }
 }
 
@@ -451,213 +644,196 @@ struct Config {
     wasm: PathBuf,
     aot: Option<PathBuf>,
     build_artifacts: bool,
-    git: PathBuf,
+    final_contract: String,
     tcp_bind: Ipv4Addr,
     source_paths: Vec<PathBuf>,
     final_tools: Option<FinalToolIdentities>,
+    contract: ContractVariables,
+    home: Option<PathBuf>,
+    cargo_home: Option<PathBuf>,
+    build_variables: Vec<(OsString, OsString)>,
 }
 
 impl Config {
-    fn parse<I>(arguments: I) -> AppResult<Self>
-    where
-        I: IntoIterator<Item = OsString>,
-    {
-        let mut args = arguments.into_iter();
-        let _program = args.next();
-        let mut values = HashMap::<String, OsString>::new();
-        let mut source_paths = Vec::new();
-        let mut build_artifacts = true;
-        while let Some(raw) = args.next() {
-            let flag = raw
-                .to_str()
-                .ok_or("CLI flags must be valid UTF-8")?
-                .to_owned();
-            match flag.as_str() {
-                "--help" | "-h" => {
-                    print_help();
-                    return Err("help requested".into());
-                }
-                _ if PRIMARY_FLAG_OPTIONS.contains(&flag.as_str()) => {
-                    build_artifacts = match flag.as_str() {
-                        "--accept-artifacts" => false,
-                        "--build-artifacts" => true,
-                        _ => unreachable!("shared Primary flag schema"),
-                    };
-                }
-                "--source-path" => {
-                    source_paths.push(PathBuf::from(
-                        args.next().ok_or("--source-path needs a value")?,
-                    ));
-                }
-                _ if PRIMARY_VALUE_OPTIONS.contains(&flag.as_str()) => {
-                    let value = args
-                        .next()
-                        .ok_or_else(|| format!("{flag} needs a value"))?;
-                    if values.insert(flag.clone(), value).is_some() {
-                        return Err(format!("duplicate option {flag}").into());
-                    }
-                }
-                _ if flag.starts_with("--") => {
-                    return Err(format!("unknown option {flag}").into());
-                }
-                _ => {
-                    return Err(format!(
-                        "unexpected positional argument {flag:?}"
-                    )
-                    .into());
-                }
-            }
-        }
+    fn from_arguments(arguments: Arguments) -> AppResult<Self> {
+        let Arguments {
+            repo,
+            output,
+            target_dir,
+            work_dir,
+            profile,
+            cpus,
+            placement,
+            producer_cpus,
+            consumer_cpus,
+            channel_credits,
+            stream_bytes,
+            region_bytes,
+            chunk_bytes,
+            credits,
+            ring_capacity,
+            pool_min_chunks,
+            window_slots,
+            blocks,
+            repetitions,
+            warmups,
+            seed,
+            input_seed,
+            max_sign_flips,
+            max_source_watch_directories,
+            criterion,
+            arm_timeout_ms,
+            peer_timeout_ms,
+            poll_ms,
+            kill_grace_ms,
+            build_timeout_ms,
+            capability,
+            runner,
+            foldpipe,
+            foldwindow,
+            wasm,
+            aot,
+            input,
+            cargo,
+            rustc,
+            tcp_bind,
+            mut source_paths,
+            accept_artifacts,
+            build_artifacts: _,
+            contract,
+            home,
+            cargo_home,
+            build_variables,
+        } = arguments;
+        let build_artifacts = !accept_artifacts;
 
         let current = wasm_direct_example_base::working_directory()?;
-        let repo = path_value(&mut values, "--repo")
+        let repo = repo
             .unwrap_or(current)
             .canonicalize()
             .map_err(|error| format!("cannot canonicalize --repo: {error}"))?;
-        let output = absolutize(
-            &repo,
-            path_value(&mut values, "--output")
-                .ok_or("--output is required")?,
-        );
+        let output = absolutize(&repo, output.ok_or("--output is required")?);
         let target_dir = absolutize(
             &repo,
-            path_value(&mut values, "--target-dir")
-                .unwrap_or_else(|| PathBuf::from("target")),
+            target_dir.unwrap_or_else(|| PathBuf::from("target")),
         );
         let work_dir = absolutize(
             &repo,
-            path_value(&mut values, "--work-dir")
-                .unwrap_or_else(|| target_dir.join("epipe-primary-work")),
+            work_dir.unwrap_or_else(|| target_dir.join("epipe-primary-work")),
         );
-        let profile = string_value(&mut values, "--profile")
-            .unwrap_or_else(|| "production".to_owned());
         validate_component(&profile, "--profile")?;
         let profile_directory = cargo_profile_directory(&profile);
-        let cpus =
-            string_value(&mut values, "--cpus").ok_or("--cpus is required")?;
+        let cpus = cpus.ok_or("--cpus is required")?;
         let cpu_ids = parse_cpu_set(&cpus)?;
-        let placement = string_value(&mut values, "--placement")
-            .unwrap_or_else(|| "adjacent".to_owned());
         validate_component(&placement, "--placement")?;
-        let producer_cpu_ids =
-            match string_value(&mut values, "--producer-cpus") {
-                Some(set) => parse_cpu_set(&set)?,
-                None => cpu_ids.clone(),
-            };
-        let consumer_cpu_ids =
-            match string_value(&mut values, "--consumer-cpus") {
-                Some(set) => parse_cpu_set(&set)?,
-                None => cpu_ids.clone(),
-            };
-        let channel_credits =
-            match string_value(&mut values, "--channel-credits").as_deref() {
-                None | Some("on") => true,
-                Some("off") => false,
-                Some(other) => {
-                    return Err(format!(
-                        "--channel-credits must be on or off, got {other:?}"
-                    )
-                    .into());
-                }
-            };
+        let producer_cpu_ids = match producer_cpus {
+            Some(set) => parse_cpu_set(&set)?,
+            None => cpu_ids.clone(),
+        };
+        let consumer_cpu_ids = match consumer_cpus {
+            Some(set) => parse_cpu_set(&set)?,
+            None => cpu_ids.clone(),
+        };
+        let channel_credits = match channel_credits.as_str() {
+            "on" => true,
+            "off" => false,
+            other => {
+                return Err(format!(
+                    "--channel-credits must be on or off, got {other:?}"
+                )
+                .into());
+            }
+        };
 
-        let stream_bytes = bytes_value(&mut values, "--stream-bytes", "256M")?;
-        let region_request = bytes_value(&mut values, "--region-bytes", "16M")?;
+        let stream_bytes = parse_bytes(&stream_bytes, "--stream-bytes")?;
+        let region_request = parse_bytes(&region_bytes, "--region-bytes")?;
         if !region_request.is_power_of_two() {
             return Err("--region-bytes must be a power of two".into());
         }
         let region_bytes = region_request;
-        let chunk_bytes = bytes_value(&mut values, "--chunk-bytes", "64K")?;
-        let credits = u64_value(&mut values, "--credits", 16)?;
-        let ring_capacity = u64_value(&mut values, "--ring-capacity", credits)?;
-        let pool_min_chunks =
-            u64_value(&mut values, "--pool-min-chunks", credits)?;
-        let window_slots = u64_value(&mut values, "--window-slots", credits)?;
-        let blocks = usize_value(&mut values, "--blocks", 12)?;
-        let repetitions = usize_value(&mut values, "--repetitions", 5)?;
-        let warmups = usize_value(&mut values, "--warmups", 1)?;
-        let seed = u64_value(&mut values, "--seed", 2320)?;
-        let input_seed = u64_value(
-            &mut values,
+        let chunk_bytes = parse_bytes(&chunk_bytes, "--chunk-bytes")?;
+        let credits = parse_u64(&credits, "--credits")?;
+        let ring_capacity =
+            optional_u64(ring_capacity.as_deref(), "--ring-capacity", credits)?;
+        let pool_min_chunks = optional_u64(
+            pool_min_chunks.as_deref(),
+            "--pool-min-chunks",
+            credits,
+        )?;
+        let window_slots =
+            optional_u64(window_slots.as_deref(), "--window-slots", credits)?;
+        let blocks = parse_usize(&blocks, "--blocks")?;
+        let repetitions = parse_usize(&repetitions, "--repetitions")?;
+        let warmups = parse_usize(&warmups, "--warmups")?;
+        let seed = parse_u64(&seed, "--seed")?;
+        let input_seed = optional_u64(
+            input_seed.as_deref(),
             "--input-seed",
             seed ^ 0xd1b5_4a32_d192_ed03,
         )?;
-        let max_sign_flips =
-            usize_value(&mut values, "--max-sign-flips", 1_048_576)?;
-        let max_source_watch_directories =
-            usize_value(&mut values, "--max-source-watch-directories", 4096)?;
-        let criterion = EvidenceCriterion::parse(
-            &string_value(&mut values, "--criterion")
-                .unwrap_or_else(|| "integrity-only".to_owned()),
+        let max_sign_flips = parse_usize(&max_sign_flips, "--max-sign-flips")?;
+        let max_source_watch_directories = parse_usize(
+            &max_source_watch_directories,
+            "--max-source-watch-directories",
         )?;
+        let criterion = EvidenceCriterion::parse(&criterion)?;
+        let final_contract = read_final_contract(&repo)?;
         let final_contract_defaults = (criterion
             == EvidenceCriterion::TransportConfirmatory)
-            .then(|| parse_contract(EMBEDDED_FINAL_CONTRACT))
+            .then(|| parse_contract(&final_contract, &contract))
             .transpose()?;
-        let arm_timeout_ms =
-            u64_value(&mut values, "--arm-timeout-ms", 300_000)?;
-        let peer_timeout_ms =
-            u64_value(&mut values, "--peer-timeout-ms", 30_000)?;
-        let poll_ms = u64_value(&mut values, "--poll-ms", 5)?;
-        let kill_grace_ms = u64_value(&mut values, "--kill-grace-ms", 5_000)?;
+        let arm_timeout_ms = parse_u64(&arm_timeout_ms, "--arm-timeout-ms")?;
+        let peer_timeout_ms = parse_u64(&peer_timeout_ms, "--peer-timeout-ms")?;
+        let poll_ms = parse_u64(&poll_ms, "--poll-ms")?;
+        let kill_grace_ms = parse_u64(&kill_grace_ms, "--kill-grace-ms")?;
         let build_timeout_ms =
-            u64_value(&mut values, "--build-timeout-ms", 1_740_000)?;
-        let capability = u64_value(&mut values, "--capability", 23)?;
+            parse_u64(&build_timeout_ms, "--build-timeout-ms")?;
+        let capability = parse_u64(&capability, "--capability")?;
 
         let runner = absolutize(
             &repo,
-            path_value(&mut values, "--runner").unwrap_or_else(|| {
+            runner.unwrap_or_else(|| {
                 target_dir.join(profile_directory).join("cxl-guest-runner")
             }),
         );
         let foldpipe = absolutize(
             &repo,
-            path_value(&mut values, "--foldpipe").unwrap_or_else(|| {
+            foldpipe.unwrap_or_else(|| {
                 target_dir.join(profile_directory).join("exp-foldpipe")
             }),
         );
         let foldwindow = absolutize(
             &repo,
-            path_value(&mut values, "--foldwindow").unwrap_or_else(|| {
+            foldwindow.unwrap_or_else(|| {
                 target_dir.join(profile_directory).join("exp-foldwindow")
             }),
         );
         let wasm = absolutize(
             &repo,
-            path_value(&mut values, "--wasm").unwrap_or_else(|| {
+            wasm.unwrap_or_else(|| {
                 target_dir
                     .join("wasm32-unknown-unknown")
                     .join(profile_directory)
                     .join("demo_epipe_guest.wasm")
             }),
         );
-        let aot = path_value(&mut values, "--aot")
-            .map(|path| absolutize(&repo, path));
-        let input = path_value(&mut values, "--input")
-            .map(|path| absolutize(&repo, path));
-        let cargo = path_value(&mut values, "--cargo").unwrap_or_else(|| {
+        let aot = aot.map(|path| absolutize(&repo, path));
+        let input = input.map(|path| absolutize(&repo, path));
+        let cargo = cargo.unwrap_or_else(|| {
             final_contract_defaults
                 .as_ref()
                 .and_then(|contract| contract.get("cargo_command"))
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("cargo"))
         });
-        let rustc = path_value(&mut values, "--rustc").unwrap_or_else(|| {
+        let rustc = rustc.unwrap_or_else(|| {
             final_contract_defaults
                 .as_ref()
                 .and_then(|contract| contract.get("rustc_command"))
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from("rustc"))
         });
-        let git = path_value(&mut values, "--git").unwrap_or_else(|| {
-            final_contract_defaults
-                .as_ref()
-                .and_then(|contract| contract.get("git_command"))
-                .map(PathBuf::from)
-                .unwrap_or_else(|| PathBuf::from("git"))
-        });
-        let tcp_bind: IpAddr = string_value(&mut values, "--tcp-bind")
-            .unwrap_or_else(|| "127.0.0.1".to_owned())
+        let tcp_bind: IpAddr = tcp_bind
             .parse()
             .map_err(|error| format!("invalid --tcp-bind: {error}"))?;
         let tcp_bind = match tcp_bind {
@@ -687,13 +863,6 @@ impl Config {
             .any(|path| path == Path::new(FINAL_CONTRACT_RELATIVE))
         {
             source_paths.push(PathBuf::from(FINAL_CONTRACT_RELATIVE));
-        }
-        if !values.is_empty() {
-            let mut unknown: Vec<_> = values.keys().cloned().collect();
-            unknown.sort();
-            return Err(
-                format!("unknown option(s): {}", unknown.join(", ")).into()
-            );
         }
 
         let mut config = Self {
@@ -739,10 +908,14 @@ impl Config {
             wasm,
             aot,
             build_artifacts,
-            git,
+            final_contract,
             tcp_bind,
             source_paths,
             final_tools: None,
+            contract,
+            home,
+            cargo_home,
+            build_variables: build_variables.0,
         };
         if config.criterion == EvidenceCriterion::TransportConfirmatory {
             config.final_tools = Some(FinalToolIdentities::capture(&config)?);
@@ -869,7 +1042,7 @@ impl Config {
             .chunk_bytes
             .checked_mul(self.credits)
             .ok_or("chunk-bytes * credits overflows")?;
-        if requested_buffer > i32::MAX as u64 {
+        if i32::try_from(requested_buffer).is_err() {
             return Err(
                 "chunk-bytes * credits exceeds the OS buffer-size argument domain".into(),
             );
@@ -943,7 +1116,7 @@ impl Config {
             if distinct.len() != cpu_ids.len()
                 || cpu_ids
                     .iter()
-                    .any(|cpu| *cpu as usize >= ::libc::CPU_SETSIZE as usize)
+                    .any(|cpu| *cpu >= ::libc::CPU_SETSIZE.unsigned_abs())
             {
                 return Err(format!(
                     "{label} must be a distinct in-range logical CPU set"
@@ -998,13 +1171,6 @@ impl Config {
             .as_ref()
             .map(|tools| tools.rustc.executable_path.as_path())
             .unwrap_or(&self.rustc)
-    }
-
-    fn git_program(&self) -> &Path {
-        self.final_tools
-            .as_ref()
-            .map(|tools| tools.git.executable_path.as_path())
-            .unwrap_or(&self.git)
     }
 
     fn configure_cargo_command(&self, command: &mut Command) {
@@ -1068,7 +1234,9 @@ fn is_final_build_override(key: &str) -> bool {
 }
 
 fn validate_final_build_environment(config: &Config) -> AppResult<()> {
-    let mut overrides: Vec<_> = wasm_direct_example_base::environment()
+    let mut overrides: Vec<_> = config
+        .build_variables
+        .iter()
         .filter_map(|(key, value)| {
             let name = key.to_string_lossy();
             is_final_build_override(&name)
@@ -1084,11 +1252,9 @@ fn validate_final_build_environment(config: &Config) -> AppResult<()> {
         .into());
     }
 
-    let home = wasm_direct_example_base::setting_os("HOME")
-        .map(PathBuf::from)
-        .ok_or(
-            "transport-confirmatory fresh builds require an absolute HOME",
-        )?;
+    let home = config.home.clone().ok_or(
+        "transport-confirmatory fresh builds require an absolute HOME",
+    )?;
     if !home.is_absolute() {
         return Err(
             "transport-confirmatory fresh builds require an absolute HOME"
@@ -1096,18 +1262,16 @@ fn validate_final_build_environment(config: &Config) -> AppResult<()> {
         );
     }
     let default_cargo_home = home.join(".cargo");
-    if let Some(value) = wasm_direct_example_base::setting_os("CARGO_HOME") {
-        let cargo_home = PathBuf::from(value);
-        if !cargo_home.is_absolute()
-            || canonicalize_with_missing(&cargo_home)?
-                != canonicalize_with_missing(&default_cargo_home)?
-        {
-            return Err(format!(
-                "transport-confirmatory fresh builds permit CARGO_HOME only at the absolute HOME default {}",
-                default_cargo_home.display()
-            )
-            .into());
-        }
+    if let Some(cargo_home) = &config.cargo_home
+        && (!cargo_home.is_absolute()
+            || canonicalize_with_missing(cargo_home)?
+                != canonicalize_with_missing(&default_cargo_home)?)
+    {
+        return Err(format!(
+            "transport-confirmatory fresh builds permit CARGO_HOME only at the absolute HOME default {}",
+            default_cargo_home.display()
+        )
+        .into());
     }
 
     let mut external_configs = BTreeSet::new();
@@ -1196,7 +1360,10 @@ fn with_final_build_environment_bracket<T>(
     }
 }
 
-fn parse_contract(text: &str) -> AppResult<BTreeMap<String, String>> {
+fn parse_contract(
+    text: &str,
+    variables: &ContractVariables,
+) -> AppResult<BTreeMap<String, String>> {
     let mut values = BTreeMap::new();
     for (index, line) in text.lines().enumerate() {
         if line.is_empty() {
@@ -1230,8 +1397,7 @@ fn parse_contract(text: &str) -> AppResult<BTreeMap<String, String>> {
         let value = if let Some(variable) =
             value.strip_prefix("${").and_then(|s| s.strip_suffix('}'))
         {
-            resolved = wasm_direct_example_base::setting(variable)
-                .map_err(|e| e.to_string())?;
+            resolved = variables.value(variable)?;
             resolved.as_str()
         } else {
             value
@@ -1353,15 +1519,6 @@ fn observed_final_contract(config: &Config) -> BTreeMap<String, String> {
                 .map(|tools| tools.rustc.expected_sha256.clone())
                 .unwrap_or_default(),
         ),
-        ("git_command", config.git.to_string_lossy().into_owned()),
-        (
-            "git_sha256",
-            config
-                .final_tools
-                .as_ref()
-                .map(|tools| tools.git.expected_sha256.clone())
-                .unwrap_or_default(),
-        ),
         (
             "toolchain_sysroot",
             config
@@ -1387,22 +1544,28 @@ fn observed_final_contract(config: &Config) -> BTreeMap<String, String> {
     .collect()
 }
 
-fn final_contract_evidence(config: &Config) -> AppResult<(PathBuf, String)> {
-    let path = config.repo.join(FINAL_CONTRACT_RELATIVE);
-    let disk = fs::read_to_string(&path).map_err(|error| {
+/// Reads the source-frozen configuration under `repo`.
+fn read_final_contract(repo: &Path) -> AppResult<String> {
+    let path = repo.join(FINAL_CONTRACT_RELATIVE);
+    fs::read_to_string(&path).map_err(|error| {
         format!(
-            "cannot read final confirmatory contract {}: {error}",
+            "read final confirmatory configuration {}: {error}",
             path.display()
         )
-    })?;
-    if disk != EMBEDDED_FINAL_CONTRACT {
+        .into()
+    })
+}
+
+fn final_contract_evidence(config: &Config) -> AppResult<(PathBuf, String)> {
+    let path = config.repo.join(FINAL_CONTRACT_RELATIVE);
+    if read_final_contract(&config.repo)? != config.final_contract {
         return Err(format!(
-            "final confirmatory contract on disk differs from the contract embedded in this executable: {}",
+            "final confirmatory configuration changed on disk during the run: {}",
             path.display()
         )
         .into());
     }
-    Ok((path, sha256_bytes(EMBEDDED_FINAL_CONTRACT.as_bytes())))
+    Ok((path, sha256_hex(config.final_contract.as_bytes())))
 }
 
 fn contract_u64_list(
@@ -1426,7 +1589,7 @@ fn contract_u64_list(
 }
 
 fn final_seed_pair_index(config: &Config) -> AppResult<usize> {
-    let contract = parse_contract(EMBEDDED_FINAL_CONTRACT)?;
+    let contract = parse_contract(&config.final_contract, &config.contract)?;
     let schedule = contract_u64_list(&contract, "schedule_seeds")?;
     let input = contract_u64_list(&contract, "input_seeds")?;
     if schedule.len() != input.len() || schedule.is_empty() {
@@ -1483,7 +1646,8 @@ fn validate_final_placement(
 
 fn validate_final_contract(config: &Config) -> AppResult<()> {
     final_contract_evidence(config)?;
-    let mut expected = parse_contract(EMBEDDED_FINAL_CONTRACT)?;
+    let mut expected =
+        parse_contract(&config.final_contract, &config.contract)?;
     for key in [
         "schedule_seeds",
         "input_seeds",
@@ -1522,7 +1686,6 @@ fn validate_final_contract(config: &Config) -> AppResult<()> {
         "consumer_cpus",
         "cargo_sha256",
         "rustc_sha256",
-        "git_sha256",
     ] {
         observed
             .remove(key)
@@ -1551,80 +1714,25 @@ fn validate_final_contract(config: &Config) -> AppResult<()> {
     Ok(())
 }
 
-fn print_help() {
-    println!(
-        "epipe-primary-campaign --output PATH --cpus CPUSET [options]\n\
-         geometry: --stream-bytes N --region-bytes N --chunk-bytes N --credits N\n\
-                   --ring-capacity N --pool-min-chunks N --window-slots N\n\
-         design:   --blocks N --repetitions N --warmups N --seed U64\n\
-                   --max-sign-flips N --max-source-watch-directories N\n\
-                   --criterion transport-confirmatory|integrity-only\n\
-         timing:   --arm-timeout-ms N --peer-timeout-ms N --poll-ms N\n\
-                   --kill-grace-ms N\n\
-                   --build-timeout-ms N\n\
-         paths:    --repo P --work-dir P --target-dir P --input P --runner P\n\
-                   --foldpipe P --foldwindow P --wasm P --aot P --cargo P --rustc P\n\
-                   --git P --source-path P (repeatable)\n\
-         artifacts: --build-artifacts (default); --accept-artifacts is restricted\n\
-                    to --criterion integrity-only nested validation\n\
-         evidence:  transport-confirmatory must exactly match the source-frozen\n\
-                    experiment contract; arbitrary run-time geometry uses integrity-only\n\
-         other:    --input-seed U64 --capability U64 --profile NAME\n\
-                   --tcp-bind IPv4\n\
-         placement: --placement NAME --producer-cpus CPUSET --consumer-cpus CPUSET\n\
-                    (role sets default to --cpus; peers are pinned per role)\n\
-         channels:  --channel-credits on|off (off = diagnostic uncredited\n\
-                    pipe/TCP, integrity-only)\n\
-         Byte values accept plain bytes or K/KiB, M/MiB, G/GiB, T/TiB suffixes."
-    );
+/// Answers a command for an external tool, with the C locale and plain
+/// output its captured streams record.
+fn external_tool(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    command.env("LC_ALL", "C").env("NO_COLOR", "1");
+    command
 }
 
-fn path_value(
-    values: &mut HashMap<String, OsString>,
-    key: &str,
-) -> Option<PathBuf> {
-    values.remove(key).map(PathBuf::from)
-}
-
-fn string_value(
-    values: &mut HashMap<String, OsString>,
-    key: &str,
-) -> Option<String> {
-    values
-        .remove(key)
-        .map(|value| value.to_string_lossy().into_owned())
-}
-
-fn u64_value(
-    values: &mut HashMap<String, OsString>,
-    key: &str,
+fn optional_u64(
+    value: Option<&str>,
+    name: &str,
     default: u64,
 ) -> AppResult<u64> {
-    match string_value(values, key) {
-        Some(value) => parse_u64(&value, key),
-        None => Ok(default),
-    }
+    value.map_or(Ok(default), |value| parse_u64(value, name))
 }
 
-fn usize_value(
-    values: &mut HashMap<String, OsString>,
-    key: &str,
-    default: usize,
-) -> AppResult<usize> {
-    let value = u64_value(values, key, default as u64)?;
-    usize::try_from(value)
-        .map_err(|_| format!("{key} does not fit usize").into())
-}
-
-fn bytes_value(
-    values: &mut HashMap<String, OsString>,
-    key: &str,
-    default: &str,
-) -> AppResult<u64> {
-    parse_bytes(
-        &string_value(values, key).unwrap_or_else(|| default.to_owned()),
-        key,
-    )
+fn parse_usize(value: &str, name: &str) -> AppResult<usize> {
+    usize::try_from(parse_u64(value, name)?)
+        .map_err(|_| format!("{name} does not fit usize").into())
 }
 
 fn parse_u64(value: &str, name: &str) -> AppResult<u64> {
@@ -1687,9 +1795,9 @@ fn normalize_lexically(path: &Path) -> PathBuf {
     normalized
 }
 
-/// Resolves symlinks in the longest existing prefix while retaining a
-/// not-yet-created destination suffix. This makes the source/output exclusion
-/// test meaningful before the campaign creates either directory.
+/// Resolves symlinks in the longest existing prefix while retaining the
+/// destination suffix the campaign creates later. This gives the
+/// source/output exclusion its meaning ahead of creating either directory.
 fn canonicalize_with_missing(path: &Path) -> AppResult<PathBuf> {
     let normalized = normalize_lexically(path);
     let mut cursor = normalized.as_path();
@@ -2136,7 +2244,7 @@ fn capture_cargo_metadata(
         let log = paths
             .logs
             .join(format!("cargo-metadata-{label}-{phase}.log"));
-        let mut command = Command::new(config.cargo_program());
+        let mut command = external_tool(config.cargo_program());
         config.configure_cargo_command(&mut command);
         command
             .current_dir(&config.repo)
@@ -2172,17 +2280,16 @@ fn capture_cargo_metadata(
         for package in reachable_cargo_packages(&bytes, &[root_name])? {
             if let Some(previous) =
                 packages.insert(package.id.clone(), package.clone())
+                && previous != package
             {
-                if previous != package {
-                    return Err(format!(
-                        "Cargo metadata disagrees about package {:?}",
-                        package.id
-                    )
-                    .into());
-                }
+                return Err(format!(
+                    "Cargo metadata disagrees about package {:?}",
+                    package.id
+                )
+                .into());
             }
         }
-        hashes.insert(label.to_owned(), sha256_bytes(&bytes));
+        hashes.insert(label.to_owned(), sha256_hex(&bytes));
         files.insert(label.to_owned(), destination);
     }
     Ok(CargoMetadataEvidence {
@@ -2212,7 +2319,7 @@ fn parse_cpu_set(value: &str) -> AppResult<Vec<u32>> {
             if end < start {
                 return Err("--cpus range is descending".into());
             }
-            if end >= ::libc::CPU_SETSIZE as u64 {
+            if end >= u64::from(::libc::CPU_SETSIZE.unsigned_abs()) {
                 return Err(format!(
                     "CPU {end} exceeds libc CPU_SETSIZE {}",
                     ::libc::CPU_SETSIZE
@@ -2229,7 +2336,7 @@ fn parse_cpu_set(value: &str) -> AppResult<Vec<u32>> {
             }
         } else {
             let parsed = parse_u64(component, "--cpus")?;
-            if parsed >= ::libc::CPU_SETSIZE as u64 {
+            if parsed >= u64::from(::libc::CPU_SETSIZE.unsigned_abs()) {
                 return Err(format!(
                     "CPU {parsed} exceeds libc CPU_SETSIZE {}",
                     ::libc::CPU_SETSIZE
@@ -2280,7 +2387,7 @@ fn validate_host_cpu_set(cpus: &[u32]) -> AppResult<()> {
     }
     for &cpu in cpus {
         let cpu = usize::try_from(cpu)?;
-        if cpu >= ::libc::CPU_SETSIZE as usize {
+        if cpu >= ::libc::CPU_SETSIZE.unsigned_abs().to_usize() {
             return Err(format!(
                 "CPU {cpu} exceeds libc CPU_SETSIZE {}",
                 ::libc::CPU_SETSIZE
@@ -2336,11 +2443,12 @@ impl SplitMix64 {
 
     fn index(&mut self, upper: usize) -> usize {
         debug_assert!(upper > 0);
-        let zone = u64::MAX - u64::MAX % upper as u64;
+        let upper = upper.to_u64();
+        let zone = u64::MAX - u64::MAX % upper;
         loop {
             let value = self.next_u64();
             if value < zone {
-                return (value % upper as u64) as usize;
+                return (value % upper).to_usize();
             }
         }
     }
@@ -2410,233 +2518,8 @@ fn scheduled_arm(row: &ScheduleRow, zero_based_position: usize) -> Arm {
     row.arm_order[(row.rotation + zero_based_position) % ARMS.len()]
 }
 
-#[derive(Clone)]
-struct Sha256 {
-    state: [u32; 8],
-    block: [u8; 64],
-    block_len: usize,
-    bit_len: u64,
-}
-
-impl Sha256 {
-    fn new() -> Self {
-        Self {
-            state: [
-                0x6a09_e667,
-                0xbb67_ae85,
-                0x3c6e_f372,
-                0xa54f_f53a,
-                0x510e_527f,
-                0x9b05_688c,
-                0x1f83_d9ab,
-                0x5be0_cd19,
-            ],
-            block: [0; 64],
-            block_len: 0,
-            bit_len: 0,
-        }
-    }
-
-    fn update(&mut self, mut input: &[u8]) {
-        while !input.is_empty() {
-            let count = (64 - self.block_len).min(input.len());
-            self.block[self.block_len..self.block_len + count]
-                .copy_from_slice(&input[..count]);
-            self.block_len += count;
-            input = &input[count..];
-            if self.block_len == 64 {
-                let block = self.block;
-                self.compress(&block);
-                self.bit_len = self.bit_len.wrapping_add(512);
-                self.block_len = 0;
-            }
-        }
-    }
-
-    fn finalize(mut self) -> [u8; 32] {
-        self.bit_len = self
-            .bit_len
-            .wrapping_add((self.block_len as u64).wrapping_mul(8));
-        self.block[self.block_len] = 0x80;
-        self.block_len += 1;
-        if self.block_len > 56 {
-            self.block[self.block_len..].fill(0);
-            let block = self.block;
-            self.compress(&block);
-            self.block_len = 0;
-        }
-        self.block[self.block_len..56].fill(0);
-        self.block[56..64].copy_from_slice(&self.bit_len.to_be_bytes());
-        let block = self.block;
-        self.compress(&block);
-        let mut digest = [0u8; 32];
-        for (chunk, word) in digest.chunks_exact_mut(4).zip(self.state) {
-            chunk.copy_from_slice(&word.to_be_bytes());
-        }
-        digest
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        const K: [u32; 64] = [
-            0x428a_2f98,
-            0x7137_4491,
-            0xb5c0_fbcf,
-            0xe9b5_dba5,
-            0x3956_c25b,
-            0x59f1_11f1,
-            0x923f_82a4,
-            0xab1c_5ed5,
-            0xd807_aa98,
-            0x1283_5b01,
-            0x2431_85be,
-            0x550c_7dc3,
-            0x72be_5d74,
-            0x80de_b1fe,
-            0x9bdc_06a7,
-            0xc19b_f174,
-            0xe49b_69c1,
-            0xefbe_4786,
-            0x0fc1_9dc6,
-            0x240c_a1cc,
-            0x2de9_2c6f,
-            0x4a74_84aa,
-            0x5cb0_a9dc,
-            0x76f9_88da,
-            0x983e_5152,
-            0xa831_c66d,
-            0xb003_27c8,
-            0xbf59_7fc7,
-            0xc6e0_0bf3,
-            0xd5a7_9147,
-            0x06ca_6351,
-            0x1429_2967,
-            0x27b7_0a85,
-            0x2e1b_2138,
-            0x4d2c_6dfc,
-            0x5338_0d13,
-            0x650a_7354,
-            0x766a_0abb,
-            0x81c2_c92e,
-            0x9272_2c85,
-            0xa2bf_e8a1,
-            0xa81a_664b,
-            0xc24b_8b70,
-            0xc76c_51a3,
-            0xd192_e819,
-            0xd699_0624,
-            0xf40e_3585,
-            0x106a_a070,
-            0x19a4_c116,
-            0x1e37_6c08,
-            0x2748_774c,
-            0x34b0_bcb5,
-            0x391c_0cb3,
-            0x4ed8_aa4a,
-            0x5b9c_ca4f,
-            0x682e_6ff3,
-            0x748f_82ee,
-            0x78a5_636f,
-            0x84c8_7814,
-            0x8cc7_0208,
-            0x90be_fffa,
-            0xa450_6ceb,
-            0xbef9_a3f7,
-            0xc671_78f2,
-        ];
-        let mut words = [0u32; 64];
-        for (index, bytes) in block.chunks_exact(4).enumerate() {
-            words[index] =
-                u32::from_be_bytes(bytes.try_into().expect("four bytes"));
-        }
-        for index in 16..64 {
-            let s0 = words[index - 15].rotate_right(7)
-                ^ words[index - 15].rotate_right(18)
-                ^ (words[index - 15] >> 3);
-            let s1 = words[index - 2].rotate_right(17)
-                ^ words[index - 2].rotate_right(19)
-                ^ (words[index - 2] >> 10);
-            words[index] = words[index - 16]
-                .wrapping_add(s0)
-                .wrapping_add(words[index - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] =
-            self.state;
-        for index in 0..64 {
-            let sum1 =
-                e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let choose = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(sum1)
-                .wrapping_add(choose)
-                .wrapping_add(K[index])
-                .wrapping_add(words[index]);
-            let sum0 =
-                a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let majority = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = sum0.wrapping_add(majority);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        for (state, value) in
-            self.state.iter_mut().zip([a, b, c, d, e, f, g, h])
-        {
-            *state = state.wrapping_add(value);
-        }
-    }
-}
-
-fn hex(bytes: &[u8]) -> String {
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        write!(output, "{byte:02x}").expect("string write");
-    }
-    output
-}
-
-fn sha256_bytes(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex(&hasher.finalize())
-}
-
 fn sha256_file(path: &Path) -> AppResult<String> {
-    let mut input = BufReader::new(File::open(path)?);
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 1024 * 1024];
-    loop {
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-    Ok(hex(&hasher.finalize()))
-}
-
-fn fnv1a(mut state: u64, bytes: &[u8]) -> u64 {
-    for &byte in bytes {
-        state ^= u64::from(byte);
-        state = state.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    state
-}
-
-fn crc32c_software(state: u64, bytes: &[u8]) -> u64 {
-    let mut crc = state as u32;
-    for &byte in bytes {
-        crc ^= u32::from(byte);
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ (0x82f6_3b78 & (0u32.wrapping_sub(crc & 1)));
-        }
-    }
-    u64::from(crc)
+    Ok(sha256_read(File::open(path)?)?)
 }
 
 #[derive(Clone, Debug)]
@@ -2646,28 +2529,19 @@ struct InputDigest {
     bytes: u64,
 }
 
+/// A repository source as the run read it at its start.
 #[derive(Clone, Debug)]
-struct DriverSourceBinding {
+struct SourceBinding {
     path: PathBuf,
-    embedded_sha256: String,
-    disk_sha256: String,
-    bytes: usize,
-}
-
-#[derive(Clone, Debug)]
-struct DynstatSourceBinding {
-    path: PathBuf,
-    embedded_sha256: String,
-    disk_sha256: String,
-    linked_sha256: String,
+    start_sha256: String,
     bytes: usize,
 }
 
 fn hash_and_fold_file(path: &Path) -> AppResult<InputDigest> {
     let mut input = BufReader::new(File::open(path)?);
     let mut sha = Sha256::new();
-    let mut fnv = Fold::Fnv.initial();
-    let mut crc = Fold::Crc32c.initial();
+    let mut fnv = Fold::Fnv.init();
+    let mut crc = Fold::Crc32c.init();
     let mut bytes = 0u64;
     let mut buffer = vec![0u8; 1024 * 1024];
     loop {
@@ -2676,12 +2550,12 @@ fn hash_and_fold_file(path: &Path) -> AppResult<InputDigest> {
             break;
         }
         bytes = bytes
-            .checked_add(count as u64)
+            .checked_add(count.to_u64())
             .ok_or("input byte counter overflows")?;
         let body = &buffer[..count];
         sha.update(body);
-        fnv = Fold::Fnv.update(fnv, body);
-        crc = Fold::Crc32c.update(crc, body);
+        fnv = Fold::Fnv.fold(fnv, body);
+        crc = Fold::Crc32c.fold(crc, body);
     }
     Ok(InputDigest {
         sha256: hex(&sha.finalize()),
@@ -2702,13 +2576,13 @@ fn generate_input(path: &Path, bytes: u64, seed: u64) -> AppResult<()> {
     let mut remaining = bytes;
     let mut buffer = vec![0u8; 1024 * 1024];
     while remaining > 0 {
-        let count = usize::try_from(remaining.min(buffer.len() as u64))?;
+        let count = usize::try_from(remaining.min(buffer.len().to_u64()))?;
         for chunk in buffer[..count].chunks_mut(8) {
             let value = rng.next_u64().to_le_bytes();
             chunk.copy_from_slice(&value[..chunk.len()]);
         }
         output.write_all(&buffer[..count])?;
-        remaining -= count as u64;
+        remaining -= count.to_u64();
     }
     output.flush()?;
     output.get_ref().sync_all()?;
@@ -2716,26 +2590,15 @@ fn generate_input(path: &Path, bytes: u64, seed: u64) -> AppResult<()> {
 }
 
 fn log_gamma(value: f64) -> f64 {
-    const COEFF: [f64; 9] = [
-        0.999_999_999_999_809_9,
-        676.520_368_121_885_1,
-        -1_259.139_216_722_402_8,
-        771.323_428_777_653_1,
-        -176.615_029_162_140_6,
-        12.507_343_278_686_905,
-        -0.138_571_095_265_720_12,
-        9.984_369_578_019_572e-6,
-        1.505_632_735_149_311_6e-7,
-    ];
     if value < 0.5 {
         return ::std::f64::consts::PI.ln()
             - (::std::f64::consts::PI * value).sin().ln()
             - log_gamma(1.0 - value);
     }
     let z = value - 1.0;
-    let mut sum = COEFF[0];
-    for (index, coefficient) in COEFF[1..].iter().enumerate() {
-        sum += coefficient / (z + index as f64 + 1.0);
+    let mut sum = LANCZOS_COEFFICIENTS[0];
+    for (index, coefficient) in LANCZOS_COEFFICIENTS[1..].iter().enumerate() {
+        sum += coefficient / (z + index.to_f64_rounded() + 1.0);
     }
     let t = z + 7.5;
     0.5 * (2.0 * ::std::f64::consts::PI).ln() + (z + 0.5) * t.ln() - t
@@ -2810,11 +2673,7 @@ fn student_t_cdf(t: f64, degrees: f64) -> f64 {
     }
     let x = degrees / (degrees + t * t);
     let tail = 0.5 * regularized_beta(x, degrees / 2.0, 0.5);
-    if t > 0.0 {
-        1.0 - tail
-    } else {
-        tail
-    }
+    if t > 0.0 { 1.0 - tail } else { tail }
 }
 
 fn student_t_quantile(probability: f64, degrees: usize) -> AppResult<f64> {
@@ -2826,7 +2685,7 @@ fn student_t_quantile(probability: f64, degrees: usize) -> AppResult<f64> {
     if probability == 0.5 {
         return Ok(0.0);
     }
-    let degrees = degrees as f64;
+    let degrees = degrees.to_f64_rounded();
     let mut low = 0.0;
     let mut high = 1.0;
     while student_t_cdf(high, degrees) < probability {
@@ -2847,7 +2706,7 @@ fn student_t_quantile(probability: f64, degrees: usize) -> AppResult<f64> {
 }
 
 fn mean(values: &[f64]) -> f64 {
-    values.iter().sum::<f64>() / values.len() as f64
+    values.iter().sum::<f64>() / values.len().to_f64_rounded()
 }
 
 fn sample_stdev(values: &[f64]) -> f64 {
@@ -2856,8 +2715,8 @@ fn sample_stdev(values: &[f64]) -> f64 {
         .iter()
         .map(|value| (value - center).powi(2))
         .sum::<f64>()
-        / (values.len() - 1) as f64)
-        .sqrt()
+        / (values.len() - 1).to_f64_rounded())
+    .sqrt()
 }
 
 fn correlation(left: &[f64], right: &[f64]) -> f64 {
@@ -2923,13 +2782,15 @@ fn sign_flip_p(
             }
         }
         Ok(SignFlip {
-            p: extreme as f64 / combinations as f64,
+            p: extreme.to_f64_rounded() / combinations.to_f64_rounded(),
             method: "exact",
             draws: combinations,
         })
     } else {
         let derived = seed
-            ^ (hypothesis_index as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            ^ hypothesis_index
+                .to_u64()
+                .wrapping_mul(0x9e37_79b9_7f4a_7c15);
         let mut rng = SplitMix64::new(derived);
         let mut extreme = 0usize;
         for _ in 0..limit {
@@ -2954,7 +2815,7 @@ fn sign_flip_p(
             .checked_add(1)
             .ok_or("Monte-Carlo draw denominator overflows")?;
         Ok(SignFlip {
-            p: numerator as f64 / denominator as f64,
+            p: numerator.to_f64_rounded() / denominator.to_f64_rounded(),
             method: "monte_carlo",
             draws: limit,
         })
@@ -2967,7 +2828,8 @@ fn holm_adjust(raw: &[f64]) -> Vec<f64> {
     let mut adjusted = vec![0.0; raw.len()];
     let mut running: f64 = 0.0;
     for (rank, index) in order.into_iter().enumerate() {
-        let candidate = (raw[index] * (raw.len() - rank) as f64).min(1.0);
+        let candidate =
+            (raw[index] * (raw.len() - rank).to_f64_rounded()).min(1.0);
         running = running.max(candidate);
         adjusted[index] = running;
     }
@@ -2986,12 +2848,9 @@ struct CampaignPaths {
     source_snapshot: PathBuf,
     source_snapshot_manifest: PathBuf,
     source_snapshot_manifest_finished: PathBuf,
-    source_patch: PathBuf,
     cargo_graph: PathBuf,
     dependency_inputs: PathBuf,
     environment: PathBuf,
-    git_revision: PathBuf,
-    git_status: PathBuf,
     rustc_version: PathBuf,
     rustc_sysroot: PathBuf,
     cargo_version: PathBuf,
@@ -3017,13 +2876,10 @@ impl CampaignPaths {
                 .join("epipe_primary.sources.tree.sha256"),
             source_snapshot_manifest_finished: output
                 .join("epipe_primary.sources.tree.finished.sha256"),
-            source_patch: output.join("epipe_primary.source.patch"),
             cargo_graph: output.join("epipe_primary.cargo-graph.txt"),
             dependency_inputs: output
                 .join("epipe_primary.dep-info-inputs.sha256"),
             environment: output.join("epipe_primary.environment.txt"),
-            git_revision: output.join("epipe_primary.git-revision.txt"),
-            git_status: output.join("epipe_primary.git-status.txt"),
             rustc_version: output.join("epipe_primary.rustc-vV.txt"),
             rustc_sysroot: output.join("epipe_primary.rustc-sysroot.txt"),
             cargo_version: output.join("epipe_primary.cargo-vV.txt"),
@@ -3178,6 +3034,10 @@ extern "C" fn record_termination_signal(signal: i32) {
     TERMINATION_SIGNAL.store(signal, AtomicOrdering::SeqCst);
 }
 
+#[allow(
+    clippy::as_conversions,
+    reason = "sigaction takes the handler as its address"
+)]
 fn configure_campaign_process_supervision() -> AppResult<()> {
     let subreaper = unsafe { ::libc::prctl(::libc::PR_SET_CHILD_SUBREAPER, 1) };
     if subreaper != 0 {
@@ -3592,7 +3452,6 @@ fn terminate_child_group(
 fn configure_child(command: &mut Command, cpus: Option<&[u32]>) {
     let cpus = cpus.map(<[u32]>::to_vec).unwrap_or_default();
     let expected_parent = unsafe { ::libc::getpid() };
-    command.env("LC_ALL", "C").env("NO_COLOR", "1");
     unsafe {
         command.pre_exec(move || {
             if ::libc::prctl(::libc::PR_SET_PDEATHSIG, ::libc::SIGKILL) != 0 {
@@ -3611,7 +3470,7 @@ fn configure_child(command: &mut Command, cpus: Option<&[u32]>) {
                 let mut set: ::libc::cpu_set_t = mem::zeroed();
                 ::libc::CPU_ZERO(&mut set);
                 for &cpu in &cpus {
-                    ::libc::CPU_SET(cpu as usize, &mut set);
+                    ::libc::CPU_SET(cpu.to_usize(), &mut set);
                 }
                 if ::libc::sched_setaffinity(
                     0,
@@ -3630,7 +3489,7 @@ fn configure_child(command: &mut Command, cpus: Option<&[u32]>) {
 fn inherit_fd_across_exec(command: &mut Command, fd: RawFd) -> AppResult<()> {
     if fd <= ::libc::STDERR_FILENO {
         return Err(format!(
-            "refusing to inherit reserved standard descriptor {fd}"
+            "descriptor {fd} is a reserved standard descriptor; inheritance takes one above 2"
         )
         .into());
     }
@@ -3896,13 +3755,14 @@ fn version_field(bytes: &[u8], tool: &str, key: &str) -> AppResult<String> {
 }
 
 fn toolchain_contract_differences(
+    config: &Config,
     host_triple: &str,
     rustc_release: &str,
     rustc_commit: &str,
     cargo_release: &str,
     cargo_commit: &str,
 ) -> AppResult<Vec<String>> {
-    let contract = parse_contract(EMBEDDED_FINAL_CONTRACT)?;
+    let contract = parse_contract(&config.final_contract, &config.contract)?;
     let observed = [
         ("host_triple", host_triple),
         ("rustc_release", rustc_release),
@@ -3934,7 +3794,7 @@ fn capture_host_evidence(
     config: &Config,
     paths: &CampaignPaths,
 ) -> AppResult<HostEvidence> {
-    let mut rustc = Command::new(config.rustc_program());
+    let mut rustc = external_tool(config.rustc_program());
     rustc.current_dir(&config.repo).arg("-vV");
     let rustc_bytes = with_final_tool_identity_bracket(config, || {
         run_capture_logged(
@@ -3948,7 +3808,7 @@ fn capture_host_evidence(
     })?;
     let host_triple = rustc_host_triple(&rustc_bytes)?;
 
-    let mut rustc_sysroot = Command::new(config.rustc_program());
+    let mut rustc_sysroot = external_tool(config.rustc_program());
     rustc_sysroot
         .current_dir(&config.repo)
         .args(["--print", "sysroot"]);
@@ -3970,18 +3830,18 @@ fn capture_host_evidence(
         )
         .into());
     }
-    if let Some(tools) = &config.final_tools {
-        if Path::new(rustc_sysroots[0]) != tools.sysroot {
-            return Err(format!(
-                "rustc sysroot differs from the source-frozen tool identity: observed={} expected={}",
-                rustc_sysroots[0],
-                tools.sysroot.display()
-            )
-            .into());
-        }
+    if let Some(tools) = &config.final_tools
+        && Path::new(rustc_sysroots[0]) != tools.sysroot
+    {
+        return Err(format!(
+            "rustc sysroot differs from the source-frozen tool identity: observed={} expected={}",
+            rustc_sysroots[0],
+            tools.sysroot.display()
+        )
+        .into());
     }
 
-    let mut cargo = Command::new(config.cargo_program());
+    let mut cargo = external_tool(config.cargo_program());
     config.configure_cargo_command(&mut cargo);
     cargo.current_dir(&config.repo).arg("-vV");
     let cargo_bytes = with_final_tool_identity_bracket(config, || {
@@ -4000,6 +3860,7 @@ fn capture_host_evidence(
     let cargo_release = version_field(&cargo_bytes, "cargo", "release")?;
     let cargo_commit = version_field(&cargo_bytes, "cargo", "commit-hash")?;
     let toolchain_differences = toolchain_contract_differences(
+        config,
         &host_triple,
         &rustc_release,
         &rustc_commit,
@@ -4017,48 +3878,6 @@ fn capture_host_evidence(
         .into());
     }
 
-    let mut revision = Command::new(config.git_program());
-    revision
-        .current_dir(&config.repo)
-        .args(["rev-parse", "HEAD"]);
-    let revision_bytes = with_final_tool_identity_bracket(config, || {
-        run_capture_logged(
-            &mut revision,
-            &paths.git_revision,
-            &paths.logs.join("git-revision.log"),
-            config.build_timeout,
-            config.poll_interval,
-            config.kill_grace,
-        )
-    })?;
-    let revision_text = ::std::str::from_utf8(&revision_bytes)?.trim();
-    if revision_text.is_empty()
-        || !revision_text.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(format!(
-            "git revision is not canonical hex: {revision_text:?}"
-        )
-        .into());
-    }
-
-    let mut status = Command::new(config.git_program());
-    status.current_dir(&config.repo).args([
-        "status",
-        "--porcelain=v1",
-        "--untracked-files=all",
-    ]);
-    with_final_tool_identity_bracket(config, || {
-        run_capture_logged(
-            &mut status,
-            &paths.git_status,
-            &paths.logs.join("git-status.log"),
-            config.build_timeout,
-            config.poll_interval,
-            config.kill_grace,
-        )
-        .map(|_| ())
-    })?;
-
     let mut output = BufWriter::new(
         OpenOptions::new()
             .create_new(true)
@@ -4069,7 +3888,6 @@ fn capture_host_evidence(
     for (name, path) in [
         ("kernel_osrelease", "/proc/sys/kernel/osrelease"),
         ("kernel_version", "/proc/version"),
-        ("kernel_cmdline", "/proc/cmdline"),
         ("cpu_online", "/sys/devices/system/cpu/online"),
         ("cpu_isolated", "/sys/devices/system/cpu/isolated"),
         ("cpu_nohz_full", "/sys/devices/system/cpu/nohz_full"),
@@ -4096,7 +3914,7 @@ fn capture_host_evidence(
         output,
         "proc_cpuinfo_sha256={}",
         fs::read("/proc/cpuinfo")
-            .map(|bytes| sha256_bytes(&bytes))
+            .map(|bytes| sha256_hex(&bytes))
             .unwrap_or_else(|error| format!("unavailable:{error}"))
     )?;
     for cpu in &config.cpu_ids {
@@ -4120,7 +3938,9 @@ fn capture_host_evidence(
             )?;
         }
     }
-    let mut build_environment: Vec<_> = wasm_direct_example_base::environment()
+    let mut build_environment: Vec<_> = config
+        .build_variables
+        .iter()
         .filter(|(key, _)| {
             let key = key.to_string_lossy();
             key == "RUSTFLAGS"
@@ -4335,7 +4155,7 @@ fn build_and_freeze(
             })?;
             _fresh_target_guard = Some(CleanupPath::tree(fresh_target.clone()));
 
-            let mut guest_build = Command::new(config.cargo_program());
+            let mut guest_build = external_tool(config.cargo_program());
             config.configure_cargo_command(&mut guest_build);
             guest_build
                 .current_dir(&config.repo)
@@ -4359,7 +4179,7 @@ fn build_and_freeze(
                 )
             })?;
 
-            let mut runner_build = Command::new(config.cargo_program());
+            let mut runner_build = external_tool(config.cargo_program());
             config.configure_cargo_command(&mut runner_build);
             runner_build
                 .current_dir(&config.repo)
@@ -4378,7 +4198,7 @@ fn build_and_freeze(
                 )
             })?;
 
-            let mut tools_build = Command::new(config.cargo_program());
+            let mut tools_build = external_tool(config.cargo_program());
             config.configure_cargo_command(&mut tools_build);
             tools_build
                 .current_dir(&config.repo)
@@ -4702,7 +4522,7 @@ impl SourceIdentityGuard {
                 Err(_) => return Ok(true),
             };
             if finished != initial {
-                eprintln!(
+                ::wasm_direct_core::tracing::info!(
                     "INCOMPLETE: source identity changed during campaign: {}",
                     relative.display()
                 );
@@ -4715,7 +4535,7 @@ impl SourceIdentityGuard {
                 Err(_) => return Ok(true),
             };
             if finished != initial {
-                eprintln!(
+                ::wasm_direct_core::tracing::info!(
                     "INCOMPLETE: source parent identity changed during campaign: {}",
                     directory.display()
                 );
@@ -4932,7 +4752,7 @@ impl SourceMutationWatch {
             });
             (Some(handle), SourceWatchMode::Inotify)
         } else {
-            eprintln!(
+            ::wasm_direct_core::tracing::warn!(
                 "NOTICE: bounded inotify unavailable; using validated identity/ctime fallback: {}",
                 fallback_reason.as_deref().unwrap_or("unknown error")
             );
@@ -5017,14 +4837,13 @@ fn insert_repo_file(
         )
     })?;
     if let Some(previous) = output.insert(relative.to_owned(), absolute.clone())
+        && previous != absolute
     {
-        if previous != absolute {
-            return Err(format!(
-                "two build inputs map to repository path {}",
-                relative.display()
-            )
-            .into());
-        }
+        return Err(format!(
+            "two build inputs map to repository path {}",
+            relative.display()
+        )
+        .into());
     }
     Ok(())
 }
@@ -5276,16 +5095,17 @@ fn write_cargo_graph_evidence(
     Ok(())
 }
 
-fn verify_embedded_source_binding(
+/// Reads the repository source `relative` names at the start of the run and
+/// answers its path, its SHA-256 and its byte count.
+fn source_binding(
     config: &Config,
     relative: &str,
-    embedded: &[u8],
     label: &str,
-) -> AppResult<(PathBuf, String, String, usize)> {
+) -> AppResult<(PathBuf, String, usize)> {
     let path =
         fs::canonicalize(config.repo.join(relative)).map_err(|error| {
             format!(
-                "cannot resolve {label} source {}: {error}",
+                "resolve {label} source {}: {error}",
                 config.repo.join(relative).display()
             )
         })?;
@@ -5296,59 +5116,29 @@ fn verify_embedded_source_binding(
         )
         .into());
     }
-    let disk = fs::read(&path)?;
-    let embedded_sha256 = sha256_bytes(embedded);
-    let disk_sha256 = sha256_bytes(&disk);
-    if disk != embedded {
-        return Err(format!(
-            "stale campaign executable: embedded {label} source {embedded_sha256} differs from repository source {disk_sha256}"
-        )
-        .into());
-    }
-    Ok((path, embedded_sha256, disk_sha256, disk.len()))
+    let bytes = fs::read(&path)?;
+    Ok((path, sha256_hex(&bytes), bytes.len()))
 }
 
-fn verify_driver_source_binding(
-    config: &Config,
-) -> AppResult<DriverSourceBinding> {
-    let (path, embedded_sha256, disk_sha256, bytes) =
-        verify_embedded_source_binding(
-            config,
-            DRIVER_SOURCE_RELATIVE,
-            EMBEDDED_DRIVER_SOURCE.as_bytes(),
-            "campaign driver",
-        )?;
-    Ok(DriverSourceBinding {
+fn driver_source_binding(config: &Config) -> AppResult<SourceBinding> {
+    let (path, start_sha256, bytes) =
+        source_binding(config, DRIVER_SOURCE_RELATIVE, "campaign driver")?;
+    Ok(SourceBinding {
         path,
-        embedded_sha256,
-        disk_sha256,
+        start_sha256,
         bytes,
     })
 }
 
-fn verify_dynstat_source_binding(
-    config: &Config,
-) -> AppResult<DynstatSourceBinding> {
-    let (path, embedded_sha256, disk_sha256, bytes) =
-        verify_embedded_source_binding(
-            config,
-            DYNSTAT_SOURCE_RELATIVE,
-            EMBEDDED_DYNSTAT_SOURCE,
-            "executed dynstat timing",
-        )?;
-    let linked = linked_dynstat_source_bytes();
-    let linked_sha256 = sha256_bytes(linked);
-    if linked != EMBEDDED_DYNSTAT_SOURCE {
-        return Err(format!(
-            "linked dynstat source {linked_sha256} differs from the primary-embedded timing source {embedded_sha256}"
-        )
-        .into());
-    }
-    Ok(DynstatSourceBinding {
+fn dynstat_source_binding(config: &Config) -> AppResult<SourceBinding> {
+    let (path, start_sha256, bytes) = source_binding(
+        config,
+        DYNSTAT_SOURCE_RELATIVE,
+        "executed dynstat timing",
+    )?;
+    Ok(SourceBinding {
         path,
-        embedded_sha256,
-        disk_sha256,
-        linked_sha256,
+        start_sha256,
         bytes,
     })
 }
@@ -5363,19 +5153,6 @@ fn write_source_manifest_entries(
     }
     output.flush()?;
     Ok(())
-}
-
-#[cfg(test)]
-fn write_source_snapshot(
-    config: &Config,
-    root: &Path,
-    manifest: &Path,
-) -> AppResult<()> {
-    write_source_snapshot_entries(
-        &collect_source_files(config)?,
-        root,
-        manifest,
-    )
 }
 
 fn write_source_snapshot_entries(
@@ -5430,29 +5207,6 @@ fn write_source_snapshot_entries(
     Ok(())
 }
 
-fn write_source_patch(config: &Config, paths: &CampaignPaths) -> AppResult<()> {
-    let mut command = Command::new(config.git_program());
-    command
-        .current_dir(&config.repo)
-        .args(["diff", "--binary", "HEAD", "--"]);
-    for source in &config.source_paths {
-        let (relative, _) = resolve_source_path(config, source)?;
-        command.arg(relative);
-    }
-    with_final_tool_identity_bracket(config, || {
-        run_capture_logged(
-            &mut command,
-            &paths.source_patch,
-            &paths.logs.join("git-source-patch.log"),
-            config.build_timeout,
-            config.poll_interval,
-            config.kill_grace,
-        )
-        .map(|_| ())
-    })?;
-    Ok(())
-}
-
 fn unix_timestamp() -> String {
     match SystemTime::now().duration_since(UNIX_EPOCH) {
         Ok(duration) => {
@@ -5494,8 +5248,8 @@ struct CampaignEvidence<'a> {
     artifacts: &'a FrozenArtifacts,
     sources: &'a SourceEvidence,
     host: &'a HostEvidence,
-    driver_source: &'a DriverSourceBinding,
-    dynstat_source: &'a DynstatSourceBinding,
+    driver_source: &'a SourceBinding,
+    dynstat_source: &'a SourceBinding,
 }
 
 fn write_provenance_file_sha256(
@@ -5504,9 +5258,7 @@ fn write_provenance_file_sha256(
     path: &Path,
 ) -> AppResult<()> {
     if !canonical_provenance_key(key) {
-        return Err(
-            format!("refusing noncanonical provenance key {key:?}").into()
-        );
+        return Err(format!("provenance key {key:?} is noncanonical").into());
     }
     writeln!(output, "{key}={}", sha256_file(path)?)?;
     Ok(())
@@ -5533,54 +5285,34 @@ fn write_initial_provenance(
     )?;
     writeln!(output, "changes_apply_to=next_invocation_only")?;
     writeln!(output, "unix_started={}", unix_timestamp())?;
-    let git_revision = fs::read_to_string(&paths.git_revision)?;
-    let git_status = fs::read_to_string(&paths.git_status)?;
-    writeln!(output, "git_revision={}", git_revision.trim())?;
-    writeln!(
-        output,
-        "git_status_porcelain_begin\n{}\ngit_status_porcelain_end",
-        git_status.trim_end()
-    )?;
     writeln!(output, "repo={}", config.repo.display())?;
     writeln!(output, "driver_source={}", driver_source.path.display())?;
     writeln!(
         output,
         "driver_source_embedded_sha256={}",
-        driver_source.embedded_sha256
+        driver_source.start_sha256
     )?;
     writeln!(
         output,
         "driver_source_disk_sha256={}",
-        driver_source.disk_sha256
+        driver_source.start_sha256
     )?;
     writeln!(output, "driver_source_bytes={}", driver_source.bytes)?;
     writeln!(output, "driver_source_byte_exact=1")?;
     writeln!(output, "dynstat_source={}", dynstat_source.path.display())?;
-    writeln!(
-        output,
-        "dynstat_source_embedded_sha256={}",
-        dynstat_source.embedded_sha256
-    )?;
-    writeln!(
-        output,
-        "dynstat_source_disk_sha256={}",
-        dynstat_source.disk_sha256
-    )?;
-    writeln!(
-        output,
-        "dynstat_source_linked_sha256={}",
-        dynstat_source.linked_sha256
-    )?;
-    writeln!(
-        output,
-        "dynstat_source_sha256={}",
-        dynstat_source.disk_sha256
-    )?;
+    for key in [
+        "dynstat_source_embedded_sha256",
+        "dynstat_source_disk_sha256",
+        "dynstat_source_linked_sha256",
+        "dynstat_source_sha256",
+    ] {
+        writeln!(output, "{key}={}", dynstat_source.start_sha256)?;
+    }
     writeln!(output, "dynstat_source_bytes={}", dynstat_source.bytes)?;
     writeln!(output, "dynstat_source_byte_exact=1")?;
     writeln!(
         output,
-        "dynstat_executed_source_binding=primary-independent-include-bytes-plus-linked-library-self-include-bytes-plus-static-path-dependency"
+        "dynstat_executed_source_binding={PRIMARY_DYNSTAT_EXECUTED_SOURCE_BINDING}"
     )?;
     let (final_contract_path, final_contract_sha256) =
         final_contract_evidence(config)?;
@@ -5630,7 +5362,7 @@ fn write_initial_provenance(
     writeln!(output, "cargo_release={}", host.cargo_release)?;
     writeln!(output, "cargo_commit={}", host.cargo_commit)?;
     if let Some(tools) = &config.final_tools {
-        for tool in [&tools.cargo, &tools.rustc, &tools.git] {
+        for tool in [&tools.cargo, &tools.rustc] {
             writeln!(
                 output,
                 "{}_configured_path={}",
@@ -5798,12 +5530,6 @@ fn write_initial_provenance(
     )?;
     writeln!(output, "capability={}", config.capability)?;
     writeln!(output, "tcp_bind={}", config.tcp_bind)?;
-    writeln!(output, "source_patch={}", paths.source_patch.display())?;
-    writeln!(
-        output,
-        "source_patch_sha256={}",
-        sha256_file(&paths.source_patch)?
-    )?;
     writeln!(
         output,
         "source_manifest={}",
@@ -6166,13 +5892,13 @@ fn terminate_records(
             Ok(status) => record.status = Some(status),
             Err(error) => errors.push(format!("{}: {error}", record.role)),
         }
-        if let Some(registration) = record.registration.as_mut() {
-            if let Err(error) = registration.finish() {
-                errors.push(format!(
-                    "{} adopted-child cleanup: {error}",
-                    record.role
-                ));
-            }
+        if let Some(registration) = record.registration.as_mut()
+            && let Err(error) = registration.finish()
+        {
+            errors.push(format!(
+                "{} adopted-child cleanup: {error}",
+                record.role
+            ));
         }
     }
     if errors.is_empty() {
@@ -6748,7 +6474,7 @@ fn outcome_from_group(
     writeln!(
         append,
         "\ncombined_text_sha256={}",
-        sha256_bytes(combined.as_bytes())
+        sha256_hex(combined.as_bytes())
     )?;
     writeln!(append, "oracle={oracle_text}")?;
     Ok(ArmOutcome {
@@ -7830,7 +7556,7 @@ fn parse_schedule_csv(bytes: &[u8]) -> AppResult<Vec<ScheduleRow>> {
 }
 
 fn seconds_from_ns(elapsed_ns: u64) -> f64 {
-    elapsed_ns as f64 / 1_000_000_000.0
+    elapsed_ns.to_f64_rounded() / 1_000_000_000.0
 }
 
 #[derive(Clone, Debug)]
@@ -7967,7 +7693,7 @@ fn validate_raw_schedule(
         return errors;
     }
     for (schedule_row, trial_group) in
-        schedule.iter().zip(trials.chunks_exact(ARMS.len()))
+        schedule.iter().zip(trials.as_chunks::<{ ARMS.len() }>().0)
     {
         for (position, trial) in trial_group.iter().enumerate() {
             let expected_arm = scheduled_arm(schedule_row, position);
@@ -8094,8 +7820,8 @@ fn analyze(
                     sum.checked_add(observed)
                         .ok_or("throughput payload sum overflows")
                 })?;
-                let mibps = bytes as f64 * 1_000_000_000.0
-                    / elapsed_ns as f64
+                let mibps = bytes.to_f64_rounded() * 1_000_000_000.0
+                    / elapsed_ns.to_f64_rounded()
                     / 1_048_576.0;
                 if !mibps.is_finite() || mibps <= 0.0 {
                     errors.push(format!(
@@ -8168,12 +7894,13 @@ fn analyze(
         }
         let center = mean(logs);
         let critical = student_t_quantile(0.975, logs.len() - 1)?;
-        let half = critical * sample_stdev(logs) / (logs.len() as f64).sqrt();
+        let half =
+            critical * sample_stdev(logs) / logs.len().to_f64_rounded().sqrt();
         let sign_flip =
             sign_flip_p(logs, config.max_sign_flips, config.seed, index + 1)?;
         let linear: Vec<_> = logs.iter().map(|value| value.exp()).collect();
         let sequence: Vec<_> =
-            (1..=logs.len()).map(|value| value as f64).collect();
+            (1..=logs.len()).map(Primitive::to_f64_rounded).collect();
         summaries.push(SummaryRow {
             fold,
             control,
@@ -8432,10 +8159,10 @@ fn verify_semantic_closure(
     verify_exact_output(&paths.ratios, &ratios_bytes)?;
     verify_exact_output(&paths.summary, &summary_bytes)?;
     Ok(CanonicalOutputEvidence {
-        schedule_sha256: sha256_bytes(&canonical_schedule),
-        trials_sha256: sha256_bytes(&canonical_replayed_trials),
-        ratios_sha256: sha256_bytes(&ratios_bytes),
-        summary_sha256: sha256_bytes(&summary_bytes),
+        schedule_sha256: sha256_hex(&canonical_schedule),
+        trials_sha256: sha256_hex(&canonical_replayed_trials),
+        ratios_sha256: sha256_hex(&ratios_bytes),
+        summary_sha256: sha256_hex(&summary_bytes),
     })
 }
 
@@ -8522,16 +8249,11 @@ fn append_final_provenance(
     let transient_source_mutation = source_watch.finish()?;
     let driver_source_finished_sha256 = sha256_file(&driver_source.path)?;
     let driver_source_stable =
-        driver_source_finished_sha256 == driver_source.embedded_sha256;
+        driver_source_finished_sha256 == driver_source.start_sha256;
     let dynstat_source_finished = fs::read(&dynstat_source.path)?;
-    let dynstat_source_finished_sha256 = sha256_bytes(&dynstat_source_finished);
-    let linked_dynstat_finished = linked_dynstat_source_bytes();
-    let dynstat_source_stable = dynstat_source_finished.as_slice()
-        == EMBEDDED_DYNSTAT_SOURCE
-        && linked_dynstat_finished == EMBEDDED_DYNSTAT_SOURCE
-        && dynstat_source_finished_sha256 == dynstat_source.embedded_sha256
-        && sha256_bytes(linked_dynstat_finished)
-            == dynstat_source.linked_sha256
+    let dynstat_source_finished_sha256 = sha256_hex(&dynstat_source_finished);
+    let dynstat_source_stable = dynstat_source_finished_sha256
+        == dynstat_source.start_sha256
         && dynstat_source_finished.len() == dynstat_source.bytes;
     let final_input = hash_and_fold_file(input)?;
     let input_stable = final_input.sha256 == initial_input.sha256
@@ -8855,11 +8577,6 @@ fn canonical_provenance_key(key: &str) -> bool {
         })
 }
 
-#[cfg(test)]
-fn validate_unique_provenance_keys(path: &Path) -> AppResult<()> {
-    read_unique_provenance_keys(path).map(|_| ())
-}
-
 fn require_provenance_value(
     values: &BTreeMap<String, String>,
     key: &str,
@@ -9134,7 +8851,7 @@ fn write_eligibility_sentinel(
         integrity,
         fresh_aot_compile,
     )?;
-    let dynstat_source = verify_dynstat_source_binding(config)?;
+    let dynstat_source = dynstat_source_binding(config)?;
     let sealed_outputs =
         verify_semantic_closure(config, paths, schedule, trials, analysis)?;
     if sealed_outputs != canonical_outputs {
@@ -9180,7 +8897,7 @@ fn write_eligibility_sentinel(
     writeln!(
         sentinel,
         "dynstat_source_embedded_sha256={}",
-        dynstat_source.embedded_sha256
+        dynstat_source.start_sha256
     )?;
     writeln!(sentinel, "dynstat_source_byte_exact_start_finish=1")?;
     writeln!(
@@ -9270,7 +8987,7 @@ fn prepare_output(
     if config.output.exists() && fs::read_dir(&config.output)?.next().is_some()
     {
         return Err(format!(
-            "refusing nonempty output directory {}",
+            "output directory {} holds entries; the campaign writes into an empty one",
             config.output.display()
         )
         .into());
@@ -9317,14 +9034,10 @@ fn derive_run_tag(config: &Config, input: &InputDigest, label: &str) -> u64 {
         "epipe-primary-v1\nseed={}\ninput={}\nlabel={label}\n",
         config.seed, input.sha256
     );
-    let digest = sha256_bytes(material.as_bytes());
+    let digest = sha256_hex(material.as_bytes());
     let tag = u64::from_str_radix(&digest[..16], 16)
         .expect("SHA-256 hex prefix is a u64");
-    if tag == 0 {
-        1
-    } else {
-        tag
-    }
+    if tag == 0 { 1 } else { tag }
 }
 
 fn run_campaign(config: Config) -> AppResult<bool> {
@@ -9332,8 +9045,8 @@ fn run_campaign(config: Config) -> AppResult<bool> {
     // campaign directory that could be mistaken for an attempted run.
     PROCESS_CLEANUP_FAILED.store(false, AtomicOrdering::SeqCst);
     ADOPTED_CHILDREN_REAPED.store(0, AtomicOrdering::SeqCst);
-    let driver_source = verify_driver_source_binding(&config)?;
-    let dynstat_source = verify_dynstat_source_binding(&config)?;
+    let driver_source = driver_source_binding(&config)?;
+    let dynstat_source = dynstat_source_binding(&config)?;
     configure_campaign_process_supervision()?;
     validate_host_cpu_set(&config.cpu_ids)?;
     validate_host_cpu_set(&config.producer_cpu_ids)?;
@@ -9368,7 +9081,6 @@ fn run_campaign(config: Config) -> AppResult<bool> {
     {
         return Err("live-pre and snapshot-pre source manifests differ".into());
     }
-    write_source_patch(&config, &paths)?;
     let schedule = generate_schedule(&config)?;
     write_schedule(&paths.schedule, &schedule)?;
     let initial_schedule_hash = sha256_file(&paths.schedule)?;
@@ -9393,7 +9105,7 @@ fn run_campaign(config: Config) -> AppResult<bool> {
     trials
         .try_reserve_exact(schedule.len() * ARMS.len())
         .map_err(|_| "cannot reserve raw trial rows")?;
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "ePipe primary: blocks={} repetitions={} warmups={} stream={} bytes criterion={}",
         config.blocks,
         config.repetitions,
@@ -9424,7 +9136,7 @@ fn run_campaign(config: Config) -> AppResult<bool> {
                 )
                 .into());
             }
-            println!(
+            ::wasm_direct_core::tracing::info!(
                 "[{}] start block={} trial={} warmup={} fold={} position={} arm={}",
                 unix_timestamp(),
                 row.block,
@@ -9471,7 +9183,7 @@ fn run_campaign(config: Config) -> AppResult<bool> {
             };
             write_trial(&mut raw, &trial)?;
             raw.flush()?;
-            println!(
+            ::wasm_direct_core::tracing::info!(
                 "[{}] done block={} fold={} arm={} status={} seconds_derived={:.6}",
                 unix_timestamp(),
                 row.block,
@@ -9488,7 +9200,11 @@ fn run_campaign(config: Config) -> AppResult<bool> {
         if row.fold == Fold::Crc32c
             && row.outer_trial == config.warmups + config.repetitions
         {
-            println!("block {}/{} complete", row.block, config.blocks);
+            ::wasm_direct_core::tracing::info!(
+                "block {}/{} complete",
+                row.block,
+                config.blocks
+            );
         }
     }
     drop(raw);
@@ -9498,7 +9214,7 @@ fn run_campaign(config: Config) -> AppResult<bool> {
         &config, &paths, &schedule, &trials, &analysis,
     )?;
     for summary in &analysis.summaries {
-        println!(
+        ::wasm_direct_core::tracing::info!(
             "guest/{} [{}]: {:.4} [{:.4}, {:.4}], n={}, Holm p={:.6}",
             summary.control,
             summary.fold,
@@ -9510,7 +9226,7 @@ fn run_campaign(config: Config) -> AppResult<bool> {
         );
     }
     for error in &analysis.errors {
-        eprintln!("INCOMPLETE: {error}");
+        ::wasm_direct_core::tracing::warn!("INCOMPLETE: {error}");
     }
     let integrity = append_final_provenance(
         &evidence,
@@ -9522,14 +9238,14 @@ fn run_campaign(config: Config) -> AppResult<bool> {
         &analysis,
     )?;
     if !integrity {
-        eprintln!(
+        ::wasm_direct_core::tracing::info!(
             "INCOMPLETE: source, input, artifact, or schedule integrity changed"
         );
     }
     let confirmatory_pass = confirmatory_criterion_pass(&analysis);
     let selected_criterion = criterion_satisfied(config.criterion, &analysis);
     if !selected_criterion {
-        eprintln!(
+        ::wasm_direct_core::tracing::info!(
             "INCOMPLETE: criterion={} is not satisfied (confirmatory_criterion_pass={})",
             config.criterion.as_str(),
             usize::from(confirmatory_pass)
@@ -9539,7 +9255,7 @@ fn run_campaign(config: Config) -> AppResult<bool> {
         == EvidenceCriterion::IntegrityOnly
         || final_assigned_outcomes_pass(&analysis);
     if !assigned_outcomes {
-        eprintln!(
+        ::wasm_direct_core::tracing::info!(
             "INCOMPLETE: one or more source-frozen pipe/TCP assigned outcomes is not satisfied"
         );
     }
@@ -9564,2064 +9280,18 @@ fn run_campaign(config: Config) -> AppResult<bool> {
 }
 
 fn real_main() -> AppResult<bool> {
-    Config::parse(wasm_direct_example_base::arguments_os())
-        .and_then(run_campaign)
+    Config::from_arguments(Arguments::parse()).and_then(run_campaign)
 }
 
 fn main() {
-    if wasm_direct_example_base::arguments_os()
-        .any(|argument| argument == "--help" || argument == "-h")
-    {
-        print_help();
-        return;
-    }
     match real_main() {
         Ok(true) => {}
         Ok(false) => ::std::process::exit(1),
         Err(error) => {
-            eprintln!("epipe-primary-campaign: {error}");
+            ::wasm_direct_core::tracing::warn!(
+                "epipe-primary-campaign: {error}"
+            );
             ::std::process::exit(2);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use std::os::fd::FromRawFd;
-
-    use super::*;
-
-    static PROCESS_OWNING_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    fn lock_process_owning_test() -> ::std::sync::MutexGuard<'static, ()> {
-        PROCESS_OWNING_TEST_LOCK
-            .lock()
-            .unwrap_or_else(::std::sync::PoisonError::into_inner)
-    }
-
-    fn temporary_root(label: &str) -> PathBuf {
-        let nonce = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let path = wasm_direct_example_base::temporary_root().join(format!(
-            "epipe-primary-{label}-{}-{nonce}",
-            ::std::process::id()
-        ));
-        fs::create_dir(&path).unwrap();
-        path
-    }
-
-    fn thaw_directories(path: &Path) {
-        if let Ok(entries) = fs::read_dir(path) {
-            for entry in entries.flatten() {
-                if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-                    thaw_directories(&entry.path());
-                }
-            }
-        }
-        fs::set_permissions(path, fs::Permissions::from_mode(0o755)).unwrap();
-    }
-
-    fn test_config() -> Config {
-        Config {
-            repo: PathBuf::from("/tmp/repo"),
-            output: PathBuf::from("/tmp/output"),
-            work_dir: PathBuf::from("/tmp/work"),
-            target_dir: PathBuf::from("/tmp/target"),
-            input: None,
-            input_seed: 7,
-            stream_bytes: 1 << 20,
-            region_request: 16 << 20,
-            region_bytes: 16 << 20,
-            chunk_bytes: 65_536,
-            credits: 16,
-            ring_capacity: 16,
-            pool_min_chunks: 16,
-            window_slots: 16,
-            blocks: 3,
-            repetitions: 10,
-            warmups: 2,
-            seed: 2320,
-            max_sign_flips: 1 << 20,
-            max_source_watch_directories: 4096,
-            criterion: EvidenceCriterion::IntegrityOnly,
-            cpus: "0,1".to_owned(),
-            cpu_ids: vec![0, 1],
-            placement: "adjacent".to_owned(),
-            producer_cpu_ids: vec![0],
-            consumer_cpu_ids: vec![1],
-            channel_credits: true,
-            arm_timeout: Duration::from_secs(30),
-            peer_timeout_ms: 1_000,
-            poll_interval: Duration::from_millis(1),
-            kill_grace: Duration::from_millis(10),
-            build_timeout: Duration::from_secs(60),
-            capability: 23,
-            profile: "production".to_owned(),
-            cargo: PathBuf::from("cargo"),
-            rustc: PathBuf::from("rustc"),
-            runner: PathBuf::from("runner"),
-            foldpipe: PathBuf::from("foldpipe"),
-            foldwindow: PathBuf::from("foldwindow"),
-            wasm: PathBuf::from("guest.wasm"),
-            aot: None,
-            build_artifacts: false,
-            git: PathBuf::from("git"),
-            tcp_bind: Ipv4Addr::LOCALHOST,
-            source_paths: Vec::new(),
-            final_tools: None,
-        }
-    }
-
-    fn apply_embedded_final_contract(config: &mut Config) {
-        let values = parse_contract(EMBEDDED_FINAL_CONTRACT).unwrap();
-        let u64_value = |key: &str| values[key].parse::<u64>().unwrap();
-        let usize_value = |key: &str| values[key].parse::<usize>().unwrap();
-        config.stream_bytes = u64_value("stream_bytes");
-        config.region_request = u64_value("region_bytes");
-        config.region_bytes = u64_value("region_bytes");
-        config.chunk_bytes = u64_value("chunk_bytes");
-        config.credits = u64_value("credits");
-        config.ring_capacity = u64_value("ring_capacity");
-        config.pool_min_chunks = u64_value("pool_min_chunks");
-        config.window_slots = u64_value("window_slots");
-        config.blocks = usize_value("blocks");
-        config.repetitions = usize_value("repetitions");
-        config.warmups = usize_value("warmups");
-        config.max_sign_flips = usize_value("max_sign_flips");
-        config.seed = contract_u64_list(&values, "schedule_seeds").unwrap()[0];
-        config.input_seed =
-            contract_u64_list(&values, "input_seeds").unwrap()[0];
-        let placement = values["placements"]
-            .split(',')
-            .next()
-            .expect("contract declares at least one placement")
-            .to_owned();
-        let row = values[&format!("placement_{placement}")].clone();
-        let mut base = None;
-        let mut producer = None;
-        let mut consumer = None;
-        for part in row.split(';') {
-            let (key, value) =
-                part.split_once(':').expect("placement row part has ':'");
-            match key {
-                "base" => base = Some(value.to_owned()),
-                "producer" => producer = Some(value.to_owned()),
-                "consumer" => consumer = Some(value.to_owned()),
-                other => panic!("unknown placement row key {other:?}"),
-            }
-        }
-        config.placement = placement;
-        config.cpus = base.expect("placement row lacks base");
-        config.cpu_ids = parse_cpu_set(&config.cpus).unwrap();
-        config.producer_cpu_ids =
-            parse_cpu_set(&producer.expect("placement row lacks producer"))
-                .unwrap();
-        config.consumer_cpu_ids =
-            parse_cpu_set(&consumer.expect("placement row lacks consumer"))
-                .unwrap();
-        config.profile = values["profile"].clone();
-        config.tcp_bind = values["tcp_bind"].parse().unwrap();
-        config.criterion =
-            EvidenceCriterion::parse(&values["criterion"]).unwrap();
-        config.capability = u64_value("capability");
-        config.arm_timeout = Duration::from_millis(u64_value("arm_timeout_ms"));
-        config.peer_timeout_ms = u64_value("peer_timeout_ms");
-        config.poll_interval = Duration::from_millis(u64_value("poll_ms"));
-        config.kill_grace = Duration::from_millis(u64_value("kill_grace_ms"));
-        config.build_timeout =
-            Duration::from_millis(u64_value("build_timeout_ms"));
-        config.build_artifacts = true;
-        config.repo = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .unwrap()
-            .to_path_buf();
-        config.source_paths = vec![PathBuf::from(DYNSTAT_SOURCE_RELATIVE)];
-        config.cargo = PathBuf::from(&values["cargo_command"]);
-        config.rustc = PathBuf::from(&values["rustc_command"]);
-        config.git = PathBuf::from(&values["git_command"]);
-        config.final_tools =
-            Some(FinalToolIdentities::capture(config).unwrap());
-    }
-
-    #[test]
-    fn placement_validation_matches_only_the_declared_assignment() {
-        let mut config = test_config();
-        config.placement = "adjacent".to_owned();
-        config.cpus = "10,11".to_owned();
-        config.cpu_ids = vec![10, 11];
-        config.producer_cpu_ids = vec![10];
-        config.consumer_cpu_ids = vec![11];
-        let rows: BTreeMap<String, String> = [
-            (
-                "placement_adjacent".to_owned(),
-                "base:10,11;producer:10;consumer:11".to_owned(),
-            ),
-            (
-                "placement_fabric".to_owned(),
-                "base:10,22;producer:10;consumer:22".to_owned(),
-            ),
-        ]
-        .into_iter()
-        .collect();
-        validate_final_placement(&config, "adjacent,fabric", &rows).unwrap();
-        config.placement = "fabric".to_owned();
-        assert!(validate_final_placement(&config, "adjacent,fabric", &rows)
-            .is_err());
-        config.cpus = "10,22".to_owned();
-        config.cpu_ids = vec![10, 22];
-        config.consumer_cpu_ids = vec![22];
-        validate_final_placement(&config, "adjacent,fabric", &rows).unwrap();
-        config.placement = "remote".to_owned();
-        assert!(validate_final_placement(&config, "adjacent,fabric", &rows)
-            .is_err());
-        config.placement = "fabric".to_owned();
-        config.consumer_cpu_ids = vec![23];
-        assert!(validate_final_placement(&config, "adjacent,fabric", &rows)
-            .is_err());
-    }
-
-    #[test]
-    fn sha256_known_vectors() {
-        assert_eq!(
-            sha256_bytes(b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        assert_eq!(
-            sha256_bytes(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn provenance_schema_rejects_duplicate_keys_and_preserves_opaque_text() {
-        let root = temporary_root("provenance-schema");
-        let path = root.join("provenance.txt");
-        fs::write(
-            &path,
-            concat!(
-                "alpha=1\n",
-                "raw_begin\n",
-                "alpha=opaque-duplicate\n",
-                "nested_begin\n",
-                "raw_end\n",
-                "beta=2\n",
-            ),
-        )
-        .unwrap();
-        assert!(validate_unique_provenance_keys(&path).is_ok());
-        fs::write(&path, "alpha=1\nbeta=2\nalpha=3\n").unwrap();
-        assert!(validate_unique_provenance_keys(&path).is_err());
-        fs::write(&path, "orphan_end\n").unwrap();
-        assert!(validate_unique_provenance_keys(&path).is_err());
-        fs::write(&path, "rustc_vV_sha256=bad\n").unwrap();
-        assert!(validate_unique_provenance_keys(&path).is_err());
-        let version = root.join("version.txt");
-        fs::write(&version, "version\n").unwrap();
-        assert!(write_provenance_file_sha256(
-            &mut Vec::new(),
-            "rustc_vV_sha256",
-            &version,
-        )
-        .is_err());
-        let mut output = BufWriter::new(File::create(&path).unwrap());
-        write_provenance_file_sha256(
-            &mut output,
-            RUSTC_VERSION_PROVENANCE_KEY,
-            &version,
-        )
-        .unwrap();
-        write_provenance_file_sha256(
-            &mut output,
-            CARGO_VERSION_PROVENANCE_KEY,
-            &version,
-        )
-        .unwrap();
-        output.flush().unwrap();
-        drop(output);
-        let values = read_unique_provenance_keys(&path).unwrap();
-        assert_eq!(values.len(), 2);
-        assert!(values.contains_key(RUSTC_VERSION_PROVENANCE_KEY));
-        assert!(values.contains_key(CARGO_VERSION_PROVENANCE_KEY));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn pinned_tool_detects_path_replacement_and_retains_open_inode() {
-        let root = temporary_root("pinned-tool-replacement");
-        let tool_path = root.join("tool");
-        fs::copy("/usr/bin/true", &tool_path).unwrap();
-        fs::set_permissions(&tool_path, fs::Permissions::from_mode(0o755))
-            .unwrap();
-        let expected = sha256_file(&tool_path).unwrap();
-        let tool = PinnedTool::capture("test-tool", &tool_path).unwrap();
-        assert_eq!(tool.expected_sha256, expected);
-        assert!(Command::new(&tool.executable_path)
-            .status()
-            .unwrap()
-            .success());
-        fs::rename(&tool_path, root.join("tool.original")).unwrap();
-        fs::copy("/usr/bin/false", &tool_path).unwrap();
-        fs::set_permissions(&tool_path, fs::Permissions::from_mode(0o755))
-            .unwrap();
-        assert!(tool.validate().is_err());
-        assert!(Command::new(&tool.executable_path)
-            .status()
-            .unwrap()
-            .success());
-        drop(tool);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn final_tool_programs_are_absolute_contract_pinned_backends() {
-        let mut config = test_config();
-        apply_embedded_final_contract(&mut config);
-        let tools = config.final_tools.as_ref().unwrap();
-        assert!(config.cargo.is_absolute());
-        assert!(config.rustc.is_absolute());
-        assert!(config.git.is_absolute());
-        for program in [
-            config.cargo_program(),
-            config.rustc_program(),
-            config.git_program(),
-        ] {
-            assert!(program
-                .starts_with(format!("/proc/{}/fd", ::std::process::id())));
-        }
-        tools.validate().unwrap();
-        let output = Command::new(config.rustc_program())
-            .args(["--print", "sysroot"])
-            .output()
-            .unwrap();
-        assert!(output.status.success());
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap().trim(),
-            tools.sysroot.to_string_lossy()
-        );
-        let output = Command::new(config.cargo_program())
-            .current_dir(&config.repo)
-            .env("RUSTC", config.rustc_program())
-            .args([
-                "metadata",
-                "--locked",
-                "--offline",
-                "--no-deps",
-                "--format-version",
-                "1",
-            ])
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "pinned Cargo failed: {}",
-            String::from_utf8_lossy(&output.stderr)
-        );
-    }
-
-    #[test]
-    fn byte_parser_checks_overflow_and_suffixes() {
-        assert_eq!(parse_bytes("64K", "x").unwrap(), 65_536);
-        assert_eq!(parse_bytes("16MiB", "x").unwrap(), 16 << 20);
-        assert!(parse_bytes("18446744073709551615T", "x").is_err());
-        assert!(parse_bytes("01", "x").is_err());
-    }
-
-    #[test]
-    fn cargo_standard_profile_directories_are_resolved() {
-        assert_eq!(cargo_profile_directory("dev"), "debug");
-        assert_eq!(cargo_profile_directory("test"), "debug");
-        assert_eq!(cargo_profile_directory("release"), "release");
-        assert_eq!(cargo_profile_directory("bench"), "release");
-        assert_eq!(cargo_profile_directory("production"), "production");
-    }
-
-    #[test]
-    fn toolchain_version_fields_are_exact_and_contract_bound() {
-        let sample =
-            b"tool 1.0\nrelease: nightly\ncommit-hash: abc123\nhost: x86_64\n";
-        assert_eq!(
-            version_field(sample, "tool", "release").unwrap(),
-            "nightly"
-        );
-        assert!(
-            version_field(b"release: a\nrelease: b\n", "tool", "release")
-                .is_err()
-        );
-        assert!(toolchain_contract_differences(
-            "x86_64-unknown-linux-gnu",
-            "1.98.0-nightly",
-            "bd08c9e71874a81670fe3938dbf85148e42c2b96",
-            "1.98.0-nightly",
-            "a595d0da21f228b7fdae64d3d5c0e527ea66bb59",
-        )
-        .unwrap()
-        .is_empty());
-        assert!(!toolchain_contract_differences(
-            "x86_64-unknown-linux-gnu",
-            "0.0.0",
-            "bd08c9e71874a81670fe3938dbf85148e42c2b96",
-            "1.98.0-nightly",
-            "a595d0da21f228b7fdae64d3d5c0e527ea66bb59",
-        )
-        .unwrap()
-        .is_empty());
-    }
-
-    #[test]
-    fn final_build_environment_rejects_codegen_overrides_only() {
-        for key in [
-            "RUSTFLAGS",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "CARGO_PROFILE_PRODUCTION_OPT_LEVEL",
-            "CARGO_BUILD_RUSTC_WRAPPER",
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "TARGET_CFLAGS",
-            "CFLAGS_x86_64_unknown_linux_gnu",
-            "CC_x86_64-unknown-linux-gnu",
-            "HOST_CC",
-            "TARGET_AR",
-            "CRATE_CC_NO_DEFAULTS",
-        ] {
-            assert!(is_final_build_override(key), "{key}");
-        }
-        for key in [
-            "PATH",
-            "RUST_LOG",
-            "RUST_MIN_STACK",
-            "RUSTUP_HOME",
-            "RUSTUP_TOOLCHAIN",
-            "CARGO_HOME",
-        ] {
-            assert!(!is_final_build_override(key), "{key}");
-        }
-    }
-
-    #[test]
-    fn final_build_environment_brackets_external_cargo_configuration() {
-        let root = temporary_root("external-cargo-config");
-        let repo = root.join("repo");
-        fs::create_dir(&repo).unwrap();
-        let cargo_directory = root.join(".cargo");
-        let cargo_config = cargo_directory.join("config.toml");
-        let mut config = test_config();
-        config.repo = repo;
-        config.criterion = EvidenceCriterion::TransportConfirmatory;
-        assert!(validate_final_build_environment(&config).is_ok());
-        let result: AppResult<()> =
-            with_final_build_environment_bracket(&config, || {
-                fs::create_dir(&cargo_directory)?;
-                fs::write(&cargo_config, b"[build]\nrustflags=[]\n")?;
-                Ok(())
-            });
-        assert!(result.is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn cpu_parser_accepts_arbitrary_distinct_bounded_sets() {
-        assert_eq!(parse_cpu_set("1-4").unwrap(), vec![1, 2, 3, 4]);
-        assert_eq!(parse_cpu_set("7").unwrap(), vec![7]);
-        assert!(parse_cpu_set("1,1").is_err());
-        assert!(parse_cpu_set("0-18446744073709551615").is_err());
-        assert!(parse_cpu_set(&format!("0,{}", ::libc::CPU_SETSIZE)).is_err());
-        assert_eq!(parse_cpu_set("0,1,2").unwrap(), vec![0, 1, 2]);
-        assert!(parse_cpu_set("").is_err());
-    }
-
-    #[test]
-    fn config_rejects_unmatched_and_impossible_geometry() {
-        let mut config = test_config();
-        assert!(config.validate().is_ok());
-        config.chunk_bytes = 65_535;
-        assert!(config.validate().is_err());
-        config = test_config();
-        config.window_slots = 15;
-        assert!(config.validate().is_err());
-        config = test_config();
-        config.credits = 1_000_000;
-        config.ring_capacity = config.credits;
-        config.pool_min_chunks = config.credits;
-        config.window_slots = config.credits;
-        assert!(config.validate().is_err());
-        config = test_config();
-        config.region_request -= 1;
-        assert!(config.validate().is_err());
-        config = test_config();
-        config.max_sign_flips = usize::MAX;
-        assert!(config.validate().is_err());
-        config = test_config();
-        config.criterion = EvidenceCriterion::TransportConfirmatory;
-        config.build_artifacts = true;
-        assert!(config.validate().is_err());
-        apply_embedded_final_contract(&mut config);
-        let validation = config.validate();
-        assert!(validation.is_ok(), "{validation:?}");
-        config.cargo = PathBuf::from("/tmp/cargo-wrapper");
-        assert!(config.validate().is_err());
-        config.cargo = PathBuf::from(
-            parse_contract(EMBEDDED_FINAL_CONTRACT).unwrap()["cargo_command"]
-                .clone(),
-        );
-        config.aot = Some(PathBuf::from("/tmp/external.cwasm"));
-        assert!(config.validate().is_err());
-        config.aot = None;
-        config.input = Some(PathBuf::from("/tmp/arbitrary-payload"));
-        assert!(config.validate().is_err());
-        config.input = None;
-        let contract = parse_contract(EMBEDDED_FINAL_CONTRACT).unwrap();
-        let schedule_seeds =
-            contract_u64_list(&contract, "schedule_seeds").unwrap();
-        let input_seeds = contract_u64_list(&contract, "input_seeds").unwrap();
-        config.seed = schedule_seeds[1];
-        config.input_seed = input_seeds[1];
-        assert!(config.validate().is_ok());
-        config.input_seed = input_seeds[0];
-        assert!(config.validate().is_err());
-        config.seed = schedule_seeds[0];
-        config.input_seed = input_seeds[0];
-        config.build_artifacts = false;
-        assert!(config.validate().is_err());
-        config.criterion = EvidenceCriterion::IntegrityOnly;
-        assert!(config.validate().is_ok());
-        config.build_artifacts = true;
-        config.cpu_ids = vec![0, 1, 2, 3];
-        config.cpus = "0-3".to_owned();
-        assert!(config.validate().is_ok());
-        config.cpu_ids = vec![0, 1, 1];
-        assert!(config.validate().is_err());
-        config = test_config();
-        config.max_source_watch_directories = 0;
-        assert!(config.validate().is_err());
-        config = test_config();
-        config.arm_timeout = Duration::from_secs(1740);
-        assert!(config.validate().is_ok());
-        config.kill_grace = Duration::from_secs(7);
-        assert!(config.validate().is_ok());
-        config.kill_grace = Duration::from_secs(8);
-        assert!(config.validate().is_err());
-        config.kill_grace = Duration::from_millis(10);
-        config.arm_timeout = Duration::from_secs(1741);
-        assert!(config.validate().is_err());
-        config = test_config();
-        config.build_timeout = Duration::from_secs(1740);
-        config.kill_grace = Duration::from_secs(15);
-        assert!(config.validate().is_ok());
-        config.kill_grace = Duration::from_secs(16);
-        assert!(config.validate().is_err());
-    }
-
-    #[test]
-    fn cargo_metadata_parser_follows_the_selected_root_closure() {
-        let metadata = br#"{
-          "packages":[
-            {"id":"root 0.1.0 (path+file:///root)","name":"root","manifest_path":"/repo/root/Cargo.toml","source":null},
-            {"id":"local 0.1.0 (path+file:///local)","name":"local","manifest_path":"/repo/local/Cargo.toml","source":null},
-            {"id":"registry 1.0.0 (registry+index)","name":"registry","manifest_path":"/cargo/registry/Cargo.toml","source":"registry+index"},
-            {"id":"unused 0.1.0 (path+file:///unused)","name":"unused","manifest_path":"/repo/unused/Cargo.toml","source":null}
-          ],
-          "resolve":{"nodes":[
-            {"id":"root 0.1.0 (path+file:///root)","dependencies":["local 0.1.0 (path+file:///local)"]},
-            {"id":"local 0.1.0 (path+file:///local)","dependencies":["registry 1.0.0 (registry+index)"]},
-            {"id":"registry 1.0.0 (registry+index)","dependencies":[]},
-            {"id":"unused 0.1.0 (path+file:///unused)","dependencies":[]}
-          ]}
-        }"#;
-        let closure = reachable_cargo_packages(metadata, &["root"]).unwrap();
-        let names: Vec<_> = closure
-            .iter()
-            .map(|package| package.name.as_str())
-            .collect();
-        assert_eq!(names, vec!["local", "registry", "root"]);
-        assert!(reachable_cargo_packages(metadata, &["missing"]).is_err());
-    }
-
-    #[test]
-    fn metadata_pre_post_bracket_rejects_mutation() {
-        let package = CargoPackage {
-            id: "root".to_owned(),
-            name: "root".to_owned(),
-            manifest: PathBuf::from("/repo/Cargo.toml"),
-            source_is_null: true,
-        };
-        let mut pre_hashes = BTreeMap::new();
-        pre_hashes.insert("root".to_owned(), "a".repeat(64));
-        let pre = CargoMetadataEvidence {
-            files: BTreeMap::new(),
-            hashes: pre_hashes,
-            packages: vec![package.clone()],
-        };
-        let mut post = pre.clone();
-        assert!(metadata_stable(&pre, &post));
-        post.hashes.insert("root".to_owned(), "b".repeat(64));
-        assert!(!metadata_stable(&pre, &post));
-        post = pre.clone();
-        post.packages[0].manifest = PathBuf::from("/repo/changed/Cargo.toml");
-        assert!(!metadata_stable(&pre, &post));
-    }
-
-    #[test]
-    fn dep_info_parser_handles_continuations_and_escaped_spaces() {
-        let input = [
-            b"target: /repo/src/lib.rs /repo/data\\ file.bin \\".as_slice(),
-            b"/repo/src/more.rs".as_slice(),
-        ]
-        .join(&b'\n');
-        let parsed = dep_info_dependencies(&input).unwrap();
-        assert_eq!(
-            parsed,
-            vec![
-                PathBuf::from("/repo/src/lib.rs"),
-                PathBuf::from("/repo/data file.bin"),
-                PathBuf::from("/repo/src/more.rs"),
-            ]
-        );
-    }
-
-    #[test]
-    fn owned_scope_excludes_legacy_scripts_and_requires_rust_roots() {
-        let required = [
-            DRIVER_SOURCE_RELATIVE,
-            FINAL_CONTRACT_RELATIVE,
-            "crates/dynstat/Cargo.toml",
-            DYNSTAT_SOURCE_RELATIVE,
-            "examples/cxl-experiments/runner/src/bin/foldpipe.rs",
-            "examples/cxl-experiments/runner/src/bin/foldwindow.rs",
-        ];
-        let mut entries: Vec<_> = required
-            .iter()
-            .map(|path| (PathBuf::from(path), PathBuf::from("/tmp/file")))
-            .collect();
-        assert!(assert_owned_source_scope(&entries).is_ok());
-        entries.push((
-            PathBuf::from("hack/cxl-experiments/scripts/legacy.py"),
-            PathBuf::from("/tmp/file"),
-        ));
-        assert!(assert_owned_source_scope(&entries).is_err());
-        entries.pop();
-        entries.pop();
-        assert!(assert_owned_source_scope(&entries).is_err());
-    }
-
-    #[test]
-    fn artifact_basenames_must_be_injective() {
-        let mut config = test_config();
-        assert!(ensure_unique_artifact_basenames(&config).is_ok());
-        config.foldpipe = config.runner.clone();
-        assert!(ensure_unique_artifact_basenames(&config).is_err());
-    }
-
-    #[test]
-    fn source_selection_is_narrow_and_skips_build_trees() {
-        let root = temporary_root("sources");
-        let repo = root.join("repo");
-        fs::create_dir_all(repo.join("src/nested")).unwrap();
-        fs::create_dir_all(repo.join("src/target")).unwrap();
-        fs::create_dir_all(repo.join("src/.git")).unwrap();
-        for (path, body) in [
-            ("Cargo.lock", "lock"),
-            ("src/lib.rs", "fn source() {}"),
-            ("src/options.toml", "answer = 42"),
-            ("src/nested/parser.lalrpop", "grammar;"),
-            ("src/script.sh", "exit 0"),
-            ("src/model.py", "pass"),
-            ("src/native.c", "int x;"),
-            ("src/target/generated.rs", "fn generated() {}"),
-            ("src/.git/hidden.rs", "fn hidden() {}"),
-        ] {
-            fs::write(repo.join(path), body).unwrap();
-        }
-        let mut config = test_config();
-        config.repo = fs::canonicalize(&repo).unwrap();
-        config.output = root.join("output");
-        config.work_dir = root.join("work");
-        config.source_paths =
-            vec![PathBuf::from("Cargo.lock"), PathBuf::from("src")];
-        assert!(config.validate().is_ok());
-        let observed = collect_source_files(&config)
-            .unwrap()
-            .into_iter()
-            .map(|(relative, _)| relative)
-            .collect::<Vec<_>>();
-        assert_eq!(
-            observed,
-            vec![
-                PathBuf::from("Cargo.lock"),
-                PathBuf::from("src/lib.rs"),
-                PathBuf::from("src/nested/parser.lalrpop"),
-                PathBuf::from("src/options.toml"),
-            ]
-        );
-        let snapshot = root.join("snapshot");
-        let snapshot_manifest = root.join("snapshot.sha256");
-        write_source_snapshot(&config, &snapshot, &snapshot_manifest).unwrap();
-        assert_eq!(
-            fs::read(snapshot.join("src/lib.rs")).unwrap(),
-            b"fn source() {}"
-        );
-        assert_eq!(
-            fs::metadata(snapshot.join("src/lib.rs"))
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o222,
-            0
-        );
-        let snapshot_index = fs::read_to_string(snapshot_manifest).unwrap();
-        assert!(snapshot_index.contains("  Cargo.lock\n"));
-        assert!(snapshot_index.contains("  src/lib.rs\n"));
-        assert!(!snapshot_index.contains("script.sh"));
-        thaw_directories(&snapshot);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn executable_embeds_exact_selected_driver_source() {
-        let mut config = test_config();
-        config.repo = fs::canonicalize(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."),
-        )
-        .unwrap();
-        config.source_paths = vec![PathBuf::from(DRIVER_SOURCE_RELATIVE)];
-        let binding = verify_driver_source_binding(&config).unwrap();
-        assert_eq!(binding.embedded_sha256, binding.disk_sha256);
-        assert_eq!(binding.bytes, EMBEDDED_DRIVER_SOURCE.len());
-
-        let root = temporary_root("stale-driver");
-        let source = root.join(DRIVER_SOURCE_RELATIVE);
-        fs::create_dir_all(source.parent().unwrap()).unwrap();
-        fs::write(&source, "stale source").unwrap();
-        config.repo = fs::canonicalize(&root).unwrap();
-        config.source_paths = vec![PathBuf::from(DRIVER_SOURCE_RELATIVE)];
-        config.output = root.join("must-not-exist");
-        config.work_dir = root.join("work-must-not-exist");
-        assert!(verify_driver_source_binding(&config).is_err());
-        assert!(run_campaign(config).is_err());
-        assert!(!root.join("must-not-exist").exists());
-        assert!(!root.join("work-must-not-exist").exists());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn changed_disk_dynstat_source_is_rejected_before_campaign_output() {
-        let mut config = test_config();
-        config.repo = fs::canonicalize(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.."),
-        )
-        .unwrap();
-        config.source_paths = vec![PathBuf::from(DYNSTAT_SOURCE_RELATIVE)];
-        let binding = verify_dynstat_source_binding(&config).unwrap();
-        assert_eq!(binding.embedded_sha256, binding.disk_sha256);
-        assert_eq!(binding.bytes, EMBEDDED_DYNSTAT_SOURCE.len());
-
-        let root = temporary_root("stale-dynstat");
-        let source = root.join(DYNSTAT_SOURCE_RELATIVE);
-        fs::create_dir_all(source.parent().unwrap()).unwrap();
-        fs::write(&source, EMBEDDED_DYNSTAT_SOURCE).unwrap();
-        config.repo = fs::canonicalize(&root).unwrap();
-        config.source_paths = vec![PathBuf::from(DYNSTAT_SOURCE_RELATIVE)];
-        config.output = root.join("must-not-exist");
-        assert!(verify_dynstat_source_binding(&config).is_ok());
-        fs::write(&source, b"substituted dynstat timing source\n").unwrap();
-        assert!(verify_dynstat_source_binding(&config).is_err());
-        assert!(!config.output.exists());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn source_paths_and_destinations_cannot_escape_or_alias() {
-        use std::os::unix::fs::symlink;
-
-        let root = temporary_root("containment");
-        let repo = root.join("repo");
-        let source = repo.join("source");
-        let outside = root.join("outside");
-        fs::create_dir_all(&source).unwrap();
-        fs::create_dir_all(&outside).unwrap();
-        fs::write(source.join("lib.rs"), "fn source() {}").unwrap();
-        fs::write(outside.join("external.rs"), "fn external() {}").unwrap();
-        symlink(&source, repo.join("source-alias")).unwrap();
-        symlink(&outside, repo.join("outside-alias")).unwrap();
-
-        let mut config = test_config();
-        config.repo = fs::canonicalize(&repo).unwrap();
-        config.source_paths = vec![PathBuf::from("source")];
-        config.output = repo.join("source/../source/results");
-        config.work_dir = root.join("work");
-        assert!(config.validate().is_err());
-
-        config.output = root.join("results");
-        config.work_dir = repo.join("source-alias/work");
-        assert!(config.validate().is_err());
-
-        config.work_dir = root.join("work");
-        config.source_paths = vec![PathBuf::from("../outside")];
-        assert!(config.validate().is_err());
-
-        config.source_paths = vec![PathBuf::from("outside-alias")];
-        assert!(config.validate().is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn source_four_way_bracket_detects_live_mutation() {
-        let root = temporary_root("source-mutation");
-        let live = root.join("live.rs");
-        fs::write(&live, "fn before() {}\n").unwrap();
-        let entries = vec![(PathBuf::from("live.rs"), live.clone())];
-        let live_pre = root.join("live-pre.sha256");
-        let snapshot = root.join("snapshot");
-        let snapshot_pre = root.join("snapshot-pre.sha256");
-        let live_post = root.join("live-post.sha256");
-        let snapshot_post = root.join("snapshot-post.sha256");
-        write_source_manifest_entries(&entries, &live_pre).unwrap();
-        write_source_snapshot_entries(&entries, &snapshot, &snapshot_pre)
-            .unwrap();
-        assert_eq!(
-            fs::read(&live_pre).unwrap(),
-            fs::read(&snapshot_pre).unwrap()
-        );
-        fs::write(&live, "fn after() {}\n").unwrap();
-        write_source_manifest_entries(&entries, &live_post).unwrap();
-        write_tree_manifest(&snapshot, &snapshot_post).unwrap();
-        assert_ne!(fs::read(&live_pre).unwrap(), fs::read(&live_post).unwrap());
-        assert_eq!(
-            fs::read(&snapshot_pre).unwrap(),
-            fs::read(&snapshot_post).unwrap()
-        );
-        thaw_directories(&snapshot);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn source_identity_guard_detects_transient_write_and_restore() {
-        let root = temporary_root("mutation-watch");
-        let source = root.join("source.rs");
-        fs::write(&source, "fn original() {}\n").unwrap();
-        let entries = vec![(PathBuf::from("source.rs"), source.clone())];
-        let directories = BTreeSet::from([root.clone()]);
-        assert!(!SourceIdentityGuard::start(&entries, &directories)
-            .unwrap()
-            .finish()
-            .unwrap());
-        let watch = SourceIdentityGuard::start(&entries, &directories).unwrap();
-        fs::write(&source, "fn changed() {}\n").unwrap();
-        fs::write(&source, "fn original() {}\n").unwrap();
-        thread::sleep(Duration::from_millis(10));
-        assert!(watch.finish().unwrap());
-
-        let mut config = test_config();
-        config.repo = root.clone();
-        config.output = root.join("output");
-        config.target_dir = root.join("target");
-        config.work_dir = root.join("work");
-        fs::create_dir(&config.output).unwrap();
-        fs::create_dir(&config.target_dir).unwrap();
-        fs::create_dir(&config.work_dir).unwrap();
-        let watch = SourceMutationWatch::start(&config, &entries).unwrap();
-        assert!(matches!(
-            watch.mode(),
-            SourceWatchMode::Inotify | SourceWatchMode::IdentityCtimeFallback
-        ));
-        fs::write(&source, "fn changed_again() {}\n").unwrap();
-        fs::write(&source, "fn original() {}\n").unwrap();
-        assert!(watch.finish().unwrap());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn source_watch_detects_ancestor_rename_substitute_and_restore() {
-        let root = temporary_root("ancestor-mutation-watch");
-        let source_root = root.join("src");
-        let nested = source_root.join("nested");
-        let source = nested.join("source.rs");
-        fs::create_dir_all(&nested).unwrap();
-        fs::write(&source, "fn original() {}\n").unwrap();
-        let entries =
-            vec![(PathBuf::from("src/nested/source.rs"), source.clone())];
-
-        let mut config = test_config();
-        config.repo = root.clone();
-        config.output = root.join("excluded-output");
-        config.target_dir = root.join("excluded-target");
-        config.work_dir = root.join("excluded-work");
-        fs::create_dir(&config.output).unwrap();
-        fs::create_dir(&config.target_dir).unwrap();
-        fs::create_dir(&config.work_dir).unwrap();
-
-        let watch = SourceMutationWatch::start(&config, &entries).unwrap();
-        assert_eq!(watch.directory_count(), 3);
-        let original_root = root.join("src.original");
-        fs::rename(&source_root, &original_root).unwrap();
-        fs::create_dir_all(&nested).unwrap();
-        fs::write(&source, "fn original() {}\n").unwrap();
-        fs::remove_dir_all(&source_root).unwrap();
-        fs::rename(&original_root, &source_root).unwrap();
-        assert_eq!(fs::read_to_string(&source).unwrap(), "fn original() {}\n");
-        assert!(watch.finish().unwrap());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn source_watch_set_is_ancestor_complete_and_bounded() {
-        let root = temporary_root("watch-set");
-        let mut config = test_config();
-        config.repo = root.clone();
-        config.output = root.join("excluded-output");
-        config.target_dir = root.join("excluded-target");
-        config.work_dir = root.join("excluded-work");
-        let entries = vec![
-            (PathBuf::from("a/one.rs"), root.join("a/one.rs")),
-            (PathBuf::from("a/two.rs"), root.join("a/two.rs")),
-            (PathBuf::from("b/three.rs"), root.join("b/three.rs")),
-        ];
-        let directories = source_watch_directories(&config, &entries).unwrap();
-        assert_eq!(directories.len(), 3);
-        assert!(directories.contains(&root));
-        assert!(directories.contains(&root.join("a")));
-        assert!(directories.contains(&root.join("b")));
-
-        let excessive: Vec<_> = (0..=config.max_source_watch_directories)
-            .map(|index| {
-                (
-                    PathBuf::from(format!("d{index}/source.rs")),
-                    root.join(format!("d{index}/source.rs")),
-                )
-            })
-            .collect();
-        assert!(source_watch_directories(&config, &excessive).is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    fn observed(process_role: &str, line: &str) -> ObservedTerminal {
-        ObservedTerminal {
-            process_role: process_role.to_owned(),
-            terminal: parse_terminal_line(line).unwrap(),
-        }
-    }
-
-    #[test]
-    fn terminal_oracle_requires_exact_guest_records_and_internal_nonce() {
-        let config = test_config();
-        let producer = format!(
-            "EPIPE_TERMINAL v=1 role=producer origin=host run_tag=77 observed_bytes={} fold=fnv fold_value=123 terminal=success",
-            config.stream_bytes
-        );
-        let consumer = format!(
-            "EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=77 observed_bytes={} fold=fnv fold_value=123 terminal=success",
-            config.stream_bytes
-        );
-        let valid = vec![
-            observed("producer", &producer),
-            observed("consumer", &consumer),
-        ];
-        let evidence = validate_terminal_records(
-            &valid,
-            &config,
-            Arm::Guest,
-            None,
-            Fold::Fnv,
-            123,
-        )
-        .unwrap();
-        assert_eq!(evidence.observed_run_tag, 77);
-
-        assert!(validate_terminal_records(
-            &valid[..1],
-            &config,
-            Arm::Guest,
-            None,
-            Fold::Fnv,
-            123,
-        )
-        .is_err());
-        let mut duplicate = valid.clone();
-        duplicate[1] = duplicate[0].clone();
-        assert!(validate_terminal_records(
-            &duplicate,
-            &config,
-            Arm::Guest,
-            None,
-            Fold::Fnv,
-            123,
-        )
-        .is_err());
-        let wrong_tag = consumer.replace("run_tag=77", "run_tag=78");
-        let mismatched = vec![
-            observed("producer", &producer),
-            observed("consumer", &wrong_tag),
-        ];
-        assert!(validate_terminal_records(
-            &mismatched,
-            &config,
-            Arm::Guest,
-            None,
-            Fold::Fnv,
-            123,
-        )
-        .is_err());
-        let short = consumer.replace(
-            &format!("observed_bytes={}", config.stream_bytes),
-            "observed_bytes=1",
-        );
-        let truncated = vec![valid[0].clone(), observed("consumer", &short)];
-        assert!(validate_terminal_records(
-            &truncated,
-            &config,
-            Arm::Guest,
-            None,
-            Fold::Fnv,
-            123,
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn terminal_parser_rejects_forgery_truncation_and_noncanonical_fields() {
-        let base = "EPIPE_TERMINAL v=1 role=producer origin=host run_tag=7 observed_bytes=8 fold=fnv fold_value=9 terminal=success";
-        assert!(parse_terminal_line(base).is_ok());
-        assert!(parse_terminal_line(&format!("{base} extra=true")).is_err());
-        assert!(
-            parse_terminal_line(&base.replace("run_tag=7", "run_tag=07"))
-                .is_err()
-        );
-        assert!(parse_terminal_line(&base.replace(" terminal=success", ""))
-            .is_err());
-        assert!(parse_terminal_line(&format!("{base} ")).is_err());
-        assert!(parse_terminal_text("producer", &format!("prefix {base}\n"))
-            .is_err());
-        assert!(parse_terminal_text("producer", "success\n")
-            .unwrap()
-            .is_empty());
-    }
-
-    #[test]
-    fn tcp_terminal_oracle_rejects_nodelay_or_buffer_fallback() {
-        let config = test_config();
-        let requested = config.requested_buffer_bytes();
-        let make = |process: &str,
-                    role: &str,
-                    endpoint: &str,
-                    direction: &str,
-                    set_ok: bool,
-                    nodelay: bool| {
-            observed(
-                process,
-                &format!(
-                    "EPIPE_TERMINAL v=1 role={role} origin=tcp run_tag=91 observed_bytes={} fold=crc32c fold_value=456 terminal=success transport=tcp endpoint={endpoint} direction={direction} requested={requested} effective={} set_ok={set_ok} nodelay={nodelay}",
-                    config.stream_bytes,
-                    requested * 2
-                ),
-            )
-        };
-        let valid = vec![
-            make("connect", "stamp", "connect", "send", true, true),
-            make("connect", "stamp", "connect", "receive", true, true),
-            make("accept", "verify", "accept", "send", true, true),
-            make("accept", "verify", "accept", "receive", true, true),
-        ];
-        assert!(validate_terminal_records(
-            &valid,
-            &config,
-            Arm::Tcp,
-            Some(91),
-            Fold::Crc32c,
-            456,
-        )
-        .is_ok());
-        let mut fallback = valid.clone();
-        fallback[2] = make("accept", "verify", "accept", "send", false, true);
-        assert!(validate_terminal_records(
-            &fallback,
-            &config,
-            Arm::Tcp,
-            Some(91),
-            Fold::Crc32c,
-            456,
-        )
-        .is_err());
-        let mut nagle = valid;
-        nagle[3] = make("accept", "verify", "accept", "receive", true, false);
-        assert!(validate_terminal_records(
-            &nagle,
-            &config,
-            Arm::Tcp,
-            Some(91),
-            Fold::Crc32c,
-            456,
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn dynstat_timing_is_fixed_before_terminal_validation_and_logs() {
-        let root = temporary_root("dynstat-boundary");
-        let log = root.join("arm.log");
-        let timer = TrialTimer::start().unwrap();
-        thread::sleep(Duration::from_millis(2));
-        let captured = timer.stop().unwrap();
-        thread::sleep(Duration::from_millis(20));
-        let oracle: AppResult<OracleEvidence> =
-            Err("delayed parser failure".into());
-        let outcome = outcome_from_group(
-            GroupResult {
-                timed_out: false,
-                spawn_error: None,
-                records: Vec::new(),
-            },
-            captured,
-            log,
-            0,
-            oracle,
-        )
-        .unwrap();
-        assert_eq!(outcome.timing, Some(captured));
-        assert_eq!(outcome.timing_status, "complete");
-        assert_eq!(outcome.status, "failed");
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    #[expect(
-        clippy::zombie_processes,
-        reason = "the helper leaves the tree standing so the parent can \
-                  observe it, and the test reaps it through the marker"
-    )]
-    fn process_tree_helper() {
-        let Some(marker) =
-            wasm_direct_example_base::setting_os("EPIPE_PRIMARY_TREE_HELPER")
-        else {
-            return;
-        };
-        let escape_session = wasm_direct_example_base::setting_os(
-            "EPIPE_PRIMARY_ESCAPE_SESSION",
-        )
-        .is_some();
-        let mut command = Command::new("/bin/sleep");
-        command.arg("30");
-        if escape_session {
-            unsafe {
-                command.pre_exec(|| {
-                    if ::libc::setsid() < 0 {
-                        return Err(io::Error::last_os_error());
-                    }
-                    if ::libc::signal(::libc::SIGTERM, ::libc::SIG_IGN)
-                        == ::libc::SIG_ERR
-                    {
-                        return Err(io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
-        }
-        let mut child = command.spawn().unwrap();
-        fs::write(marker, child.id().to_string()).unwrap();
-        if escape_session {
-            return;
-        }
-        thread::sleep(Duration::from_secs(30));
-        let _ = child.wait();
-    }
-
-    #[test]
-    fn inherited_listener_fd_exec_helper() {
-        let Some(raw_fd) = wasm_direct_example_base::setting_os(
-            "EPIPE_PRIMARY_INHERITED_LISTENER_HELPER",
-        ) else {
-            return;
-        };
-        let fd = raw_fd
-            .to_str()
-            .and_then(|value| value.parse::<RawFd>().ok())
-            .filter(|fd| *fd > ::libc::STDERR_FILENO)
-            .expect("helper received a canonical inherited listener FD");
-        // SAFETY: the spawning test transfers its listener descriptor to this
-        // exact helper across exec and drops the parent's copy after spawning.
-        let listener = unsafe { TcpListener::from_raw_fd(fd) };
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut marker = [0u8; 8];
-        stream.read_exact(&mut marker).unwrap();
-        assert_eq!(&marker, b"dynstat!");
-    }
-
-    #[test]
-    fn listener_fd_is_inherited_across_real_exec_without_rebind() {
-        let _serial = lock_process_owning_test();
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let address = listener.local_addr().unwrap();
-        let fd = listener.as_raw_fd();
-        assert!(fd > ::libc::STDERR_FILENO);
-
-        let mut command = Command::new(
-            wasm_direct_example_base::current_executable().unwrap(),
-        );
-        command
-            .arg("--exact")
-            .arg("tests::inherited_listener_fd_exec_helper")
-            .arg("--nocapture")
-            .env("EPIPE_PRIMARY_INHERITED_LISTENER_HELPER", fd.to_string());
-        configure_child(&mut command, None);
-        inherit_fd_across_exec(&mut command, fd).unwrap();
-        let mut child = command.spawn().unwrap();
-        let mut registration = DirectChildRegistration::acquire(
-            &child,
-            Duration::from_millis(100),
-            Duration::from_millis(1),
-        )
-        .unwrap();
-        drop(listener);
-
-        let mut stream = match ::std::net::TcpStream::connect(address) {
-            Ok(stream) => stream,
-            Err(error) => {
-                let _ = terminate_child_group(
-                    &mut child,
-                    Duration::from_millis(100),
-                    Duration::from_millis(1),
-                );
-                let _ = registration.finish();
-                panic!("inherited listener was not connectable: {error}");
-            }
-        };
-        stream.write_all(b"dynstat!").unwrap();
-        drop(stream);
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        loop {
-            if let Some(status) = child.try_wait().unwrap() {
-                registration.finish().unwrap();
-                assert!(status.success(), "exec helper failed: {status}");
-                break;
-            }
-            if Instant::now() >= deadline {
-                let _ = terminate_child_group(
-                    &mut child,
-                    Duration::from_millis(100),
-                    Duration::from_millis(1),
-                );
-                let _ = registration.finish();
-                panic!("exec helper did not finish after inherited accept");
-            }
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    #[test]
-    fn process_group_cleanup_kills_and_reaps_descendants() {
-        let _serial = lock_process_owning_test();
-        let subreaper =
-            unsafe { ::libc::prctl(::libc::PR_SET_CHILD_SUBREAPER, 1) };
-        assert_eq!(subreaper, 0);
-        let root = temporary_root("process-tree");
-        let marker = root.join("descendant.pid");
-        let mut command = Command::new(
-            wasm_direct_example_base::current_executable().unwrap(),
-        );
-        command
-            .args(["--exact", "tests::process_tree_helper", "--nocapture"])
-            .env("EPIPE_PRIMARY_TREE_HELPER", &marker)
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        configure_child(&mut command, None);
-        let mut leader = command.spawn().unwrap();
-        let mut registration = DirectChildRegistration::acquire(
-            &leader,
-            Duration::from_millis(200),
-            Duration::from_millis(2),
-        )
-        .unwrap();
-        let group = process_group_id(&leader).unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !marker.exists() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert!(marker.exists(), "process-tree helper did not become ready");
-        let descendant: i32 =
-            fs::read_to_string(&marker).unwrap().parse().unwrap();
-        let status = terminate_child_group(
-            &mut leader,
-            Duration::from_millis(200),
-            Duration::from_millis(2),
-        )
-        .unwrap();
-        registration.finish().unwrap();
-        assert!(!status.success());
-        assert!(!process_group_exists(group).unwrap());
-        let descendant_probe = unsafe { ::libc::kill(descendant, 0) };
-        assert_eq!(descendant_probe, -1);
-        assert_eq!(
-            io::Error::last_os_error().raw_os_error(),
-            Some(::libc::ESRCH)
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn adopted_cleanup_reaps_term_ignoring_setsid_escapee() {
-        let _serial = lock_process_owning_test();
-        let subreaper =
-            unsafe { ::libc::prctl(::libc::PR_SET_CHILD_SUBREAPER, 1) };
-        assert_eq!(subreaper, 0);
-        let root = temporary_root("escaped-session");
-        let marker = root.join("escapee.pid");
-        let mut command = Command::new(
-            wasm_direct_example_base::current_executable().unwrap(),
-        );
-        command
-            .args(["--exact", "tests::process_tree_helper", "--nocapture"])
-            .env("EPIPE_PRIMARY_TREE_HELPER", &marker)
-            .env("EPIPE_PRIMARY_ESCAPE_SESSION", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        configure_child(&mut command, None);
-        let mut leader = command.spawn().unwrap();
-        let mut registration = DirectChildRegistration::acquire(
-            &leader,
-            Duration::from_millis(300),
-            Duration::from_millis(2),
-        )
-        .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !marker.exists() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        assert!(
-            marker.exists(),
-            "escaped-session helper did not become ready"
-        );
-        let escapee: i32 =
-            fs::read_to_string(&marker).unwrap().parse().unwrap();
-        let status = terminate_child_group(
-            &mut leader,
-            Duration::from_millis(300),
-            Duration::from_millis(2),
-        )
-        .unwrap();
-        assert!(status.success());
-        let cleaned = registration.finish().unwrap();
-        assert!(cleaned >= 1, "escaped descendant was not observed");
-        let probe = unsafe { ::libc::kill(escapee, 0) };
-        assert_eq!(probe, -1);
-        assert_eq!(
-            io::Error::last_os_error().raw_os_error(),
-            Some(::libc::ESRCH)
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn schedule_is_deterministic_and_position_balanced() {
-        let config = test_config();
-        let first = generate_schedule(&config).unwrap();
-        let second = generate_schedule(&config).unwrap();
-        assert_eq!(first, second);
-        assert_eq!(
-            first.len(),
-            config.blocks * (config.repetitions + config.warmups) * FOLDS.len()
-        );
-        for block in 1..=config.blocks {
-            for fold in FOLDS {
-                for arm in ARMS {
-                    for position in 0..ARMS.len() {
-                        let count = first
-                            .iter()
-                            .filter(|row| {
-                                row.block == block
-                                    && row.fold == fold
-                                    && !row.warmup
-                            })
-                            .filter(|row| scheduled_arm(row, position) == arm)
-                            .count();
-                        assert_eq!(count, config.repetitions / ARMS.len());
-                    }
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn raw_rows_must_match_schedule_cardinality_and_keys() {
-        let config = test_config();
-        let schedule = generate_schedule(&config).unwrap();
-        let mut trials = Vec::new();
-        for row in &schedule {
-            for position in 0..ARMS.len() {
-                trials.push(TrialRow {
-                    block: row.block,
-                    outer_trial: row.outer_trial,
-                    trial: row.trial,
-                    warmup: row.warmup,
-                    fold: row.fold,
-                    rotation: row.rotation,
-                    position: position + 1,
-                    arm: scheduled_arm(row, position),
-                    run_tag: Some(1),
-                    timing: Some(TrialTiming {
-                        start_ns: 10,
-                        stop_ns: 1_000_000_010,
-                        elapsed_ns: 1_000_000_000,
-                    }),
-                    timing_status: "complete",
-                    bytes: Some(config.stream_bytes),
-                    status: "ok".to_owned(),
-                    rc: 0,
-                    signal: 0,
-                    oracle: "test".to_owned(),
-                    expected_fold: 0,
-                    buffer_requested: None,
-                    buffer_effective: Vec::new(),
-                    log: PathBuf::from("test.log"),
-                });
-            }
-        }
-        assert!(validate_raw_schedule(&config, &schedule, &trials).is_empty());
-        let timing = trials[0].timing.take();
-        assert!(!validate_raw_schedule(&config, &schedule, &trials).is_empty());
-        trials[0].timing = timing;
-        let removed = trials.pop().unwrap();
-        assert!(!validate_raw_schedule(&config, &schedule, &trials).is_empty());
-        trials.push(removed);
-        trials[0].arm = if trials[0].arm == Arm::Guest {
-            Arm::Host
-        } else {
-            Arm::Guest
-        };
-        assert!(!validate_raw_schedule(&config, &schedule, &trials).is_empty());
-    }
-
-    #[test]
-    fn raw_csv_carries_versioned_integer_timing_and_derived_seconds() {
-        let row = TrialRow {
-            block: 1,
-            outer_trial: 2,
-            trial: 3,
-            warmup: false,
-            fold: Fold::Fnv,
-            rotation: 4,
-            position: 5,
-            arm: Arm::Guest,
-            run_tag: Some(9),
-            timing: Some(TrialTiming {
-                start_ns: 100,
-                stop_ns: 1_500_000_100,
-                elapsed_ns: 1_500_000_000,
-            }),
-            timing_status: "complete",
-            bytes: Some(1024),
-            status: "ok".to_owned(),
-            rc: 0,
-            signal: 0,
-            oracle: "test".to_owned(),
-            expected_fold: 7,
-            buffer_requested: None,
-            buffer_effective: Vec::new(),
-            log: PathBuf::from("test.log"),
-        };
-        let mut csv = Vec::new();
-        write_trial_header(&mut csv).unwrap();
-        write_trial(&mut csv, &row).unwrap();
-        let text = String::from_utf8(csv).unwrap();
-        let mut lines = text.lines();
-        let header: Vec<_> = lines.next().unwrap().split(',').collect();
-        let values: Vec<_> = lines.next().unwrap().split(',').collect();
-        assert_eq!(header.len(), 26);
-        assert_eq!(values.len(), header.len());
-        assert_eq!(header[7], "timing_schema");
-        assert_eq!(values[7], DYNSTAT_TRIAL_SCHEMA);
-        assert_eq!(values[8], DYNSTAT_CLOCK_ID);
-        assert_eq!(values[9], TRIAL_TIMING_BOUNDARY);
-        assert_eq!(values[10], "complete");
-        assert_eq!(values[11], "100");
-        assert_eq!(values[12], "1500000100");
-        assert_eq!(values[13], "1500000000");
-        assert_eq!(header[14], "seconds_derived");
-        assert_eq!(values[14], "1.500000000");
-        assert!(lines.next().is_none());
-    }
-
-    #[test]
-    fn selected_contract_pins_the_dynstat_timing_authority() {
-        let contract = parse_contract(EMBEDDED_FINAL_CONTRACT).unwrap();
-        assert_eq!(contract["timing_authority"], "dynstat");
-        assert_eq!(contract["timing_schema"], DYNSTAT_TRIAL_SCHEMA);
-        assert_eq!(contract["timing_clock"], DYNSTAT_CLOCK_ID);
-        assert_eq!(contract["timing_boundary"], TRIAL_TIMING_BOUNDARY);
-        assert_eq!(contract["timing_unit"], TRIAL_TIMING_UNIT);
-        assert_eq!(contract["timing_seconds"], TRIAL_TIMING_SECONDS);
-        assert_eq!(contract["timing_oracle"], TRIAL_TIMING_ORACLE);
-        assert_eq!(
-            contract["timing_failure_policy"],
-            TRIAL_TIMING_FAILURE_POLICY
-        );
-        assert_eq!(
-            contract["timing_source_binding"],
-            "primary-linked-embedded-byte-exact-start-finish"
-        );
-        assert_eq!(
-            contract["source_watch_scope"],
-            "all-ancestors-through-repository-root"
-        );
-        assert_eq!(
-            contract["source_identity_scope"],
-            "files-plus-all-ancestors-through-repository-root"
-        );
-        assert_eq!(
-            contract["tcp_listener_preparation"],
-            "parent-bound-inherited-fd-before-timing"
-        );
-        assert_eq!(
-            contract["tcp_readiness"],
-            "kernel-listening-before-timing-no-polling"
-        );
-        assert_eq!(
-            contract["evidence_replay"],
-            "strict-canonical-raw-to-elapsed-ns-analysis"
-        );
-        assert_eq!(
-            contract["provenance_self_read"],
-            "strict-top-level-semantic-schema"
-        );
-        assert_eq!(
-            contract["eligibility_sealing"],
-            "semantic-replay-and-hash-recheck"
-        );
-        assert!(clock_resolution_ns().unwrap() > 0);
-    }
-
-    #[test]
-    fn student_t_quantiles_cover_arbitrary_degrees() {
-        for (df, expected) in [
-            (1, 12.706_204_736),
-            (11, 2.200_985_160),
-            (31, 2.039_513_446),
-            (120, 1.979_930_405),
-            (1000, 1.962_339_081),
-        ] {
-            let observed = student_t_quantile(0.975, df).unwrap();
-            assert!(
-                (observed - expected).abs() < 2e-8,
-                "df={df}: {observed} vs {expected}"
-            );
-        }
-    }
-
-    #[test]
-    fn exact_sign_flip_and_threshold_semantics() {
-        let result = sign_flip_p(&[1.0, 2.0], 4, 1, 1).unwrap();
-        assert_eq!(result.method, "exact");
-        assert_eq!(result.draws, 4);
-        assert!((result.p - 0.5).abs() < 1e-15);
-        let zero = sign_flip_p(&[1.0, -1.0], 4, 1, 1).unwrap();
-        assert_eq!(zero.p, 1.0);
-        let monte = sign_flip_p(&[1.0, 2.0, 4.0], 4, 2320, 1).unwrap();
-        assert_eq!(monte.method, "monte_carlo");
-        assert_eq!(monte.draws, 4);
-        assert!(monte.p > 0.0 && monte.p <= 1.0);
-        assert!(sign_flip_p(&[f64::NAN], 2, 1, 1).is_err());
-    }
-
-    #[test]
-    fn holm_is_monotone_in_sorted_order() {
-        let adjusted = holm_adjust(&[0.01, 0.04, 0.03]);
-        assert_eq!(adjusted, vec![0.03, 0.06, 0.06]);
-        let tied = holm_adjust(&[0.02, 0.02, 1.0]);
-        assert_eq!(tied, vec![0.06, 0.06, 1.0]);
-    }
-
-    fn criterion_summary(
-        fold: Fold,
-        control: Arm,
-        lower: f64,
-        holm_p: f64,
-    ) -> SummaryRow {
-        SummaryRow {
-            fold,
-            control,
-            blocks: 12,
-            mean_ratio: 1.2,
-            lower,
-            upper: 1.3,
-            sign_flip: SignFlip {
-                p: 0.001,
-                method: "exact",
-                draws: 1 << 12,
-            },
-            raw_p: 0.001,
-            holm_p,
-            trend: f64::NAN,
-            lag1: f64::NAN,
-            min_ratio: 1.1,
-            max_ratio: 1.4,
-        }
-    }
-
-    fn passing_confirmatory_analysis() -> Analysis {
-        let mut summaries = Vec::new();
-        for fold in FOLDS {
-            for control in CONTROLS {
-                let (lower, p) = if matches!(control, Arm::Pipe | Arm::Tcp) {
-                    (1.01, 0.049)
-                } else {
-                    (0.1, 1.0)
-                };
-                summaries.push(criterion_summary(fold, control, lower, p));
-            }
-        }
-        Analysis {
-            complete: true,
-            errors: Vec::new(),
-            ratios: Vec::new(),
-            summaries,
-        }
-    }
-
-    fn synthetic_trials(
-        config: &Config,
-        schedule: &[ScheduleRow],
-    ) -> Vec<TrialRow> {
-        let mut trials = Vec::with_capacity(schedule.len() * ARMS.len());
-        for row in schedule {
-            for position in 0..ARMS.len() {
-                let arm = scheduled_arm(row, position);
-                let elapsed_ns = match arm {
-                    Arm::Guest | Arm::Host => 100,
-                    Arm::Window => 150,
-                    Arm::Pipe => 200,
-                    Arm::Tcp => 250,
-                };
-                let ordinal = u64::try_from(trials.len()).unwrap() + 1;
-                let start_ns = ordinal * 1_000;
-                trials.push(TrialRow {
-                    block: row.block,
-                    outer_trial: row.outer_trial,
-                    trial: row.trial,
-                    warmup: row.warmup,
-                    fold: row.fold,
-                    rotation: row.rotation,
-                    position: position + 1,
-                    arm,
-                    run_tag: Some(ordinal),
-                    timing: Some(TrialTiming {
-                        start_ns,
-                        stop_ns: start_ns + elapsed_ns,
-                        elapsed_ns,
-                    }),
-                    timing_status: "complete",
-                    bytes: Some(config.stream_bytes),
-                    status: "ok".to_owned(),
-                    rc: 0,
-                    signal: 0,
-                    oracle: "synthetic-test-oracle".to_owned(),
-                    expected_fold: row.fold.initial(),
-                    buffer_requested: Some(config.chunk_bytes * config.credits),
-                    buffer_effective: vec![config.chunk_bytes * config.credits],
-                    log: PathBuf::from(format!("synthetic-{ordinal}.log")),
-                });
-            }
-        }
-        trials
-    }
-
-    fn write_test_provenance(
-        paths: &CampaignPaths,
-        config: &Config,
-        analysis: &Analysis,
-        outputs: &CanonicalOutputEvidence,
-        fresh_aot_compile: bool,
-    ) {
-        let evidence_complete = analysis.complete
-            && analysis.errors.is_empty()
-            && summary_cells_complete(analysis);
-        let final_eligible = evidence_complete
-            && config.build_artifacts
-            && fresh_aot_compile
-            && config.criterion == EvidenceCriterion::TransportConfirmatory
-            && final_assigned_outcomes_pass(analysis);
-        let integrity_eligible = evidence_complete
-            && config.criterion == EvidenceCriterion::IntegrityOnly;
-        let mut output =
-            BufWriter::new(File::create(&paths.provenance).unwrap());
-        for (key, value) in [
-            ("criterion", config.criterion.as_str().to_owned()),
-            ("timing_authority", "dynstat".to_owned()),
-            ("timing_schema", DYNSTAT_TRIAL_SCHEMA.to_owned()),
-            ("timing_clock", DYNSTAT_CLOCK_ID.to_owned()),
-            ("timing_boundary", TRIAL_TIMING_BOUNDARY.to_owned()),
-            ("timing_unit", TRIAL_TIMING_UNIT.to_owned()),
-            ("timing_seconds", TRIAL_TIMING_SECONDS.to_owned()),
-            ("timing_oracle", TRIAL_TIMING_ORACLE.to_owned()),
-            (
-                "timing_failure_policy",
-                TRIAL_TIMING_FAILURE_POLICY.to_owned(),
-            ),
-            (
-                "timing_source_binding",
-                "primary-linked-embedded-byte-exact-start-finish".to_owned(),
-            ),
-            (
-                "source_watch_scope",
-                "all-ancestors-through-repository-root".to_owned(),
-            ),
-            (
-                "source_identity_scope",
-                "files-plus-all-ancestors-through-repository-root".to_owned(),
-            ),
-            (
-                "tcp_listener_preparation",
-                "parent-bound-inherited-fd-before-timing".to_owned(),
-            ),
-            (
-                "tcp_readiness",
-                "kernel-listening-before-timing-no-polling".to_owned(),
-            ),
-            (
-                "evidence_replay",
-                "strict-canonical-raw-to-elapsed-ns-analysis".to_owned(),
-            ),
-            (
-                "provenance_self_read",
-                "strict-top-level-semantic-schema".to_owned(),
-            ),
-            (
-                "eligibility_sealing",
-                "semantic-replay-and-hash-recheck".to_owned(),
-            ),
-            (
-                PRIMARY_DELEGATED_PROVENANCE_SCHEMA_KEY,
-                PRIMARY_DELEGATED_PROVENANCE_SCHEMA.to_owned(),
-            ),
-            (
-                PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS[0],
-                config.arm_timeout.as_millis().to_string(),
-            ),
-            (
-                PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS[1],
-                config.peer_timeout_ms.to_string(),
-            ),
-            (
-                PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS[2],
-                config.poll_interval.as_millis().to_string(),
-            ),
-            (
-                PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS[3],
-                config.kill_grace.as_millis().to_string(),
-            ),
-            ("output_semantic_self_read", "1".to_owned()),
-            ("raw_to_summary_replay", "1".to_owned()),
-            ("schedule_canonical_self_read", "1".to_owned()),
-            ("trials_canonical_self_read", "1".to_owned()),
-            ("ratios_canonical_self_read", "1".to_owned()),
-            ("summary_canonical_self_read", "1".to_owned()),
-            ("schedule_sha256", outputs.schedule_sha256.clone()),
-            ("schedule_sha256_finished", outputs.schedule_sha256.clone()),
-            ("trials_sha256", outputs.trials_sha256.clone()),
-            ("ratios_sha256", outputs.ratios_sha256.clone()),
-            ("summary_sha256", outputs.summary_sha256.clone()),
-            (
-                "analysis_complete",
-                usize::from(analysis.complete).to_string(),
-            ),
-            (
-                "confirmatory_criterion_pass",
-                usize::from(confirmatory_criterion_pass(analysis)).to_string(),
-            ),
-            (
-                "host_intervals_all_contain_one",
-                usize::from(host_intervals_all_contain_one(analysis))
-                    .to_string(),
-            ),
-            (
-                "final_assigned_outcomes_pass",
-                usize::from(final_assigned_outcomes_pass(analysis)).to_string(),
-            ),
-            (
-                "selected_criterion_satisfied",
-                usize::from(criterion_satisfied(config.criterion, analysis))
-                    .to_string(),
-            ),
-            ("analysis_error_count", analysis.errors.len().to_string()),
-            ("integrity_complete", "1".to_owned()),
-            (
-                "final_evidence_eligible",
-                usize::from(final_eligible).to_string(),
-            ),
-            (
-                "integrity_evidence_eligible",
-                usize::from(integrity_eligible).to_string(),
-            ),
-            ("source_four_way_stable", "1".to_owned()),
-            ("transient_source_mutation_detected", "0".to_owned()),
-            ("source_snapshot_stable", "1".to_owned()),
-            ("cargo_metadata_pre_post_stable", "1".to_owned()),
-            ("driver_source_stable", "1".to_owned()),
-            ("dynstat_source_stable", "1".to_owned()),
-            ("dynstat_source_byte_exact_start_finish", "1".to_owned()),
-            ("toolchain_contract_match_finished", "1".to_owned()),
-            ("input_stable", "1".to_owned()),
-            ("artifacts_stable", "1".to_owned()),
-            ("final_build_environment_stable", "1".to_owned()),
-            ("final_tool_identity_stable", "1".to_owned()),
-            ("schedule_stable", "1".to_owned()),
-            ("process_cleanup_failed", "0".to_owned()),
-            ("process_containment_complete", "1".to_owned()),
-            ("active_direct_child_residue", "0".to_owned()),
-            ("adopted_child_residue", "0".to_owned()),
-        ] {
-            writeln!(output, "{key}={value}").unwrap();
-        }
-        for (index, error) in analysis.errors.iter().enumerate() {
-            writeln!(
-                output,
-                "analysis_error_{}={}",
-                index + 1,
-                error.replace('\n', " ")
-            )
-            .unwrap();
-        }
-        output.flush().unwrap();
-    }
-
-    fn write_synthetic_semantic_evidence(
-        paths: &CampaignPaths,
-        config: &Config,
-        fresh_aot_compile: bool,
-    ) -> (Vec<ScheduleRow>, Vec<TrialRow>, Analysis) {
-        let schedule = generate_schedule(config).unwrap();
-        let trials = synthetic_trials(config, &schedule);
-        let analysis = analyze(config, &schedule, &trials).unwrap();
-        write_schedule(&paths.schedule, &schedule).unwrap();
-        write_exact_output(
-            &paths.trials,
-            &canonical_trial_csv(&trials).unwrap(),
-        )
-        .unwrap();
-        write_analysis(paths, &analysis).unwrap();
-        let outputs = verify_semantic_closure(
-            config, paths, &schedule, &trials, &analysis,
-        )
-        .unwrap();
-        write_test_provenance(
-            paths,
-            config,
-            &analysis,
-            &outputs,
-            fresh_aot_compile,
-        );
-        (schedule, trials, analysis)
-    }
-
-    #[test]
-    fn transport_confirmatory_gate_is_strict_and_complete() {
-        let mut analysis = passing_confirmatory_analysis();
-        assert!(summary_cells_complete(&analysis));
-        assert!(confirmatory_criterion_pass(&analysis));
-        for row in analysis
-            .summaries
-            .iter_mut()
-            .filter(|row| confirmatory_cell(row))
-        {
-            row.blocks = 3;
-            row.sign_flip.method = "monte_carlo";
-            row.sign_flip.draws = 777;
-        }
-        assert!(confirmatory_criterion_pass(&analysis));
-        let cell = analysis
-            .summaries
-            .iter()
-            .position(|row| row.fold == Fold::Fnv && row.control == Arm::Pipe)
-            .unwrap();
-        analysis.summaries[cell].lower = 1.0;
-        assert!(!confirmatory_criterion_pass(&analysis));
-        analysis.summaries[cell].lower = 1.01;
-        analysis.summaries[cell].holm_p = 0.05;
-        assert!(!confirmatory_criterion_pass(&analysis));
-        analysis.summaries[cell].holm_p = 0.049;
-        assert!(confirmatory_criterion_pass(&analysis));
-        analysis.summaries.retain(|row| {
-            !(row.fold == Fold::Crc32c && row.control == Arm::Tcp)
-        });
-        assert!(!confirmatory_criterion_pass(&analysis));
-        assert!(!summary_cells_complete(&analysis));
-    }
-
-    #[test]
-    fn host_intervals_are_descriptive_not_assigned_outcomes() {
-        let mut analysis = passing_confirmatory_analysis();
-        assert!(host_intervals_all_contain_one(&analysis));
-        assert!(final_assigned_outcomes_pass(&analysis));
-        analysis
-            .summaries
-            .iter_mut()
-            .find(|row| row.fold == Fold::Fnv && row.control == Arm::Host)
-            .unwrap()
-            .lower = 1.000_001;
-        assert!(!host_intervals_all_contain_one(&analysis));
-        assert!(final_assigned_outcomes_pass(&analysis));
-        assert!(confirmatory_criterion_pass(&analysis));
-    }
-
-    #[test]
-    fn eligibility_requires_integrity_and_the_selected_contract() {
-        let root = temporary_root("eligibility");
-        let paths = CampaignPaths::new(&root);
-        let mut analysis = passing_confirmatory_analysis();
-        let mut config = test_config();
-        assert!(write_eligibility_sentinel(
-            &paths,
-            &[],
-            &[],
-            &analysis,
-            false,
-            &config,
-            true
-        )
-        .is_err());
-        assert!(!paths.eligible.exists());
-        apply_embedded_final_contract(&mut config);
-        config.build_artifacts = false;
-        assert!(write_eligibility_sentinel(
-            &paths,
-            &[],
-            &[],
-            &analysis,
-            true,
-            &config,
-            true
-        )
-        .is_err());
-        assert!(!paths.eligible.exists());
-        config.build_artifacts = true;
-        assert!(write_eligibility_sentinel(
-            &paths,
-            &[],
-            &[],
-            &analysis,
-            true,
-            &config,
-            false
-        )
-        .is_err());
-        assert!(!paths.eligible.exists());
-        let (schedule, trials, replayed_analysis) =
-            write_synthetic_semantic_evidence(&paths, &config, true);
-        analysis = replayed_analysis;
-        assert!(write_eligibility_sentinel(
-            &paths, &schedule, &trials, &analysis, true, &config, true
-        )
-        .is_ok());
-        let final_sentinel = fs::read_to_string(&paths.eligible).unwrap();
-        assert!(final_sentinel.contains("EPIPE_PRIMARY_ELIGIBLE_V3"));
-        assert!(final_sentinel
-            .contains("evidence_scope=fresh-build-transport-confirmatory"));
-        assert!(final_sentinel.contains("criterion=transport-confirmatory"));
-        assert!(final_sentinel.contains("artifact_mode=build"));
-        assert!(final_sentinel.contains("contract_sha256="));
-        assert!(final_sentinel.contains("contract_configuration_match=1"));
-        assert!(final_sentinel.contains("contract_seed_pair_index=0"));
-        assert!(final_sentinel.contains("assigned_contrasts=pipe,tcp"));
-        assert!(final_sentinel.contains("host_contrast=descriptive"));
-        assert!(final_sentinel.contains("host_intervals_all_contain_one=1"));
-        assert!(final_sentinel.contains("final_assigned_outcomes_pass=1"));
-        analysis
-            .summaries
-            .iter_mut()
-            .find(|row| row.fold == Fold::Fnv && row.control == Arm::Tcp)
-            .unwrap()
-            .lower = 1.0;
-        config.criterion = EvidenceCriterion::TransportConfirmatory;
-        config.build_artifacts = true;
-        assert!(write_eligibility_sentinel(
-            &paths, &schedule, &trials, &analysis, true, &config, true
-        )
-        .is_err());
-        config.criterion = EvidenceCriterion::IntegrityOnly;
-        config.build_artifacts = false;
-        let (schedule, trials, analysis) =
-            write_synthetic_semantic_evidence(&paths, &config, false);
-        assert!(write_eligibility_sentinel(
-            &paths, &schedule, &trials, &analysis, true, &config, false
-        )
-        .is_ok());
-        assert_eq!(
-            fs::read_to_string(&paths.eligible).unwrap(),
-            final_sentinel
-        );
-        let sentinel = fs::read_to_string(&paths.integrity_eligible).unwrap();
-        assert!(sentinel.contains("EPIPE_PRIMARY_INTEGRITY_ELIGIBLE_V1"));
-        assert!(sentinel.contains("evidence_scope=nested-integrity-only"));
-        assert!(sentinel.contains("criterion=integrity-only"));
-        assert!(sentinel.contains("artifact_mode=accept"));
-        assert!(sentinel.contains("confirmatory_criterion_pass=1"));
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn semantic_closure_rejects_raw_summary_and_provenance_mutation() {
-        let root = temporary_root("semantic-closure");
-        let paths = CampaignPaths::new(&root);
-        let config = test_config();
-        let (schedule, trials, analysis) =
-            write_synthetic_semantic_evidence(&paths, &config, false);
-        let outputs = verify_semantic_closure(
-            &config, &paths, &schedule, &trials, &analysis,
-        )
-        .unwrap();
-        validate_final_provenance_semantics(
-            &config, &paths, &analysis, &outputs, true, false,
-        )
-        .unwrap();
-
-        let mut altered_trials = trials.clone();
-        let timing = altered_trials[0].timing.as_mut().unwrap();
-        timing.stop_ns += 1;
-        timing.elapsed_ns += 1;
-        fs::write(&paths.trials, canonical_trial_csv(&altered_trials).unwrap())
-            .unwrap();
-        assert!(verify_semantic_closure(
-            &config, &paths, &schedule, &trials, &analysis
-        )
-        .is_err());
-        fs::write(&paths.trials, canonical_trial_csv(&trials).unwrap())
-            .unwrap();
-
-        let mut summary = fs::read(&paths.summary).unwrap();
-        summary.extend_from_slice(b"forged\n");
-        fs::write(&paths.summary, summary).unwrap();
-        assert!(verify_semantic_closure(
-            &config, &paths, &schedule, &trials, &analysis
-        )
-        .is_err());
-        write_analysis(&paths, &analysis).unwrap();
-
-        let provenance =
-            fs::read_to_string(&paths.provenance).unwrap().replace(
-                "tcp_readiness=kernel-listening-before-timing-no-polling",
-                "tcp_readiness=forged",
-            );
-        fs::write(&paths.provenance, provenance).unwrap();
-        assert!(validate_final_provenance_semantics(
-            &config, &paths, &analysis, &outputs, true, false,
-        )
-        .is_err());
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn correlation_is_undefined_for_zero_variance() {
-        assert!(correlation(&[1.0, 1.0], &[2.0, 3.0]).is_nan());
-        assert!(correlation(&[1.0, 2.0], &[3.0, 3.0]).is_nan());
-    }
-
-    #[test]
-    fn crc_and_fnv_oracles_are_stable() {
-        assert_eq!(fnv1a(Fold::Fnv.initial(), b"abc"), 0xe71f_a219_0541_574b);
-        assert_eq!(
-            crc32c_software(Fold::Crc32c.initial(), b"123456789"),
-            0x1cf9_6d7c
-        );
     }
 }

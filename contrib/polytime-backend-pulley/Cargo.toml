@@ -9,9 +9,8 @@ include = ["Cargo.toml", "src/**/*.rs", "tests/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -20,30 +19,36 @@ workspace = true
 [features]
 default = []
 std = [
+    "polytime-backend-interpret/std",
     "polytime-backend-jit/std",
     "polytime-core/std",
     "wasm-direct-core/std",
 ]
 tracing = [
-    "dep:tracing",
+    "polytime-backend-interpret/tracing",
     "polytime-core/tracing",
     "wasm-direct-core/tracing",
 ]
 tracing-debug = [
-    "tracing",
+    "polytime-backend-interpret/tracing-debug",
     "polytime-core/tracing-debug",
+    "tracing",
     "wasm-direct-core/tracing-debug",
 ]
 
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "std"] }
 polyasm-format = { workspace = true }
+polytime-backend-interpret = { workspace = true }
 polytime-backend-jit = { workspace = true, features = ["clap"] }
 polytime-core = { workspace = true }
-tracing = { workspace = true, optional = true, features = ["attributes"] }
+polytime-plugin-fuel = { workspace = true }
 # `clap` above is not optional and links `std`, which owns `panic_impl` and the
-# global allocator, so there is no configuration of this crate in which those
-# lang items lack an owner. `foreign-lang-items` hands them over. It is named
-# here rather than behind a feature because a feature would leave the empty
-# default this crate declares refusing to compile with E0152.
-wasm-direct-core = { workspace = true, features = ["alloc", "foreign-lang-items"] }
+# global allocator, so every configuration of this crate hands those lang items
+# to it, and `foreign-lang-items` names that owner. It is named here rather
+# than behind a feature because the empty default this crate declares links
+# `clap` as well and needs the same owner.
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "foreign-lang-items",
+] }

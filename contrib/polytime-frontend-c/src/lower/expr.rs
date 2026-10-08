@@ -9,13 +9,13 @@
 //! the narrow spelling for a narrow type and it is what removes an entire
 //! class of mistake: a `short` and an `unsigned char` and an `int` are then
 //! the same lowering with a different extension, rather than three
-//! lowerings that have to agree.
+//! lowerings that agree only by care.
 //!
-//! # An lvalue is a [`Place`] and never a value
+//! # An lvalue is a [`Place`] rather than a value
 //!
 //! C's assignment, its compound assignment, its increment and its `&` all
 //! need the *location* an expression names rather than the value at it, and
-//! a lowering that computed the value first would have to un-compute it.
+//! a lowering that computed the value first would un-compute it.
 //! [`Body::place`] answers the location and [`Body::value`] answers the
 //! value, and every operator that needs both asks for the location once.
 
@@ -150,10 +150,6 @@ impl Body<'_, '_> {
     ///
     /// Answers `Err` for an expression with no PolyASM spelling, naming what
     /// it is and the line it is written on.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm per clang expression kind, and nothing else"
-    )]
     pub fn value(&mut self, cursor: Cursor) -> Result<Value> {
         self.site = self.lowering.unit.site(cursor);
         let kind = self.lowering.unit.kind(cursor);
@@ -227,8 +223,8 @@ impl Body<'_, '_> {
     ///
     /// # Errors
     ///
-    /// Answers `Err` where the place holds an aggregate that is not an
-    /// array, which C reads only by copying and PolyASM has no register for.
+    /// Answers `Err` where the place holds an aggregate other than an array,
+    /// which C reads by copying alone and PolyASM has no register for.
     pub fn read(&mut self, place: Place) -> Result<Value> {
         match place {
             Place::Register { register, scalar } => Ok(Value {
@@ -265,8 +261,9 @@ impl Body<'_, '_> {
     ///
     /// # Errors
     ///
-    /// Answers `Err` where the place is a register, which has no address, which
-    /// is exactly why a declaration whose address is taken never gets one.
+    /// Answers `Err` where the place is a register, which has no address,
+    /// which is exactly why a declaration whose address is taken stays out of
+    /// the registers.
     pub fn address(&mut self, place: Place) -> Result<Value> {
         match place {
             Place::Register { .. } => bail!(
@@ -369,8 +366,8 @@ impl Body<'_, '_> {
     ///
     /// # Errors
     ///
-    /// Answers `Err` where the record is not a member function, which is a
-    /// `this` clang would not have accepted.
+    /// Answers `Err` where the record is other than a member function, which
+    /// is a `this` clang would have stopped at.
     pub fn this(&mut self) -> Result<Value> {
         let Some(local) = self.locals.get(&Identity::This).copied() else {
             bail!(Other, "`this` is named outside a member function")
@@ -402,7 +399,7 @@ impl Body<'_, '_> {
     /// `T` at every use of it, which says exactly what a reference is: an
     /// address that is stored once and dereferenced on every read and every
     /// write. So the local holds a pointer and every use of it is a place in
-    /// memory, and never a place in a register.
+    /// memory, outside the registers.
     fn through(&mut self, local: Local, shape: Shape) -> Result<Place> {
         match local {
             Local::Register { register, .. } => Ok(Place::Memory {
@@ -429,9 +426,9 @@ impl Body<'_, '_> {
     /// Resolves a name to the place it denotes.
     ///
     /// An enum constant is folded to a literal here rather than treated as a
-    /// variable, because it has no storage at all, looking for a home for one
+    /// variable, because it has no storage at all: looking for a home for one
     /// would find nothing and the reference would resolve to a register that
-    /// is never written.
+    /// stays unwritten.
     fn named(&mut self, cursor: Cursor) -> Result<Place> {
         let Some(declaration) = self.lowering.unit.referenced(cursor) else {
             bail!(InvalidData, "a name that resolves to no declaration")
@@ -596,10 +593,10 @@ impl Body<'_, '_> {
         self.lowering.unit.ty(cursor)
     }
 
-    /// Whether an operand can be the base of a subscript.
+    /// Whether an operand serves as the base of a subscript.
     ///
     /// An array counts as well as a pointer, because an array decays to one in
-    /// this position, testing for a pointer alone would send `a[i]` down the
+    /// this position; testing for a pointer alone would send `a[i]` down the
     /// reversed path and scale by the wrong operand's stride.
     #[inline]
     fn addresses(&self, cursor: Cursor) -> bool {
@@ -665,10 +662,10 @@ impl Body<'_, '_> {
     /// Materialises an integer literal from clang's own folding.
     ///
     /// Clang is asked for the value rather than the token being re-parsed here:
-    /// the literal can be an expression clang evaluates, and a
-    /// second parser would have to agree with it about every promotion rule
-    /// in C. A literal it folded nothing for is refused with its line,
-    /// since that is the only thing that identifies it to a reader.
+    /// the literal is at times an expression clang evaluates, and a second
+    /// parser would have to agree with it about every promotion rule in C. A
+    /// literal it folded nothing for stops the translation with its line,
+    /// since that is the one thing that identifies it to a reader.
     fn literal(&mut self, cursor: Cursor) -> Result<Value> {
         let Some(value) = self.lowering.unit.constant(cursor) else {
             bail!(
@@ -734,10 +731,10 @@ impl Body<'_, '_> {
 
     /// Interns a string literal and answers its address.
     ///
-    /// The bytes come from clang unescaped, so the escape rules are not
-    /// reimplemented here. What is produced is an address, and no value,
-    /// because a string literal in C is an array and every use of one is a
-    /// reference to its storage.
+    /// The bytes come from clang unescaped, so the escape rules stay clang's.
+    /// What is produced is an address rather than a value, because a string
+    /// literal in C is an array and every use of one is a reference to its
+    /// storage.
     fn string(&mut self, cursor: Cursor) -> Result<Value> {
         let Some(mut bytes) = self.lowering.unit.literal_bytes(cursor) else {
             bail!(

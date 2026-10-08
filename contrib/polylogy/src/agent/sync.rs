@@ -31,7 +31,7 @@ use wasm_direct_core::error::ErrorKind;
 use crate::{Fault, Result, settings::Settings};
 
 /// The objects one node agent acts on.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct View {
     /// The store sequence the view reads.
@@ -50,7 +50,7 @@ pub struct View {
 }
 
 /// One status an agent writes.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct StatusWrite {
     pub namespace: String,
@@ -60,7 +60,7 @@ pub struct StatusWrite {
 }
 
 /// One object an agent names.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct ObjectRef {
     pub namespace: String,
@@ -69,7 +69,7 @@ pub struct ObjectRef {
 }
 
 /// What one agent pass reports.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Sync {
     /// The node name.
@@ -92,7 +92,7 @@ pub struct Sync {
 }
 
 /// What [`apply`] wrote.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Applied {
     pub seq_before: u64,

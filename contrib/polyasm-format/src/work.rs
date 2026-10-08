@@ -6,14 +6,16 @@ use alloc::vec::Vec;
 
 pub use crate::consts::NO_FUNCTION;
 pub use crate::consts::work::{
-    GUEST_SYMBOL_PREFIX, MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND,
-    SYMBOL_SEPARATOR,
+    GUEST_SYMBOL_PREFIX, HEAP_ALLOC_SYMBOL, HEAP_DEALLOC_SYMBOL,
+    MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND, SYMBOL_SEPARATOR,
 };
 use crate::{
     Section, SectionKind,
     consts::{WORK_HEADER_SIZE, WORK_TABLE_HEADER_SIZE},
     error::{Error, ErrorKind},
+    executable::{AbiParam, Extension, Purpose, ScalarType},
     result::Result,
+    syscall::PointerWidth,
 };
 
 stable_enum! {
@@ -30,17 +32,22 @@ stable_enum! {
     to_byte() -> u8, "Encodes a stable guest-work role."
 }
 
+impl Role {
+    /// Answers the role one guest-ABI spelling names, the inverse of
+    /// [`Work::kind`].
+    #[must_use]
+    pub fn spelled(kind: &str) -> Option<Self> {
+        Work::roles()
+            .into_iter()
+            .find(|role| Work::kind(*role) == kind)
+    }
+}
+
 /// Five execution-authoritative function indexes for one guest work.
 ///
-/// **The fields are public and there is no constructor.** Six of them were
-/// consecutive `u32` parameters of a `Work::new`, so every permutation of
-/// them compiled: a table built with `start` and `poll` the wrong way round
-/// produces an image that links, loads, and runs the wrong function at every
-/// step of the lifecycle, and the wire record it writes is well-formed either
-/// way.
-///
-/// **A caller writes the literal**, `Work { id: .., alloc: .., .. }`, and the
-/// compiler reads every name, the way [`Role`] names the five roles.
+/// A caller writes the literal, `Work { id: .., alloc: .., .. }`, so the
+/// compiler reads the name of every `u32` field, the way [`Role`] names the
+/// five roles.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Work {
     /// The function record that reserves the work's memory.
@@ -66,7 +73,7 @@ pub struct Work {
 }
 
 impl Work {
-    /// Returns the function-record index for `role`.
+    /// Returns every lifecycle role, in the order a work runs through them.
     #[inline]
     pub const fn roles() -> [Role; 5] {
         [
@@ -114,6 +121,83 @@ impl Work {
     }
 }
 
+/// One lifecycle record's place in the ABI the runtime calls it through.
+///
+/// The runtime calls a lifecycle record, so the record's signature is the
+/// runtime's to state and every frontend holds the record to it.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Contract {
+    /// Answers a state pointer for a state size.
+    Alloc,
+    /// Answers a poll outcome for a state pointer.
+    Advance,
+    /// Answers nothing for a state pointer.
+    Release,
+    /// Answers a pointer for a size and an alignment.
+    HeapAlloc,
+    /// Answers nothing for a pointer, a size and an alignment.
+    HeapDealloc,
+}
+
+impl Contract {
+    /// Answers the exact signature one record of this place carries at a
+    /// pointer width.
+    ///
+    /// Every value a lifecycle record passes is an address, a size or an
+    /// alignment, each a guest address wide, and a poll outcome is one
+    /// unsigned byte.
+    pub fn signature_at(
+        self,
+        width: PointerWidth,
+    ) -> (Vec<AbiParam>, Vec<AbiParam>) {
+        let word = width.address();
+        let outcome = AbiParam {
+            extension: Extension::Unsigned,
+            purpose: Purpose::Normal,
+            struct_size: None,
+            ty: ScalarType::I8,
+        };
+        match self {
+            Self::Alloc => (alloc::vec![word], alloc::vec![word]),
+            Self::Advance => (alloc::vec![word], alloc::vec![outcome]),
+            Self::Release => (alloc::vec![word], Vec::new()),
+            Self::HeapAlloc => (alloc::vec![word, word], alloc::vec![word]),
+            Self::HeapDealloc => (alloc::vec![word, word, word], Vec::new()),
+        }
+    }
+}
+
+impl From<Role> for Contract {
+    /// Answers the place a lifecycle role holds in the ABI.
+    #[inline]
+    fn from(role: Role) -> Self {
+        match role {
+            Role::Alloc => Self::Alloc,
+            Role::Start | Role::Poll => Self::Advance,
+            Role::Drop | Role::Dealloc => Self::Release,
+        }
+    }
+}
+
+/// Answers the wire form of one manifest's bytes.
+///
+/// The wire form is NUL-terminated and carries no NUL of its own, and a
+/// guest declares a manifest with its terminator or without it. One trailing
+/// NUL is therefore the terminator, and any other NUL answers `None`, since
+/// the manifest would read shorter than it is.
+pub fn terminated(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
+    if bytes.last() == Some(&0) {
+        bytes.pop();
+    }
+    if bytes.contains(&0) {
+        return None;
+    }
+    if !bytes.is_empty() {
+        bytes.push(0);
+    }
+    Some(bytes)
+}
+
 /// Answers the namespace and the name one lifecycle record is named after.
 ///
 /// `role` is the role that record is entered as; the record's name ends with
@@ -131,6 +215,39 @@ pub fn work_label(record: &str, role: Role) -> Option<(&str, &str)> {
         return None;
     }
     Some((namespace, name))
+}
+
+/// Reads one record name as a lifecycle record named under `prefix`.
+///
+/// Answers the work's label (`<namespace>::<name>`) and the role the record
+/// plays, for a record whose name is `prefix`, the label, the separator and
+/// one role's [`Work::kind`]. Every frontend groups its records into works
+/// through this one reading.
+#[must_use]
+pub fn lifecycle_role<'a>(
+    record: &'a str,
+    prefix: &str,
+) -> Option<(&'a str, Role)> {
+    let label = record.strip_prefix(prefix)?;
+    let (label, role) = label.rsplit_once(SYMBOL_SEPARATOR)?;
+    Some((label, Role::spelled(role)?))
+}
+
+/// Closes one table into the lifecycle section of an image of
+/// `function_count` records.
+///
+/// The works stand in ascending identity, every index stays below the record
+/// count, and the table encodes; every frontend writes its section through
+/// this one closing.
+///
+/// # Errors
+///
+/// Answers [`ErrorKind::InvalidEntry`] for an index at or past
+/// `function_count`, and the encoder's error for a table outside the format.
+pub fn closed(mut table: Table, function_count: u32) -> Result<Section> {
+    table.works.sort_by_key(|work| work.id);
+    verify_functions(&table, function_count)?;
+    encode(&table)
 }
 
 /// Module allocator authority and its sorted work lifecycle table.
@@ -159,12 +276,11 @@ impl Table {
 
 /// The two halves of one compiler-visible symbol.
 ///
-/// **They were two adjacent `&str` parameters.** A call with them the wrong
-/// way round hashes `name::namespace`, which is a perfectly good number and
-/// is not the number anything else in the image computed, so the work it
-/// identifies is simply never found and nothing anywhere says why. The
-/// compiler has nothing to check the order against; the field names are the
-/// only thing that can.
+/// **Named fields, in place of two adjacent `&str` parameters.** A call with
+/// two positional halves the wrong way round mixes `name::namespace`, which is
+/// a perfectly good number and differs from the number everything else in the
+/// image computed, so the work it identifies stays unfound and silent. The
+/// field names are what checks the order.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Symbol<'a> {
     /// What the symbol is spelled inside.
@@ -313,13 +429,7 @@ pub fn verify(table: &Table) -> Result<()> {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         previous = Some(work.id);
-        for role in [
-            Role::Alloc,
-            Role::Start,
-            Role::Poll,
-            Role::Drop,
-            Role::Dealloc,
-        ] {
+        for role in Work::roles() {
             verify_function(work.function(role))?;
         }
         verify_manifest(&work.manifest)?;
@@ -340,13 +450,7 @@ pub fn verify_functions(table: &Table, function_count: u32) -> Result<()> {
         return Err(Error::module(ErrorKind::InvalidEntry));
     }
     for work in &table.works {
-        for role in [
-            Role::Alloc,
-            Role::Start,
-            Role::Poll,
-            Role::Drop,
-            Role::Dealloc,
-        ] {
+        for role in Work::roles() {
             if !valid(work.function(role)) {
                 return Err(Error::module(ErrorKind::InvalidEntry));
             }

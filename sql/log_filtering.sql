@@ -5,21 +5,18 @@ WITH
       benchmark_index, hostname, phase,
       pipeline_background, pipeline_group, pipeline_index, pipeline_name, pipeline_steps,
       result_delta,
-      scenario_name, scenraio_index,
-    FROM read_csv_auto('benchmark/table/local-results-20260404.csv')
-    UNION ALL
-    SELECT 
-      __filepath, result_cmd,
-      benchmark_index, hostname, phase,
-      pipeline_background, pipeline_group, pipeline_index, pipeline_name, pipeline_steps,
-      result_delta,
-      scenario_name, scenraio_index,
-    FROM read_csv_auto('benchmark/table/offload-results-20260404.csv')
+      scenario_name,
+    FROM read_csv_auto([
+      'benchmark/table/local-results-20260404.csv',
+      'benchmark/table/offload-results-20260404.csv',
+    ], union_by_name = true)
   ),
   RawStatData AS (
-    SELECT * FROM read_csv_auto('benchmark/table/local-stat-20260404.csv')
-    UNION ALL
-    SELECT * FROM read_csv_auto('benchmark/table/offload-stat-20260404.csv')
+    SELECT *
+    FROM read_csv_auto([
+      'benchmark/table/local-stat-20260404.csv',
+      'benchmark/table/offload-stat-20260404.csv',
+    ], union_by_name = true)
   ),
   IndexedResultsData AS (
     SELECT *,
@@ -36,12 +33,11 @@ WITH
       -- File name
       REGEXP_EXTRACT(__filepath, '^(.+)/stat\.jsons$', 1) AS filepath,
       REGEXP_EXTRACT(__filepath, '/([0-9]{8}T[0-9]{12})/', 1) AS timestamp,
-      REGEXP_EXTRACT(__filepath, '([0-9]+)-log-filter-([_0-9a-z]+)/([_0-9a-z]+)-[0-9]+-([_0-9a-z]+)-([_0-9a-z]+)-([_0-9a-z]+)/stat\.jsons$', 1) AS benchmark_index,
-      REGEXP_EXTRACT(__filepath, '([0-9]+)-log-filter-([_0-9a-z]+)/([_0-9a-z]+)-[0-9]+-([_0-9a-z]+)-([_0-9a-z]+)-([_0-9a-z]+)/stat\.jsons$', 2) AS scenario,
-      REGEXP_EXTRACT(__filepath, '([0-9]+)-log-filter-([_0-9a-z]+)/([_0-9a-z]+)-[0-9]+-([_0-9a-z]+)-([_0-9a-z]+)-([_0-9a-z]+)/stat\.jsons$', 3) AS phase,
-      REGEXP_EXTRACT(__filepath, '([0-9]+)-log-filter-([_0-9a-z]+)/([_0-9a-z]+)-[0-9]+-([_0-9a-z]+)-([_0-9a-z]+)-([_0-9a-z]+)/stat\.jsons$', 4) AS pipeline_name,
-      REGEXP_EXTRACT(__filepath, '([0-9]+)-log-filter-([_0-9a-z]+)/([_0-9a-z]+)-[0-9]+-([_0-9a-z]+)-([_0-9a-z]+)-([_0-9a-z]+)/stat\.jsons$', 5) AS hostname,
-      REGEXP_EXTRACT(__filepath, '([0-9]+)-log-filter-([_0-9a-z]+)/([_0-9a-z]+)-[0-9]+-([_0-9a-z]+)-([_0-9a-z]+)-([_0-9a-z]+)/stat\.jsons$', 6) AS command_name,
+      UNNEST(REGEXP_EXTRACT(
+        __filepath,
+        '([0-9]+)-log-filter-([_0-9a-z]+)/([_0-9a-z]+)-[0-9]+-([_0-9a-z]+)-([_0-9a-z]+)-([_0-9a-z]+)/stat\.jsons$',
+        ['benchmark_index', 'scenario', 'phase', 'pipeline_name', 'hostname', 'command_name']
+      )),
       -- Last file lineno
       MAX(__lineno) OVER(PARTITION BY __filepath) AS max_lineno
     FROM RawStatData
@@ -62,8 +58,7 @@ WITH
     SELECT S.*,
       R.__is_wasm,
       R.pipeline_group, R.pipeline_index,
-      R.result_delta,
-      R.scenraio_index
+      R.result_delta
     FROM FilteredStatData S
     LEFT JOIN FilteredResultsData R
       -- ON S.filepath LIKE CONCAT(R.filepath, '%')

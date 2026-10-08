@@ -29,6 +29,7 @@ keywords = [
 ]
 categories = ["database"]
 license = "Apache-2.0"
+homepage = "https://github.com/apache/iceberg-rust"
 repository = "https://github.com/apache/iceberg-rust"
 resolver = "2"
 

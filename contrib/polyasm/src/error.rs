@@ -46,11 +46,8 @@ pub enum ErrorKind {
 
 /// Where one instruction-level failure happened, and what it was.
 ///
-/// A struct and not three parameters because two of the three are a `u32`:
-/// the function's ordinal and the instruction's sat side by side, they
-/// accepted each other's value, and the error that resulted named a real
-/// function and a real instruction and the wrong pair of them. Named fields
-/// make that swap a different sentence.
+/// The function's ordinal and the instruction's are both `u32`s, so named
+/// fields hold every caller to which is which.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Site {
     /// What kind of failure this is.

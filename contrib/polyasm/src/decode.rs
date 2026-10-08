@@ -1,25 +1,25 @@
-extern crate alloc;
+//! The strict `.poly` decoder.
 
 use alloc::{string::String, vec::Vec};
 
-use polyasm_format::{decode_container, decode_sections, little_endian_cursor};
-
-use crate::verify;
-use polyasm_format::record::{
-    NO_PARENT_SCOPE, NO_RESULT_TYPE, NO_SCOPE_SITE, NO_SOURCE,
+use polyasm_format::{
+    decode_container, decode_sections, little_endian_cursor,
+    record::{NO_PARENT_SCOPE, NO_RESULT_TYPE, NO_SCOPE_SITE, NO_SOURCE},
 };
 
 use crate::{
     AlwaysScope, AlwaysScopeKind, DebugLocation, DebugProjection, DebugRange,
     DebugScope, DebugVariable, Definition, Function, Hint, HintKind,
-    Instruction, Module, Opcode, Register, Source, SourceLanguage, ValueType,
+    INSTRUCTION_SIZE, Instruction, Module, Opcode, Register, Source,
+    SourceLanguage, ValueType,
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, CONTAINER_HEADER_SIZE, DEBUG_PROJECTION_SIZE,
         DEBUG_RANGE_SIZE, DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE,
-        HINT_SIZE, LOCATION_SIZE,
+        HINT_SIZE, LOCATION_SIZE, sized,
     },
     result::Result,
+    verify,
 };
 
 /// A strict `.poly` bytecode decoder.
@@ -31,12 +31,12 @@ pub struct Decoder<'a> {
 
 impl Decoder<'_> {
     /// Decodes and verifies the module.
-    #[::wasm_direct_core::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::wasm_direct_core::tracing::instrument(
         name = "decode_module",
         level = Level::INFO,
         skip(self),
         err(Display),
-    )]
+    ))]
     pub fn decode(self) -> Result<Module> {
         let module = self.decode_structural()?;
         verify(&module)?;
@@ -53,9 +53,9 @@ impl Decoder<'_> {
         let memory_bytes = header.memory_bytes;
         let entry = header.entry;
         let function_count = usize::try_from(header.function_count)
-            .map_err(|_| Error::at_offset(ErrorKind::LimitExceeded, 28))?;
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         let source_count = usize::try_from(header.source_count)
-            .map_err(|_| Error::at_offset(ErrorKind::LimitExceeded, 32))?;
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         let mut cursor = Cursor {
             base: CONTAINER_HEADER_SIZE,
             bytes: container.payload(),
@@ -76,8 +76,7 @@ impl Decoder<'_> {
                 return Err(cursor.error(ErrorKind::InvalidSource));
             }
             let path_len = usize::from(cursor.u16()?);
-            let contents_len = usize::try_from(cursor.u32()?)
-                .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
+            let contents_len = cursor.len()?;
             let path = String::from_utf8(cursor.take(path_len)?.to_vec())
                 .map_err(|_| cursor.error(ErrorKind::InvalidSource))?;
             let contents = cursor.take(contents_len)?.to_vec();
@@ -138,28 +137,19 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         return Err(cursor.error(ErrorKind::InvalidInstruction));
     }
     let register_count = usize::from(cursor.u16()?);
-    let code_count = usize::try_from(cursor.u32()?)
-        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
-    let always_scope_count = usize::try_from(cursor.u32()?)
-        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
-    let hint_count = usize::try_from(cursor.u32()?)
-        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
-    let location_count = usize::try_from(cursor.u32()?)
-        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
-    let source = match cursor.u32()? {
-        NO_SOURCE => None,
-        value => Some(value),
-    };
-    let debug_scope_count = usize::try_from(cursor.u32()?)
-        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
-    let debug_variable_count = usize::try_from(cursor.u32()?)
-        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
+    let code_count = cursor.len()?;
+    let always_scope_count = cursor.len()?;
+    let hint_count = cursor.len()?;
+    let location_count = cursor.len()?;
+    let source = cursor.optional(NO_SOURCE)?;
+    let debug_scope_count = cursor.len()?;
+    let debug_variable_count = cursor.len()?;
 
-    let required = function_body_size(&[
+    let required = sized(&[
         (name_len, 1),
         (param_count, 1),
         (register_count, 1),
-        (code_count, crate::INSTRUCTION_SIZE),
+        (code_count, INSTRUCTION_SIZE),
         (always_scope_count, ALWAYS_SCOPE_SIZE),
         (hint_count, HINT_SIZE),
         (location_count, LOCATION_SIZE),
@@ -209,14 +199,8 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         if cursor.take(3)? != [0; 3] {
             return Err(cursor.error(ErrorKind::InvalidProof));
         }
-        let block = match cursor.u32()? {
-            NO_SCOPE_SITE => None,
-            value => Some(value),
-        };
-        let instruction = match cursor.u32()? {
-            NO_SCOPE_SITE => None,
-            value => Some(value),
-        };
+        let block = cursor.optional(NO_SCOPE_SITE)?;
+        let instruction = cursor.optional(NO_SCOPE_SITE)?;
         let capabilities = cursor.u32()?;
         function.push_always_scope(AlwaysScope {
             block,
@@ -254,10 +238,7 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         });
     }
     for _ in 0..debug_scope_count {
-        let parent = match cursor.u32()? {
-            NO_PARENT_SCOPE => None,
-            value => Some(value),
-        };
+        let parent = cursor.optional(NO_PARENT_SCOPE)?;
         function.push_debug_scope(DebugScope { parent });
     }
     for _ in 0..debug_variable_count {
@@ -270,16 +251,12 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         if cursor.u32()? != 0 {
             return Err(cursor.error(ErrorKind::InvalidDebugInfo));
         }
-        let dynamic_size = name_len
-            .checked_add(
-                projection_count
-                    .checked_mul(DEBUG_PROJECTION_SIZE)
-                    .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?,
-            )
-            .and_then(|size| {
-                size.checked_add(range_count.checked_mul(DEBUG_RANGE_SIZE)?)
-            })
-            .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
+        let dynamic_size = sized(&[
+            (name_len, 1),
+            (projection_count, DEBUG_PROJECTION_SIZE),
+            (range_count, DEBUG_RANGE_SIZE),
+        ])
+        .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
         if dynamic_size > cursor.remaining() {
             return Err(cursor.error(ErrorKind::UnexpectedEnd));
         }
@@ -348,16 +325,6 @@ fn decode_debug_projection(cursor: &mut Cursor<'_>) -> Result<DebugProjection> {
     Ok(projection)
 }
 
-/// Sums `count * stride` over every `(count, stride)` section, returning
-/// [`None`] when any product or the running total overflows.
-fn function_body_size(sections: &[(usize, usize)]) -> Option<usize> {
-    let mut size = 0_usize;
-    for &(count, stride) in sections {
-        size = size.checked_add(count.checked_mul(stride)?)?;
-    }
-    Some(size)
-}
-
 /// Reads `count` value types, and stops on any byte that names none.
 ///
 /// `with_capacity` is safe here only because the caller checks `count`
@@ -389,8 +356,17 @@ little_endian_cursor! {
     struct Cursor {
         byte,
         i64,
+        len,
         u16,
         u32,
         u64,
+    }
+}
+
+impl Cursor<'_> {
+    /// Reads one `u32` field whose `none` spelling stands for an absent
+    /// value.
+    fn optional(&mut self, none: u32) -> Result<Option<u32>> {
+        Ok(Some(self.u32()?).filter(|&value| value != none))
     }
 }

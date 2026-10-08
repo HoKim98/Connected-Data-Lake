@@ -7,16 +7,15 @@
 ///
 /// Two hundred and fifty-six. A table is the one operand whose length the
 /// program decides, so it is read into a buffer the caller bounds, and a
-/// ceiling that no real switch reaches is what keeps a proof from being
-/// declined for the size of a buffer rather than for the shape of a body. A
-/// table wider than this is not read further and the record is declined,
-/// because an arm nobody looked at cannot be said to go forward.
+/// ceiling above every real switch keeps a record from being declined for the
+/// size of a buffer rather than for the shape of a body. A wider table
+/// declines its record, because an unread arm earns no forward verdict.
 pub const MAX_TABLE_ARMS: usize = 256;
 
 /// Whether this check states anything at all by default.
 ///
 /// True. A check that is assembled is a check that is asked for, so the
-/// default is to answer; turning it off is how a caller asks what a build with
-/// no proof does, which is what a benchmark gets for free by assembling no
-/// plugin at all.
+/// default is to answer; turning it off is how a caller asks what a build
+/// without the verdict does, which is what a benchmark gets for free by
+/// assembling no plugin at all.
 pub const PROVED: bool = true;

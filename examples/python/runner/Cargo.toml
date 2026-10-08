@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = "Runs a Python file on the PolyASM RustPython interpreter on wasm-direct"
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }

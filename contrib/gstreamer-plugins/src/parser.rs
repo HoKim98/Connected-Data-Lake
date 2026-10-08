@@ -1,3 +1,6 @@
+//! Element properties out of a struct's fields, the traits the `Parser`
+//! derive implements and calls.
+
 use std::sync::Mutex;
 
 use gst::{
@@ -5,15 +8,38 @@ use gst::{
     glib::{self, subclass::types::ObjectSubclassExt},
 };
 
+/// A property spec builder that takes a default value.
 pub(crate) trait Builder<'a> {
+    /// The type of the default value.
     type Value;
 
+    /// Sets the default value of the property.
     fn default_value(self, value: Self::Value) -> Self;
 }
 
-macro_rules! impl_builders {
+/// A field type that becomes one property.
+pub(crate) trait Field<'a>
+where
+    Self: Sized,
+{
+    /// The spec builder of the property.
+    type Builder: Builder<'a, Value = Self::Default>;
+
+    /// The type of the default value.
+    type Default;
+
+    /// Starts the spec of the property `name`.
+    fn builder(name: &'a str) -> Self::Builder;
+
+    /// Parses a default value out of its text.
+    fn parse_default(value: &'a str) -> Self;
+}
+
+/// Implements [`Builder`] for each spec builder and [`Field`] for each value
+/// type, one table row per type.
+macro_rules! impl_fields {
     { $(
-        $ty:ty => $builder:ty,
+        $ty:ty => $spec:ty => $builder:ty,
     )* } => { $(
         impl<'a> Builder<'a> for $builder {
             type Value = $ty;
@@ -23,45 +49,7 @@ macro_rules! impl_builders {
                 self.default_value(value)
             }
         }
-    )* };
-}
 
-impl_builders! {
-    bool => glib::ParamSpecBooleanBuilder<'a>,
-    i32 => glib::ParamSpecIntBuilder<'a>,
-    i64 => glib::ParamSpecInt64Builder<'a>,
-    u32 => glib::ParamSpecUIntBuilder<'a>,
-    u64 => glib::ParamSpecUInt64Builder<'a>,
-    f32 => glib::ParamSpecFloatBuilder<'a>,
-    f64 => glib::ParamSpecDoubleBuilder<'a>,
-}
-
-impl<'a> Builder<'a> for glib::ParamSpecStringBuilder<'a> {
-    type Value = &'a str;
-
-    #[inline]
-    fn default_value(self, value: Self::Value) -> Self {
-        self.default_value(Some(value))
-    }
-}
-
-pub(crate) trait Field<'a>
-where
-    Self: Sized,
-{
-    type Builder: Builder<'a, Value = Self::Default>;
-
-    type Default;
-
-    fn builder(name: &'a str) -> Self::Builder;
-
-    fn parse_default(value: &'a str) -> Self;
-}
-
-macro_rules! impl_fields {
-    { $(
-        $ty:ty => $spec:ty => $builder:ty,
-    )* } => { $(
         impl<'a> Field<'a> for $ty {
             type Builder = $builder;
 
@@ -88,6 +76,15 @@ impl_fields! {
     u64 => glib::ParamSpecUInt64 => glib::ParamSpecUInt64Builder<'a>,
     f32 => glib::ParamSpecFloat => glib::ParamSpecFloatBuilder<'a>,
     f64 => glib::ParamSpecDouble => glib::ParamSpecDoubleBuilder<'a>,
+}
+
+impl<'a> Builder<'a> for glib::ParamSpecStringBuilder<'a> {
+    type Value = &'a str;
+
+    #[inline]
+    fn default_value(self, value: Self::Value) -> Self {
+        self.default_value(Some(value))
+    }
 }
 
 impl<'a> Field<'a> for &'a str {
@@ -120,14 +117,18 @@ impl<'a> Field<'a> for String {
     }
 }
 
+/// A struct whose fields are the properties of one element.
 pub(crate) trait Parser
 where
     Self: Default,
 {
+    /// Where an element keeps the struct between property calls.
     type Store: Store;
 
+    /// The specs of every property.
     fn properties() -> &'static [glib::ParamSpec];
 
+    /// Writes one property.
     fn set_property(
         &mut self,
         cat: &DebugCategory,
@@ -137,13 +138,16 @@ where
         pspec: &glib::ParamSpec,
     );
 
+    /// Reads one property.
     fn property(&mut self, id: usize, pspec: &glib::ParamSpec) -> glib::Value;
 }
 
+/// The shared home of a [`Parser`] struct inside an element.
 pub(crate) trait Store
 where
     Self: Default,
 {
+    /// Writes one property.
     fn set_property(
         &self,
         cat: &DebugCategory,
@@ -153,6 +157,7 @@ where
         pspec: &glib::ParamSpec,
     );
 
+    /// Reads one property.
     fn property(&self, id: usize, pspec: &glib::ParamSpec) -> glib::Value;
 }
 

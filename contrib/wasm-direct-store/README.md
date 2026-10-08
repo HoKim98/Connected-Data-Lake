@@ -48,9 +48,10 @@ answers `ResourceBusy` at once while another owner holds the lease;
 
 ## Content keys
 
-`sha256(bytes)` and `ContentSum` (`update` per piece, `finish`) answer the
-lowercase hex SHA-256 the Filesystem names its objects by; `hex` writes any
-bytes as lowercase hex.
+`sha256(bytes)` answers the lowercase hex SHA-256 the Filesystem names its
+objects by. `ContentKey` (`update` per piece, `finish`) is the Filesystem's own
+running sum and answers the 32 key bytes, and `hex` writes any bytes as
+lowercase hex.
 
 ## Build
 

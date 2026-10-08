@@ -1,98 +1,187 @@
-use std::{fs, path::PathBuf, process::Command};
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut a = wasm_direct_example_base::arguments();
-    if a.len() == 1 {
-        let executable =
-            match wasm_direct_example_base::setting_os("EXAMPLE_WASM_DIRECT") {
-                Some(path) => PathBuf::from(path),
+//! The retention copy runner: one command line over every measurement and
+//! summary of the library, and the default build and batch-stream run.
+
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process,
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use wasm_direct_example_retention_copy::{
+    admission,
+    consts::{self, experiment},
+    dataset,
+    record::{E, Target, ensure},
+    stream,
+};
+
+/// Command-line arguments of the retention copy runner.
+#[derive(Debug, ::clap::Parser)]
+#[command(
+    about = "Run and summarize the retention copy measurements; omitted \
+             arguments build and run the batch-stream ones"
+)]
+struct Args {
+    /// Command to run; its absence builds the default executable and guest
+    /// and runs the batch-stream measurements.
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    /// Inputs of one stream.
+    #[arg(
+        env = "RETENTION_FRAMES",
+        long,
+        default_value_t = experiment::FRAMES,
+        global = true
+    )]
+    frames: usize,
+
+    /// Repetitions of every measurement; its absence takes 5 batch-stream, 10
+    /// admission and 3 dataset repetitions.
+    #[arg(env = "RETENTION_REPETITIONS", long, global = true)]
+    repetitions: Option<usize>,
+
+    /// wasm-direct executable of the default run; its absence builds one.
+    #[arg(env = "EXAMPLE_WASM_DIRECT", long)]
+    wasm_direct: Option<PathBuf>,
+
+    /// Cargo executable of the default build.
+    #[arg(env = "CARGO", long, default_value = "cargo")]
+    cargo: PathBuf,
+
+    /// Cargo target directory of the default build, relative to the
+    /// repository root unless absolute.
+    #[arg(env = "CARGO_TARGET_DIR", long, default_value = "target")]
+    cargo_target_dir: PathBuf,
+
+    /// Directory holding the default output root; its absence selects
+    /// `examples` under the Cargo target directory.
+    #[arg(env = "EXAMPLE_DATA_ROOT", long)]
+    example_data_root: Option<PathBuf>,
+
+    /// Log level and export of every event the runner records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
+}
+
+/// One command of the retention copy runner.
+#[derive(Debug, ::clap::Subcommand)]
+enum Command {
+    /// Records every batch-stream measurement into a new output root.
+    Bench(Target),
+    /// Summarizes every batch-stream measurement of an output root.
+    Analyze(stream::Analyze),
+    /// Records every heterogeneous admission measurement into a new output
+    /// root.
+    Admission(admission::Run),
+    /// Summarizes every admission measurement of an output root.
+    AdmissionAnalyze(admission::Analyze),
+    /// Extracts the left-relation records of a PCD1 snapshot.
+    DatasetPrepare(dataset::Prepare),
+    /// Records every relational dataset measurement into a new output root.
+    Dataset(dataset::Run),
+    /// Compares every dataset measurement with its SQL output and summarizes
+    /// them.
+    DatasetAnalyze(dataset::Analyze),
+}
+
+/// Builds `manifest` in release mode with `cargo` into `target` from the
+/// repository root, `options` appended.
+fn build(
+    cargo: &Path,
+    target: &Path,
+    manifest: &str,
+    options: &[&str],
+) -> Result<(), E> {
+    let status = process::Command::new(cargo)
+        .current_dir(wasm_direct_example_base::repository())
+        .args(["build", "--release", "--manifest-path", manifest])
+        .arg("--target-dir")
+        .arg(target)
+        .args(options)
+        .status()?;
+    ensure(status.success(), format!("build {manifest}"))
+}
+
+/// Runs the selected command; its absence builds the default executable and
+/// guest and records every batch-stream measurement into a new output root.
+fn main() -> Result<(), E> {
+    let Args {
+        command,
+        frames,
+        repetitions,
+        wasm_direct,
+        cargo,
+        cargo_target_dir,
+        example_data_root,
+        #[cfg(feature = "tracing")]
+        runtime,
+    } = ::clap::Parser::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(runtime.edma.openark);
+
+    match command {
+        Some(Command::Bench(target)) => stream::run(
+            &target,
+            frames,
+            repetitions.unwrap_or(experiment::REPETITIONS),
+        ),
+        Some(Command::Analyze(command)) => command.run(),
+        Some(Command::Admission(command)) => command.run(
+            frames,
+            repetitions.unwrap_or(consts::admission::REPETITIONS),
+        ),
+        Some(Command::AdmissionAnalyze(command)) => command.run(),
+        Some(Command::DatasetPrepare(command)) => command.run(),
+        Some(Command::Dataset(command)) => {
+            command.run(repetitions.unwrap_or(consts::dataset::REPETITIONS))
+        }
+        Some(Command::DatasetAnalyze(command)) => command.run(),
+        None => {
+            let target =
+                wasm_direct_example_base::repository().join(cargo_target_dir);
+            let executable = match wasm_direct {
+                Some(path) => path,
                 None => {
-                    wasm_direct_example_base::build(
+                    build(
+                        &cargo,
+                        &target,
                         "crates/wasm-direct/Cargo.toml",
                         &["--no-default-features", "--features", "bench"],
                     )?;
-                    wasm_direct_example_base::target()
-                        .join("release/wasm-direct")
+                    target.join("release/wasm-direct")
                 }
             };
-        wasm_direct_example_base::build(
-            "examples/retention-copy/guest/Cargo.toml",
-            &["--features", "std"],
-        )?;
-        a.extend([
-            "bench".into(),
-            executable.to_string_lossy().into_owned(),
-            wasm_direct_example_base::target()
-                .join("release/libretention_copy_guest.so")
-                .to_string_lossy()
-                .into_owned(),
-            wasm_direct_example_base::work_dir("retention-copy")?
-                .join("output")
-                .to_string_lossy()
-                .into_owned(),
-        ]);
-    }
-    if a.len() != 5 || a[1] != "bench" {
-        return Err("usage: wasm-direct-example-retention-copy bench WASM_DIRECT GUEST_SO NEW_OUTPUT_ROOT".into());
-    }
-    let root = PathBuf::from(&a[4]);
-    fs::create_dir(&root)?;
-    let reps: usize =
-        wasm_direct_example_base::setting("RETENTION_REPETITIONS")
-            .unwrap_or("5".into())
-            .parse()?;
-    let policies = ["zero", "eager", "smallest", "group"];
-    for rep in 0..reps {
-        for batch in [8, 16, 32, 64] {
-            for width in [1024, 8192] {
-                for k in 0..policies.len() {
-                    let policy = policies[(k + rep) % policies.len()];
-                    let name = format!("{batch}-{width}-{policy}-{rep}");
-                    let result = root.join(&name);
-                    let output = Command::new(&a[2])
-                        .arg("bench")
-                        .arg(&a[3])
-                        .args([
-                            "--namespace",
-                            "retention",
-                            "--name",
-                            "batch-stream",
-                            "--oneshot",
-                        ])
-                        .env("RETENTION_OUTPUT", &result)
-                        .env("RETENTION_POLICY", policy)
-                        .env("RETENTION_BATCH", batch.to_string())
-                        .env("RETENTION_VIEW", width.to_string())
-                        .output();
-                    match output {
-                        Ok(o) => {
-                            fs::write(
-                                root.join(format!("{name}.stdout")),
-                                o.stdout,
-                            )?;
-                            fs::write(
-                                root.join(format!("{name}.stderr")),
-                                o.stderr,
-                            )?;
-                            fs::write(
-                                root.join(format!("{name}.exit")),
-                                o.status.to_string(),
-                            )?;
-                            if !o.status.success() {
-                                return Err(format!("failed {name}").into());
-                            }
-                        }
-                        Err(e) => {
-                            fs::write(
-                                root.join(format!("{name}.failure")),
-                                e.to_string(),
-                            )?;
-                            return Err(e.into());
-                        }
-                    }
-                    println!("complete {name}");
-                }
-            }
+            build(
+                &cargo,
+                &target,
+                "examples/retention-copy/guest/Cargo.toml",
+                &["--features", "std"],
+            )?;
+            let data =
+                example_data_root.unwrap_or_else(|| target.join("examples"));
+            fs::create_dir_all(&data)?;
+            let stamp = SystemTime::now().duration_since(UNIX_EPOCH)?;
+            let output = data.join(format!(
+                "retention-copy-{}-{}",
+                process::id(),
+                stamp.as_nanos()
+            ));
+            let guest = target
+                .join("release/libwasm_direct_example_retention_copy_guest.so");
+            stream::run(
+                &Target {
+                    executable,
+                    guest,
+                    output,
+                },
+                frames,
+                repetitions.unwrap_or(experiment::REPETITIONS),
+            )
         }
     }
-    Ok(())
 }

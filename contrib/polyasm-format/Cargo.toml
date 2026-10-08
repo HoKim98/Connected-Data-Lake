@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
 repository = { workspace = true }
-rust-version = { workspace = true }
+# The compiler's bootstrap builds this crate with its stage0 rustc.
+rust-version = "1.98"
 version = { workspace = true }
 
 [lints]

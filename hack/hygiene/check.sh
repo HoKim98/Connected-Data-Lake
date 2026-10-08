@@ -15,13 +15,12 @@ set -u
     printf 'Every argument names a crate directory holding a `src`; a name\n' >&2
     printf 'without one prints on stderr and sets the exit code to `1`.\n' >&2
     printf '\n' >&2
-    printf 'A line comment counts unless it is a doc comment, a `// SAFETY:`\n' >&2
-    printf 'note, a line continuing one, or a URL. An index counts as\n' >&2
-    printf '`idx[var]` when its subscript is an expression, as `idx[range]`\n' >&2
-    printf 'when it is a literal range, and as `idx[lit]` when it is a\n' >&2
-    printf 'literal. A panic counts as `panic[end]` when it ends the run on a\n' >&2
-    printf 'value the type admits, and as `panic[claim]` when it states a fact\n' >&2
-    printf 'the code holds.\n' >&2
+    printf 'Doc comments, `// SAFETY:` notes with their continuing lines, and\n' >&2
+    printf 'URLs stay out of the count. An index counts as `idx[var]` when its\n' >&2
+    printf 'subscript is an expression, as `idx[range]` when it is a literal\n' >&2
+    printf 'range, and as `idx[lit]` when it is a literal. A panic counts as\n' >&2
+    printf '`panic[end]` when it ends the run on a value the type admits, and as\n' >&2
+    printf '`panic[claim]` when it states a fact the code holds.\n' >&2
     printf '\n' >&2
     printf 'Examples:\n' >&2
     printf '  %s contrib/polytime-machine-host\n' "$0" >&2

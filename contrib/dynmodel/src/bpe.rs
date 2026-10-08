@@ -4,6 +4,7 @@
 //! pre-tokenizer. The model's IDs come from one pre-tokenized piece per call.
 
 use core::ops::Range;
+
 use wasm_direct_core::math::consts::{ONE, ZERO};
 
 /// Merge a pre-tokenized piece in caller-owned workspace. Arrays have const

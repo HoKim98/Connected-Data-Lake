@@ -1,20 +1,38 @@
 [package]
 name = "wasm-direct-example-placement-cost-parquet"
-edition.workspace = true
-rust-version.workspace = true
-version.workspace = true
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+tracing = [
+    "wasm-direct-core/clap",
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/opentelemetry",
+    "wasm-direct-core/tracing",
+    "wasm-direct-example-placement-cost-guest/tracing",
+    "wasm-direct-example-placement-cost-parquet-guest/tracing",
+]
 
 [dependencies]
 arrow-array = { workspace = true }
 arrow-schema = { workspace = true }
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
-parquet = { workspace = true, features = [
-    "arrow",
-    "flate2-zlib-rs",
-    "snap",
-    "std",
-    "zstd",
-] }
-wasm-direct-example-base = { workspace = true }
-
+parquet = { workspace = true, features = ["arrow", "std"] }
+serde-json = { workspace = true, features = ["std"] }
+wasm-direct-core = { workspace = true, features = ["std"] }
+wasm-direct-example-placement-cost-guest = { workspace = true, features = ["std"] }
 wasm-direct-example-placement-cost-parquet-guest = { workspace = true }

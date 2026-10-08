@@ -1,9 +1,9 @@
-//! Which register an operand names, as a closed name and never an integer.
+//! Which register an operand names, as a closed name rather than an integer.
 //!
 //! A register operand is two facts: which file it indexes and which slot of
 //! that file. [`Bank`] answers the first and this answers the second, and
-//! neither travels as a bare integer, so a `PackedU6` shift amount stays an
-//! amount and an integer load reads the integer file.
+//! each travels as a name, so a `PackedU6` shift amount stays an amount and
+//! an integer load reads the integer file.
 //!
 //! # The shift amount sits outside the register array
 //!
@@ -21,15 +21,15 @@
 //! bank, [`crate::consts::PACKED_REGISTER_BITS`] is five, and
 //! [`crate::consts::PACKED_REGISTER_MASK`] leaves those same five bits.
 //!
-//! So the set is named. [`Register::named`] is the only way in from a number
+//! So the set is named. [`Register::named`] is the one way in from a number
 //! and answers nothing for a number the specification leaves unnamed, which
 //! puts the check at the boundary where a wire byte is read.
-//! [`Register::number`] is the only way out. Nothing else makes one, so a
-//! register in hand is a register the format declares.
+//! [`Register::number`] is the one way out. These two alone make and read
+//! one, so a register in hand is a register the format declares.
 //!
-//! # Why one set and not one per bank
+//! # Why one set serves every bank
 //!
-//! The bank belongs to the opcode and not to the number. A slot's file is
+//! The bank belongs to the opcode rather than to the number. A slot's file is
 //! declared in the registry's own bank column, per slot, so naming the file in
 //! the number as well would be a second statement of that column, right only
 //! while the two agree. `R3` is the third slot of whatever file names it.
@@ -46,11 +46,10 @@
 //! schema, and an integer register written into the first is a mismatch the
 //! compiler names at that field.
 //!
-//! Nothing was gained by the pair being loose. A `bank` field beside a
-//! `register` field is checked by whoever remembers to check it, and the
-//! second of the two silences above — an integer load reading the integer
-//! file with a floating-point register's number — is exactly what nobody
-//! remembered.
+//! A `bank` field beside a `register` field is checked by whoever remembers
+//! to check it, and an integer load reading the integer file with a
+//! floating-point register's number is exactly the slip a loose pair lets
+//! through; the type closes it.
 //!
 //! [`Bank`]: crate::bank::Bank
 
@@ -62,7 +61,7 @@ use crate::{
 /// Declares the register file the specification names.
 ///
 /// One statement makes the closed set, the way out to a number, and the way
-/// in from one. Written as a macro so the three cannot part: a name added to
+/// in from one. Written as a macro so the three stay together: a name added to
 /// the set answers [`Register::number`] and is accepted by [`Register::named`]
 /// in the same edit, where three hand-written lists would drift by exactly the
 /// name somebody added to one of them.
@@ -90,8 +89,8 @@ macro_rules! register_file {
             /// How many registers one bank names.
             ///
             /// Counted from the names themselves, so it is the set's own
-            /// size and not a number beside it. The assertion below holds it
-            /// to [`REGISTER_SET_WIDTH`], which is the specification's
+            /// size rather than a number beside it. The assertion below holds
+            /// it to [`REGISTER_SET_WIDTH`], which is the specification's
             /// statement of the same width, and the two are independent.
             pub const WIDTH: usize = [$($number),+].len();
 
@@ -100,8 +99,8 @@ macro_rules! register_file {
             ///
             /// The one way out. A machine indexing its own file needs the
             /// number, and taking it through a named accessor is what keeps
-            /// the trip out visible: a bare integer that came from here can
-            /// be seen to have come from here.
+            /// the trip out visible: a bare integer that came from here shows
+            /// where it came from.
             #[inline]
             #[must_use]
             pub const fn number(self) -> u8 {
@@ -190,14 +189,26 @@ register_file! {
 ///
 /// Two statements of one number, held against each other at compile time: the
 /// names above are this file's, [`REGISTER_SET_WIDTH`] is
-/// [`crate::consts`]'s, and a bank widened in one and not the other stops the
-/// build here, so a decoder reads every register the format declares.
+/// [`crate::consts`]'s, and a bank widened in one alone stops the build here,
+/// so a decoder reads every register the format declares.
 const _: () = assert!(
     Register::WIDTH == REGISTER_SET_WIDTH,
     "the named register file is not the width the specification declares",
 );
 
-/// A set of registers of one file, as names and never as loose bits.
+impl ::core::fmt::Display for Register {
+    /// Writes the register's number, the spelling a command line names it
+    /// by.
+    #[inline]
+    fn fmt(
+        &self,
+        formatter: &mut ::core::fmt::Formatter<'_>,
+    ) -> ::core::fmt::Result {
+        ::core::fmt::Display::fmt(&self.number(), formatter)
+    }
+}
+
+/// A set of registers of one file, as names rather than loose bits.
 ///
 /// # Where it travels
 ///
@@ -206,17 +217,17 @@ const _: () = assert!(
 /// carries "bit `n` names register `n`" in its type, so a count, a byte
 /// length, a displacement or a mask stays out of the place a set is wanted.
 ///
-/// # Why one word and not one name per bit
+/// # Why one word rather than one name per bit
 ///
 /// The file is exactly as wide as the word, which the assertion below holds,
-/// so [`RegisterSet::from_word`] is total — every bit pattern the wire can
-/// spell names a set of registers this file declares. A file narrowed past
-/// the word would leave bits naming no register, and the assertion stops the
-/// build there.
+/// so [`RegisterSet::from_word`] is total — every bit pattern the wire spells
+/// names a set of registers this file declares. A file narrowed past the word
+/// would leave bits naming no register, and the assertion stops the build
+/// there.
 ///
-/// # Why no `Default`
+/// # Why the empty set has its own name
 ///
-/// The empty set is a set and not an absence, and it is spelled
+/// The empty set is a set rather than an absence, and it is spelled
 /// [`RegisterSet::EMPTY`]. A reader that means "no set at all" writes
 /// `Option<RegisterSet>`, which is the one spelling of absence this crate
 /// admits.
@@ -227,7 +238,7 @@ impl RegisterSet {
     /// The set holding every register the file names.
     ///
     /// Folded out of [`Register::EVERY`] rather than written as a word, so it
-    /// is the file's own answer and not a second statement of its width.
+    /// is the file's own answer rather than a second statement of its width.
     pub const ALL: Self = {
         let mut set = Self::EMPTY;
         let mut at = 0;
@@ -338,14 +349,14 @@ const _: () = assert!(
 /// and `Xadd32`'s is a `Banked<IntegerFile>` — two types, from one schema,
 /// written by one statement.
 ///
-/// # Why the file is a field and not a phantom
+/// # Why the file is a field rather than a phantom
 ///
 /// A [`PhantomData`] would leave the file to inference, and inference always
 /// agrees: a caller writing `Fadd32 { lhs: some_integer_register.into() }`
-/// would be told nothing, because the only thing that could object is the
-/// call it is already writing. A unit-struct field has to be **named at the
-/// site**, so the site says which file it means and a site that means the
-/// wrong one is a mismatch the compiler points at, by field, by name.
+/// would hear nothing, because the one party that objects is the call it is
+/// already writing. A unit-struct field is **named at the site**, so the site
+/// says which file it means and a site that means the wrong one is a mismatch
+/// the compiler points at, by field, by name.
 ///
 /// It costs nothing: [`FloatFile`], [`IntegerFile`] and [`VectorFile`] are
 /// zero-sized, so this is one byte, the same as the number alone.
@@ -399,10 +410,10 @@ impl<Which: File> Banked<Which> {
 
     /// Answers which file this operand indexes, as a value.
     ///
-    /// The way back to [`Bank`] for a reader that has to compare files at run
-    /// time — a machine choosing which of its physical files to index. It is
-    /// the file's own answer and not a second table, so a `Banked<FloatFile>`
-    /// cannot answer the integer file however it is passed around.
+    /// The way back to [`Bank`] for a reader that compares files at run time —
+    /// a machine choosing which of its physical files to index. It is the
+    /// file's own answer rather than a second table, so a `Banked<FloatFile>`
+    /// answers the floating file however it is passed around.
     #[inline]
     #[must_use]
     pub const fn bank(self) -> Bank {

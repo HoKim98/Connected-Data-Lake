@@ -7,6 +7,16 @@ exclude = [
     # `bpfel-unknown-none` flags (`panic=abort` among them), and
     # `cargo build --target bpfel-unknown-none` runs inside that directory.
     "ebpf",
+    # A Python example holds its guest as `guest/main.py`, which the
+    # `examples/*/guest` member glob reaches; the Python runner runs it.
+    "examples/python-chat",
+    "examples/python-devices",
+    "examples/python-files",
+    "examples/python-generate",
+    "examples/python-hello",
+    "examples/python-openai",
+    "examples/python-openai-stream",
+    "examples/python-urllib",
 ]
 members = [
     "contrib/dynmodel",
@@ -31,6 +41,7 @@ members = [
     "contrib/polytime-frontend-c",
     "contrib/polytime-frontend-cranelift",
     "contrib/polytime-frontend-llvm",
+    "contrib/polytime-frontend-polyasm",
     "contrib/polytime-machine-device",
     "contrib/polytime-machine-dpu",
     "contrib/polytime-machine-ebpf",
@@ -44,7 +55,6 @@ members = [
     "contrib/polytime-machine-ubpf",
     "contrib/polytime-machine-verilog",
     "contrib/polytime-machine-wasm",
-    "contrib/polytime-pe-emulate",
     "contrib/polytime-plugin-bounds",
     "contrib/polytime-plugin-cost",
     "contrib/polytime-plugin-fuel",
@@ -55,6 +65,7 @@ members = [
     "contrib/staging-mem2reg",
     "contrib/transcriber-rt",
     "contrib/wasm-direct-fs",
+    "contrib/wasm-direct-python",
     "contrib/wasm-direct-store",
     "contrib/wasm-direct-tls",
     "contrib/wasm-direct-x11",
@@ -76,13 +87,12 @@ authors = ["Ho Kim <ho.kim@ulagbulag.io>"]
 description = "Connected Data Lake"
 documentation = "https://github.com/SmartX-Team/Connected-Data-Lake"
 edition = "2024"
-homepage = "https://github.com/SmartX-Team/Connected-Data-Lake"
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = ["connected-data-lake", "kubernetes", "object-store"]
 license = "GPL-3.0-or-later WITH Classpath-exception-2.0"
 readme = "./README.md"
 repository = "https://github.com/SmartX-Team/Connected-Data-Lake"
-rust-version = "1.98"
+rust-version = "1.101"
 
 version = "0.1.0" # A placeholder
 
@@ -101,7 +111,6 @@ unexpected_cfgs = { level = "warn", check-cfg = [
 
 [workspace.dependencies]
 cdl = { path = "crates/cdl" }
-cdl-model-s3 = { path = "models/s3" }
 dynmodel = { path = "contrib/dynmodel" }
 dynstat = { path = "crates/dynstat" }
 fio-ioengine = { path = "contrib/fio-ioengine" }
@@ -121,6 +130,9 @@ polytime-backend-interpret = { path = "contrib/polytime-backend-interpret" }
 polytime-backend-jit = { path = "contrib/polytime-backend-jit" }
 polytime-core = { path = "contrib/polytime-core" }
 polytime-frontend-c = { path = "contrib/polytime-frontend-c" }
+polytime-frontend-cranelift = { path = "contrib/polytime-frontend-cranelift" }
+polytime-frontend-llvm = { path = "contrib/polytime-frontend-llvm" }
+polytime-frontend-polyasm = { path = "contrib/polytime-frontend-polyasm" }
 polytime-machine-device = { path = "contrib/polytime-machine-device" }
 polytime-machine-dpu = { path = "contrib/polytime-machine-dpu" }
 polytime-machine-ebpf = { path = "contrib/polytime-machine-ebpf" }
@@ -148,20 +160,20 @@ wasm-direct-fs = { path = "contrib/wasm-direct-fs" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-http = { path = "crates/wasm-direct-http" }
 wasm-direct-http-bindgen = { path = "crates/wasm-direct-http-bindgen" }
-wasm-direct-kernel = { path = "crates/wasm-direct-kernel" }
 wasm-direct-s3v4 = { path = "crates/wasm-direct-s3v4" }
-wasm-direct-store = { path = "contrib/wasm-direct-store" }
 wasm-direct-tls = { path = "contrib/wasm-direct-tls" }
 wasm-direct-transcriber-rt = { path = "contrib/transcriber-rt" }
-wasm-direct-utils = { path = "crates/wasm-direct-utils" }
 wasm-direct-x11 = { path = "contrib/wasm-direct-x11" }
 
 # Examples
 wasm-direct-example-ai-inference-gpt-oss-120b-guest = { path = "examples/ai-inference/gpt-oss-120b/guest", default-features = false }
 wasm-direct-example-base = { path = "examples/base/runner" }
 wasm-direct-example-operators-guest = { path = "examples/operators/guest" }
+wasm-direct-example-placement-cost-guest = { path = "examples/placement-cost/guest" }
 wasm-direct-example-placement-cost-parquet-guest = { path = "examples/placement-cost-parquet/guest" }
+wasm-direct-example-placement-online-guest = { path = "examples/placement-online/guest" }
 wasm-direct-example-polyasm-atomic-guest = { path = "examples/polyasm-atomic/guest" }
+wasm-direct-example-polyasm-bench-guest = { path = "examples/polyasm-bench/guest", default-features = false }
 wasm-direct-example-polyasm-checksum-guest = { path = "examples/polyasm-checksum/guest" }
 wasm-direct-example-polyasm-xdp-guest = { path = "examples/polyasm-xdp/guest" }
 wasm-direct-example-polyverse-curve-guest = { path = "examples/polyverse-curve/guest" }
@@ -177,15 +189,19 @@ wasm-direct-example-web-converged-nvme-websocket = { path = "examples/web/conver
 wasm-direct-example-web-converged-nvme-websocket-guest = { path = "examples/web/converged-nvme-websocket/guest" }
 wasm-direct-example-web-polyverse-guest = { path = "examples/web/polyverse/guest" }
 
+# Models
+cdl-model-ai-inference = { path = "models/ai-inference" }
+cdl-model-s3 = { path = "models/s3" }
+
 # Scenarios
 wasm-direct-scenario-log-filter-pipe = { path = "scenarios/log-filter-pipe" }
 
 # Services
-wasm-direct-service-ai-inference-protocol = { path = "services/ai-inference/protocol" }
 wasm-direct-service-s3-object-post = { path = "services/s3/object-post", default-features = false }
 
 openark-core = { version = "=0.0", default-features = false }
 
+aws-sign-v4 = { version = "=0.3", default-features = false }
 base64 = { version = "=0.22", default-features = false }
 bitflags = { version = "=2.13", default-features = false }
 byte-unit = { version = "=5.2", default-features = false }
@@ -263,9 +279,39 @@ clap = { version = "=4.6", default-features = false }
 # for compatibility
 anyhow = { version = "=1.0", default-features = false }
 
-# for eDMA
-io-uring = { version = "=0.7", default-features = false }
-tokio = { version = "=1", default-features = false }
+# for contribs :: gstreamer
+gst = { package = "gstreamer", version = "=0.25", default-features = false }
+gst-audio = { package = "gstreamer-audio", version = "=0.25", default-features = false }
+gst-base = { package = "gstreamer-base", version = "=0.25", default-features = false }
+
+# for contribs :: polydoom
+naga = { version = "=29.0", default-features = false }
+oplon = { version = "=1.0", default-features = false }
+pollster = { version = "=0.4", default-features = false }
+wgpu = { version = "=29.0", default-features = false }
+winit = { version = "=0.30", default-features = false }
+
+# for contribs :: staging-mem2reg
+cranelift-codegen-rustc = { package = "cranelift-codegen", version = "=0.135", default-features = false }
+
+# for contribs :: wasm-direct-python
+rustpython-std = { version = "=0.6", default-features = false }
+rustpython-stdlib = { version = "=0.6", default-features = false }
+rustpython-vm = { version = "=0.6", default-features = false }
+
+# for contribs :: wasm-direct-tls
+aes-gcm = { version = "=0.10", default-features = false }
+chacha20poly1305 = { version = "=0.10", default-features = false }
+hmac = { version = "=0.12", default-features = false }
+p256 = { version = "=0.13", default-features = false }
+p384 = { version = "=0.13", default-features = false }
+rand-chacha = { package = "rand_chacha", version = "=0.3", default-features = false }
+rsa = { version = "=0.9", default-features = false }
+zeroize = { version = "=1.9", default-features = false }
+
+# for contribs :: whisper
+hound = { version = "=3.5", default-features = false }
+whisper-rs = { version = "=0.16", default-features = false }
 
 # for dylib
 corosensei = { version = "=0.3", default-features = false }
@@ -288,32 +334,9 @@ wasmer = { version = "=7.1", default-features = false }
 wasmer-types = { version = "=7.1", default-features = false }
 wasmtime = { version = "=45.0", default-features = false }
 
-# for contribs :: gstreamer
-gst = { package = "gstreamer", version = "=0.25", default-features = false }
-gst-audio = { package = "gstreamer-audio", version = "=0.25", default-features = false }
-gst-base = { package = "gstreamer-base", version = "=0.25", default-features = false }
-
-# for contribs :: polydoom
-naga = { version = "=29.0", default-features = false }
-oplon = { version = "=1.0", default-features = false }
-pollster = { version = "=0.4", default-features = false }
-unicorn-engine = { version = "=2.1", default-features = false }
-wgpu = { version = "=29.0", default-features = false }
-winit = { version = "=0.30", default-features = false }
-
-# for contribs :: wasm-direct-tls
-aes-gcm = { version = "=0.10", default-features = false }
-chacha20poly1305 = { version = "=0.10", default-features = false }
-hmac = { version = "=0.12", default-features = false }
-p256 = { version = "=0.13", default-features = false }
-p384 = { version = "=0.13", default-features = false }
-rand-chacha = { package = "rand_chacha", version = "=0.3", default-features = false }
-rsa = { version = "=0.9", default-features = false }
-zeroize = { version = "=1.9", default-features = false }
-
-# for contribs :: whisper
-hound = { version = "=3.5", default-features = false }
-whisper-rs = { version = "=0.16", default-features = false }
+# for eDMA
+io-uring = { version = "=0.7", default-features = false }
+tokio = { version = "=1", default-features = false }
 
 # for examples :: parquet
 arrow-array = { version = "=58.1", default-features = false }
@@ -364,6 +387,8 @@ arrow-array = { path = "./3rd/arrow-rs/arrow-array" }
 arrow-buffer = { path = "./3rd/arrow-rs/arrow-buffer" }
 arrow-data = { path = "./3rd/arrow-rs/arrow-data" }
 arrow-schema = { path = "./3rd/arrow-rs/arrow-schema" }
+aws-sign-v4 = { path = "./3rd/aws-sign-v4" }
+bstr = { path = "./3rd/bstr" }
 cranelift-codegen = { path = "./3rd/wasmtime/cranelift/codegen" }
 cranelift-frontend = { path = "./3rd/wasmtime/cranelift/frontend" }
 cranelift-interpreter = { path = "./3rd/wasmtime/cranelift/interpreter" }
@@ -379,19 +404,46 @@ futures-task = { path = "./3rd/futures-rs/futures-task" }
 futures-util = { path = "./3rd/futures-rs/futures-util" }
 getrandom = { path = "./3rd/getrandom" }
 httparse = { path = "./3rd/httparse" }
+icu_casemap = { path = "./3rd/icu4x/components/casemap" }
+icu_casemap_data = { path = "./3rd/icu4x/provider/data/casemap" }
+icu_collections = { path = "./3rd/icu4x/components/collections" }
+icu_locale = { path = "./3rd/icu4x/components/locale" }
+icu_locale_core = { path = "./3rd/icu4x/components/locale_core" }
+icu_locale_data = { path = "./3rd/icu4x/provider/data/locale" }
+icu_normalizer = { path = "./3rd/icu4x/components/normalizer" }
+icu_normalizer_data = { path = "./3rd/icu4x/provider/data/normalizer" }
+icu_properties = { path = "./3rd/icu4x/components/properties" }
+icu_properties_data = { path = "./3rd/icu4x/provider/data/properties" }
+icu_provider = { path = "./3rd/icu4x/provider/core" }
 io-uring = { path = "./3rd/io-uring" }
 jiff = { path = "./3rd/jiff/crates/jiff" }
+litemap = { path = "./3rd/icu4x/utils/litemap" }
+lz4_flex = { path = "./3rd/lz4_flex" }
+malachite-base = { path = "./3rd/malachite/malachite-base" }
+malachite-bigint = { path = "./3rd/malachite/malachite-bigint" }
+malachite-nz = { path = "./3rd/malachite/malachite-nz" }
+malachite-q = { path = "./3rd/malachite/malachite-q" }
 memchr = { path = "./3rd/memchr" }
 num-bigint = { path = "./3rd/num-bigint" }
 num-traits = { path = "./3rd/num-traits" }
 openark-core = { path = "./3rd/smartx-k8s/crates/openark-core" }
 parquet = { path = "./3rd/arrow-rs/parquet" }
 portable-atomic = { path = "./3rd/portable-atomic" }
+potential_utf = { path = "./3rd/icu4x/utils/potential_utf" }
 pprof = { path = "./3rd/pprof-rs" }
+pymath = { path = "./3rd/pymath" }
 regex = { path = "./3rd/regex" }
 regex-automata = { path = "./3rd/regex/regex-automata" }
 regex-syntax = { path = "./3rd/regex/regex-syntax" }
 ring = { path = "./3rd/ring" }
+rustpython-ruff_python_ast = { path = "./3rd/ruff/crates/ruff_python_ast" }
+rustpython-ruff_python_parser = { path = "./3rd/ruff/crates/ruff_python_parser" }
+rustpython-ruff_python_trivia = { path = "./3rd/ruff/crates/ruff_python_trivia" }
+rustpython-ruff_source_file = { path = "./3rd/ruff/crates/ruff_source_file" }
+rustpython-ruff_text_size = { path = "./3rd/ruff/crates/ruff_text_size" }
+rustpython-std = { path = "./3rd/RustPython/crates/std" }
+rustpython-stdlib = { path = "./3rd/RustPython/crates/stdlib" }
+rustpython-vm = { path = "./3rd/RustPython/crates/vm" }
 serde = { path = "./3rd/serde/serde" }
 serde_core = { path = "./3rd/serde/serde_core" }
 serde_derive = { path = "./3rd/serde/serde_derive" }
@@ -399,7 +451,18 @@ serde_json = { path = "./3rd/json" }
 slab = { path = "./3rd/slab" }
 smallvec = { path = "./3rd/rust-smallvec" }
 snap = { path = "./3rd/rust-snappy" }
+tinystr = { path = "./3rd/icu4x/utils/tinystr" }
+unwinding = { path = "./3rd/unwinding" }
 wamr-rust-sdk = { path = "./3rd/wamr-rust-sdk" }
 wasmtime = { path = "./3rd/wasmtime/crates/wasmtime" }
+wide = { path = "./3rd/wide" }
+writeable = { path = "./3rd/icu4x/utils/writeable" }
+yoke = { path = "./3rd/icu4x/utils/yoke" }
+yoke-derive = { path = "./3rd/icu4x/utils/yoke/derive" }
 zerocopy = { path = "./3rd/zerocopy/zerocopy" }
 zerocopy-derive = { path = "./3rd/zerocopy/zerocopy/zerocopy-derive" }
+zerofrom = { path = "./3rd/icu4x/utils/zerofrom" }
+zerofrom-derive = { path = "./3rd/icu4x/utils/zerofrom/derive" }
+zerotrie = { path = "./3rd/icu4x/utils/zerotrie" }
+zerovec = { path = "./3rd/icu4x/utils/zerovec" }
+zerovec-derive = { path = "./3rd/icu4x/utils/zerovec/derive" }

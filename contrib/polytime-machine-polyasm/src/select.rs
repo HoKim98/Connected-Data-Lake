@@ -1,16 +1,16 @@
 //! What one PolyASM step is selected as, and how a selection becomes bytes.
 //!
 //! This machine's target is PolyASM itself, so the selection is nearly the
-//! identity: a step arrives, an instruction of the same operation leaves. It is
-//! not quite the identity, and the difference is the point of the method being
-//! called `select`, a constant can be spelled several ways, and which one this
-//! machine writes is its decision rather than the step's.
+//! identity: a step arrives, an instruction of the same operation leaves. The
+//! difference is the point of the method being called `select`: a constant is
+//! spelled several ways, and which one this machine writes is its decision
+//! rather than the step's.
 //!
-//! [`Selected`] carries names and not positions. An operation, the guest
+//! [`Selected`] carries names rather than positions. An operation, the guest
 //! registers, the two immediates, the step a transfer names and the guest's
 //! own program counter; no byte length, no offset, no host register. What an
-//! instruction costs in bytes is not knowable while one step is being looked
-//! at, so it is not written down here: [`crate::emit::PolyasmMachine::finish`]
+//! instruction costs in bytes stays unknown while one step is being looked
+//! at, so it is written down elsewhere: [`crate::emit::PolyasmMachine::finish`]
 //! walks the whole selection and computes it, and because the length of an
 //! instruction is decided by its opcode and its operands alone, a second walk
 //! reproduces the first walk's offsets exactly. That is what lets a transfer
@@ -20,17 +20,16 @@ use ::core::num::NonZeroU32;
 
 use ::polyasm_format::{
     access::{AddressFamily, GuardedRegisters, access},
-    bank::{IntegerFile, SCHEMA_SLOTS},
+    bank::SCHEMA_SLOTS,
     executable::{
         Opcode, OperandLayout, PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
         PACKED_REGISTERS, PACKED_SHIFT_AMOUNT_MASK, TRANSFER_BYTES,
     },
-    operands::{self, OpCode},
-    register::{Banked, Register},
+    operands::OpCode,
+    register::Register,
     spill,
     transfer::trailing_landing_bytes,
 };
-use ::polytime_core::machine::Emitter;
 use ::wasm_direct_core::{
     error::{bail, error},
     primitive::Primitive,
@@ -38,6 +37,7 @@ use ::wasm_direct_core::{
 
 use crate::{
     Result,
+    body::PacketRow,
     consts::{SCRATCH, SIGN_EXTENSION_BYTE},
     rows::flattened_rows,
 };
@@ -45,10 +45,10 @@ use crate::{
 /// One instruction this machine has decided to write.
 ///
 /// `Default` is required of every [`::polytime_core::machine::Machine::Emit`]
-/// because the caller has to create the buffer it lends before anything is
-/// selected into it. The default value is that empty buffer slot and never an
-/// instruction: every element up to the length `select` answers is written
-/// before it is read.
+/// because the caller creates the buffer it lends before anything is selected
+/// into it. The default value is that empty buffer slot, a placeholder rather
+/// than an instruction: every element up to the length `select` answers is
+/// written before it is read.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Selected {
     /// The operation this instruction performs.
@@ -57,10 +57,10 @@ pub struct Selected {
     /// The guest registers the step's schema named, in schema order.
     ///
     /// As wide as [`SCHEMA_SLOTS`], so a schema naming six is carried whole,
-    /// and every slot a schema does not name answers nothing. A number stood
+    /// and every slot a schema leaves unnamed answers nothing. A number stood
     /// here and left a schema's unnamed slots holding zero, which is the name
-    /// of a register: a reader could not tell the register the row named from
-    /// the slot the row left alone, and slot zero is `R0`.
+    /// of a register: a reader mistook the slot the row left alone for the
+    /// register `R0`.
     pub registers: [Option<Register>; SCHEMA_SLOTS],
 
     /// The signed immediate the step's schema named.
@@ -93,15 +93,15 @@ pub struct Selected {
     /// because it is wider than both and is carried by three rows only. The
     /// row that names one carries it in its own `mask` field, so
     /// [`crate::emit::PolyasmMachine`] reads it off the instruction it is
-    /// handed and writes it here. Zero is a lane order and not an absence
+    /// handed and writes it here. Zero is a lane order in its own right
     /// (every output lane takes the first source's first lane), which is why
-    /// nothing reads this except a schema that names one.
+    /// a schema that names one is its only reader.
     pub mask: u128,
 
     /// The step index a transfer reaches, absent where this is no transfer.
     ///
-    /// An index into the selection and not a byte offset, because what the
-    /// instructions between here and there cost is not known until every one
+    /// An index into the selection rather than a byte offset, because what the
+    /// instructions between here and there cost stays unknown until every one
     /// of them is laid out.
     pub target: Option<u32>,
 
@@ -124,22 +124,22 @@ pub struct Selected {
 
     /// The record a call enters, absent where this step is no call.
     ///
-    /// Apart from [`Selected::target`] and never folded into it. A target is
-    /// an index among the steps of the record making the transfer, and this
-    /// is an ordinal in the whole program's record table: one number written
-    /// into the other's field would be resolved as a distance to some step of
-    /// this body, and the call would land inside its own caller.
+    /// Apart from [`Selected::target`] and kept apart. A target is an index
+    /// among the steps of the record making the transfer, and this is an
+    /// ordinal in the whole program's record table: one number written into
+    /// the other's field would be resolved as a distance to some step of this
+    /// body, and the call would land inside its own caller.
     ///
-    /// Nothing here writes it to the wire. A call's destination is a
-    /// relocation, and [`crate::image`] resolves it against the record table
-    /// the machine kept while it walked; this carries it so a selection says
-    /// what the row said rather than dropping the one operand a call has.
+    /// The wire takes it elsewhere. A call's destination is a relocation, and
+    /// [`crate::image`] resolves it against the record table the machine kept
+    /// while it walked; this carries it so a selection says what the row said,
+    /// keeping the one operand a call has.
     pub entered: Option<u32>,
 
     /// The program counter the guest's own image gave the step.
     ///
-    /// Carried so an error can name where in the guest's own body it
-    /// happened rather than in this machine's numbering.
+    /// Carried so an error names where in the guest's own body it happened
+    /// rather than in this machine's numbering.
     pub pc: u32,
 }
 
@@ -177,11 +177,10 @@ impl Default for Selected {
 
 /// Answers how many operand bytes one opcode's schema takes.
 ///
-/// Read from the schema and never from the operands, which is what makes an
-/// instruction's length decidable before the operands are encoded and a
-/// second walk able to reproduce the first walk's offsets. A schema this
-/// machine has no spelling for answers `None`, and the caller stops with an
-/// error.
+/// Read from the schema alone, which is what makes an instruction's length
+/// decidable before the operands are encoded and a second walk able to
+/// reproduce the first walk's offsets. A schema outside this machine's
+/// spellings answers `None`, and the caller stops with an error.
 pub fn operand_bytes(opcode: Opcode) -> Option<usize> {
     Some(match opcode.operand_layout() {
         OperandLayout::None => 0,
@@ -282,8 +281,8 @@ const fn order_bytes() -> usize {
 /// unsigned immediate and nothing else. A guarded access packs three
 /// registers into it beside a sixteen-bit half, and the decode lifts those
 /// three into the step's own slots so that everything which walks registers
-/// can see them; this is the other end of that lift, and without it a guarded
-/// access would be written with its register fields zeroed and would address
+/// sees them; this is the other end of that lift, which keeps a guarded
+/// access from being written with its register fields zeroed and addressing
 /// somewhere nobody named.
 ///
 /// Read from the access family rather than the schema, for the reason the
@@ -328,561 +327,22 @@ fn word(opcode: Opcode, selected: &Selected) -> Result<u32> {
 ///
 /// `distance` is what a transfer reaches, in bytes, relative to the first byte
 /// of this instruction; it is `None` where the schema names no transfer. This
-/// is where an operand that does not fit its schema ends with an error,
-/// `select` weighs the opcode and this weighs the operands, because only here
-/// is it known what the encoding has room for.
+/// is where an operand outside its schema ends with an error: `select` weighs
+/// the opcode and this weighs the operands, because here alone is it known
+/// what the encoding has room for.
 pub fn encode(
     selected: &Selected,
     distance: Option<i32>,
     into: &mut [u8; SCRATCH],
 ) -> Result<usize> {
     let opcode = selected.opcode();
-    // Packet rows are reconstructed with their own named operand types and
-    // pass through the required emitter dispatcher. The schema encoder below
-    // never chooses a packet origin or spells packet operand bytes.
-    let packet = match opcode {
-        Opcode::PacketDataLoad8Abs => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let displacement =
-                i32::try_from(selected.immediate).map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "{opcode:?} displacement exceeds signed 32 bits"
-                    )
-                })?;
-            Some(OpCode::PacketDataLoad8Abs(operands::PacketDataLoad8Abs {
-                answer,
-                context,
-                displacement,
-            }))
-        }
-        Opcode::PacketDataLoad16BeAbs => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let displacement =
-                i32::try_from(selected.immediate).map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "{opcode:?} displacement exceeds signed 32 bits"
-                    )
-                })?;
-            Some(OpCode::PacketDataLoad16BeAbs(
-                operands::PacketDataLoad16BeAbs {
-                    answer,
-                    context,
-                    displacement,
-                },
-            ))
-        }
-        Opcode::PacketDataLoad32BeAbs => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let displacement =
-                i32::try_from(selected.immediate).map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "{opcode:?} displacement exceeds signed 32 bits"
-                    )
-                })?;
-            Some(OpCode::PacketDataLoad32BeAbs(
-                operands::PacketDataLoad32BeAbs {
-                    answer,
-                    context,
-                    displacement,
-                },
-            ))
-        }
-        Opcode::PacketDataLoad8Ind => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let offset = Banked {
-                register: selected.registers[2].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no offset register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketDataLoad8Ind(operands::PacketDataLoad8Ind {
-                answer,
-                context,
-                offset,
-            }))
-        }
-        Opcode::PacketDataLoad16BeInd => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let offset = Banked {
-                register: selected.registers[2].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no offset register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketDataLoad16BeInd(
-                operands::PacketDataLoad16BeInd {
-                    answer,
-                    context,
-                    offset,
-                },
-            ))
-        }
-        Opcode::PacketDataLoad32BeInd => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let offset = Banked {
-                register: selected.registers[2].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no offset register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketDataLoad32BeInd(
-                operands::PacketDataLoad32BeInd {
-                    answer,
-                    context,
-                    offset,
-                },
-            ))
-        }
-        Opcode::PacketMacLoad8Abs => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let displacement =
-                i32::try_from(selected.immediate).map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "{opcode:?} displacement exceeds signed 32 bits"
-                    )
-                })?;
-            Some(OpCode::PacketMacLoad8Abs(operands::PacketMacLoad8Abs {
-                answer,
-                context,
-                displacement,
-            }))
-        }
-        Opcode::PacketMacLoad16BeAbs => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let displacement =
-                i32::try_from(selected.immediate).map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "{opcode:?} displacement exceeds signed 32 bits"
-                    )
-                })?;
-            Some(OpCode::PacketMacLoad16BeAbs(
-                operands::PacketMacLoad16BeAbs {
-                    answer,
-                    context,
-                    displacement,
-                },
-            ))
-        }
-        Opcode::PacketMacLoad32BeAbs => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let displacement =
-                i32::try_from(selected.immediate).map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "{opcode:?} displacement exceeds signed 32 bits"
-                    )
-                })?;
-            Some(OpCode::PacketMacLoad32BeAbs(
-                operands::PacketMacLoad32BeAbs {
-                    answer,
-                    context,
-                    displacement,
-                },
-            ))
-        }
-        Opcode::PacketMacLoad8Ind => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let offset = Banked {
-                register: selected.registers[2].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no offset register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketMacLoad8Ind(operands::PacketMacLoad8Ind {
-                answer,
-                context,
-                offset,
-            }))
-        }
-        Opcode::PacketMacLoad16BeInd => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let offset = Banked {
-                register: selected.registers[2].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no offset register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketMacLoad16BeInd(
-                operands::PacketMacLoad16BeInd {
-                    answer,
-                    context,
-                    offset,
-                },
-            ))
-        }
-        Opcode::PacketMacLoad32BeInd => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let offset = Banked {
-                register: selected.registers[2].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no offset register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketMacLoad32BeInd(
-                operands::PacketMacLoad32BeInd {
-                    answer,
-                    context,
-                    offset,
-                },
-            ))
-        }
-        Opcode::PacketNetworkLoad8Abs => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let displacement =
-                i32::try_from(selected.immediate).map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "{opcode:?} displacement exceeds signed 32 bits"
-                    )
-                })?;
-            Some(OpCode::PacketNetworkLoad8Abs(
-                operands::PacketNetworkLoad8Abs {
-                    answer,
-                    context,
-                    displacement,
-                },
-            ))
-        }
-        Opcode::PacketNetworkLoad16BeAbs => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let displacement =
-                i32::try_from(selected.immediate).map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "{opcode:?} displacement exceeds signed 32 bits"
-                    )
-                })?;
-            Some(OpCode::PacketNetworkLoad16BeAbs(
-                operands::PacketNetworkLoad16BeAbs {
-                    answer,
-                    context,
-                    displacement,
-                },
-            ))
-        }
-        Opcode::PacketNetworkLoad32BeAbs => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let displacement =
-                i32::try_from(selected.immediate).map_err(|_| {
-                    error!(
-                        InvalidInput,
-                        "{opcode:?} displacement exceeds signed 32 bits"
-                    )
-                })?;
-            Some(OpCode::PacketNetworkLoad32BeAbs(
-                operands::PacketNetworkLoad32BeAbs {
-                    answer,
-                    context,
-                    displacement,
-                },
-            ))
-        }
-        Opcode::PacketNetworkLoad8Ind => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let offset = Banked {
-                register: selected.registers[2].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no offset register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketNetworkLoad8Ind(
-                operands::PacketNetworkLoad8Ind {
-                    answer,
-                    context,
-                    offset,
-                },
-            ))
-        }
-        Opcode::PacketNetworkLoad16BeInd => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let offset = Banked {
-                register: selected.registers[2].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no offset register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketNetworkLoad16BeInd(
-                operands::PacketNetworkLoad16BeInd {
-                    answer,
-                    context,
-                    offset,
-                },
-            ))
-        }
-        Opcode::PacketNetworkLoad32BeInd => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            let offset = Banked {
-                register: selected.registers[2].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no offset register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketNetworkLoad32BeInd(
-                operands::PacketNetworkLoad32BeInd {
-                    answer,
-                    context,
-                    offset,
-                },
-            ))
-        }
-        Opcode::PacketDataStart => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketDataStart(operands::PacketDataStart {
-                answer,
-                context,
-            }))
-        }
-        Opcode::PacketDataEnd => {
-            let answer = Banked {
-                register: selected.registers[0].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no answer register")
-                })?,
-                file: IntegerFile,
-            };
-            let context = Banked {
-                register: selected.registers[1].ok_or_else(|| {
-                    error!(InvalidInput, "{opcode:?} has no context register")
-                })?,
-                file: IntegerFile,
-            };
-            Some(OpCode::PacketDataEnd(operands::PacketDataEnd {
-                answer,
-                context,
-            }))
-        }
-        _ => None,
-    };
-    if let Some(packet) = packet {
+    // Packet rows are spelled through the one packet row every frontend
+    // shares, and the schema encoder below spells every other operand.
+    if let Some(packet) = PacketRow::selected(selected)? {
         if distance.is_some() {
             bail!(InvalidInput, "a packet row carries no transfer distance")
         }
-        let mut machine =
-            crate::emit::PolyasmMachine::<32, SCRATCH, 1>::default();
-        Emitter::open(&mut machine, 0)?;
-        Emitter::emit(&mut machine, &packet)?;
-        Emitter::close(&mut machine)?;
-        let bytes = machine.bytes();
-        let length = bytes.len();
-        into.get_mut(..length)
-            .ok_or_else(|| {
-                error!(OutOfMemory, "packet operands exceed the output buffer")
-            })?
-            .copy_from_slice(bytes);
-        return Ok(length);
+        return packet.write(into);
     }
     let Some(length) = operand_bytes(opcode) else {
         bail!(
@@ -1314,7 +774,7 @@ pub fn encode(
 
 /// Reads the four-byte displacement a step carries beside its registers.
 ///
-/// Reading a value and not choosing a role: every schema that names a
+/// Reading a value rather than choosing a role: every schema that names a
 /// displacement names the same one, and the schemas differ in where the
 /// registers sit around it rather than in what this answers.
 fn displacement_of(opcode: Opcode, selected: &Selected) -> Result<i32> {
@@ -1330,8 +790,9 @@ fn displacement_of(opcode: Opcode, selected: &Selected) -> Result<i32> {
 
 /// Writes one operand byte and advances the cursor.
 ///
-/// A function and not a closure, because the immediate writer below needs the
-/// same cursor and a closure holding it would own it for the whole encoding.
+/// A function rather than a closure, because the immediate writer below needs
+/// the same cursor and a closure holding it would own it for the whole
+/// encoding.
 fn byte(value: u8, at: &mut usize, into: &mut [u8; SCRATCH]) -> Result<()> {
     let Some(slot) = into.get_mut(*at) else {
         bail!(OutOfMemory, "an instruction spells more operands than fit")
@@ -1341,8 +802,8 @@ fn byte(value: u8, at: &mut usize, into: &mut [u8; SCRATCH]) -> Result<()> {
     Ok(())
 }
 
-/// Writes one immediate of `width` bytes, stopping at a value that does not
-/// fit.
+/// Writes one immediate of `width` bytes, stopping at a value wider than
+/// that.
 fn immediate(
     opcode: Opcode,
     value: i64,

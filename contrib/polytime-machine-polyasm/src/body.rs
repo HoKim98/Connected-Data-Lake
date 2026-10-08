@@ -1,38 +1,39 @@
 //! Building one record's instruction stream, the way a frontend builds one.
 //!
-//! A body is emitted forward, with a branch naming a label and never a
-//! byte, and the labels are bound once at the end. Nothing here knows what
-//! any source language is: it is the encoding half, and it is one of the two
-//! places in this crate that writes an operand byte.
+//! A body is emitted forward, with a branch naming a label and leaving the
+//! byte for later, and the labels are bound once at the end. It knows zero
+//! source languages: it is the encoding half, and it is one of the two places
+//! in this crate that writes an operand byte.
 //!
-//! # Why there are two encoders here and not one
+//! # Why there are two encoders here
 //!
-//! They are driven from opposite directions and neither shape serves the
-//! other. [`crate::emit`] is driven by a backend through
+//! They are driven from opposite directions and each shape serves its own
+//! driver. [`crate::emit`] is driven by a backend through
 //! [`::polytime_core::machine::Machine`]: one directive at a time, targets
 //! named as step ordinals the backend already counted, into a const-generic
-//! arena, allocating nothing, because a machine can be hardware. This one is
-//! driven by a frontend that is still lowering: it hands out labels before it
-//! knows where they land, names a relocation against a *symbol* it has not
-//! placed, and reorders nothing, and it may allocate, because a frontend
-//! reading a source file already has a heap.
+//! arena, allocating nothing, because a machine is hardware as often as
+//! software. This one is driven by a frontend that is still lowering: it
+//! hands out labels before it knows where they land, names a relocation
+//! against a *symbol* it has yet to place, reorders nothing, and allocates,
+//! because a frontend reading a source file already has a heap.
 //!
 //! What they share is where they end: both answer something
-//! [`crate::image`] turns into a `.poly`, and both are validated by
-//! [`InstructionStream::new`] before a byte of container is written.
+//! [`crate::image`] turns into a `.poly`, and [`InstructionStream::new`]
+//! checks both before a byte of container is written.
 //!
-//! # Why the check is at the push and not only at the encoder
+//! # Why the check stands at the push as well as at the encoder
 //!
 //! [`Body::push`] stops at an operand shape the ISA has no room for at the
 //! point the instruction is selected, naming the opcode. That is what makes
-//! a wrong operand layout findable: the encoder would stop the same body
-//! later, but by then the selection that chose it is gone. It has caught two
-//! encoding bugs that reading could not.
+//! a wrong operand layout findable: the encoder stops the same body later,
+//! and by then the selection that chose it is gone. It has caught two
+//! encoding bugs that reading missed.
 //!
 //! This is where the design puts it. A frontend stops at PolyASM operations
-//! and registers; encoding, instruction validation, register mapping, frame
-//! layout and byte output are the machine's. So the LLVM frontend emits
-//! through this rather than carrying a copy of it.
+//! and registers; encoding, instruction checks, register mapping, frame
+//! layout and byte output are the machine's. So every frontend emits through
+//! this, and [`PacketRow`] and [`RegisterRow`] are the one spelling of a
+//! packet site and of a register-instruction call they all share.
 
 use ::alloc::{string::String, vec::Vec};
 use ::core::num::NonZeroU32;
@@ -40,11 +41,12 @@ use ::core::num::NonZeroU32;
 use ::polyasm_format::{
     access::GuardedRegisters,
     executable::{
-        InstructionRecord, InstructionStream, Opcode, OperandSite,
-        PACKED_REGISTER_BITS, PACKED_SHIFT_AMOUNT_MASK, Relocation,
-        RelocationKind, RelocationTarget,
+        InstructionRecord, InstructionStream, Opcode, OperandLayout,
+        OperandSite, PACKED_REGISTER_BITS, PACKED_SHIFT_AMOUNT_MASK,
+        Relocation, RelocationKind, RelocationTarget,
     },
     ir::Request,
+    register::Register,
     saved::{FrameSave, carried},
     written::{Written, written},
 };
@@ -60,12 +62,15 @@ use ::wasm_direct_core::{
 };
 
 use crate::{
-    consts::{DISPLACEMENT_BYTES, RECORD_NAME_BYTES, REGISTER_LIMIT},
+    consts::{
+        DISPLACEMENT_BYTES, PACKET_ROW_BYTES, RECORD_NAME_BYTES,
+        REGISTER_LIMIT, SCRATCH,
+    },
     emit::PolyasmMachine,
-    select::Selected,
+    select::{Selected, operand_bytes},
 };
 
-/// One emitted instruction whose branch target may still be a label.
+/// One emitted instruction whose branch target is still a label.
 struct Pending {
     /// The named instruction this frame carries.
     opcode: Opcode,
@@ -93,7 +98,7 @@ struct Patch {
     label: usize,
 }
 
-/// One relocation named against an operand this body has not yet placed.
+/// One relocation named against an operand this body has yet to place.
 struct Site {
     /// Which emitted instruction carries the operand.
     instruction: usize,
@@ -126,18 +131,18 @@ pub struct Emitted {
 /// # Why a body writes a word twice
 ///
 /// A prologue states what the body promises its caller, and a body promises
-/// exactly the callee-saved registers it destroys. Which those are is not
-/// known while the prologue is being written — the first row of the body is
-/// emitted before the register that decides the promise has been handed to
-/// anything — so the frontend writes what it can and comes back.
+/// exactly the callee-saved registers it destroys. Which those are stays
+/// unknown while the prologue is being written — the first row of the body
+/// is emitted before the register that decides the promise has been handed
+/// to anything — so the frontend writes what it knows and comes back.
 ///
 /// The alternative is to select the body twice and tell the second selection
 /// what the first destroyed, and that answers a promise about another body:
-/// two selections of one function are not the same function twice. This is
-/// one selection, read after it finished.
+/// two selections of one function are two functions. This is one selection,
+/// read after it finished.
 ///
-/// The word is four bytes and stays four bytes, so nothing this moves can
-/// change where any other row lands.
+/// The word is four bytes and stays four bytes, so every other row keeps
+/// where it lands.
 pub struct FrameWord {
     /// Which pushed row is written again, as [`Body::position`] answered it.
     pub at: usize,
@@ -148,16 +153,185 @@ pub struct FrameWord {
 /// One already-pushed row the body takes back before it closes.
 ///
 /// A prologue that promises nothing is a prologue with no row in it, and a
-/// row carrying an empty promise is not the same thing: it is a step a
+/// row carrying an empty promise is a different thing: it is a step a
 /// machine performs, and a leaf body that saves nothing and allocates nothing
-/// pays two of them, one at each end. So the emptiness is answered by the
-/// row's absence.
+/// pays two of them, one at each end. So the row's absence answers the
+/// emptiness.
 ///
 /// The row keeps its position and contributes nothing. See [`Pending`] for
-/// why it is not removed.
+/// why it stays in the list.
 pub struct Retracted {
     /// Which pushed row is taken back, as [`Body::position`] answered it.
     pub at: usize,
+}
+
+/// One packet row a frontend spells at an instruction site.
+///
+/// Every packet row reads one shape: the register it answers in, the packet
+/// context (the window start for a range), the offset an indexed load reads
+/// or the window end a range reads, and the constant an absolute load or a
+/// range carries. Every frontend spells its packet sites through this one
+/// row: [`Body::packet`] queues it in a body, and [`PacketRow::write`] writes
+/// its operand bytes into a frame a frontend builds itself.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct PacketRow {
+    /// The register the row answers in.
+    pub answer: Register,
+    /// The bits of the displacement an absolute load carries, or the length
+    /// a range tests.
+    pub constant: Option<u32>,
+    /// The packet context register, or the window start a range reads.
+    pub context: Register,
+    /// The packet instruction.
+    pub opcode: Opcode,
+    /// The offset an indexed load reads, or the window end a range reads.
+    pub operand: Option<Register>,
+}
+
+impl PacketRow {
+    /// Reads one selection as the packet row it names, and answers `None`
+    /// for a selection of another instruction.
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` for a packet selection that leaves a register of its
+    /// schema empty or carries a displacement past signed 32 bits.
+    pub fn selected(selected: &Selected) -> Result<Option<Self>> {
+        let opcode = selected.opcode();
+        let layout = opcode.operand_layout();
+        let register =
+            |slot: usize| {
+                selected.registers.get(slot).copied().flatten().ok_or_else(
+                    || {
+                        error!(
+                            InvalidInput,
+                            "{opcode:?} leaves register {slot} empty"
+                        )
+                    },
+                )
+            };
+        let (operand, constant) = match layout {
+            OperandLayout::PacketAbsolute => {
+                let displacement =
+                    i32::try_from(selected.immediate).map_err(|_| {
+                        error!(
+                            InvalidInput,
+                            "{opcode:?} displacement exceeds signed 32 bits"
+                        )
+                    })?;
+                (None, Some(displacement.cast_unsigned()))
+            }
+            OperandLayout::PacketBoundary => (None, None),
+            OperandLayout::PacketIndirect => (Some(register(2)?), None),
+            OperandLayout::PacketRange => {
+                (Some(register(2)?), Some(selected.auxiliary))
+            }
+            _ => return Ok(None),
+        };
+        Ok(Some(Self {
+            answer: register(0)?,
+            constant,
+            context: register(1)?,
+            opcode,
+            operand,
+        }))
+    }
+
+    /// Writes the operand bytes this row's schema spells, and answers how
+    /// many.
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` for an opcode outside the packet rows, a row whose
+    /// registers and constant depart from its opcode's schema, or a buffer
+    /// shorter than the schema.
+    pub fn write(&self, into: &mut [u8]) -> Result<usize> {
+        let Self {
+            answer,
+            constant,
+            context,
+            opcode,
+            operand,
+        } = *self;
+        let (answer, context) = (answer.number(), context.number());
+        let (spelled, length): ([u8; PACKET_ROW_BYTES], usize) =
+            match (opcode.operand_layout(), operand, constant) {
+                (OperandLayout::PacketAbsolute, None, Some(constant)) => {
+                    let [least, low, high, most] = constant.to_le_bytes();
+                    ([answer, context, least, low, high, most, 0], 6)
+                }
+                (OperandLayout::PacketBoundary, None, None) => {
+                    ([answer, context, 0, 0, 0, 0, 0], 2)
+                }
+                (OperandLayout::PacketIndirect, Some(offset), None) => {
+                    ([answer, context, offset.number(), 0, 0, 0, 0], 3)
+                }
+                (OperandLayout::PacketRange, Some(end), Some(constant)) => {
+                    let [least, low, high, most] = constant.to_le_bytes();
+                    ([answer, context, end.number(), least, low, high, most], 7)
+                }
+                (layout, ..) => bail!(
+                    InvalidInput,
+                    "{opcode:?} spells a {layout:?} schema over other operands"
+                ),
+            };
+        let (Some(slot), Some(source)) =
+            (into.get_mut(..length), spelled.get(..length))
+        else {
+            bail!(OutOfMemory, "{opcode:?} spells {length} operand bytes")
+        };
+        slot.copy_from_slice(source);
+        Ok(length)
+    }
+}
+
+/// One register row a frontend spells at a call of its instruction.
+///
+/// An instruction a guest calls by its intrinsic reads and writes registers
+/// alone when its schema names one register per slot, the answer first.
+/// Every frontend spells such a call through this one row:
+/// [`Body::register_row`] queues it in a body, and [`RegisterRow::write`]
+/// writes its operand bytes into a frame a frontend builds itself.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct RegisterRow<'a> {
+    /// The instruction.
+    pub opcode: Opcode,
+    /// The registers its schema names, in schema order, the answer first.
+    pub registers: &'a [Register],
+}
+
+impl RegisterRow<'_> {
+    /// Writes the operand bytes this row's schema spells, one per register,
+    /// and answers how many.
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` for a schema that spells operands beside its registers,
+    /// a register count apart from the schema's, or a buffer shorter than the
+    /// schema.
+    pub fn write(&self, into: &mut [u8]) -> Result<usize> {
+        let Self { opcode, registers } = *self;
+        let named = opcode
+            .banks()
+            .slots()
+            .iter()
+            .take_while(|bank| bank.is_some())
+            .count();
+        if operand_bytes(opcode) != Some(named) || registers.len() != named {
+            bail!(
+                InvalidInput,
+                "{opcode:?} spells {named} registers alone, and the row names {}",
+                registers.len()
+            )
+        }
+        let Some(slots) = into.get_mut(..named) else {
+            bail!(OutOfMemory, "{opcode:?} spells {named} operand bytes")
+        };
+        for (slot, register) in slots.iter_mut().zip(registers) {
+            *slot = register.number();
+        }
+        Ok(named)
+    }
 }
 
 /// One record's instructions, in emission order.
@@ -186,7 +360,7 @@ impl Body {
         }
     }
 
-    /// Reserves a label a branch may name before its target is emitted.
+    /// Reserves a label a branch names before its target is emitted.
     #[inline]
     pub fn label(&mut self) -> usize {
         self.labels.push(None);
@@ -238,6 +412,36 @@ impl Body {
         Ok(label)
     }
 
+    /// Queues one packet row, spelled through [`PacketRow::write`].
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` where the row departs from its opcode's schema.
+    pub fn packet(&mut self, row: PacketRow) -> Result<()> {
+        let mut bytes = [0_u8; SCRATCH];
+        let length = row.write(&mut bytes)?;
+        let Some(spelled) = bytes.get(..length) else {
+            bail!(OutOfMemory, "{:?} spells {length} bytes", row.opcode)
+        };
+        self.queue(row.opcode, &[spelled], Vec::new());
+        Ok(())
+    }
+
+    /// Queues one register row, spelled through [`RegisterRow::write`].
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` where the row departs from its opcode's schema.
+    pub fn register_row(&mut self, row: RegisterRow<'_>) -> Result<()> {
+        let mut bytes = [0_u8; SCRATCH];
+        let length = row.write(&mut bytes)?;
+        let Some(spelled) = bytes.get(..length) else {
+            bail!(OutOfMemory, "{:?} spells {length} bytes", row.opcode)
+        };
+        self.queue(row.opcode, &[spelled], Vec::new());
+        Ok(())
+    }
+
     /// Answers the position the next row pushed will take.
     ///
     /// What [`FrameWord`] and [`Retracted`] name a row by. It is asked before
@@ -262,11 +466,12 @@ impl Body {
     /// # What a frontend asks this for
     ///
     /// A lowering that holds a value in a register and wants to read it back
-    /// there rather than out of the frame owes one proof: that nothing
+    /// there rather than out of the frame owes one guarantee: that nothing
     /// between the writing and the reading wrote that register. Every
     /// destination this body is handed comes out of the frontend's own
     /// register file, so the file answers for all of them — except the rows
-    /// that write registers they do not name, which no file can see.
+    /// that write registers they leave unnamed, which the file stays blind
+    /// to.
     ///
     /// [`::polyasm_format::written::Written`] names exactly those two:
     /// `Unnamed` is the six frame directives, whose bank a restore writes
@@ -279,7 +484,7 @@ impl Body {
     /// therefore writes nothing, so passing over it would answer `false`
     /// where this answers `true` — the safe direction is the one that keeps
     /// the reading, and a retraction that happened after a reader asked
-    /// cannot un-ask it.
+    /// leaves the answer standing.
     #[inline]
     #[must_use]
     pub fn writes_unnamed_registers(&self, since: usize) -> bool {
@@ -294,9 +499,9 @@ impl Body {
     /// Writes one already-pushed row's four-byte word again.
     ///
     /// Stops with an error at a position no row stands at, and stops at a row
-    /// whose operands are not one four-byte word: a rewrite that changed an
-    /// operand length would move every row after it, and every distance
-    /// already measured against them.
+    /// whose operands are other than one four-byte word: a rewrite that
+    /// changed an operand length would move every row after it, and every
+    /// distance already measured against them.
     pub fn rewrite_frame_word(&mut self, row: FrameWord) -> Result<()> {
         let FrameWord { at, carried } = row;
         let Some(pending) = self.pending.get_mut(at) else {
@@ -11315,20 +11520,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.queue(
-            Opcode::PacketDataLoad8Abs,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad8Abs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11336,20 +11534,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.queue(
-            Opcode::PacketDataLoad16BeAbs,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad16BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11357,20 +11548,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.queue(
-            Opcode::PacketDataLoad32BeAbs,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad32BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11378,16 +11562,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketDataLoad8Ind,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad8Ind,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11395,16 +11576,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketDataLoad16BeInd,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad16BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11412,16 +11590,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketDataLoad32BeInd,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataLoad32BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11429,20 +11604,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.queue(
-            Opcode::PacketMacLoad8Abs,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad8Abs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11450,20 +11618,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.queue(
-            Opcode::PacketMacLoad16BeAbs,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad16BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11471,20 +11632,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.queue(
-            Opcode::PacketMacLoad32BeAbs,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad32BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11492,16 +11646,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketMacLoad8Ind,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad8Ind,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11509,16 +11660,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketMacLoad16BeInd,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad16BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11526,16 +11674,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketMacLoad32BeInd,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketMacLoad32BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11543,20 +11688,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.queue(
-            Opcode::PacketNetworkLoad8Abs,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad8Abs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11564,20 +11702,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.queue(
-            Opcode::PacketNetworkLoad16BeAbs,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad16BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11585,20 +11716,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.displacement.to_le_bytes();
-        self.queue(
-            Opcode::PacketNetworkLoad32BeAbs,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.displacement.cast_unsigned()),
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad32BeAbs,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11606,16 +11730,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketNetworkLoad8Ind,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad8Ind,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11623,16 +11744,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketNetworkLoad16BeInd,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad16BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11640,16 +11758,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketNetworkLoad32BeInd,
-            &[&[
-                row.answer.register.number(),
-                row.context.register.number(),
-                row.offset.register.number(),
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketNetworkLoad32BeInd,
+            operand: Some(row.offset.register),
+        })
     }
 
     #[inline]
@@ -11657,12 +11772,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataStart<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketDataStart,
-            &[&[row.answer.register.number(), row.context.register.number()]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataStart,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11670,12 +11786,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
     ) -> Result<()> {
-        self.queue(
-            Opcode::PacketDataEnd,
-            &[&[row.answer.register.number(), row.context.register.number()]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: None,
+            context: row.context.register,
+            opcode: Opcode::PacketDataEnd,
+            operand: None,
+        })
     }
 
     #[inline]
@@ -11683,21 +11800,13 @@ impl Emitter for Body {
         &mut self,
         row: &::polyasm_format::operands::carried::PacketDataRange<'_>,
     ) -> Result<()> {
-        let [least, low, high, most] = row.length.to_le_bytes();
-        self.queue(
-            Opcode::PacketDataRange,
-            &[&[
-                row.answer.register.number(),
-                row.start.register.number(),
-                row.end.register.number(),
-                least,
-                low,
-                high,
-                most,
-            ]],
-            Vec::new(),
-        );
-        Ok(())
+        self.packet(PacketRow {
+            answer: row.answer.register,
+            constant: Some(row.length),
+            context: row.start.register,
+            opcode: Opcode::PacketDataRange,
+            operand: Some(row.end.register),
+        })
     }
 
     #[inline]

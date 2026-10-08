@@ -4,24 +4,28 @@ extern crate alloc;
 
 mod consts;
 
-use alloc::{
-    format,
-    string::{String, ToString},
-    vec::Vec,
-};
+use alloc::{format, string::String, vec::Vec};
 use core::str::FromStr;
 
+use aws_sign_v4::{
+    authorization, scope_string, signature, string_to_sign, uri_encode,
+};
 use itertools::Itertools;
 use jiff::{Timestamp, tz::TimeZone};
-use ring::{digest, hmac};
+use ring::digest;
 use wasm_direct_core::{error::bail, result::Result};
 use wasm_direct_http::{HeaderMap, HttpMethod, Url};
 
 use crate::consts::{
-    AUTHORIZATION_PREFIX, HEADER_AUTHORIZATION, HEX, LONG_DATETIME, SHORT_DATE,
+    ALGORITHM, AUTHORIZATION_PREFIX, EMPTY_PAYLOAD_HASH, HEADER_AUTHORIZATION,
+    LONG_DATETIME, TERMINAL,
 };
 
+/// Percent-encodes one query key or value the way `AWS4-HMAC-SHA256`
+/// canonicalizes it, decoding any `+` and `%XX` the request already carries
+/// first.
 fn canonical_query_component(input: &str) -> String {
+    /// Answers the value of one hexadecimal digit.
     fn hex(byte: u8) -> Option<u8> {
         match byte {
             b'0'..=b'9' => Some(byte - b'0'),
@@ -31,11 +35,10 @@ fn canonical_query_component(input: &str) -> String {
         }
     }
 
-    let bytes = input.as_bytes();
-    if !bytes.iter().any(|byte| matches!(byte, b'%' | b'+')) {
-        return uri_encode(input);
+    if !input.bytes().any(|byte| matches!(byte, b'%' | b'+')) {
+        return uri_encode(input, true);
     }
-    let input = bytes;
+    let input = input.as_bytes();
     let mut output = Vec::with_capacity(input.len());
     let mut index = 0;
     while index < input.len() {
@@ -62,30 +65,10 @@ fn canonical_query_component(input: &str) -> String {
             }
         }
     }
-    uri_encode(&String::from_utf8_lossy(&output))
+    uri_encode(&String::from_utf8_lossy(&output), true)
 }
 
-fn uri_encode(input: &str) -> String {
-    let mut output = String::with_capacity(input.len().saturating_mul(2));
-    for &byte in input.as_bytes() {
-        match byte {
-            b'a'..=b'z'
-            | b'A'..=b'Z'
-            | b'0'..=b'9'
-            | b'_'
-            | b'-'
-            | b'~'
-            | b'.' => output.push(char::from(byte)),
-            _ => {
-                output.push('%');
-                output.push(char::from(HEX[usize::from(byte >> 4)]));
-                output.push(char::from(HEX[usize::from(byte & 0xf)]));
-            }
-        }
-    }
-    output
-}
-
+/// Answers the canonical query string: every pair encoded, then sorted.
 fn canonical_query_string(url: &Url<'_>) -> String {
     let mut pairs = Vec::new();
     for sequence in url.query().unwrap_or_default().split('&') {
@@ -108,53 +91,7 @@ fn canonical_query_string(url: &Url<'_>) -> String {
     pairs.join("&")
 }
 
-#[inline]
-fn scope_string(datetime: &Timestamp, region: &str, service: &str) -> String {
-    format!(
-        "{date}/{region}/{service}/aws4_request",
-        date = datetime.to_zoned(TimeZone::UTC).strftime(SHORT_DATE),
-    )
-}
-
-#[inline]
-fn string_to_sign(
-    datetime: &Timestamp,
-    region: &str,
-    canonical_request: &str,
-    service: &str,
-) -> String {
-    format!(
-        "AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{hash}",
-        timestamp = datetime.to_zoned(TimeZone::UTC).strftime(LONG_DATETIME),
-        scope = scope_string(datetime, region, service),
-        hash = payload_hash(canonical_request.as_bytes()),
-    )
-}
-
-fn signing_key(
-    datetime: &Timestamp,
-    secret_key: &str,
-    region: &str,
-    service: &str,
-) -> Vec<u8> {
-    let secret = String::from("AWS4") + secret_key;
-    let date_key = hmac::Key::new(hmac::HMAC_SHA256, secret.as_bytes());
-    let date_tag = hmac::sign(
-        &date_key,
-        datetime
-            .to_zoned(TimeZone::UTC)
-            .strftime(SHORT_DATE)
-            .to_string()
-            .as_bytes(),
-    );
-    let region_key = hmac::Key::new(hmac::HMAC_SHA256, date_tag.as_ref());
-    let region_tag = hmac::sign(&region_key, region.as_bytes());
-    let service_key = hmac::Key::new(hmac::HMAC_SHA256, region_tag.as_ref());
-    let service_tag = hmac::sign(&service_key, service.as_bytes());
-    let signing_key = hmac::Key::new(hmac::HMAC_SHA256, service_tag.as_ref());
-    hmac::sign(&signing_key, b"aws4_request").as_ref().into()
-}
-
+/// Answers the canonical request the signature covers.
 #[inline]
 fn canonical_request(
     url: &Url<'_>,
@@ -217,8 +154,8 @@ impl Signature {
 
 /// A client-side `AWS4-HMAC-SHA256` signer.
 ///
-/// [`login`] rebuilds every string this type signs from the same four private
-/// helpers, so a signer and its verifier cannot canonicalize differently.
+/// [`login`] rebuilds every string this type signs from the same `aws-sign-v4`
+/// helpers, so the signing side and the signing-in side canonicalize alike.
 #[derive(Debug)]
 pub struct Signer<'a> {
     /// An access key naming the credential.
@@ -243,11 +180,10 @@ impl Signer<'_> {
     pub fn sign_chunk(&self, previous: &str, chunk: &[u8]) -> String {
         let zoned = self.datetime.to_zoned(TimeZone::UTC);
         let string_to_sign = format!(
-            "AWS4-HMAC-SHA256-PAYLOAD\n{datetime}\n{scope}\n{previous}\n\
-             {unsigned_headers}\n{payload}",
+            "{ALGORITHM}-PAYLOAD\n{datetime}\n{scope}\n{previous}\n\
+             {EMPTY_PAYLOAD_HASH}\n{payload}",
             datetime = zoned.strftime(LONG_DATETIME),
             scope = scope_string(&self.datetime, self.region, self.service),
-            unsigned_headers = payload_hash(&[]),
             payload = payload_hash(chunk),
         );
         self.sign_string(&string_to_sign)
@@ -286,11 +222,13 @@ impl Signer<'_> {
             self.service,
         );
         let signature = self.sign_string(&string_to_sign);
-        let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential={access_key}/{scope},\
-             SignedHeaders={signed_headers},Signature={signature}",
-            access_key = self.access_key,
-            scope = scope_string(&self.datetime, self.region, self.service),
+        let authorization = authorization(
+            self.access_key,
+            &self.datetime,
+            self.region,
+            self.service,
+            &signed_headers,
+            &signature,
         );
         Signature {
             authorization,
@@ -301,14 +239,13 @@ impl Signer<'_> {
     /// Signs one already composed string to sign.
     #[inline]
     fn sign_string(&self, string_to_sign: &str) -> String {
-        let signing_key = signing_key(
+        signature(
             &self.datetime,
             self.secret_key,
             self.region,
             self.service,
-        );
-        let key = hmac::Key::new(hmac::HMAC_SHA256, &signing_key);
-        hex::encode(hmac::sign(&key, string_to_sign.as_bytes()).as_ref())
+            string_to_sign,
+        )
     }
 }
 
@@ -334,7 +271,7 @@ where
         None => bail!(PermissionDenied, "Missing authorization header"),
     };
 
-    // Validate authorization header
+    // Take the `AWS4-HMAC-SHA256` scheme alone
     if !auth_header.starts_with(AUTHORIZATION_PREFIX) {
         bail!(PermissionDenied, "Unsupported authorization method");
     }
@@ -356,7 +293,7 @@ where
         *entry = Some(value)
     }
 
-    // Validate authorization fields
+    // Take every authorization field
     let credential = match credential {
         Some(item) => item,
         None => bail!(PermissionDenied, "Missing Credential field"),
@@ -378,7 +315,7 @@ where
             None => bail!(PermissionDenied, "Invalid credential format"),
         };
 
-    if terminal != "aws4_request" {
+    if terminal != TERMINAL {
         bail!(PermissionDenied, "Missing credential terminal");
     }
 
@@ -423,7 +360,7 @@ where
         None => bail!(PermissionDenied, "Missing hash"),
     };
 
-    // Validate signature
+    // Rebuild the signature
     let expected_signature = {
         let canonical_request = canonical_request(
             url,

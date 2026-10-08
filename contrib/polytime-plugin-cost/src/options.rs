@@ -1,9 +1,8 @@
-//! What one body is charged, and how much it can be charged.
+//! What one body is charged, and the most it is charged before it stops.
 //!
-//! Every price is a tuning choice, so every price is an option: nothing in
-//! this crate reads a number that is not named here first. The defaults are
-//! named once, so the value a flag falls back to and the value
-//! [`Default`] answers cannot drift apart.
+//! Every price is a tuning choice, so every price is an option: every number
+//! this crate reads is named here first. The defaults are named once, so the
+//! value a flag falls back to and the value [`Default`] answers stay equal.
 
 use alloc::string::String;
 
@@ -12,15 +11,13 @@ use ::wasm_direct_core::primitive::U64Primitive;
 use crate::class::CostClass;
 pub use crate::consts::{
     DEFAULT_ACCESS_BYTE_PRICE, DEFAULT_ATOMIC_PRICE, DEFAULT_CALL_PRICE,
-    DEFAULT_OPERATOR_PRICE,
     DEFAULT_CONTROL_PRICE, DEFAULT_DEPTH_PRICE, DEFAULT_DIVISION_PRICE,
     DEFAULT_ENTRY_PRICE, DEFAULT_FLOAT_PRICE, DEFAULT_MEMORY_PRICE,
-    DEFAULT_SCALAR_PRICE, DEFAULT_UNMETERED, DEFAULT_VECTOR_PRICE,
-    DEFAULT_WRITE_PRICE,
+    DEFAULT_OPERATOR_PRICE, DEFAULT_SCALAR_PRICE, DEFAULT_UNMETERED,
+    DEFAULT_VECTOR_PRICE, DEFAULT_WRITE_PRICE,
 };
 
-/// Every price one body can be charged, and the budget it is charged
-/// against.
+/// Every price one body is charged, and the budget it is charged against.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, ::clap::Parser)]
 #[command(next_help_heading = "PolyASM cost")]
 pub struct CostOptions {
@@ -128,24 +125,23 @@ pub struct CostOptions {
     )]
     pub depth_price: u64,
 
-    /// The price one body may accrue before it is refused, where a caller
-    /// names a ceiling.
+    /// The price one body accrues before it is stopped, where a caller names
+    /// a ceiling.
     ///
-    /// Absent by default. 2^20 units stood here, which is a magnitude this
-    /// crate picked and not a threshold anything measured, and a body priced
-    /// under it and a body priced under no ceiling at all are different runs:
-    /// one is refused at a number nobody chose for this body, and the other
-    /// is priced and never refused for the price. Assembling this plugin says
-    /// the caller wants a body priced; it does not say what the caller will
-    /// do with the price, so the ceiling is its own answer and starts unsaid.
+    /// Absent by default. A ceiling is a threshold for one body, and a body
+    /// priced under a ceiling and a body priced under none are different
+    /// runs: one is stopped at the number its caller chose, and the other is
+    /// priced and runs whatever the price. Assembling this plugin says the
+    /// caller wants a body priced; what the caller does with the price is the
+    /// caller's own answer, so the ceiling starts absent.
     ///
-    /// Every other option here is a price and not a ceiling, and a price is a
-    /// number by nature: what one instruction costs is the answer itself, so
-    /// those stay plain and carry their defaults.
+    /// Every other option here is a price rather than a ceiling, and a price
+    /// is a number by nature: what one instruction costs is the answer
+    /// itself, so those stay plain and carry their defaults.
     #[arg(long = "cost-budget", env = "POLYTIME_COST_BUDGET")]
     pub budget: Option<u64>,
 
-    /// Whether a body may run without being charged for its turn.
+    /// Whether a body runs without being charged for its turn.
     #[arg(
         long = "cost-unmetered",
         env = "POLYTIME_COST_UNMETERED",
@@ -183,17 +179,6 @@ impl Default for CostOptions {
 }
 
 impl CostOptions {
-    /// Reads every price from the environment alone.
-    #[inline]
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
-        name = "cost_from_env",
-        level = tracing::Level::INFO,
-        skip(),
-    ))]
-    pub fn from_env() -> Self {
-        <Self as ::clap::Parser>::parse_from([env!("CARGO_PKG_NAME")])
-    }
-
     /// Answers what one instruction of `class` is charged.
     #[inline]
     pub const fn price(&self, class: CostClass) -> u64 {

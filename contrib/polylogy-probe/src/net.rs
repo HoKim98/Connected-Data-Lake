@@ -16,7 +16,7 @@ use crate::{
 };
 
 /// One network interface.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interface {
     pub name: String,
     pub ifindex: u32,
@@ -52,7 +52,7 @@ pub struct Interface {
 }
 
 /// One InfiniBand port.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IbPort {
     pub device: String,
     pub port: u32,
@@ -66,7 +66,7 @@ pub struct IbPort {
 }
 
 /// One InfiniBand (RDMA) device.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IbDevice {
     pub name: String,
     pub node_guid: Option<String>,
@@ -80,7 +80,7 @@ pub struct IbDevice {
 }
 
 /// One IPv4 route.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
     pub interface: String,
     pub destination: Ipv4Addr,
@@ -89,7 +89,7 @@ pub struct Route {
 }
 
 /// One IPv4 neighbour.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Neighbour {
     pub interface: String,
     pub address: Ipv4Addr,
@@ -97,7 +97,7 @@ pub struct Neighbour {
 }
 
 /// The network part of one machine.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Network {
     pub interfaces: Vec<Interface>,
     pub infiniband: Vec<IbDevice>,

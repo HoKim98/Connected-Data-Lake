@@ -20,7 +20,7 @@ A journal past `kube.compactRecords` records or `kube.compactBytes` bytes folds 
 ## API
 
 - Discovery: `/api`, `/apis`, `/apis/<group>`, the resource list of each group version, and the aggregated `apidiscovery.k8s.io/v2` form.
-- OpenAPI: `/openapi/v3` with one document per group version (every `patch` operation lists `fieldValidation`), `/openapi/v2` as JSON and as the gnostic protobuf header.
+- OpenAPI: `/openapi/v3` with one document per group version (every `patch` operation lists the field strictness parameter kubectl looks for), `/openapi/v2` as JSON and as the gnostic protobuf header.
 - Verbs: get, list (label and field selectors, `limit` and `continue`), watch (journal frames, `sendInitialEvents` with the `k8s.io/initial-events-end` bookmark, keep-alive frames, 410 past the journal), create (`generateName`), update with optimistic concurrency, patch, delete and deletecollection.
 - Patch types: JSON merge, JSON patch (`add`, `remove`, `replace`, `move`, `copy`), strategic merge with the registry's list keys and directives, and server-side apply in its JSON form.
 - Deletion: finalizers hold an object with `deletionTimestamp`; `Foreground` and `Orphan` propagation through the `foregroundDeletion` and `orphan` finalizers; a pod on a Ready node waits for its node agent through its grace period.

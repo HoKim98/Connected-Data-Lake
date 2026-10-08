@@ -1,30 +1,28 @@
-//! Standalone FNV-1a folder used as the fair "integrity-verifying" baseline and
-//! the fold-cost ceiling for V5. Uses the EXACT scalar fnv1a loop from
-//! epipe_cxl.rs so the per-byte verification cost matches the transport's.
-//! Build: rustc -C opt-level=3 fnvfold.rs -o <out>   (matches the release
-//! profile)
-use std::io::Read;
+//! Standalone FNV-1a folder: the fair integrity baseline and the fold-cost
+//! ceiling. It folds with the transport's scalar FNV-1a loop, so the per-byte
+//! fold cost matches the transport's.
+use std::{
+    io::{self, Write},
+    path::PathBuf,
+    process::ExitCode,
+};
 
-#[inline]
-fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
-    for &b in bytes {
-        h ^= u64::from(b);
-        h = h.wrapping_mul(0x0000_0100_0000_01b3);
-    }
-    h
+use clap::Parser;
+use wasm_direct_example_cxl_experiments::{Fold, execute, output};
+
+/// Folds standard input with FNV-1a.
+#[derive(Parser)]
+#[command(about = "Fold standard input with FNV-1a")]
+struct Arguments {
+    /// File the fold appends to.
+    #[arg(long, default_value = "/dev/stdout")]
+    output: PathBuf,
 }
 
-fn main() {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a 64-bit offset basis
-    let mut buf = vec![0u8; 1 << 20];
-    let mut stdin = ::std::io::stdin().lock();
-    loop {
-        let n = stdin.read(&mut buf).expect("read");
-        if n == 0 {
-            break;
-        }
-        h = fnv1a(h, &buf[..n]);
-    }
-    // print so the fold cannot be optimized away
-    println!("{h:016x}");
+fn main() -> ExitCode {
+    let Arguments { output: path } = Arguments::parse();
+    execute(|| {
+        let fold = Fold::Fnv.read(io::stdin().lock())?;
+        writeln!(output(&path)?, "{fold:016x}")
+    })
 }

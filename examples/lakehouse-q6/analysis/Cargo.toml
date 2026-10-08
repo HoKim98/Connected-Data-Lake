@@ -1,8 +1,9 @@
 [package]
 name = "lakehouse-q6-analysis"
-edition.workspace = true
-rust-version.workspace = true
-version.workspace = true
+
+edition = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
 
 [features]
 default = []
@@ -12,15 +13,23 @@ default = []
 std = []
 
 [dependencies]
-anyhow = "=1.0.104"
-chrono = { version = "=0.4.45", default-features = false, features = ["std"] }
-clap = { version = "=4.6", features = ["derive", "std"] }
-csv = "=1.4.0"
-lakehouse-q6-evidence = { path = "../evidence" }
-serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.151"
-sha2 = "=0.10.9"
-wasm-direct-example-base = { workspace = true }
+anyhow = { workspace = true, features = ["std"] }
+chrono = { workspace = true, features = ["std"] }
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "usage",
+] }
+csv = { workspace = true }
+lakehouse-q6-evidence = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+sha2 = { workspace = true, features = ["std"] }
 
 [dev-dependencies]
-tempfile = "=3.27.0"
+tempfile = { workspace = true, features = ["getrandom"] }

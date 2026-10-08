@@ -14,6 +14,7 @@
 
 use std::{
     collections::BTreeMap,
+    ffi::OsString,
     fs,
     io::{self, Read, Write},
     net::TcpStream,
@@ -23,7 +24,7 @@ use std::{
     time::Instant,
 };
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use nix::{
     sys::{
         resource::{Resource, getrlimit, setrlimit},
@@ -32,10 +33,27 @@ use nix::{
     unistd::Pid,
 };
 use serde_json::json;
-use wasm_direct_example_base::{repository, setting, target};
+use wasm_direct_example_base::{repository, target};
 use wasm_direct_fs::store::Store;
 
 mod consts;
+
+/// Code generator of the PolyASM toolchain.
+#[derive(Clone, Copy, ValueEnum)]
+enum Backend {
+    Cranelift,
+    Llvm,
+}
+
+impl Backend {
+    /// The rustc flag that selects this code generator.
+    const fn flag(self) -> &'static str {
+        match self {
+            Self::Cranelift => "-Zcodegen-backend=cranelift",
+            Self::Llvm => "-Zcodegen-backend=llvm",
+        }
+    }
+}
 
 /// Run a Python file on the PolyASM RustPython interpreter on wasm-direct
 #[derive(Parser)]
@@ -58,6 +76,10 @@ struct Args {
     #[arg(long, value_name = "POLY", env = "EXAMPLE_PYTHON_IMAGE")]
     image: Option<PathBuf>,
 
+    /// Code generator of the interpreter image build
+    #[arg(long, value_enum, default_value_t = Backend::Llvm)]
+    backend: Backend,
+
     /// Toolchain the interpreter image is built with
     #[arg(
         long,
@@ -70,6 +92,28 @@ struct Args {
     /// Cargo profile the interpreter image is built with
     #[arg(long, value_name = "PROFILE", default_value = consts::PROFILE)]
     profile: String,
+
+    /// Cargo program that builds wasm-direct and the interpreter image
+    #[arg(long, value_name = "CARGO", env = "CARGO", default_value = "cargo")]
+    cargo: OsString,
+
+    /// Cargo target directory; a relative path starts at the repository root
+    #[arg(
+        long,
+        value_name = "DIR",
+        env = "CARGO_TARGET_DIR",
+        default_value = consts::TARGET
+    )]
+    target_dir: PathBuf,
+
+    /// Rustflags of the interpreter image build, the backend flag appended
+    #[arg(
+        long,
+        value_name = "FLAGS",
+        env = "CARGO_TARGET_POLYASM32_UNKNOWN_UNKNOWN_RUSTFLAGS",
+        default_value = ""
+    )]
+    image_rustflags: String,
 
     /// `KEY=VALUE` entry of `os.environ`; repeatable
     #[arg(long = "env", value_name = "KEY=VALUE", value_parser = pair)]
@@ -130,10 +174,10 @@ impl Drop for Gateway {
 impl Gateway {
     /// Starts the gateway on `root` and answers once it serves.
     fn start(wasm_direct: &Path, root: &Path, args: &Args) -> io::Result<Self> {
-        let log = target().join(consts::GATEWAY_LOG);
+        let log = target(&args.target_dir).join(consts::GATEWAY_LOG);
         let watch = match &args.gateway_watch {
             Some(directory) => directory.clone(),
-            None => target().join(consts::GATEWAY_WATCH),
+            None => target(&args.target_dir).join(consts::GATEWAY_WATCH),
         };
         fs::create_dir_all(&watch)?;
         if let Some(parent) = log.parent() {
@@ -171,7 +215,7 @@ impl Gateway {
         Err(io::Error::new(
             io::ErrorKind::TimedOut,
             format!(
-                "wasm-direct gateway serves no {} yet; {} holds its output",
+                "{} stays unrouted on wasm-direct gateway; {} holds its output",
                 args.gateway_ready,
                 log.display(),
             ),
@@ -211,7 +255,7 @@ fn routed(address: &str, route: &str) -> io::Result<bool> {
 fn pair(text: &str) -> Result<(String, String), String> {
     text.split_once('=')
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
-        .ok_or_else(|| format!("{text} holds no `=`"))
+        .ok_or_else(|| format!("{text} needs the form KEY=VALUE"))
 }
 
 /// Answers `path` as UTF-8 text.
@@ -234,34 +278,40 @@ fn succeeded(status: ExitStatus, what: &str) -> io::Result<()> {
 }
 
 /// Builds wasm-direct with the PolyASM engine and answers its binary.
-fn host() -> io::Result<PathBuf> {
+fn host(args: &Args) -> io::Result<PathBuf> {
     wasm_direct_example_base::build(
+        Path::new(&args.cargo),
+        &args.target_dir,
         consts::HOST_MANIFEST,
         &["--no-default-features", "--features", consts::HOST_FEATURES],
     )?;
-    Ok(target().join(consts::HOST_BINARY))
+    Ok(target(&args.target_dir).join(consts::HOST_BINARY))
 }
 
-/// Builds the interpreter image and answers its path.
-fn image(wasm_direct: &Path, args: &Args) -> io::Result<PathBuf> {
-    let directory = target().join(consts::IMAGE_DIR);
+/// Builds the interpreter image, `core` and `alloc` from source for its
+/// target, and answers its path.
+fn image(args: &Args) -> io::Result<PathBuf> {
+    let directory = target(&args.target_dir).join(consts::IMAGE_DIR);
     let flags = format!(
         "CARGO_TARGET_{}_RUSTFLAGS",
         consts::POLYASM_TARGET.replace('-', "_").to_uppercase(),
     );
-    let carried = setting(&flags).unwrap_or_default();
-    let status = Command::new(wasm_direct)
+    let status = Command::new(&args.cargo)
         .current_dir(repository())
-        .args(["build", "--package", consts::PACKAGE])
+        .arg(format!("+{}", args.toolchain))
+        .args(["-Z", "unstable-options", "build", "--lib"])
+        .args(["--package", consts::PACKAGE])
         .args(["--profile", &args.profile])
-        .args(["--target", consts::POLYASM_TARGET])
-        .args(["--toolchain", &args.toolchain])
+        .args(["--target", consts::POLYASM_TARGET, consts::BUILD_STD])
         .arg("--artifact-dir")
         .arg(&directory)
-        .env("CARGO_TARGET_DIR", target().join(consts::TARGET_DIR))
+        .env(
+            "CARGO_TARGET_DIR",
+            target(&args.target_dir).join(consts::TARGET_DIR),
+        )
         .env(
             &flags,
-            format!("{carried} -Zcodegen-backend={}", consts::BACKEND),
+            format!("{} {}", args.image_rustflags, args.backend.flag()),
         )
         .env_remove("CARGO_ENCODED_RUSTFLAGS")
         .env_remove("RUSTFLAGS")
@@ -357,10 +407,9 @@ fn run(
         .arg(image)
         .stdin(Stdio::piped())
         .spawn()?;
-    let mut input = child
-        .stdin
-        .take()
-        .ok_or_else(|| io::Error::other("wasm-direct holds no stdin pipe"))?;
+    let mut input = child.stdin.take().ok_or_else(|| {
+        io::Error::other("the stdin pipe of wasm-direct is taken")
+    })?;
     let sent = input.write_all(request);
     if sent.is_ok() {
         thread::spawn(move || io::copy(&mut io::stdin().lock(), &mut input));
@@ -382,22 +431,22 @@ fn main() -> io::Result<ExitCode> {
     else {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("{} names no file", script.display()),
+            format!("{} needs a file name", script.display()),
         ));
     };
     let file = text(Path::new(file))?;
     let wasm_direct = match &args.wasm_direct {
         Some(binary) => binary.clone(),
-        None => host()?,
+        None => host(&args)?,
     };
     let image = match &args.image {
         Some(image) => image.clone(),
-        None => image(&wasm_direct, &args)?,
+        None => image(&args)?,
     };
     let root = args
         .root
         .clone()
-        .unwrap_or_else(|| target().join(consts::ROOT));
+        .unwrap_or_else(|| target(&args.target_dir).join(consts::ROOT));
     fs::create_dir_all(&root)?;
     let root = root.canonicalize()?;
     let program = import(&root, directory)?;

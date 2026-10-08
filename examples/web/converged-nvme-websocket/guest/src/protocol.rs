@@ -4,6 +4,8 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
+use wasm_direct_core::primitive::{Primitive, U64Primitive};
+
 pub use crate::consts::protocol::{
     BAD_ID, FLUSH, HEADER, INVALID, IO_ERROR, MAX_DATA, MAX_MESSAGE, OK, RANGE,
     READ, READ_ONLY, WRITE,
@@ -55,7 +57,7 @@ impl Request {
     ) -> Result<usize, u8> {
         if self.nsid != nsid
             || self.id == 0
-            || actual != HEADER + self.len as usize
+            || actual != HEADER + self.len.to_usize_or_max()
         {
             return Err(INVALID);
         }
@@ -71,7 +73,8 @@ impl Request {
         let bytes = u64::from(self.blocks)
             .checked_mul(u64::from(block_size))
             .ok_or(RANGE)?;
-        if self.blocks == 0 || self.blocks > 65536 || bytes > MAX_DATA as u64 {
+        if self.blocks == 0 || self.blocks > 65536 || bytes > MAX_DATA.to_u64()
+        {
             return Err(RANGE);
         }
         let end = self.lba.checked_add(u64::from(self.blocks)).ok_or(RANGE)?;
@@ -86,7 +89,7 @@ impl Request {
         if readonly && self.op == WRITE {
             return Err(READ_ONLY);
         }
-        Ok(bytes as usize)
+        Ok(bytes.to_usize_or_max())
     }
 
     /// Encodes the completion of this request with `status` and `data`.
@@ -99,7 +102,9 @@ impl Request {
         b[12..16].copy_from_slice(&self.nsid.to_le_bytes());
         b[16..24].copy_from_slice(&self.lba.to_le_bytes());
         b[24..28].copy_from_slice(&self.blocks.to_le_bytes());
-        b[28..32].copy_from_slice(&(data.len() as u32).to_le_bytes());
+        b[28..32].copy_from_slice(
+            &u32::try_from(data.len()).unwrap_or(u32::MAX).to_le_bytes(),
+        );
         b.extend_from_slice(data);
         b
     }
@@ -139,12 +144,12 @@ pub fn frame_header(b: &[u8]) -> Result<Option<(bool, u8, usize, usize)>, u16> {
     {
         return Err(1002);
     }
-    if len > MAX_MESSAGE as u64 {
+    if len > MAX_MESSAGE.to_u64() {
         return Err(1009);
     }
     let h = 2 + extra + 4;
     if b.len() < h {
         return Ok(None);
     }
-    Ok(Some((fin, op, len as usize, h)))
+    Ok(Some((fin, op, len.to_usize_or_max(), h)))
 }

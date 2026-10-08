@@ -1,17 +1,27 @@
+//! Whisper segments as words.
+
 use std::fmt;
 
 use whisper_rs::{WhisperSegment, WhisperTokenId};
 
-#[derive(Clone, Copy, Debug)]
+use crate::consts::segment::{TIMESTAMP_UNIT_MS, WORD_TOLERANCE_MS};
+
+/// The whisper tokens a segment skips.
+#[derive(Copy, Clone, Debug)]
 pub(crate) struct SpecialTokenIds {
+    /// The `<BEG>` token.
     pub(crate) beg: WhisperTokenId,
 }
 
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "serde", derive(::serde::Deserialize, ::serde::Serialize))]
+/// One word and the milliseconds it spans.
+#[derive(Copy, Clone, Debug)]
+#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 pub struct Word<T = String> {
+    /// The millisecond the word starts at.
     pub t0: i64,
+    /// The millisecond the word ends at.
     pub t1: i64,
+    /// The word.
     pub text: T,
 }
 
@@ -31,9 +41,8 @@ impl fmt::Display for Word {
 
 impl PartialEq for Word {
     fn eq(&self, other: &Self) -> bool {
-        let threshold_time_ms = 1_000; // 1 second
-        self.t0.abs_diff(other.t0) < threshold_time_ms
-            && self.t1.abs_diff(other.t1) < threshold_time_ms
+        self.t0.abs_diff(other.t0) < WORD_TOLERANCE_MS
+            && self.t1.abs_diff(other.t1) < WORD_TOLERANCE_MS
             && self.text == other.text
     }
 }
@@ -41,6 +50,7 @@ impl PartialEq for Word {
 impl Eq for Word {}
 
 impl Word<Vec<u8>> {
+    /// Turns the gathered bytes into text.
     fn commit(self) -> Option<Word> {
         let Self { t0, t1, text } = self;
         let text = String::from_utf8(text).ok()?;
@@ -48,9 +58,11 @@ impl Word<Vec<u8>> {
     }
 }
 
+/// One whisper segment as words.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(::serde::Deserialize, ::serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 pub struct Segment {
+    /// The words, in order.
     pub words: Vec<Word>,
 }
 
@@ -60,6 +72,7 @@ impl fmt::Display for Segment {
     }
 }
 
+/// The words of a segment while its tokens arrive.
 #[derive(Debug, Default)]
 struct StagedSegment {
     committed: Vec<Word>,
@@ -67,6 +80,7 @@ struct StagedSegment {
 }
 
 impl StagedSegment {
+    /// Joins one token to the word it continues, or starts a word.
     fn push(&mut self, word: Word<&[u8]>) -> Option<()> {
         let Word { t0, t1, text } = word;
 
@@ -76,40 +90,38 @@ impl StagedSegment {
             text: word.text.trim_ascii_start().into(),
         };
 
-        // Validate the token
+        // A token spans a positive time
         if t0 >= t1 {
             return None;
         }
 
-        if let Some(mut last) = self.current.take() {
-            if text.starts_with(b" ") {
+        match self.current.take() {
+            Some(mut last) if text.starts_with(b" ") => {
                 // ([last])([ ][word]) -> ([last][ ])([word])
                 last.text.push(b' ');
                 self.committed.push(last.commit()?);
                 self.current = Some(trim(word));
-                Some(())
-            } else if text.ends_with(b" ")
-                || text.ends_with(b".")
-                || text.ends_with(b",")
-            {
+            }
+            Some(last) if ends_word(text) => {
                 // ([last][ ])([word])
                 self.committed.push(last.commit()?);
                 self.current = Some(trim(word));
-                Some(())
-            } else {
+            }
+            Some(mut last) => {
                 // ([last][word])
                 last.t1 = t1;
                 last.text.extend_from_slice(text);
                 self.current = Some(last);
-                Some(())
             }
-        } else {
-            // ([text])
-            self.current = Some(trim(word));
-            Some(())
+            None => {
+                // ([text])
+                self.current = Some(trim(word));
+            }
         }
+        Some(())
     }
 
+    /// Closes the last word and answers the segment.
     fn finish(self) -> Option<Segment> {
         let Self {
             committed: mut words,
@@ -118,24 +130,22 @@ impl StagedSegment {
 
         if let Some(mut word) = current {
             // ([word] )
-            let text = &mut word.text;
-            if !(text.ends_with(b" ")
-                || text.ends_with(b".")
-                || text.ends_with(b","))
-            {
-                text.push(b' ');
+            if !ends_word(&word.text) {
+                word.text.push(b' ');
             }
             words.push(word.commit()?);
         }
 
-        if words.is_empty() {
-            None
-        } else {
-            Some(Segment { words })
-        }
+        (!words.is_empty()).then_some(Segment { words })
     }
 }
 
+/// Answers whether `text` closes a word: a trailing space, period or comma.
+fn ends_word(text: &[u8]) -> bool {
+    matches!(text.last(), Some(b' ' | b'.' | b','))
+}
+
+/// Reads one whisper segment as words, offset by `offset_ms`.
 pub(crate) fn parse_whisper_segment(
     special_token_ids: &SpecialTokenIds,
     segment: WhisperSegment<'_>,
@@ -156,8 +166,8 @@ pub(crate) fn parse_whisper_segment(
         }
 
         staged.push(Word {
-            t0: offset_ms + 10 * token_data.t0,
-            t1: offset_ms + 10 * token_data.t1,
+            t0: offset_ms + TIMESTAMP_UNIT_MS * token_data.t0,
+            t1: offset_ms + TIMESTAMP_UNIT_MS * token_data.t1,
             text: token.to_bytes().unwrap(),
         })?
     }

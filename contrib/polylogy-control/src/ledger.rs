@@ -35,7 +35,7 @@ use crate::{
 };
 
 /// One acquire request.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Request {
     pub demand: Demand,
@@ -54,7 +54,7 @@ pub struct Request {
 }
 
 /// A ledger answer and the hardware changes behind it.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Report {
     pub lease: Lease,
@@ -62,7 +62,7 @@ pub struct Report {
 }
 
 /// How one function of a class stands for a new lease.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Standing {
     /// Unbound, or vfio-pci with a closed group.
@@ -74,7 +74,7 @@ pub enum Standing {
 }
 
 /// One function of a class and how it stands.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Survey {
     pub function: Function,

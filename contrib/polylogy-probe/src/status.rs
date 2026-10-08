@@ -33,7 +33,7 @@ use crate::{
 };
 
 /// The state of one lock a class names free of per-card placeholders.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineLock {
     pub class: String,
     pub path: String,
@@ -45,7 +45,7 @@ pub struct MachineLock {
 }
 
 /// The availability of one function.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct FunctionStatus {
     pub id: String,
     pub bdf: String,
@@ -63,7 +63,7 @@ pub struct FunctionStatus {
 }
 
 /// Counts of one class on this machine.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassCount {
     pub free: u32,
     pub held: u32,
@@ -72,7 +72,7 @@ pub struct ClassCount {
 }
 
 /// The status report of one machine.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Status {
     pub machine: String,
     pub classes: BTreeMap<String, ClassCount>,

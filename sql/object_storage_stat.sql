@@ -1,6 +1,12 @@
 WITH
   RawData AS (
     SELECT *,
+      -- Classify
+      UNNEST(REGEXP_EXTRACT(
+        __filepath,
+        '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(?:-s([0-9]+))?.stat$',
+        ['scenario', 'kind', 'duration', 'concurrency', 'object_size']
+      )),
       -- Last file lineno
       MAX(__lineno) OVER(PARTITION BY __filepath) AS max_lineno
     FROM read_csv_auto('benchmark/table/outputs-stat-20260404.csv')
@@ -11,15 +17,10 @@ WITH
     WHERE
       -- Skip 15 lines on both sides (0-indexed)
       __lineno >= 15 AND __lineno <= (max_lineno - 15)
-      -- Use benchmark
   )
 SELECT
   -- Classify
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.stat$', 1) AS scenario,
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.stat$', 2) AS kind,
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.stat$', 3) AS duration,
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.stat$', 4) AS concurrency,
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.stat$', 6) AS object_size,
+  scenario, kind, duration, concurrency, object_size,
   -- CPU
     -- Basic Statistics
     COUNT(cpu_usage) AS cpu_count,

@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// What a launch runs.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "runtime",
     rename_all = "kebab-case",
@@ -43,7 +43,7 @@ pub enum Runtime {
 }
 
 /// One launch.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Launch {
     /// The launch name; the cgroup and the container carry it.
@@ -61,7 +61,7 @@ pub struct Launch {
 }
 
 /// A started launch.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Started {
     pub name: String,

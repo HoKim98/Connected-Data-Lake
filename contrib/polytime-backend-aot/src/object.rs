@@ -2,10 +2,10 @@
 //!
 //! An ahead-of-time image is every record's compiled body laid down at once,
 //! so the object is an index over those bodies plus the call graph that
-//! joining them produced. The graph is the part a lazy backend cannot write:
-//! it says, for every call site, whether the callee is already present and
-//! the call is therefore bound straight to it, or whether it is left to a
-//! host trampoline.
+//! joining them produced. The graph is the part an eager backend alone
+//! writes: it says, for every call site, whether the callee stands in the
+//! image and the call binds straight to it, or whether a host trampoline
+//! takes the call.
 
 use ::polytime_core::Result;
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
@@ -32,9 +32,10 @@ pub struct Edge {
     pub caller: u32,
     /// The record it reaches, absent for a host trampoline.
     ///
-    /// An `Option` in memory even though the object format spells the absent
-    /// case as [`NO_RECORD`]: a reader that forgot the comparison would
-    /// otherwise bind a trampoline to record four thousand million.
+    /// An `Option` in memory while the object format spells the absent case
+    /// as [`NO_RECORD`], so every reader names the absent case at the type
+    /// and a trampoline keeps its own spelling apart from record four
+    /// thousand million.
     pub callee: Option<u32>,
     /// The call site's place in the caller's virtual code.
     pub site: u32,
@@ -143,14 +144,14 @@ impl<'a> Writer<'a> {
 
 /// Writes one object's index and call graph into a caller's buffer.
 ///
-/// The bodies themselves are not written here and never could be: a body is
-/// whatever machine emitted it, and this crate spells no instruction. What is
-/// written is what joining the records produced (where each body is placed and
-/// what every call site bound to), so a reader learns from the object what
-/// would otherwise have to be timed.
+/// The bodies belong to the machine that emitted them, and this crate spells
+/// zero instructions, so the caller lays the bodies after this table. What is
+/// written here is what joining the records produced (where each body is
+/// placed and what every call site bound to), so a reader learns from the
+/// object what a timer would otherwise have to measure.
 ///
 /// `code_start` and `code_bytes` describe the span the machine's bodies
-/// occupy, so a loader can map the code without walking the index first.
+/// occupy, so a loader maps the code before it walks the index.
 /// Answers how far the writer advanced.
 pub fn write(
     version: u16,

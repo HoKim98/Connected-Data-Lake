@@ -19,7 +19,7 @@ use crate::thrift::{
     self, BINARY, Cursor, I32, I64, LIST, Reader, STRUCT, Value, Writer,
 };
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) enum Kind {
     Text,
     /// Plain bytes, a BYTE_ARRAY column alone: the contents a row carries.
@@ -435,12 +435,12 @@ fn page(bytes: &[u8], at: usize) -> Result<Page> {
     if page.size == usize::MAX {
         bail!(InvalidData, "parquet page size");
     }
-    page.body = cursor.at;
+    page.body = cursor.at();
     Ok(page)
 }
 
 /// One value of a one-row file, borrowed from its bytes.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) enum Plain<'a> {
     Text(&'a [u8]),
     Integer(i64),
@@ -496,7 +496,7 @@ pub(crate) fn row<'a, const N: usize>(
 }
 
 /// The physical type of one column.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Physical {
     Int32,
     Int64,

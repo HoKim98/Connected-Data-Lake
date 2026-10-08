@@ -23,8 +23,7 @@ pub(crate) const DECIMAL_RADIX: u32 = 10;
 /// that widening that type carries the patch site with it. A branch is
 /// written before its target has an address and the displacement is filled in
 /// once the record's instructions all have one, so the number the writer
-/// reserves and the number the patch covers are one statement rather than two
-/// literals that could drift apart.
+/// reserves and the number the patch covers are one statement, one literal.
 pub(crate) const DISPLACEMENT_BYTES: usize = ::core::mem::size_of::<i32>();
 
 /// The record a container declares as its entry when nothing says otherwise.
@@ -47,18 +46,17 @@ pub const MEMORY_BYTES: u64 = 64 << 10;
 
 /// How many operand bytes one instruction leaves for a distance to come.
 ///
-/// None, for every instruction but a transfer. It is a count and not a
-/// sentinel: a writer that is handed this writes the operand runs it was
-/// given and stops, where one handed a transfer's four leaves that many zero
-/// bytes behind them for [`crate::emit::PolyasmMachine`] to fill once the
-/// landing is known.
+/// Zero, for every instruction but a transfer. It is a count, and a writer
+/// handed it writes the operand runs it was given and stops, where one handed
+/// a transfer's four leaves that many zero bytes behind them for
+/// [`crate::emit::PolyasmMachine`] to fill once the landing is known.
 pub(crate) const NOTHING_RESERVED: usize = 0;
 
 /// The source-record count the emitted container's header carries.
 ///
-/// This machine writes bytecode from directives and not from a source unit,
-/// so the image genuinely carries no source table. An empty count read
-/// honestly is a value, so it is a constant here.
+/// This machine writes bytecode from directives, with zero source units, so
+/// the image carries an empty source table. The empty count is a value, so it
+/// is a constant here.
 pub(crate) const NO_SOURCES: u32 = 0;
 
 /// The bytes one instruction's opcode tag occupies ahead of its operands.
@@ -66,7 +64,7 @@ pub(crate) const NO_SOURCES: u32 = 0;
 /// `polyasm_format`'s instruction stream writes the opcode tag as a
 /// little-endian `u16` and the operands directly after it, so every operand
 /// offset and every advance this machine writes counts from here. It is an
-/// encoding fact of the format and not a choice this machine makes.
+/// encoding fact of the format, outside this machine's choices.
 pub(crate) const OPCODE_TAG_BYTES: u16 = 2;
 
 /// Virtual bytes between one instruction's start and its operands.
@@ -98,19 +96,18 @@ pub const RECORD_NAME_BYTES: usize =
 
 /// How many digits a record ordinal's decimal spelling takes.
 ///
-/// Ten, which is what `u32::MAX` needs, and every name uses all ten. Padding
-/// is not decoration here: `verify_names` stops at an image whose function
-/// names do not ascend, and only a fixed width makes decimal order and
+/// Ten, which is what `u32::MAX` needs, and every name uses all ten. The
+/// padding carries meaning: the format stops at an image whose function names
+/// leave ascending order, and a fixed width alone makes decimal order and
 /// lexicographic order the same order.
 pub(crate) const RECORD_NAME_DIGITS: usize = 10;
 
 /// The byte one synthesised record name begins with.
 ///
-/// A letter, because a name whose first byte is a digit is not an identifier
-/// anywhere the name is read back, and `r` for the thing being named: this
-/// crate calls a body a record everywhere else. Nothing about the wire format
-/// asks for it; the format asks only that the names ascend, which the ten
-/// padded digits after this answer.
+/// A letter, because a name whose first byte is a digit reads as a number
+/// wherever the name is read back, and `r` for the thing being named: this
+/// crate calls a body a record everywhere else. The wire format asks only
+/// that the names ascend, which the ten padded digits after this answer.
 pub(crate) const RECORD_NAME_PREFIX: u8 = b'r';
 
 /// How many bytes stand before a record name's digits.
@@ -119,7 +116,7 @@ pub(crate) const RECORD_NAME_PREFIX: u8 = b'r';
 /// offset past the prefix, with no bare one in an addition.
 pub(crate) const RECORD_NAME_PREFIX_BYTES: usize = 1;
 
-/// Registers a PolyASM operand byte may name.
+/// Registers a PolyASM operand byte names.
 ///
 /// PolyASM spells a register set as one machine word of bits, so the file is
 /// exactly that word wide; the width is imported rather than restated.
@@ -129,23 +126,30 @@ pub(crate) const REGISTER_LIMIT: usize =
 /// The byte every high byte of a negative immediate carries.
 ///
 /// All ones, which is what two's complement puts above the sign of a value
-/// that is widened. Narrowing an immediate is only lossless when every
+/// that is widened. Narrowing an immediate is lossless exactly when every
 /// byte past the width already reads as the sign, so this is the byte those
-/// bytes are compared against and not a maximum anything is bounded by.
+/// bytes are compared against, a pattern rather than a bound.
 pub(crate) const SIGN_EXTENSION_BYTE: u8 = 0xff;
 
 /// The operand bytes the widest instruction this machine writes occupies.
 ///
 /// Operands are spelled into one stack buffer and then copied into the
-/// caller's arena, so the buffer has to be at least as wide as the widest
+/// caller's arena, so the buffer is at least as wide as the widest
 /// [`::polyasm_format::executable::OperandLayout`] this machine emits.
 /// Twenty-four bytes covers that widest schema; sizing it as a constant
 /// rather than per instruction is what keeps the emitter free of a heap,
-/// which matters because a machine can be hardware and hardware has none.
+/// which matters because a machine is hardware as often as software and
+/// hardware has none.
 ///
 /// Public because [`crate::select::encode`] is: its buffer parameter is an
-/// array of exactly this length, so a caller outside this crate that could
-/// not name the number could not call the encoder at all and would write the
-/// operand bytes itself, which is the second reading of the wire format this
-/// crate exists to prevent.
+/// array of exactly this length, and a caller outside this crate names the
+/// number to call the encoder at all, rather than writing the operand bytes
+/// itself, which is the second reading of the wire format this crate exists
+/// to prevent.
 pub const SCRATCH: usize = 24;
+
+/// The widest operand run a packet row spells.
+///
+/// Seven: a range names three registers and a four-byte length, and every
+/// other packet schema spells fewer.
+pub const PACKET_ROW_BYTES: usize = 7;

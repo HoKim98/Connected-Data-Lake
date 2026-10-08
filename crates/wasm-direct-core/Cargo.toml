@@ -9,9 +9,8 @@ include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -261,6 +260,9 @@ panic = []
 unwind = ["alloc", "dep:unwinding", "panic"]
 unwind-dwarf = ["dep:gimli", "gimli?/read", "unwind"]
 
+# PolyASM
+polyasm-portable-math = []
+
 # Serde
 serde = [
     "dep:byte-unit",
@@ -431,7 +433,7 @@ hyperlight-guest-bin = { workspace = true, features = [
 
 [target.'cfg(target_os = "linux")'.dependencies]
 # eDMA / io-uring
-io-uring = { workspace = true, optional = true, features = ["bindgen"] }
+io-uring = { workspace = true, optional = true }
 
 [dev-dependencies]
 corosensei = { workspace = true, features = ["default-stack"] }

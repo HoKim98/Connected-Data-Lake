@@ -7,7 +7,7 @@
 //! decoder consumes, drives the decode, and turns the produced tokens back
 //! into the text and the per-token deltas the exchange answers with.
 //!
-//! Every failure is a [`Refusal`], which carries the status code, the error
+//! Every failure is a [`Rejection`], which carries the status code, the error
 //! family and the sentence that failure answers with, so no path unwinds.
 
 use alloc::{string::String, vec::Vec};
@@ -22,7 +22,7 @@ use crate::{checkpoint, consts::*, model};
 
 /// Why one request produced no completion.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Refusal {
+pub enum Rejection {
     /// This container holds no checkpoint to decode with.
     CheckpointAbsent,
     /// The checkpoint disagrees with the published decoder shape.
@@ -37,14 +37,14 @@ pub enum Refusal {
     UnencodablePrompt,
     /// The prompt and its bound outrun the context this guest serves.
     ContextExceeded,
-    /// The decoder refused one step.
-    DecodeRefused,
+    /// One decoding step failed.
+    DecodeFailed,
     /// The produced tokens carry no text.
     UndecodableCompletion,
 }
 
-impl Refusal {
-    /// The status code this refusal answers with.
+impl Rejection {
+    /// The status code this rejection answers with.
     pub const fn status(self) -> u16 {
         match self {
             Self::EmptyConversation
@@ -53,11 +53,11 @@ impl Refusal {
             Self::UnknownModel => NOT_FOUND,
             Self::ContextExceeded => TOO_LARGE,
             Self::CheckpointAbsent | Self::CheckpointRejected => UNAVAILABLE,
-            Self::DecodeRefused | Self::UndecodableCompletion => INTERNAL_ERROR,
+            Self::DecodeFailed | Self::UndecodableCompletion => INTERNAL_ERROR,
         }
     }
 
-    /// The error family this refusal belongs to.
+    /// The error family this rejection belongs to.
     pub const fn kind(self) -> &'static str {
         match self {
             Self::EmptyConversation
@@ -68,11 +68,11 @@ impl Refusal {
             Self::CheckpointAbsent | Self::CheckpointRejected => {
                 SERVICE_UNAVAILABLE
             }
-            Self::DecodeRefused | Self::UndecodableCompletion => SERVER_ERROR,
+            Self::DecodeFailed | Self::UndecodableCompletion => SERVER_ERROR,
         }
     }
 
-    /// What this refusal states.
+    /// What this rejection states.
     pub const fn message(self) -> &'static str {
         match self {
             Self::CheckpointAbsent => {
@@ -92,7 +92,7 @@ impl Refusal {
             Self::ContextExceeded => {
                 "The prompt and its bound outrun the served context."
             }
-            Self::DecodeRefused => "The decoder refused a step.",
+            Self::DecodeFailed => "A decoding step failed.",
             Self::UndecodableCompletion => "The produced tokens carry no text.",
         }
     }
@@ -123,14 +123,14 @@ pub struct Output {
 pub fn conversation(
     request: &Chat<'_, MESSAGES>,
     unix_seconds: u64,
-) -> core::result::Result<String, Refusal> {
+) -> core::result::Result<String, Rejection> {
     let mut prompt = String::new();
     let days = unix_seconds / 86_400;
     let (year, month, day) = civil_from_unix_days(days);
     prompt.push_str("<|start|>system<|message|>You are ChatGPT, a large language model trained by OpenAI.\n");
     prompt.push_str("Knowledge cutoff: 2024-06\nCurrent date: ");
     write!(&mut prompt, "{year:04}-{month:02}-{day:02}")
-        .map_err(|_| Refusal::DecodeRefused)?;
+        .map_err(|_| Rejection::DecodeFailed)?;
     prompt.push_str("\n\nReasoning: ");
     let reasoning = match request.reasoning_effort {
         Some(value) if value.is("low") => "low",
@@ -178,7 +178,7 @@ pub fn conversation(
         }
     }
     if !has_user {
-        return Err(Refusal::EmptyConversation);
+        return Err(Rejection::EmptyConversation);
     }
     prompt.push_str("<|start|>assistant");
     Ok(prompt)
@@ -204,22 +204,22 @@ fn civil_from_unix_days(days: u64) -> (u64, u64, u64) {
 pub fn infer(
     request: &Chat<'_, MESSAGES>,
     unix_seconds: u64,
-) -> core::result::Result<Output, Refusal> {
+) -> core::result::Result<Output, Rejection> {
     if !request.model.is(MODEL) {
-        return Err(Refusal::UnknownModel);
+        return Err(Rejection::UnknownModel);
     }
-    let placement = checkpoint::held().ok_or(Refusal::CheckpointAbsent)?;
+    let placement = checkpoint::held().ok_or(Rejection::CheckpointAbsent)?;
     let prompt = conversation(request, unix_seconds)?;
     let tokens = placement
         .tokenizer
         .encode(&prompt)
-        .ok_or(Refusal::UnencodablePrompt)?;
+        .ok_or(Rejection::UnencodablePrompt)?;
     if tokens.is_empty() {
-        return Err(Refusal::EmptyConversation);
+        return Err(Rejection::EmptyConversation);
     }
     let limit = request.max_tokens.unwrap_or(DEFAULT_MAX_TOKENS);
     if tokens.len().saturating_add(limit) > placement.context {
-        return Err(Refusal::ContextExceeded);
+        return Err(Rejection::ContextExceeded);
     }
     if limit == 0 {
         return Ok(Output {
@@ -241,11 +241,11 @@ pub fn infer(
         placement.context,
         request.logprobs.then_some(request.top_logprobs),
     )
-    .ok_or(Refusal::DecodeRefused)?;
+    .ok_or(Rejection::DecodeFailed)?;
     let deltas = placement
         .tokenizer
         .final_deltas(&produced)
-        .ok_or(Refusal::UndecodableCompletion)?;
+        .ok_or(Rejection::UndecodableCompletion)?;
     Ok(Output {
         content: deltas.concat(),
         prompt_tokens: tokens.len(),

@@ -57,7 +57,7 @@ impl Job {
 }
 
 /// The finished run of one tool.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Exit {
     pub program: String,
     pub args: Vec<String>,
@@ -85,7 +85,8 @@ impl Exit {
     }
 }
 
-async fn now_ms() -> u64 {
+/// The wall clock in milliseconds; a clock failure reads `0`.
+pub(crate) async fn now_ms() -> u64 {
     builtins::clock::wall_clock_now()
         .await
         .map(|now| u64::try_from(now.as_millisecond()).unwrap_or(0))

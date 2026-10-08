@@ -5,9 +5,9 @@ use crate::portable::{container::ContainerReason, site::Site};
 
 /// A PolyASM execution failure category.
 ///
-/// The discriminants are explicit because the compiled lane carries a stop
-/// back from its host shim as one number: a kind whose value moved would be
-/// reported as a different kind entirely.
+/// The representation is `u8` and the order fixes each discriminant, because
+/// the compiled lane carries a stop back from its host shim as one number: a
+/// kind whose position moves reads as a different kind entirely.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ErrorKind {
@@ -17,7 +17,7 @@ pub enum ErrorKind {
     InvalidModule,
     InvalidWasm,
     KernelLoaderInfrastructure,
-    KernelVerifierRejected,
+    KernelRejected,
     LaneUnavailable,
     MemoryOutOfBounds,
     MemoryReadOnly,
@@ -41,14 +41,13 @@ pub enum ErrorKind {
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     /// Which of the container pass's stops answered and what it had read,
-    /// and nothing where the failure did not come from that pass.
+    /// and nothing where the failure comes from another pass.
     ///
-    /// A category and a coordinate say what failed and where in the guest.
-    /// They say nothing of *why a reader turned the bytes down*, and the
-    /// container pass reads two candidate layouts, so its category alone left
-    /// a reader unable to tell a rejected layout from one nothing had
-    /// consulted. This is that half, and it is a closed name per stop so a
-    /// stop that gains a cause cannot be given a number instead.
+    /// A category and a coordinate say what failed and where in the guest;
+    /// this half says *why a reader turned the bytes down*. The container
+    /// pass reads two candidate layouts, and this half tells a rejected
+    /// layout from a skipped one. It is a closed name per stop, so a stop
+    /// that gains a cause gains a variant.
     container: Option<ContainerReason>,
     /// The body the failure belongs to, and nothing when it belongs to the
     /// module rather than to a body.
@@ -61,22 +60,19 @@ pub struct Error {
     /// The place in this tree that stops, and nothing where a stop
     /// records none.
     ///
-    /// A category and a record name what failed and where in the guest. They
-    /// leave open which of the many stops of one pass answered, and a pass
-    /// that stops in seventeen places reports all seventeen alike. This is
-    /// the half a reader needs to tell them apart, and it is a source
-    /// coordinate and never an invented tag, so every stop carries one for
-    /// free and none of them can be given the wrong one.
+    /// A category and a record name what failed and where in the guest. This
+    /// half names which of the many stops of one pass answered, so a pass
+    /// that stops in seventeen places reports seventeen distinct places. It
+    /// is a source coordinate from [`Location::caller`] rather than an
+    /// invented tag, so every stop carries the right one for free.
     origin: Option<&'static Location<'static>>,
 }
 
 /// Whichever of the two places a failure is known at.
 ///
-/// `function` and `pc` stood as two neighbouring `Option<u32>` parameters.
-/// Nothing separates them but their position, so a call that exchanged them
-/// reported an instruction as the body it sits in and the body as the
-/// instruction, and every reader downstream of it read a coordinate that
-/// verifies against nothing.
+/// `function` and `pc` are both `Option<u32>`, so named fields fix which is
+/// which: a struct literal spells each name, and the instruction and the body
+/// it sits in keep their places all the way to every reader.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct At {
     /// The body the failure belongs to, and nothing where it belongs to the
@@ -91,10 +87,8 @@ pub struct At {
 
 /// One failure that belongs to a whole body.
 ///
-/// The category and the body stood as two parameters. A caller writing them
-/// the other way round is caught here only because the two types differ
-/// today; a category that ever became a number would make the pair silent.
-/// Named fields do not depend on that accident.
+/// Named fields keep the category and the body apart by name, independent of
+/// whether their two types differ.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct InFunction {
     /// The body the failure belongs to.
@@ -125,10 +119,9 @@ pub struct InSite {
 impl Error {
     /// Creates a failure that belongs to one function and to no instruction.
     ///
-    /// Linking and placement fail for a whole body (an alignment that will not
-    /// fit, a relocation that names nothing), and there is no instruction to
-    /// point at. The absent instruction is absent in the type, so no reader has
-    /// to know which number stands for it.
+    /// Linking and placement fail for a whole body (an alignment the slot is
+    /// too small for, a relocation that names nothing), so the instruction
+    /// half is absent in the type and every reader matches `None` for it.
     #[inline]
     pub const fn in_function(at: InFunction) -> Self {
         let InFunction { function, kind } = at;
@@ -143,9 +136,9 @@ impl Error {
 
     /// Creates a failure that belongs to the module and to no function.
     ///
-    /// A header that disagrees with its own image, a section that is not
-    /// there, an allocation that failed: none of these is about a particular
-    /// body. Both halves are absent.
+    /// A header that disagrees with its own image, a missing section, a failed
+    /// allocation: each of these concerns the module as a whole, so both
+    /// halves are absent.
     #[inline]
     pub const fn in_module(kind: ErrorKind) -> Self {
         Self {
@@ -159,10 +152,9 @@ impl Error {
 
     /// Creates a failure at whichever of the two places is known.
     ///
-    /// The three constructors above are the shapes a caller usually holds.
-    /// This is the one for a caller that carries both halves as
-    /// `Option`s: taking them apart to pick a constructor and putting them
-    /// back together is where a wrong pairing gets written.
+    /// The other constructors take the shapes a caller usually holds. This
+    /// one takes both halves as `Option`s, for a caller that already carries
+    /// them that way, so the pairing stays exactly as the caller holds it.
     #[inline]
     pub const fn at(at: At) -> Self {
         let At { function, kind, pc } = at;
@@ -226,9 +218,9 @@ impl Error {
     /// on it.
     ///
     /// The container pass consults two candidate payload layouts and stops
-    /// when neither answers. Which of them was rejected, which was never
-    /// consulted, and what each reader said are what a producer is fixed by,
-    /// and the category alone carries none of it.
+    /// when neither answers a table. Which layout a reader rejected, which one
+    /// the decoder skipped, and what each reader said are what a producer
+    /// fixes its output by, and this records all three beside the category.
     #[inline]
     pub const fn from_container(self, stop: ContainerReason) -> Self {
         Self {
@@ -238,7 +230,7 @@ impl Error {
     }
 
     /// Returns what the container pass had read when it stopped, and nothing
-    /// where the failure did not come from that pass.
+    /// where the failure comes from another pass.
     #[inline]
     pub const fn container(&self) -> Option<ContainerReason> {
         self.container
@@ -276,20 +268,16 @@ impl ::core::error::Error for Error {}
 
 /// Converts a location-aware PolyASM failure into the common core failure.
 ///
-/// The core error records only a category, so this is where the function, the
-/// instruction, the container stop and the origin stop being values a
-/// caller can read. That is exactly why every arm states the whole sentence
-/// on its way through: the category is what the caller branches on and the
-/// sentence is what a reader is fixed by, and a boundary that keeps only the
-/// first throws the second away with nothing to show for it.
+/// The core error records a category and a sentence, so every arm writes the
+/// whole failure (the function, the instruction, the container stop and the
+/// origin) into the sentence on its way through: the category is what the
+/// caller branches on and the sentence is what a reader fixes the fault by.
 ///
-/// The categories are as many as the core vocabulary has words for. Fifteen
-/// of these twenty once arrived as `InvalidData`, so a lane that was missing,
-/// a divisor that was zero, a region still held open and a run that had been
-/// asked to stop were one value by the time a caller read them, and no caller
-/// could act differently on any of them. Each arm now answers the core word
-/// that says what a caller can do about it, and the arms that still share one
-/// are the ones the core vocabulary genuinely does not separate.
+/// Each arm answers the core category that says what a caller does about the
+/// failure: a budget that ran out, a wrong input, a malformed image, a failed
+/// loader, a denied access, an unsupported request, a busy region or an
+/// interrupted run. Arms share one category where the core vocabulary names
+/// both with one word.
 impl From<Error> for ::wasm_direct_core::error::Error {
     fn from(error: Error) -> Self {
         match error.kind() {
@@ -316,7 +304,7 @@ impl From<Error> for ::wasm_direct_core::error::Error {
                 "a PolyASM image publishes a record outside its work table \
                  and wasm-direct-core: {error}"
             ),
-            ErrorKind::KernelVerifierRejected | ErrorKind::MemoryReadOnly => {
+            ErrorKind::KernelRejected | ErrorKind::MemoryReadOnly => {
                 error!(
                     PermissionDenied,
                     "an authority stopped a PolyASM access: {error}"
@@ -328,7 +316,7 @@ impl From<Error> for ::wasm_direct_core::error::Error {
             | ErrorKind::UnsupportedInstruction
             | ErrorKind::UnsupportedSyscall => error!(
                 Unsupported,
-                "this host cannot run what the PolyASM image asks for: {error}"
+                "the PolyASM image asks for what this host lacks: {error}"
             ),
             ErrorKind::OpenEbpfRegion => error!(
                 ResourceBusy,

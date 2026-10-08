@@ -105,6 +105,10 @@ struct CriterionBuilder {
     #[arg(long, default_value_t = 100_000)]
     nresamples: usize,
 
+    /// The directory benchmark records are written to
+    #[arg(long, value_name = "DIR")]
+    output_directory: Option<::std::path::PathBuf>,
+
     /// Enables plotting
     #[arg(long)]
     plots: bool,
@@ -133,6 +137,7 @@ impl CriterionBuilder {
             measurement_time,
             noise_threshold,
             nresamples,
+            output_directory,
             plots,
             profiler,
             sample_size,
@@ -159,6 +164,9 @@ impl CriterionBuilder {
             .warm_up_time(get_duration(warmup_time)?)
             .with_output_color(true)
             .with_profiler(profiler.build()?);
+        if let Some(directory) = output_directory {
+            c = c.output_directory(&directory)
+        }
         if plots {
             c = c.with_plots()
         }

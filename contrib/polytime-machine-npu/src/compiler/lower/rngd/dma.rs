@@ -122,7 +122,7 @@ impl Sink for rows::Unit {
     }
 }
 
-fn program(form: &Form, unit: &mut rows::Unit) -> Result<bool, String> {
+pub(crate) fn program(form: &Form, unit: &mut rows::Unit) -> Result<bool, String> {
     let Some(plan) = plan(form, unit.pes(), Delta::Indices) else {
         return Ok(false);
     };
@@ -139,7 +139,7 @@ fn program(form: &Form, unit: &mut rows::Unit) -> Result<bool, String> {
     Ok(true)
 }
 
-fn elements(form: &Form, unit: &mut rows::Unit) -> Result<bool, String> {
+pub(crate) fn elements(form: &Form, unit: &mut rows::Unit) -> Result<bool, String> {
     if form.row != Opcode::Convert {
         return Ok(false);
     }

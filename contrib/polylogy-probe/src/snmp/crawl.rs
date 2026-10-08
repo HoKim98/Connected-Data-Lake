@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// One IPv4 prefix in CIDR text.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Scope {
     pub network: Ipv4Addr,
     pub prefix: u8,
@@ -54,7 +54,7 @@ impl Scope {
 }
 
 /// What the crawl reads from the polylogy configuration's `snmp` object.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Config {
     /// Addresses the first frontier starts from.
@@ -93,14 +93,14 @@ impl Default for Config {
 }
 
 /// One address that answered nothing under any community.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Silent {
     pub address: Ipv4Addr,
     pub reason: String,
 }
 
 /// Everything one crawl finds.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Crawl {
     pub scopes: Vec<Scope>,
     pub agents: Vec<Agent>,

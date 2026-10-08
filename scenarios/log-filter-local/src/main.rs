@@ -1,15 +1,21 @@
 //! Filters the lines of the standard input that match a pattern into the
 //! standard output, natively or through the Wasm build of the pipeline.
+#![expect(
+    incomplete_features,
+    reason = "`generic_const_exprs` carries the compiler's unfinished mark; \
+the element arrays of the epipe builtins use it"
+)]
+#![feature(generic_const_exprs)]
 
-use std::{ptr, str::FromStr};
+use std::ptr;
 
-use clap::Parser;
+use clap::{Parser, ValueEnum};
 use wasm_direct_core::{
     dylib::{
         handle::{GuestWorkHandleExt, TypedGuestWork},
         wasmtime::WasmtimeEngineBuilder,
     },
-    error::{Error, ErrorKind, bail},
+    error::ErrorKind,
     fd::{AsRawFd, RawFd},
     primitive::ShortPrimitive,
     print,
@@ -18,25 +24,12 @@ use wasm_direct_core::{
 use wasm_direct_scenario_log_filter_pipe::pipe;
 
 /// Where the pipeline runs.
-#[derive(Copy, Clone, Debug)]
+#[derive(Copy, Clone, Debug, ValueEnum)]
 enum Kind {
     /// In this process.
     Native,
     /// In the Wasm build of the pipeline.
     Wasm,
-}
-
-impl FromStr for Kind {
-    type Err = Error;
-
-    #[inline]
-    fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
-        match s {
-            "native" => Ok(Self::Native),
-            "wasm" => Ok(Self::Wasm),
-            _ => bail!(InvalidInput, "invalid kind"),
-        }
-    }
 }
 
 /// Command-line arguments.
@@ -47,7 +40,7 @@ struct Args {
     chunk_size: u32,
 
     /// Where the pipeline runs.
-    #[arg(long, default_value = "native")]
+    #[arg(long, value_enum, default_value_t = Kind::Native)]
     kind: Kind,
 
     /// The pattern the kept lines match.

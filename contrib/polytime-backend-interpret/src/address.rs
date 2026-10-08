@@ -25,7 +25,8 @@ pub(crate) struct Indexed {
 
 impl Indexed {
     /// Indexed rows narrow both operands before scaling, then form the
-    /// effective address at host width. Overflow cannot alias a low window.
+    /// effective address at host width. An overflow lands outside every low
+    /// window.
     pub(crate) fn resolve(self) -> Result<Resolved> {
         let mask = match self.access.address_bytes {
             4 => u64::from(u32::MAX),
@@ -62,8 +63,8 @@ impl Indexed {
 
 impl Offset {
     /// Narrow the base before adding the signed displacement. The addition
-    /// stays wide, as the native addressing mode does; it must not wrap into
-    /// an unrelated low allocation. The environment owns the final window.
+    /// stays wide, as the native addressing mode does, so it stays clear of
+    /// every unrelated low allocation. The environment owns the final window.
     #[inline]
     pub(crate) fn resolve(self) -> Result<Resolved> {
         let base = match self.access.address_bytes {

@@ -1,64 +1,46 @@
-extern crate alloc;
+//! The deterministic textual form of a PolyASM module.
 
 use alloc::string::String;
-use core::fmt::Write;
+use core::fmt::{self, Debug, Display, Write};
 
-use crate::{ByteOrder, Module, Opcode, Register, SectionKind, ValueType};
+use crate::{Module, Opcode, Register, SectionKind, ValueType};
 
-/// How a byte order is spelled in a disassembly, including its absence.
+/// How an optional value is spelled in a disassembly, `none` for its absence.
 ///
-/// [`Opcode::byte_order`] answers an `Option`, and an opcode that names no
-/// order is a real answer about a module this is being asked to describe. A
-/// disassembly that unwrapped it would abort on the module instead of
-/// describing it, which is the opposite of what a dump is for.
-struct Ordered(Option<ByteOrder>);
+/// A disassembly is read by a person, so absence takes a word: an opcode with
+/// no byte order and a module with no entry each print `none`, in place of a
+/// reserved ordinal such as `4294967295` the reader would have to decode.
+struct OrNone<T>(Option<T>);
 
-impl ::core::fmt::Display for Ordered {
-    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        match self.0 {
+impl<T: Debug> Display for OrNone<T> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match &self.0 {
             None => f.write_str("none"),
-            Some(order) => write!(f, "{order:?}"),
-        }
-    }
-}
-
-/// How an absent entry is spelled in a disassembly.
-///
-/// A disassembly is read by a person, so absence needs a word rather than the
-/// reserved ordinal the container carries: printing `4294967295` asks the
-/// reader to know what that number means, so the dump writes a word.
-struct Named(Option<u32>);
-
-impl ::core::fmt::Display for Named {
-    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
-        match self.0 {
-            None => f.write_str("none"),
-            Some(entry) => write!(f, "{entry}"),
+            Some(value) => write!(f, "{value:?}"),
         }
     }
 }
 
 /// A disassembly under construction, whose writes answer no error.
 ///
-/// [`core::fmt::Write`] for [`String`] answers a `Result` whose error arm a
+/// [`Write`] for [`String`] answers a `Result` whose error arm a
 /// growable buffer leaves empty, so a discarded value at every call site
 /// carries no fact about the dump. The one failure that reaches a sink is a
-/// [`core::fmt::Display`] implementation failing to format, and that failure
+/// [`Display`] implementation failing to format, and that failure
 /// belongs in the text where the reader of the dump sees it, because the
 /// bytes it would have produced are missing from the line either way.
 struct Dump(String);
 
 impl Dump {
     /// Appends formatted text, spelling a formatting failure in place.
-    fn part(&mut self, args: ::core::fmt::Arguments<'_>) {
-        match self.0.write_fmt(args) {
-            Ok(()) => (),
-            Err(::core::fmt::Error) => self.0.push_str("unformattable"),
+    fn part(&mut self, args: fmt::Arguments<'_>) {
+        if self.0.write_fmt(args).is_err() {
+            self.0.push_str("unformattable");
         }
     }
 
     /// Appends formatted text and closes the line.
-    fn line(&mut self, args: ::core::fmt::Arguments<'_>) {
+    fn line(&mut self, args: fmt::Arguments<'_>) {
         self.part(args);
         self.0.push('\n');
     }
@@ -75,17 +57,17 @@ impl Dump {
 }
 
 /// Produces a deterministic, AI-readable PolyASM disassembly.
-#[::wasm_direct_core::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::wasm_direct_core::tracing::instrument(
     name = "disassemble_module",
     level = Level::INFO,
     skip(module),
-)]
+))]
 pub fn disassemble(module: &Module) -> String {
     let mut output = Dump(String::new());
     output.line(format_args!(
         "poly.module memory={} entry={} functions={} sources={}",
         module.memory_bytes,
-        Named(module.entry),
+        OrNone(module.entry),
         module.functions.len(),
         module.sources.len(),
     ));
@@ -97,7 +79,7 @@ pub fn disassemble(module: &Module) -> String {
         if let Ok(image) = crate::executable::decode(section) {
             output.line(format_args!(
                 "poly.executable entry={} functions={} data={}",
-                Named(image.entry()),
+                OrNone(image.entry()),
                 image.functions().len(),
                 image.data().len(),
             ));
@@ -127,10 +109,7 @@ pub fn disassemble(module: &Module) -> String {
             Some(result) => {
                 output.line(format_args!(") -> {} {{", type_name(result)));
             }
-            None => output.text(
-                ") {
-",
-            ),
+            None => output.text(") {\n"),
         }
 
         for (register, ty) in function.registers().iter().enumerate() {
@@ -205,7 +184,7 @@ pub fn disassemble(module: &Module) -> String {
                     output.part(format_args!(
                         " {} order={}",
                         type_name(instruction.ty),
-                        Ordered(instruction.opcode.byte_order()),
+                        OrNone(instruction.opcode.byte_order()),
                     ));
                 }
                 Opcode::Add
@@ -277,7 +256,7 @@ pub fn disassemble(module: &Module) -> String {
                 Opcode::Call | Opcode::Syscall => {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
-                    output.part(format_args!(" id={}", instruction.immediate,));
+                    output.part(format_args!(" id={}", instruction.immediate));
                 }
                 Opcode::Return => register(&mut output, instruction.src0),
             }
@@ -327,10 +306,8 @@ fn executable_image(output: &mut Dump, image: &crate::executable::Image) {
 
 /// Writes one register operand, spelling an empty slot as `_`.
 ///
-/// Printing `r65535` instead would read as a real register that happens to be
-/// out of range, and a reader comparing two disassemblies would not see that
-/// the slot is empty by design. The empty case is [`None`], so the branch is
-/// over the operand's own shape and every printed register is a real one.
+/// The empty case is [`None`], so the branch is over the operand's own shape
+/// and every printed register is a real one.
 fn register(output: &mut Dump, operand: Option<Register>) {
     match operand {
         Some(register) => {
@@ -342,9 +319,8 @@ fn register(output: &mut Dump, operand: Option<Register>) {
 
 /// Spells a value type the way the textual form does.
 ///
-/// Written out rather than derived from the `Debug` name, so that renaming a
-/// variant does not silently change the disassembly text that tests and tools
-/// compare against.
+/// Written out in full, so the disassembly text stays fixed across variant
+/// renames for the tools that read it.
 const fn type_name(ty: ValueType) -> &'static str {
     match ty {
         ValueType::F32 => "f32",

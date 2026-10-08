@@ -1,8 +1,9 @@
 [package]
 name = "lakehouse-q6-client"
-edition.workspace = true
-rust-version.workspace = true
-version.workspace = true
+
+edition = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
 
 [features]
 default = []
@@ -12,35 +13,30 @@ default = []
 std = []
 
 [dependencies]
-anyhow = "=1.0.104"
-clap = { version = "=4.6", features = [
+anyhow = { workspace = true, features = ["std"] }
+clap = { workspace = true, features = [
+    "color",
     "derive",
     "env",
+    "error-context",
+    "help",
     "std",
+    "suggestions",
+    "usage",
 ] }
-datafusion = { version = "=53.1.0", default-features = false, features = [
+datafusion = { workspace = true, features = [
     "datetime_expressions",
     "parquet",
     "sql",
 ] }
-futures = { version = "=0.3.33", default-features = false, features = [
-    "async-await",
-    "std",
-] }
-iceberg = { version = "=0.10.0", default-features = false }
-iceberg-datafusion = { version = "=0.10.0", default-features = false }
-iceberg-storage-opendal = { version = "=0.10.0", default-features = false, features = [
-    "opendal-s3",
-] }
-libc = "=0.2.189"
-reqwest = { version = "=0.12.28", default-features = false }
-serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.151"
-tokio = { version = "=1.53.1", features = [
-    "macros",
-    "rt-multi-thread",
-] }
-wasm-direct-example-base = { workspace = true }
+futures = { workspace = true, features = ["async-await", "std"] }
+iceberg = { workspace = true }
+iceberg-storage-opendal = { workspace = true, features = ["opendal-s3"] }
+libc = { workspace = true, features = ["std"] }
+reqwest = { workspace = true }
+serde = { workspace = true, features = ["derive", "std"] }
+serde_json = { workspace = true, features = ["std"] }
+tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [dev-dependencies]
-tempfile = "=3.27.0"
+tempfile = { workspace = true, features = ["getrandom"] }

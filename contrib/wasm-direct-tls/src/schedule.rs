@@ -24,7 +24,7 @@ fn sign(key: &Mac256, message: &[u8]) -> Sum {
 }
 
 /// The negotiated TLS 1.3 record algorithm.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CipherSuite {
     Aes128Gcm,
     ChaCha20Poly1305,

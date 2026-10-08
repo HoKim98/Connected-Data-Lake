@@ -1,16 +1,25 @@
 [package]
 name = "wasm-direct-example-cxl-experiments"
-default-run = "wasm-direct-example-cxl-experiments"
+
+authors = { workspace = true }
 description = "ePipe-over-CXL experiment harness: intra-node statistical suite + distributed (Ethernet/RDMA) CXL-emulation experiments. Emits result data to target/experiments/."
-edition = "2021"
-publish = false
-version = "0.0.0"
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
 
 # Rust micro-benchmarks used by the statistical suite (built with the workspace
 # `production` profile = release + fat LTO, per the experiment methodology).
 # Standalone std-only binaries; libc only where a raw shared mmap is
 # unavoidable (regionpoke: Device-DAX has no write(2) path).
 autobins = false
+default-run = "wasm-direct-example-cxl-experiments"
+publish = false
 
 [lints]
 workspace = true
@@ -73,13 +82,16 @@ path = "src/main.rs"
 
 [features]
 default = []
-# `std` is never enabled by default and forwards per functionality, never
-# as a suite: `libc` is the only dependency here carrying a `std` feature
-# of its own.  No `wasm-direct-core` feature is involved.
 std = ["libc/std"]
+tracing = [
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/opentelemetry",
+    "wasm-direct-core/tracing",
+]
 
 [dependencies]
-clap = { workspace = true, features = ["derive", "env", "std"] }
+clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "string", "usage"] }
 dynstat = { workspace = true }
 libc = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["std"] }
 wasm-direct-example-base = { workspace = true }

@@ -22,50 +22,15 @@ mod store;
 mod volume;
 
 use alloc::string::String;
-use core::fmt::Write;
 
-use sha2::{Digest, Sha256};
 use wasm_direct_core::{error::bail, result::Result};
-pub use wasm_direct_fs::Filesystem;
+pub use wasm_direct_fs::{ContentKey, Filesystem, hex};
 
 pub use crate::{lock::Lock, store::Store, volume::Volume};
 
-/// Writes bytes as lowercase hex.
-pub fn hex(bytes: &[u8]) -> String {
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        let _ = write!(output, "{byte:02x}");
-    }
-    output
-}
-
 /// Returns the SHA-256 of the exact bytes as lowercase hex.
 pub fn sha256(bytes: &[u8]) -> String {
-    hex(Sha256::digest(bytes).as_slice())
-}
-
-/// The SHA-256 of bytes fed in pieces, as the same lowercase hex as
-/// [`sha256`] over their concatenation.
-#[derive(Clone, Default)]
-pub struct ContentSum {
-    state: Sha256,
-}
-
-impl ContentSum {
-    /// An empty running sum.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Feeds the next piece.
-    pub fn update(&mut self, bytes: &[u8]) {
-        self.state.update(bytes);
-    }
-
-    /// The lowercase hex of the sum over every piece fed.
-    pub fn finish(self) -> String {
-        hex(self.state.finalize().as_slice())
-    }
+    hex(&ContentKey::of(bytes))
 }
 
 /// Accepts one collection or record key: 1 to 160 bytes of ASCII letters,

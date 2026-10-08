@@ -548,25 +548,34 @@ impl Flight {
         }
     }
 
+    /// Takes the next whole message the collected bytes hold, as its type
+    /// and its bytes with the header.
+    fn take(&mut self) -> Option<(u8, Vec<u8>)> {
+        let rest = &self.buffer[self.offset..];
+        let length = 4 + record::be24(rest.get(1..4)?);
+        let message = rest.get(..length)?.to_vec();
+        self.offset += length;
+        Some((message[0], message))
+    }
+
+    /// Appends the body of one handshake record.
+    fn push(&mut self, body: &[u8]) {
+        self.buffer.drain(..self.offset);
+        self.offset = 0;
+        self.buffer.extend_from_slice(body);
+    }
+
     /// Reads a whole TLS 1.2 message before ChangeCipherSpec.
     async fn plain_next(&mut self, fd: RawFd) -> Result<(u8, Vec<u8>)> {
         loop {
-            let rest = &self.buffer[self.offset..];
-            if rest.len() >= 4 {
-                let length = record::be24(&rest[1..4]);
-                if rest.len() >= 4 + length {
-                    let message = rest[..4 + length].to_vec();
-                    self.offset += 4 + length;
-                    return Ok((message[0], message));
-                }
+            if let Some(message) = self.take() {
+                return Ok(message);
             }
             let (kind, body) = record::read_record(fd).await?;
             if kind != record::HANDSHAKE || body.len() > record::PLAINTEXT_MAX {
                 bail!(InvalidData, "a record interrupts the TLS 1.2 handshake");
             }
-            self.buffer.drain(..self.offset);
-            self.offset = 0;
-            self.buffer.extend_from_slice(&body);
+            self.push(&body);
         }
     }
 
@@ -577,24 +586,45 @@ impl Flight {
         server: &mut Protection,
     ) -> Result<(u8, Vec<u8>)> {
         loop {
-            let rest = &self.buffer[self.offset..];
-            if rest.len() >= 4 {
-                let length = record::be24(&rest[1..4]);
-                if rest.len() >= 4 + length {
-                    let message = rest[..4 + length].to_vec();
-                    self.offset += 4 + length;
-                    return Ok((message[0], message));
-                }
+            if let Some(message) = self.take() {
+                return Ok(message);
             }
             let (kind, plaintext) = server.recv(fd).await?;
             if kind != record::HANDSHAKE {
                 bail!(InvalidData, "a record interrupts the handshake");
             }
-            self.buffer.drain(..self.offset);
-            self.offset = 0;
-            self.buffer.extend_from_slice(&plaintext);
+            self.push(&plaintext);
         }
     }
+}
+
+/// The X25519 secret of `private` and the server's 32-byte share.
+fn x25519_shared(private: &[u8; 32], peer: &[u8]) -> Result<[u8; 32]> {
+    let peer: &[u8; 32] = peer.try_into().map_err(|_| {
+        error!(InvalidData, "the X25519 share has a wrong length")
+    })?;
+    let shared = x25519::scalar_mul(private, peer);
+    if x25519::is_zero(&shared) {
+        bail!(PermissionDenied, "the key exchange produced no secret");
+    }
+    Ok(shared)
+}
+
+/// The P-256 secret of `private` and the server's uncompressed point.
+fn p256_shared(private: &EphemeralSecret, peer: &[u8]) -> Result<[u8; 32]> {
+    if peer.len() != 65 || peer[0] != 4 {
+        bail!(
+            InvalidData,
+            "the P-256 share requires an uncompressed point"
+        );
+    }
+    let peer = PublicKey::from_sec1_bytes(peer).map_err(|_| {
+        error!(InvalidData, "the server P-256 point is malformed")
+    })?;
+    let secret = private.diffie_hellman(&peer);
+    let mut shared = [0; 32];
+    shared.copy_from_slice(secret.raw_secret_bytes());
+    Ok(shared)
 }
 
 /// Sends a complete TLS 1.2 message before its cipher state takes effect.
@@ -726,37 +756,11 @@ async fn connect12(
                 let mut seed = [0; 32];
                 builtins::clock::fill_random(&mut seed).await?;
                 let (public, shared) = match group {
-                    X25519 => {
-                        let peer: &[u8; 32] =
-                            peer.try_into().map_err(|_| {
-                                error!(
-                                    InvalidData,
-                                    "the X25519 share has a wrong length"
-                                )
-                            })?;
-                        let shared = x25519::scalar_mul(&seed, peer);
-                        if x25519::is_zero(&shared) {
-                            bail!(
-                                PermissionDenied,
-                                "the key exchange produced no secret"
-                            );
-                        }
-                        (x25519::public_key(&seed).to_vec(), shared)
-                    }
+                    X25519 => (
+                        x25519::public_key(&seed).to_vec(),
+                        x25519_shared(&seed, peer)?,
+                    ),
                     SECP256R1 => {
-                        if peer.len() != 65 || peer[0] != 4 {
-                            bail!(
-                                InvalidData,
-                                "the P-256 share requires an uncompressed point"
-                            );
-                        }
-                        let peer =
-                            PublicKey::from_sec1_bytes(peer).map_err(|_| {
-                                error!(
-                                    InvalidData,
-                                    "the server P-256 point is malformed"
-                                )
-                            })?;
                         let mut rng = ChaCha20Rng::from_seed(seed);
                         let private = EphemeralSecret::random(&mut rng);
                         let public = private
@@ -764,10 +768,7 @@ async fn connect12(
                             .to_encoded_point(false)
                             .as_bytes()
                             .to_vec();
-                        let secret = private.diffie_hellman(&peer);
-                        let mut shared = [0; 32];
-                        shared.copy_from_slice(secret.raw_secret_bytes());
-                        (public, shared)
+                        (public, p256_shared(&private, peer)?)
                     }
                     _ => bail!(
                         Unsupported,
@@ -1145,42 +1146,8 @@ pub async fn connect(
                     );
                 }
                 let shared = match p256_private.as_ref() {
-                    Some(private) => {
-                        if peer.len() != 65 || peer[0] != 4 {
-                            bail!(
-                                InvalidData,
-                                "the P-256 share requires an uncompressed point"
-                            );
-                        }
-                        let peer =
-                            PublicKey::from_sec1_bytes(peer).map_err(|_| {
-                                error!(
-                                    InvalidData,
-                                    "the server P-256 point is malformed"
-                                )
-                            })?;
-                        let secret = private.diffie_hellman(&peer);
-                        let mut shared = [0; 32];
-                        shared.copy_from_slice(secret.raw_secret_bytes());
-                        shared
-                    }
-                    None => {
-                        let peer: &[u8; 32] =
-                            peer.try_into().map_err(|_| {
-                                error!(
-                                    InvalidData,
-                                    "the X25519 share has a wrong length"
-                                )
-                            })?;
-                        let shared = x25519::scalar_mul(&private, peer);
-                        if x25519::is_zero(&shared) {
-                            bail!(
-                                PermissionDenied,
-                                "the key exchange produced no secret"
-                            );
-                        }
-                        shared
-                    }
+                    Some(private) => p256_shared(private, peer)?,
+                    None => x25519_shared(&private, peer)?,
                 };
                 transcript.extend_from_slice(&body);
                 break (suite, shared);

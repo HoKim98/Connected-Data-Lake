@@ -26,7 +26,7 @@ use crate::{
 };
 
 /// The machine shape of a VM.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct VmSpec {
     /// The qemu tool name.
@@ -84,7 +84,7 @@ impl Default for VmSpec {
 }
 
 /// One leased function and the host switch above it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Passthrough {
     pub function: String,
@@ -98,7 +98,7 @@ pub struct Passthrough {
 }
 
 /// The files of one VM under `<state>/vm`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VmFiles {
     pub pidfile: String,
@@ -118,7 +118,7 @@ impl VmFiles {
 }
 
 /// A running VM.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Running {
     pub id: String,

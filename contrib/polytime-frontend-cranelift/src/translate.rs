@@ -2,10 +2,10 @@
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
-    Container, Header, SectionKind, encode_container,
+    SectionKind,
     executable::{
         AbiParam, CallingConvention, DefinedFunction, Function, Image,
-        InstructionStream, Linkage, Relocation, ScalarType, encode,
+        InstructionStream, Linkage, Relocation, ScalarType,
     },
 };
 use ::polytime_core::{
@@ -13,12 +13,13 @@ use ::polytime_core::{
     frontend::Frontend,
     ir::{Image as ProgramImage, LinkedBytes},
 };
+use ::polytime_machine_polyasm::image::envelope;
 use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},
 };
 
-pub use crate::consts::{DEFAULT_REGISTERS, LANGUAGE};
+pub use crate::consts::polysrc::{DEFAULT_REGISTERS, LANGUAGE};
 use crate::{
     build, lower, lower::wire, options::Options, shape::Shape, source::Record,
 };
@@ -48,12 +49,12 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
     }
 
     /// Raises, optimizes and lowers one source unit into a PolyASM image.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "clif_compile",
-        level = tracing::Level::INFO,
+        level = Level::INFO,
         skip(self, source),
         err(Display),
-    ))]
+    )]
     pub fn compile(&self, source: &[u8]) -> Result<Image> {
         let unit = crate::source::read(source)?;
         let isa = build::target(&self.options)?;
@@ -169,33 +170,15 @@ impl<const REGISTERS: usize> Frontend for CraneliftFrontend<REGISTERS> {
     /// Answers `Err` where the source does not parse, where a record names a
     /// call the unit never declared, or where the emitted image does not
     /// encode or link.
-    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+    #[::wasm_direct_core::tracing::instrument(
         name = "clif_translate",
-        level = tracing::Level::INFO,
+        level = Level::INFO,
         skip(self, source),
         err(Display),
-    ))]
+    )]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
         let compiled = self.compile(source)?;
-        let records = match u32::try_from(compiled.functions().len()) {
-            Err(_) => bail!(
-                InvalidData,
-                "the unit carries more records than a container names"
-            ),
-            Ok(records) => records,
-        };
-        let header = Header {
-            entry: compiled.entry(),
-            function_count: records,
-            memory_bytes: self.options.memory_bytes,
-            source_count: 0,
-        };
-        let section = wire(encode(&compiled))?;
-        let bytes = wire(encode_container(Container {
-            domain: &[],
-            header,
-            sections: &[section],
-        }))?;
+        let bytes = envelope(&compiled, self.options.memory_bytes)?;
         ProgramImage::try_linked(LinkedBytes {
             bytes,
             heap_end: Some(self.options.memory_bytes),

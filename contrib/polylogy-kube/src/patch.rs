@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use crate::registry::{self, ListRule};
 
 /// The patch type of a request's `Content-Type`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PatchType {
     Merge,
     Json,

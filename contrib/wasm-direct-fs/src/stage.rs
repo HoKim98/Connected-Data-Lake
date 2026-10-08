@@ -24,7 +24,7 @@ pub(crate) fn stem(token: &str, kind: char, index: usize) -> String {
 }
 
 /// What a staged file does with its descriptor once its bytes stand.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub(crate) enum Hold {
     /// Keeps it open for the barrier of its batch.
     Open,

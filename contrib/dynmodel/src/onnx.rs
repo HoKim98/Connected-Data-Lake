@@ -1,14 +1,16 @@
 //! Named dense initializers from an ONNX ModelProto; the graph stays idle.
 
-use crate::{
-    consts::*,
-    external::External,
-    payload::Payload,
-    protobuf::{Cursor, Value},
-};
 use wasm_direct_core::math::{
     consts::{ONE, ZERO},
     weights::Dtype,
+};
+
+use crate::{
+    consts::*,
+    external::External,
+    once,
+    payload::Payload,
+    protobuf::{Cursor, Value},
 };
 
 /// The graph of an ONNX ModelProto, borrowed.
@@ -25,10 +27,7 @@ impl<'a> Onnx<'a> {
         let mut graph = None;
         while let Some((field, value)) = fields.next()? {
             if field == ONNX_MODEL_GRAPH {
-                if graph.is_some() {
-                    return None;
-                }
-                graph = Some(value.bytes()?);
+                once(&mut graph, value.bytes()?)?;
             }
         }
         Some(Self { graph: graph? })
@@ -64,30 +63,26 @@ impl<'a> Onnx<'a> {
             }
             let bytes = value.bytes()?;
             if tensor_name(bytes)? == name {
-                if found.is_some() {
-                    return None;
-                }
-                found = Some(tensor(bytes, &mut read)?);
+                once(&mut found, tensor(bytes, &mut read)?)?;
             }
         }
         found
     }
 }
 
+/// Reads the single nonempty name of one `TensorProto`.
 fn tensor_name(bytes: &[u8]) -> Option<&str> {
     let mut fields = Cursor::new(bytes);
     let mut name = None;
     while let Some((field, value)) = fields.next()? {
         if field == ONNX_TENSOR_NAME {
-            if name.is_some() {
-                return None;
-            }
-            name = Some(core::str::from_utf8(value.bytes()?).ok()?);
+            once(&mut name, core::str::from_utf8(value.bytes()?).ok()?)?;
         }
     }
     name.filter(|name| !name.is_empty())
 }
 
+/// Reads one dense `TensorProto` initializer at rank `RANK`.
 fn tensor<'a, const RANK: usize>(
     bytes: &'a [u8],
     read: impl FnMut(&str) -> Option<&'a [u8]>,
@@ -119,32 +114,22 @@ fn tensor<'a, const RANK: usize>(
                     _ => return None,
                 }
             }
-            ONNX_TENSOR_DTYPE => {
-                if dtype.is_some() {
-                    return None;
-                }
-                dtype = Some(match value.integer()? {
+            ONNX_TENSOR_DTYPE => once(
+                &mut dtype,
+                match value.integer()? {
                     ONNX_DTYPE_F32 => Dtype::F32,
                     ONNX_DTYPE_F16 => Dtype::F16,
                     ONNX_DTYPE_BF16 => Dtype::BF16,
                     _ => return None,
-                });
-            }
-            ONNX_TENSOR_RAW => {
-                if raw.is_some() {
-                    return None;
-                }
-                raw = Some(value.bytes()?);
-            }
+                },
+            )?,
+            ONNX_TENSOR_RAW => once(&mut raw, value.bytes()?)?,
             ONNX_TENSOR_LOCATION => {
-                if location.is_some() {
-                    return None;
-                }
                 let value = value.integer()?;
                 if value != PROTO_ZERO && value != ONNX_LOCATION_EXTERNAL {
                     return None;
                 }
-                location = Some(value);
+                once(&mut location, value)?;
             }
             ONNX_TENSOR_EXTERNAL => external.field(value.bytes()?)?,
             ONNX_TENSOR_SEGMENT | ONNX_TENSOR_FLOAT | ONNX_TENSOR_INT32

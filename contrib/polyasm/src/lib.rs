@@ -1,13 +1,8 @@
 //! The PolyASM bytecode model: modules, functions and instructions read
-//! from and written to `.poly`, with the compiler property API.
+//! from and written to `.poly`, the compiler's relocatable [`object`], and
+//! the compiler property API.
 
-#![feature(
-    auto_traits,
-    const_convert,
-    const_destruct,
-    const_trait_impl,
-    macro_attr
-)]
+#![cfg_attr(feature = "tracing", feature(macro_attr))]
 #![cfg_attr(target_abi = "polyasm", feature(lang_items, rustc_attrs))]
 #![cfg_attr(
     target_abi = "polyasm",
@@ -17,6 +12,10 @@
                   items its compiler reads"
     )
 )]
+#![feature(auto_traits)]
+#![feature(const_convert)]
+#![feature(const_destruct)]
+#![feature(const_trait_impl)]
 #![no_std]
 
 extern crate alloc;
@@ -35,6 +34,7 @@ mod global;
 mod instruction;
 pub mod limits;
 mod model;
+pub mod object;
 pub mod property;
 mod register;
 mod verify;
@@ -43,9 +43,8 @@ mod verify;
 pub mod result {
     /// The result every PolyASM boundary answers with.
     ///
-    /// Aliased in its own module, so a caller
-    /// writes `polyasm::result::Result` and does not shadow
-    /// `core::result::Result` by importing the crate's prelude.
+    /// Aliased in its own module, so a caller writes
+    /// `polyasm::result::Result` and keeps `core::result::Result` in scope.
     pub type Result<T> = ::core::result::Result<T, super::error::Error>;
 }
 

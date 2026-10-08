@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-/// Codegen backend the interpreter image is lowered by.
-pub const BACKEND: &str = "cranelift";
+/// Crates the interpreter image builds from source for its target.
+pub const BUILD_STD: &str = "-Zbuild-std=core,alloc";
 
 /// Entry names an import of SDK packages and programs leaves behind.
 pub const CACHE_SKIP: &[&str] = &["__pycache__"];
@@ -35,8 +35,8 @@ pub const GATEWAY_READY: &str = "/v1/completions";
 /// Longest wait for the gateway to serve the readiness route.
 pub const GATEWAY_START: Duration = Duration::from_secs(1800);
 
-/// Empty module directory a gateway watches when the run names none, under
-/// the target directory.
+/// Module directory a gateway watches by default, an empty one, under the
+/// target directory.
 pub const GATEWAY_WATCH: &str = "examples/python-watch";
 
 /// End of an HTTP answer head.
@@ -107,12 +107,15 @@ pub const STDLIB_SKIP: &[&str] = &[
 /// Python standard library, under the repository.
 pub const STDLIB_SOURCE: &str = "3rd/RustPython/Lib";
 
+/// Cargo target directory of the runner's builds, under the repository.
+pub const TARGET: &str = "target";
+
 /// Cargo target directory of the interpreter image build, under the target
 /// directory: its toolchain differs from the host build's.
 pub const TARGET_DIR: &str = "python-guest";
 
-/// Toolchain the interpreter image is built with.
-pub const TOOLCHAIN: &str = "polyasm-stage1-current";
+/// Toolchain the interpreter image is built with: the LLVM lane.
+pub const TOOLCHAIN: &str = "polyasm-stage1-llvm";
 
 /// Exported work of the interpreter: name.
 pub const WORK: &str = "run";

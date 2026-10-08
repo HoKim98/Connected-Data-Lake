@@ -86,7 +86,7 @@ esac
 
 # shellcheck disable=SC1091
 if [ ! -f "${GUEST_IMAGE_PATH}/bundle.env" ]; then
-    echo "* ERROR: No guest image bundle at ${GUEST_IMAGE_PATH}" >&2
+    echo "* ERROR: ${GUEST_IMAGE_PATH} lacks the guest image bundle" >&2
     echo "* NOTE: Build it first:  sudo bash $(dirname "$0")/build-ubuntu-guest-image.sh" >&2
     exit 1
 fi
@@ -100,7 +100,7 @@ for f in "${GUEST_KERNEL}" "${GUEST_INITRD}" "${GUEST_DISK}"; do
 done
 
 if [ ! -e "${CXL_PLANE_PATH}" ]; then
-    echo "* ERROR: No CXL plane at ${CXL_PLANE_PATH}" >&2
+    echo "* ERROR: the CXL plane ${CXL_PLANE_PATH} is absent" >&2
     echo "* NOTE: Create it first:  CXL_PLANE_SIZE=$(numfmt --to=iec ${CXL_PLANE_SIZE_B}) bash $(dirname "$0")/create-cxl-plane.sh" >&2
     exit 1
 fi
@@ -113,7 +113,7 @@ if [ "${CXL_PLANE_CUR_B}" != "${CXL_PLANE_SIZE_B}" ]; then
 fi
 
 QEMU="${QEMU:-qemu-system-x86_64}"
-command -v "${QEMU}" >/dev/null 2>&1 || { echo "* ERROR: ${QEMU} not found (need QEMU >= 8 with CXL)." >&2; exit 1; }
+command -v "${QEMU}" >/dev/null 2>&1 || { echo "* ERROR: ${QEMU} is absent from PATH; CXL takes QEMU 8 or later." >&2; exit 1; }
 
 CONSOLE_LOG="${CONSOLE_LOG:-${WORKDIR}/target/qemu/vm${VM_INDEX}-console.log}"
 mkdir -p "$(dirname "${CONSOLE_LOG}")"

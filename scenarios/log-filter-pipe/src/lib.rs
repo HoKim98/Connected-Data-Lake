@@ -11,6 +11,11 @@ the element arrays of the epipe builtins use it"
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
+extern crate alloc;
+
+mod consts;
+
+use alloc::{format, string::String};
 use core::str;
 
 use byte_unit::Byte;
@@ -21,6 +26,8 @@ use wasm_direct_core::{
     primitive::U64Primitive,
     result::Result,
 };
+
+use crate::consts::SEPARATOR;
 
 /// Creates a log filtering pipeline.
 pub fn build_pipeline<'a>(
@@ -35,10 +42,10 @@ pub fn build_pipeline<'a>(
         [AnonymousNodeInstance::new(src)],
     );
 
-    // interpolate
+    // interpolate sep={SEPARATOR}
     let src = AnonymousNodeInstance::call::<builtins::Interpolate>(
         <builtins::Interpolate as StaticElement>::Template {
-            sep: "\n".into(),
+            sep: SEPARATOR.into(),
             tail: Some(true),
         },
         [src],
@@ -46,6 +53,21 @@ pub fn build_pipeline<'a>(
 
     // complete
     src
+}
+
+/// The arguments of the `grep` element of the log filtering pipeline over
+/// `pattern`.
+pub fn grep_args(pattern: &str) -> String {
+    format!("pattern='{pattern}'")
+}
+
+/// The epipe command stages of the log filtering pipeline over `pattern`:
+/// the `grep` and `interpolate` elements [`build_pipeline`] chains.
+pub fn stages(pattern: &str) -> [String; 2] {
+    [
+        format!("grep {}", grep_args(pattern)),
+        format!("interpolate sep='{SEPARATOR}'"),
+    ]
 }
 
 /// Executes a log filtering pipeline.

@@ -55,6 +55,8 @@ pub struct Request {
     pub kernel: PathBuf,
     /// The static shell the guest root carries.
     pub busybox: PathBuf,
+    /// The directories the boot programs are looked up in, colon separated.
+    pub path: String,
     /// The seconds the whole run is given before it is stopped.
     pub timeout: u64,
     /// The seconds one command is given before it is killed.
@@ -111,7 +113,7 @@ pub fn boot(layout: &Layout, request: &Request) -> Outcome<String> {
         }
     }
     for program in BOOT_PROGRAMS {
-        resolved(program)?;
+        resolved(program, &request.path)?;
     }
     let token = token()?;
 
@@ -788,15 +790,14 @@ fn readable(path: &Path, purpose: &str) -> Outcome<()> {
     })
 }
 
-/// Refuses a program this boot runs that this host's `PATH` does not carry.
+/// Answers whether a directory of `path` carries a program this boot runs.
 ///
 /// The guest is started by `timeout` and `qemu-system-x86_64`. A name that
 /// resolves to nothing answers `No such file or directory` at the spawn,
 /// which stands after the image is packed and after the last run's records
 /// are gone, so the lookup the spawn performs — the first directory of
-/// `PATH` holding an executable file of that name — stands here instead.
-fn resolved(program: &str) -> Outcome<()> {
-    let path = std::env::var("PATH").unwrap_or_default();
+/// `path` holding an executable file of that name — stands here instead.
+fn resolved(program: &str, path: &str) -> Outcome<()> {
     for directory in path.split(':') {
         if directory.is_empty() {
             continue;

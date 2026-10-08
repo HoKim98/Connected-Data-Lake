@@ -1,7 +1,8 @@
 //! Safetensors framing. Header schema checks form a separate parsing step.
 
-use crate::{consts::*, payload::Payload};
 use wasm_direct_core::math::weights::Encoding;
+
+use crate::{consts::*, payload::Payload};
 
 /// Borrowed UTF-8 header and tensor byte buffer. Construction checks the
 /// framing alone; `index` checks the JSON schema, duplicate names and global

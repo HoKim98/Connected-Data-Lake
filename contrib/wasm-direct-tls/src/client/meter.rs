@@ -15,7 +15,7 @@ use super::Response;
 use crate::consts::client::meter::{HEAD_MAX, LINE_MAX};
 
 /// How the body after the head is delimited.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Framing {
     /// Every byte after the head is body (`content-length` or close).
     Raw,

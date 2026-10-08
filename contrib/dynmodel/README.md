@@ -91,12 +91,15 @@ norm vectors. Norms are decoded once; matrices stay borrowed and encoded.
 Model geometry and name-buffer capacity are const parameters.
 `SmallLayer<E>` selects Qwen3-0.6B geometry.
 
-See [Qwen3 inference, generation and tokenization](../../examples/tensor/QWEN3.md).
+See [Qwen3 layers and tokenization](../../examples/tensor/README.md#qwen3-06b).
+Served chat inference lives in one `services/ai-inference/<model>` crate per
+model on the model crate `models/ai-inference`
+([AI inference service](../../services/ai-inference/README.md)).
 
 ## Tokenization
 
 - `token::ByteLevel`: reversible byte alphabet. Decoded pieces concatenate
-  before UTF-8 decoding because a token may end within a character.
+  before UTF-8 decoding because a token ends anywhere within a character.
 - `vocabulary::Vocabulary`: borrowed JSON vocabulary with optional indexed
   lookup and caller-owned slots.
 - `merges::Merges`: merge priorities, optionally indexed for binary search.
@@ -106,52 +109,38 @@ See [Qwen3 inference, generation and tokenization](../../examples/tensor/QWEN3.m
 - `unicode::Categories`: general-category index from a supplied Unicode data
   file. The caller selects the version matching the tokenizer.
 - `chat::Qwen3` and `encode::Encoder`: chat-template fragments with explicit
-  special tokens, encoded incrementally.
+  special tokens, encoded incrementally. The model crate
+  `models/ai-inference` renders Qwen3 chat prompts through `chat::Qwen3` in
+  `prompt::qwen3`.
 
 ## Builtin-backed examples
 
-The `tensor-import` task reads checkpoints through core filesystem builtins.
-It reads `gate.weight`, `up.weight`, `down.weight` and `head.weight`
-in output-major shapes `[32,16]`, `[32,16]`, `[16,32]` and `[4,16]`.
-Its input holds 16 whitespace-separated floats.
+The tensor runner's `import` command reads `gate.weight`, `up.weight`,
+`down.weight` and `head.weight` in output-major shapes `[32,16]`, `[32,16]`,
+`[16,32]` and `[4,16]`. Its input holds 16 whitespace-separated floats.
 
 ```sh
-cargo build -p wasm-direct-example-tensor --bin wasm-direct-example-tensor --profile nostd \
-  --features example-runtime --target x86_64-unknown-linux-gnu \
-  -Zbuild-std=core,alloc --offline
-target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor \
-  "$CHECKPOINT" "$INPUT"
+just example tensor import "$CHECKPOINT" "$INPUT"
 ```
 
 `CHECKPOINT` and `INPUT` name the input paths. External ONNX data takes
-appended `LOCATION=PATH` mappings. The host detects GGUF by its magic bytes and
-runs this example architecture.
-
-The host reports success or failure through its exit status. Measurements
-read the core wall-clock builtins and keep forward movement alone. Default
-execution is silent.
+`--external LOCATION=PATH`, one flag per file. The runner detects GGUF by its
+magic bytes and writes one JSON line with the logits, the class and the
+timing.
 
 ## PolyASM guest library
 
-`tensor-model-guest` loads a matrix named `weight` with shape `[4,16]`
-from Safetensors or float GGUF and projects a 16-element input into four
-outputs. It works in a bounded decoding workspace with zero host services.
-Its compiler-selected `polyasm_entry` documents its register and aliasing
-rules; the tensor runner `project` command enters that record with the buffers
-placed in guest memory.
-
-`POLYASM_TOOLCHAIN` names a Rust toolchain providing the PolyASM target, and
-`GUEST_BUILD` an isolated Cargo output directory.
+The tensor guest's `projection::project` loads a matrix named `weight` with
+shape `[4,16]` from Safetensors or GGUF and projects a 16-element input into
+four outputs in a bounded decoding workspace with zero host services. The
+guest image publishes it as the work `tensor-project`; the tensor runner's
+`project` command places the checkpoint, the input and the output in guest
+memory and calls it on Polytime.
 
 ```sh
-rustup run "$POLYASM_TOOLCHAIN" cargo build -p dynmodel --lib \
-  --profile nostd --no-default-features --target polyasm32-unknown-unknown \
-  --target polyasm64-unknown-unknown --target-dir "$GUEST_BUILD" --offline
-rustup run "$POLYASM_TOOLCHAIN" cargo build -p wasm-direct-example-tensor-guest \
-  --example tensor-model-guest --profile nostd --features model \
-  --target polyasm64-unknown-unknown --target-dir "$GUEST_BUILD" --offline
+just example tensor guest
+just example tensor project "$CHECKPOINT"
 ```
 
-Each compiler build takes its own output directory. See
-[tensor execution procedures](../../examples/tensor/README.md) for Polytime,
-CPU, RTL and GPU examples.
+See [the PolyASM guest](../../examples/tensor/README.md#the-polyasm-guest)
+for Polytime, RTL and GPU commands.

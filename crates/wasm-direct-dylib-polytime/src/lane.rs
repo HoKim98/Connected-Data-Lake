@@ -128,6 +128,18 @@ pub struct PolytimeLaneBuilder {
     )]
     mode: PolytimeMode,
 
+    /// Whether a resident NPU deployment holds each work boundary until it
+    /// serves
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-npu-wait",
+            env = "POLYTIME_NPU_WAIT",
+            value_parser = ::clap::builder::FalseyValueParser::new(),
+        )
+    )]
+    npu_wait: bool,
+
     /// Where a stepped run writes its warm-up record: dynamic steps per
     /// program step, calls per record and the captured calls a lifted region
     /// is admitted against
@@ -145,6 +157,7 @@ impl Default for PolytimeLaneBuilder {
         Self {
             engine: PolytimeEngineBuilder::default(),
             mode: PolytimeMode::default(),
+            npu_wait: false,
             #[cfg(feature = "runtime-interpreter")]
             observe: None,
         }
@@ -152,6 +165,13 @@ impl Default for PolytimeLaneBuilder {
 }
 
 impl PolytimeLaneBuilder {
+    /// Returns the lane this builder declares.
+    #[inline]
+    #[must_use]
+    pub const fn mode(&self) -> PolytimeMode {
+        self.mode
+    }
+
     /// Creates a [`PolytimeLane`], and makes what the declared lane needs.
     ///
     /// A lane this build retires no step on is stopped here rather than where
@@ -188,6 +208,7 @@ impl PolytimeLaneBuilder {
             engine,
             images,
             mode,
+            npu_wait: self.npu_wait,
         })
     }
 }
@@ -218,6 +239,10 @@ pub struct PolytimeLane {
 
     /// The lane every container of this run is entered on.
     mode: PolytimeMode,
+
+    /// Whether a resident NPU deployment of an emitted container holds each
+    /// work boundary until it serves.
+    npu_wait: bool,
 }
 
 impl PolytimeLane {
@@ -243,6 +268,7 @@ impl PolytimeLane {
             engine,
             images: None,
             mode: PolytimeMode::Jit,
+            npu_wait: false,
         }
     }
 
@@ -388,7 +414,12 @@ impl PolytimeLane {
         let linear = false;
         let lazy =
             std::env::var("POLYTIME_LAZY").map_or(true, |value| value != "0");
-        let offloads = match crate::offload::open(bytes, lazy, linear) {
+        let offloads = match crate::offload::open(
+            bytes,
+            lazy,
+            linear,
+            self.npu_wait,
+        ) {
             Ok(module) => module.map(Arc::new),
             Err(error) => {
                 ::wasm_direct_core::tracing::warn!(

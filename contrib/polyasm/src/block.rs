@@ -6,8 +6,6 @@
 //! `verify` so that a build which excludes the verifier (as every measured
 //! build must) still knows where its blocks are.
 
-extern crate alloc;
-
 use alloc::{vec, vec::Vec};
 
 use crate::{Function, Opcode};

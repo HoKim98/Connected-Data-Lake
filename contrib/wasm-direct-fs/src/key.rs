@@ -21,15 +21,23 @@ fn compress(state: &mut [u32; 8], bytes: &[u8]) {
 }
 
 /// A running SHA-256 over the bytes of one object.
-pub(crate) struct ContentKey {
+#[derive(Clone)]
+pub struct ContentKey {
     state: [u32; 8],
     block: [u8; BLOCK],
     filled: usize,
     total: u64,
 }
 
+impl Default for ContentKey {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ContentKey {
-    pub(crate) const fn new() -> Self {
+    /// An empty running sum.
+    pub const fn new() -> Self {
         Self {
             state: INITIAL,
             block: [0; BLOCK],
@@ -38,7 +46,8 @@ impl ContentKey {
         }
     }
 
-    pub(crate) fn update(&mut self, mut bytes: &[u8]) {
+    /// Feeds the next piece.
+    pub fn update(&mut self, mut bytes: &[u8]) {
         self.total = self
             .total
             .wrapping_add(u64::try_from(bytes.len()).unwrap_or(u64::MAX));
@@ -64,7 +73,7 @@ impl ContentKey {
 
     /// The 32 key bytes: the padded final blocks, then the state words in
     /// big-endian order.
-    pub(crate) fn finish(mut self) -> [u8; 32] {
+    pub fn finish(mut self) -> [u8; 32] {
         let mut tail = [0u8; 2 * BLOCK];
         tail[..self.filled].copy_from_slice(&self.block[..self.filled]);
         tail[self.filled] = 0x80;
@@ -86,7 +95,7 @@ impl ContentKey {
     }
 
     /// The key of one whole object.
-    pub(crate) fn of(bytes: &[u8]) -> [u8; 32] {
+    pub fn of(bytes: &[u8]) -> [u8; 32] {
         let mut key = Self::new();
         key.update(bytes);
         key.finish()

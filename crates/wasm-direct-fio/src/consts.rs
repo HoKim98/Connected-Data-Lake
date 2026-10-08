@@ -4,7 +4,7 @@ use core::mem;
 
 use crate::WasmDirectOptions;
 
-/// The deepest queue a job may ask for.
+/// The deepest queue a job asks for.
 pub(crate) const MAX_IODEPTH: u16 = (u16::MAX >> 1).next_power_of_two();
 
 /// Where the namespace field stands inside the option block `fio` fills.

@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -38,6 +37,7 @@ wasm-direct-core = { workspace = true, features = ["alloc"] }
 wasm-direct-http = { workspace = true }
 
 # Core
+aws-sign-v4 = { workspace = true }
 hex = { workspace = true, features = ["alloc"] }
 itertools = { workspace = true, features = ["use_alloc"] }
 jiff = { workspace = true, features = ["alloc"] }

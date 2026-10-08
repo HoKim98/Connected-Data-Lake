@@ -20,7 +20,7 @@ use crate::{config::Config, harmony::Harmony, tokenizer::OfficialTokenizer};
 
 /// The gate scale of `GptOssExperts`.
 const ALPHA: f64 = 1.702;
-/// The smallest finite bfloat16, the additive mask of a refused position.
+/// The smallest finite bfloat16, the additive mask of a masked position.
 const MASKED: f64 = -3.3895313892515355e38;
 
 /// One published tensor in resident memory: its view.
@@ -947,7 +947,7 @@ impl Decode {
         self.run(model, core::slice::from_ref(&token))
     }
 
-    /// Greedy selection under the Harmony grammar: the tokens it refuses take
+    /// Greedy selection under the Harmony grammar: the tokens it masks take
     /// `-inf` (`scores.masked_fill(~allowed, -inf)`), then
     /// `next_tokens = torch.argmax(next_token_scores, dim=-1)`.
     pub fn select_token(&mut self, harmony: &Harmony) -> Option<usize> {

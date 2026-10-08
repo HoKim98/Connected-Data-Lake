@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }
@@ -26,7 +25,11 @@ std = ["polytime-core/std", "wasm-direct-core/std"]
 tracing = ["wasm-direct-core/tracing"]
 
 [dependencies]
-clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "env",
+    "std",
+] }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 wasm-direct-core = { workspace = true }

@@ -7,18 +7,9 @@
 
 use ::criterion::{Criterion, criterion_group, criterion_main};
 use ::polytime_frontend_cranelift::{
-    CraneliftFrontend, Frontend, Options, Shape, shape, source,
+    CraneliftFrontend, Frontend, Options, Shape, scenario::SCENARIOS, shape,
+    source,
 };
-
-use self::fixtures::SCENARIOS;
-
-/// The source units this benchmark times, read from where they live.
-///
-/// A frontend ships a translator and not a table of bodies to translate, so
-/// the fixtures are the emission suite's and this includes that file rather
-/// than keeping a second copy that would drift from it.
-#[path = "../tests/fixtures.rs"]
-mod fixtures;
 
 const SHAPE_CAPACITY: usize = 8;
 

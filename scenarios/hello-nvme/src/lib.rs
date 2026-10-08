@@ -1,7 +1,13 @@
 //! NVMe read commands through an epipe between two guest elements.
+#![expect(
+    incomplete_features,
+    reason = "`generic_const_exprs` carries the compiler's unfinished mark; \
+the element arrays of the epipe elements use it"
+)]
 #![feature(const_default)]
 #![feature(const_trait_impl)]
 #![feature(derive_const)]
+#![feature(generic_const_exprs)]
 #![feature(ptr_metadata)]
 #![feature(type_alias_impl_trait)]
 #![no_std]
@@ -260,8 +266,8 @@ async fn bench_epipe_with_nvme_cmd() -> Result<()> {
                 DMA_BUFFER_SIZE,
             )?)
             .into_dyn()
-        },
-        _ => { DMABuf::anonymous(DMA_BUFFER_SIZE)?.into_dyn() },
+        }
+        _ => DMABuf::anonymous(DMA_BUFFER_SIZE)?.into_dyn(),
     };
 
     // create an interpreter

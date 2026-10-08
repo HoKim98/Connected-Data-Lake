@@ -28,7 +28,7 @@ use crate::{
 type State<'g> = (&'g str, bool, Option<&'g str>);
 
 /// One hop of a path.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PathHop {
     pub from: String,
     pub to: String,
@@ -44,7 +44,7 @@ pub struct PathHop {
 }
 
 /// The way between two vertices.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Path {
     pub from: String,
     pub to: String,

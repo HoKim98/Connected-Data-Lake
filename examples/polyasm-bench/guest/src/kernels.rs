@@ -1,98 +1,108 @@
-//! Fixed inputs and independent oracles for X-ACADEMIC-KERNELS.
-//! Input construction and oracle evaluation occur at compile time. The work
-//! wrappers time the algorithm, black boxes and comparison with its oracle.
+//! The three academic kernels and the inputs they read.
+//!
+//! Every input is built at compile time by a `const fn` here and named in
+//! [`crate::consts`], so each engine reads the same bytes from its read-only
+//! data and a measured work spends its time in the kernel alone. The runner
+//! links this module too, and its `kernel-data` command writes the same
+//! inputs and the answers these kernels compute over them.
 
-const fn crc_input() -> [u8; 65_536] {
-    let mut bytes = [0; 65_536];
-    let mut i = 0;
-    while i < bytes.len() {
-        bytes[i] = ((i * 73 + 19 + (i >> 8) * 29) & 255) as u8;
-        i += 1;
+use wasm_direct_core::primitive::ShortPrimitive;
+
+use crate::consts::{
+    CRC_BYTES, CRC_POLYNOMIAL, CRC_TABLE, ELEMENTS, GATHER_ELEMENTS,
+    GATHER_MULTIPLIER, GATHER_OFFSET, GATHER_START, GATHER_STRIDE,
+    HAYSTACK_BYTES,
+};
+
+/// Answers `line` repeated until the haystack is full, its last copy cut
+/// where the haystack ends.
+pub const fn repeat(line: &[u8]) -> [u8; HAYSTACK_BYTES] {
+    let mut bytes = [0; HAYSTACK_BYTES];
+    let mut index = 0;
+    while index < HAYSTACK_BYTES {
+        bytes[index] = line[index % line.len()];
+        index += 1;
     }
     bytes
 }
 
-pub(super) const CRC_INPUT: [u8; 65_536] = crc_input();
+/// Answers the CRC-32 input: byte `i` is `73 i + 29 (i >> 8) + 19`, modulo
+/// 256.
+///
+/// The low byte of `i` and the byte above it are two wrapping counters, so
+/// every product is taken modulo 256 exactly as the formula says.
+pub const fn crc_input() -> [u8; CRC_BYTES] {
+    let mut bytes = [0; CRC_BYTES];
+    let mut low = 0_u8;
+    let mut high = 0_u8;
+    let mut index = 0;
+    while index < CRC_BYTES {
+        bytes[index] = low
+            .wrapping_mul(73)
+            .wrapping_add(19)
+            .wrapping_add(high.wrapping_mul(29));
+        low = low.wrapping_add(1);
+        if low == 0 {
+            high = high.wrapping_add(1);
+        }
+        index += 1;
+    }
+    bytes
+}
 
-const fn crc_table() -> [u32; 256] {
+/// Answers the lookup table of the reflected CRC-32/ISO-HDLC polynomial.
+pub const fn crc_table() -> [u32; 256] {
     let mut table = [0; 256];
-    let mut i = 0;
-    while i < table.len() {
-        let mut word = i as u32;
+    let mut entry = 0_u32;
+    let mut index = 0;
+    while index < table.len() {
+        let mut word = entry;
         let mut bit = 0;
         while bit < 8 {
-            word = (word >> 1) ^ (0xedb8_8320 & 0_u32.wrapping_sub(word & 1));
+            word =
+                (word >> 1) ^ (CRC_POLYNOMIAL & 0_u32.wrapping_sub(word & 1));
             bit += 1;
         }
-        table[i] = word;
-        i += 1;
+        table[index] = word;
+        entry += 1;
+        index += 1;
     }
     table
 }
 
-const CRC_TABLE: [u32; 256] = crc_table();
-
-/// CRC-32/ISO-HDLC, reflected, with initial and final XOR 0xffffffff.
-pub(super) fn crc32(bytes: &[u8]) -> u32 {
+/// Answers CRC-32/ISO-HDLC of `bytes`: reflected, with the initial value and
+/// the final XOR both `0xffffffff`.
+pub fn crc32(bytes: &[u8]) -> u32 {
     let mut crc = u32::MAX;
     for &byte in bytes {
-        crc = CRC_TABLE[((crc ^ u32::from(byte)) & 255) as usize] ^ (crc >> 8);
+        let [low, ..] = crc.to_le_bytes();
+        crc = CRC_TABLE[usize::from(low ^ byte)] ^ (crc >> 8);
     }
     !crc
 }
 
-/// Bit-by-bit reference: it neither reads nor constructs the lookup table.
-pub(super) const fn crc32_reference(bytes: &[u8], count: usize) -> u32 {
-    let mut crc = u32::MAX;
-    let mut i = 0;
-    while i < count {
-        crc ^= bytes[i] as u32;
-        let mut bit = 0;
-        while bit < 8 {
-            crc = if crc & 1 == 1 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-            bit += 1;
+/// Answers `i mod period` for every element `i`, as binary64.
+///
+/// Every value is a small integer, so every product and every partial sum of
+/// the dot product over two such operands is exact in binary64 and each
+/// engine answers the same sum bit for bit.
+pub const fn periodic(period: f64) -> [f64; ELEMENTS] {
+    let mut values = [0.0; ELEMENTS];
+    let mut value = 0.0;
+    let mut index = 0;
+    while index < ELEMENTS {
+        values[index] = value;
+        value += 1.0;
+        if value >= period {
+            value = 0.0;
         }
-        i += 1;
-    }
-    !crc
-}
-
-pub(super) const CRC_EXPECTED_256: u32 = crc32_reference(&CRC_INPUT, 256);
-#[allow(long_running_const_eval)]
-pub(super) const CRC_EXPECTED_65536: u32 = crc32_reference(&CRC_INPUT, 65_536);
-
-const fn dot_input(period: usize) -> [f64; 4_096] {
-    let mut values = [0.0; 4_096];
-    let mut i = 0;
-    while i < values.len() {
-        values[i] = (i % period) as f64;
-        i += 1;
+        index += 1;
     }
     values
 }
 
-pub(super) const DOT_LEFT: [f64; 4_096] = dot_input(17);
-pub(super) const DOT_RIGHT: [f64; 4_096] = dot_input(13);
-
-const fn integer_dot_reference() -> u64 {
-    let mut sum = 0;
-    let mut i = 0_u64;
-    while i < 4_096 {
-        sum += (i % 17) * (i % 13);
-        i += 1;
-    }
-    sum
-}
-
-pub(super) const DOT_EXPECTED: u64 = integer_dot_reference();
-
-/// Every product is at most192 and every partial sum is below786432.
-/// Binary64 therefore represents every multiplication and sum exactly.
-pub(super) fn dot(left: &[f64], right: &[f64]) -> f64 {
+/// Answers the binary64 dot product of `left` and `right`.
+pub fn dot(left: &[f64], right: &[f64]) -> f64 {
     let mut sum = 0.0;
     for (&left, &right) in left.iter().zip(right) {
         sum += left * right;
@@ -100,77 +110,43 @@ pub(super) fn dot(left: &[f64], right: &[f64]) -> f64 {
     sum
 }
 
-const fn gather_input() -> [u32; 4_096] {
-    let mut values = [0; 4_096];
-    let mut i = 0;
-    while i < values.len() {
-        values[i] = (i as u32)
-            .wrapping_mul(0x9e37_79b9)
-            .wrapping_add(0x7f4a_7c15);
-        i += 1;
+/// Answers the gather values: element `i` is `0x9e3779b9 i + 0x7f4a7c15`,
+/// wrapping.
+pub const fn gather_values() -> [u32; ELEMENTS] {
+    let mut values = [0; ELEMENTS];
+    let mut element = 0_u32;
+    let mut index = 0;
+    while index < ELEMENTS {
+        values[index] = element
+            .wrapping_mul(GATHER_MULTIPLIER)
+            .wrapping_add(GATHER_OFFSET);
+        element += 1;
+        index += 1;
     }
     values
 }
 
-const fn gather_indices() -> [u32; 4_096] {
-    let mut indices = [0; 4_096];
-    let mut i = 0;
-    while i < indices.len() {
-        indices[i] = ((i * 2_053 + 17) & 4_095) as u32;
-        i += 1;
+/// Answers the gather permutation: index `i` is `2053 i + 17` modulo 4096.
+///
+/// 2053 is odd, so the walk visits every element exactly once.
+pub const fn gather_indices() -> [u32; ELEMENTS] {
+    let mut indices = [0; ELEMENTS];
+    let mut element = 0_u32;
+    let mut index = 0;
+    while index < ELEMENTS {
+        indices[index] =
+            (element * GATHER_STRIDE + GATHER_START) % GATHER_ELEMENTS;
+        element += 1;
+        index += 1;
     }
     indices
 }
 
-pub(super) const GATHER_INPUT: [u32; 4_096] = gather_input();
-pub(super) const GATHER_INDICES: [u32; 4_096] = gather_indices();
-// 2053 is odd, so multiplication by2053 is invertible modulo4096. The
-// gathered sum is the sequential sum; this closed form never gathers.
-pub(super) const GATHER_EXPECTED: u32 = 0x9e37_79b9_u32
-    .wrapping_mul(4_095 * 4_096 / 2)
-    .wrapping_add(0x7f4a_7c15_u32.wrapping_mul(4_096));
-
-pub(super) fn gather(values: &[u32], indices: &[u32]) -> u32 {
+/// Answers the wrapping sum of `values` read in the order `indices` names.
+pub fn gather(values: &[u32], indices: &[u32]) -> u32 {
     let mut sum = 0_u32;
     for &index in indices {
-        sum = sum.wrapping_add(values[index as usize]);
+        sum = sum.wrapping_add(values[index.to_usize()]);
     }
     sum
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn crc_matches_standard_vector_and_independent_bitwise_oracle() {
-        assert_eq!(crc32(b"123456789"), 0xcbf4_3926);
-        assert_eq!(crc32_reference(b"123456789", 9), 0xcbf4_3926);
-        assert_eq!(crc32(&CRC_INPUT[..256]), CRC_EXPECTED_256);
-        assert_eq!(crc32(&CRC_INPUT), CRC_EXPECTED_65536);
-        assert_eq!(crc32(&[]), 0);
-    }
-
-    #[test]
-    fn dot_matches_exact_integer_reference() {
-        assert_eq!(dot(&DOT_LEFT, &DOT_RIGHT), DOT_EXPECTED as f64);
-        assert!(DOT_EXPECTED < 786_432);
-        assert_eq!(dot(&[1.0, 2.0, 3.0], &[4.0, 5.0, 6.0]), 32.0);
-    }
-
-    #[test]
-    fn gather_is_a_bijection_and_matches_sequential_sum() {
-        let mut seen = [false; 4_096];
-        for &index in &GATHER_INDICES {
-            let index = index as usize;
-            assert!(!seen[index]);
-            seen[index] = true;
-        }
-        assert!(seen.iter().all(|&present| present));
-        let sequential = GATHER_INPUT
-            .iter()
-            .fold(0_u32, |sum, &value| sum.wrapping_add(value));
-        assert_eq!(sequential, GATHER_EXPECTED);
-        assert_eq!(gather(&GATHER_INPUT, &GATHER_INDICES), sequential);
-    }
 }

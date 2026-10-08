@@ -8,7 +8,8 @@ use std::{
     time::Instant,
 };
 
-use clap::Parser;
+use clap::{ArgAction, ArgMatches, CommandFactory, FromArgMatches, Parser};
+use wasm_direct_dylib_polytime::PolytimeLaneBuilder;
 use wasm_direct_fs::store::Store;
 
 mod initrd;
@@ -76,12 +77,47 @@ struct Arguments {
     /// Memory of the VM in MiB.
     #[arg(long, default_value_t = 2048)]
     memory_mib: u64,
+    /// PolyASM lane the worker opens the guest on.
+    #[command(flatten)]
+    lane: PolytimeLaneBuilder,
+    /// Lane settings of this run as command-line words of the worker and of
+    /// the runner inside the VM.
+    #[arg(skip)]
+    lane_words: Vec<String>,
+}
+
+/// Answers every lane setting `matches` received from the command line or
+/// the environment as command-line words.
+fn lane_words(matches: &ArgMatches) -> Vec<String> {
+    let mut words = Vec::new();
+    for arg in PolytimeLaneBuilder::command().get_arguments() {
+        let id = arg.get_id().as_str();
+        let Some(long) = arg.get_long() else {
+            continue;
+        };
+        if matches.value_source(id).is_none_or(|source| {
+            source == clap::parser::ValueSource::DefaultValue
+        }) {
+            continue;
+        }
+        if matches!(arg.get_action(), ArgAction::SetTrue) {
+            if matches.get_flag(id) {
+                words.push(format!("--{long}"));
+            }
+            continue;
+        }
+        for value in matches.get_raw(id).into_iter().flatten() {
+            words.push(format!("--{long}={}", value.to_string_lossy()));
+        }
+    }
+    words
 }
 
 /// Runs the guest in a worker process fed `input` and answers its stdout and
 /// its log.
 fn run_guest(args: &Arguments, input: &[u8]) -> io::Result<(Vec<u8>, String)> {
-    let mut command = Command::new(std::env::current_exe()?);
+    let mut command =
+        Command::new(wasm_direct_example_base::current_executable()?);
     command
         .arg("--worker")
         .arg("--guest")
@@ -90,7 +126,12 @@ fn run_guest(args: &Arguments, input: &[u8]) -> io::Result<(Vec<u8>, String)> {
         .arg(&args.store)
         .arg("--goal")
         .arg(args.goal.to_string())
-        .env("POLYTIME_NPU_WAIT", "1");
+        .args(
+            args.lane_words
+                .iter()
+                .filter(|word| *word != "--polytime-npu-wait"),
+        )
+        .arg("--polytime-npu-wait");
     if let Some(count) = args.npu_count {
         command.arg("--npu-count").arg(count.to_string());
     }
@@ -246,7 +287,7 @@ fn run(args: Arguments) -> io::Result<()> {
         "output_bytes": native.len(), "bytes_equal": equal, "device_calls": device_calls,
         "baseline": "native operator body", "performance": performance,
         "performance_at_least_native": at_least_native, "native_over_polyasm": speedup,
-        "lane": "aot", "emitter": "llvm", "goal": args.goal, "works": works,
+        "lane": args.lane.mode().name(), "emitter": "llvm", "goal": args.goal, "works": works,
         "npu_count": args.npu_count, "npu_indices": args.npu_indices,
         "native_ns": native_ns.to_string(), "polyasm_ns": guest_ns,
         "native_per_call_ns": native_ns as f64 / args.repeats as f64,
@@ -297,7 +338,11 @@ fn publish_result(
 
 /// Runs the experiment and answers its exit status.
 fn main() -> ExitCode {
-    match run(Arguments::parse()) {
+    let matches = Arguments::command().get_matches();
+    let mut args = Arguments::from_arg_matches(&matches)
+        .unwrap_or_else(|error| error.exit());
+    args.lane_words = lane_words(&matches);
+    match run(args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             ::wasm_direct_core::tracing::error!(%error, "the operators run failed");

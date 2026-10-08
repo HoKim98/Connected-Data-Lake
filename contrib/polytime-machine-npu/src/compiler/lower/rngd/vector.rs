@@ -736,7 +736,7 @@ struct Run {
 /// A scalar operand: a constant's FP32 or I32 bits, or the one element of a
 /// uniform port the call loads.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Scalar {
+pub(crate) enum Scalar {
     Bits(u32),
     Port(usize),
     Half(usize, u32),

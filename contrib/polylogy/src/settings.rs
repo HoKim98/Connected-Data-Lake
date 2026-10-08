@@ -15,7 +15,7 @@ use crate::Result;
 pub use crate::consts::settings::{CONFIG_PATH, HOLDER_IMAGE};
 
 /// The fields of this crate.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Own {
     /// Gateways (`address:port`) of the other polylogy nodes; their graphs
@@ -28,7 +28,7 @@ pub struct Own {
 }
 
 /// What the global namespace merges and how its claims hold.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct NamespaceOptions {
     /// `cluster` merges the graph of every peer gateway; `local` keeps this
@@ -70,7 +70,7 @@ impl Default for NamespaceOptions {
 }
 
 /// The node agent (the kubelet role).
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Agent {
     /// The Kubernetes node name; absent takes the host name.

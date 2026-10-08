@@ -69,7 +69,7 @@ flags: bit0 `ic iallu`, bit1 upload 목록 `dc ivac`, bit2 본문 건너뜀, bit
 
 내린 granule은 64 B 단위로 host와 비교해 다른 블록만 guest memory에 쓴다. 읽기 전용 page와 native 주소 표시가 가리킨 page는 그대로 남는다.
 
-`POLYTIME_NPU=device`(기본): `runtime::linear::LinearResident`가 `backend::sessions(1, 1, ..)`의 plan group으로 카드를 잡고 cluster의 가장 낮은 PE 하나로 own bootstrap을 올리고, 영역을 1 GiB 정렬로 잡고 guest block을 0으로 채운다. `POLYTIME_NPU=emulate`(기능 `npu-emulate`): `polytime-pe-emulate`의 Unicorn PE가 같은 launcher를 돌린다. 평면 메모리라 cache 유지 flag는 꺼진다.
+`runtime::linear::LinearResident`가 `backend::sessions(1, 1, ..)`의 plan group으로 카드를 잡고 cluster의 가장 낮은 PE 하나로 own bootstrap을 올리고, 영역을 1 GiB 정렬로 잡고 guest block을 0으로 채운다.
 
 ## 일관성 (`offload/linear.rs`)
 

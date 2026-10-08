@@ -1,8 +1,8 @@
 //! What one compilation did, carried in the image it wrote.
 //!
-//! A generator that answers only a length has nowhere to say what it removed,
-//! so the counts travel in the emitted image's own header. Reading them back
-//! is reading the object, not asking the compiler to remember.
+//! A generator that answers a length alone has zero room to say what it
+//! removed, so the counts travel in the emitted image's own header. Reading
+//! them back is reading the object, apart from asking the compiler to remember.
 
 pub use crate::consts::{BYTES, FIELDS};
 
@@ -31,32 +31,31 @@ pub struct Metrics {
     pub loads_forwarded: u32,
     /// How many stores are overwritten before anything read them.
     pub stores_removed: u32,
-    /// How many loops are rewritten to test at their bottom.
+    /// How many loops are rewritten to check their condition at their bottom.
     pub loops_rotated: u32,
     /// How many of those loops are guarded by a branch against an immediate.
     ///
-    /// The half of [`Self::loops_rotated`] that a hand-written inverse table
-    /// could not reach. That table named fourteen branch rows and the
-    /// registry declares fifty-four, and the forty it left out are the ones
-    /// comparing a register against a constant — so this is exactly what
-    /// asking the registry for the relation bought, counted where the
-    /// relation is asked rather than where its rows appear.
+    /// The half of [`Self::loops_rotated`] that the registry's relation
+    /// reaches beyond the fourteen branch rows a hand-written inverse
+    /// table named. The registry declares fifty-four, and the forty beyond
+    /// those fourteen are the ones comparing a register against a
+    /// constant, so this is exactly what asking the registry for the
+    /// relation buys, counted where the relation is asked.
     pub loops_rotated_against_an_immediate: u32,
     /// How many moves named their own destination.
     pub moves_removed: u32,
-    /// How many steps nothing in their body could reach.
+    /// How many steps sit outside every path from their body's entry.
     pub unreachable_removed: u32,
     /// How many turns stopped carrying their counter through a second
     /// register.
     ///
-    /// A turn that computes into one register and copies into another pays
-    /// the copy on every turn, and the register file is memory: the copy is a
-    /// store and the next turn's read of it is a load that has to wait for
-    /// that store. So the count is not one instruction a turn, it is one
-    /// store-to-load wait a turn, and the wait is what the turn's length is
-    /// made of.
+    /// A turn that computes into one register and copies into another pays the
+    /// copy on every turn, and the register file is memory: the copy is a
+    /// store and the next turn's read of it is a load that waits for that
+    /// store. So the count is one store-to-load wait a turn, and the wait
+    /// is what the turn's length is made of.
     pub carried_copies_coalesced: u32,
-    /// How many branches took over the jump that stood behind them.
+    /// How many branches take over the jump standing behind them.
     ///
     /// A branch that leaps over an unconditional jump to the very step that
     /// jump is followed by says the same thing as the opposite branch to the
@@ -66,32 +65,31 @@ pub struct Metrics {
     /// How many values stopped being computed into a register only to be
     /// copied out of it.
     ///
-    /// Counted apart from [`Self::carried_copies_coalesced`] and never added
-    /// to it. That one closes a turn and stops every body that calls; this
-    /// one reads two adjacent steps and reaches the bodies that call, which
-    /// is where an allocating scenario spends its time. Two counts that moved
-    /// together would say nothing about which of the two reached a body.
+    /// Counted apart from [`Self::carried_copies_coalesced`], in a field of
+    /// its own. That one closes a turn and stops at every body that calls;
+    /// this one reads two adjacent steps and reaches the bodies that call,
+    /// which is where an allocating scenario spends its time. Two separate
+    /// counts are what say which of the two reached a body.
     pub defined_copies_coalesced: u32,
     /// How many steps wrote a register nothing went on to read.
     ///
-    /// Not a count of instructions saved but of *steps* removed, and a step
-    /// removed is every instruction the emission would have spelled for it.
-    /// The register file is memory, so the smallest of them is a store to an
-    /// address no load ever names.
+    /// A count of *steps* removed, and a step removed is every instruction the
+    /// emission would have spelled for it. The register file is memory, so the
+    /// smallest of them is a store to an address every load leaves unnamed.
     pub dead_definitions_removed: u32,
     /// How many comparisons stopped answering into a register a branch then
-    /// tested.
+    /// read.
     ///
     /// The register file is memory, so a comparison whose only reader is the
     /// branch behind it costs a condition set, a widening, a store, a load
-    /// and a test before the transfer it exists for — and the store-to-load
-    /// wait in the middle of that is the length of the pair. Fused, the two
-    /// rows are a compare and a jump.
+    /// and a comparison before the transfer it exists for — and the
+    /// store-to-load wait in the middle of that is the length of the pair.
+    /// Fused, the two rows are a compare and a jump.
     ///
-    /// Counted apart from [`Self::branches_folded`] and never added to it.
-    /// That one takes a *second transfer* out of a pair of transfers; this
-    /// one takes a register out of a comparison and its branch, and the two
-    /// reach different shapes.
+    /// Counted apart from [`Self::branches_folded`], in a field of its own.
+    /// That one takes a *second transfer* out of a pair of transfers; this one
+    /// takes a register out of a comparison and its branch, and the two reach
+    /// different shapes.
     pub comparisons_branched: u32,
 }
 

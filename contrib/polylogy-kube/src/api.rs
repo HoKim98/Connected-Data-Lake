@@ -32,7 +32,7 @@ use crate::{
 };
 
 /// The HTTP method of a request.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Method {
     Get,
     Head,
@@ -203,7 +203,7 @@ impl Reply {
 }
 
 /// The settings and the instant one request runs with.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub struct Ctx<'a> {
     pub settings: &'a Settings,
     pub now: Instant,
@@ -1310,7 +1310,7 @@ fn finish_update(
         json::set(
             &mut merged,
             &["status"],
-            next.get("status").cloned().unwrap_or(json!({})),
+            next.get("status").cloned().unwrap_or_else(|| json!({})),
         );
         next = merged;
     } else {
@@ -1536,7 +1536,7 @@ pub fn delete(
     let is_pod = resource.group.is_empty() && resource.kind == "Pod";
     let mut finalizers = json::finalizers(&current);
     if resource.group.is_empty() && resource.kind == "Namespace" {
-        let mut next = current.clone();
+        let mut next = current;
         if !json::deleting(&next) {
             json::object_mut(&mut next, &["metadata"])
                 .insert("deletionTimestamp".to_string(), json!(ctx.now.time()));
@@ -1591,12 +1591,12 @@ pub fn delete(
         if is_pod && options.grace == Some(0) && finalizers.is_empty() {
             return Ok(store.delete(key).unwrap_or(current));
         }
-        let mut next = current.clone();
+        let mut next = current;
         json::set_finalizers(&mut next, &finalizers);
         return Ok(store.put(key, next));
     }
     if waits_for_agent || !finalizers.is_empty() {
-        let mut next = current.clone();
+        let mut next = current;
         let meta = json::object_mut(&mut next, &["metadata"]);
         let stamp = if waits_for_agent {
             ctx.now.plus_secs(grace)

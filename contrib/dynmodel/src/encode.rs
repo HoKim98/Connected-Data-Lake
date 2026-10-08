@@ -1,25 +1,37 @@
 //! Incremental Qwen byte-level BPE over text and explicit token fragments.
 
+use core::ops::Range;
+
+use wasm_direct_core::math::consts::{ONE, ZERO};
+
 use crate::{
     bpe,
     chat::Part,
     pretoken::{Class, Pieces},
 };
-use core::ops::Range;
-use wasm_direct_core::math::consts::{ONE, ZERO};
 
 /// Caller-owned buffers. Text capacity covers the largest consecutive run of
 /// text fragments; merge capacity covers its largest pre-tokenized piece.
 pub struct Workspace<'a> {
+    /// The joined text of consecutive text fragments.
     pub text: &'a mut [u8],
+
+    /// The merge workspace of one pre-tokenized piece.
     pub merges: &'a mut [Option<Range<usize>>],
+
+    /// The encoded token IDs.
     pub tokens: &'a mut [Option<usize>],
 }
 
 /// The classifier, merge ranking and vocabulary lookup an encoder applies.
 pub struct Policy<C, R, V> {
+    /// The character classifier the pre-tokenizer segments with.
     pub classify: C,
+
+    /// The merge ranking `bpe::merge` reads.
     pub rank: R,
+
+    /// The lookup from merged bytes to token ID.
     pub vocabulary: V,
 }
 
@@ -50,6 +62,7 @@ where
         }
     }
 
+    /// Segments, merges and looks up the pending text.
     fn flush(&mut self) -> Option<()> {
         let mut count = self.count?;
         let text =

@@ -49,7 +49,7 @@ pub struct Format {
     pub block: Option<Block>,
 }
 
-const fn float(
+pub(crate) const fn float(
     name: &'static str,
     exponent: u8,
     mantissa: u8,
@@ -70,7 +70,7 @@ const fn float(
     }
 }
 
-const fn integer(
+pub(crate) const fn integer(
     name: &'static str,
     bits: u8,
     signed: bool,

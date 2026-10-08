@@ -236,12 +236,12 @@ pub fn of(function: &Function) -> Result<Shape> {
 ///
 /// The answers are written into `shapes` in record order and the count
 /// returned, so a caller with a fixed array never allocates to ask.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "clif_read_shapes",
-    level = tracing::Level::INFO,
+    level = Level::INFO,
     skip(image, shapes),
     err(Display),
-))]
+)]
 pub fn read(image: &Image, shapes: &mut [Shape]) -> Result<usize> {
     let functions = image.functions();
     if shapes.len() < functions.len() {
@@ -257,12 +257,12 @@ pub fn read(image: &Image, shapes: &mut [Shape]) -> Result<usize> {
 }
 
 /// Reads what a whole image is.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "clif_total_shape",
-    level = tracing::Level::INFO,
+    level = Level::INFO,
     skip(image),
     err(Display),
-))]
+)]
 pub fn total(image: &Image) -> Result<Shape> {
     let mut shape = Shape::default();
     for function in image.functions() {

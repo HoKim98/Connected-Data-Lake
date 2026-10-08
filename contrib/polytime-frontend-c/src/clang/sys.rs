@@ -2,14 +2,14 @@
 //!
 //! Clang's index API is a stable C ABI with a small surface, so the frontend
 //! declares the part of it that a lowering needs and opens the library at run
-//! time. Nothing is generated at build time and nothing is linked, which is
-//! what lets one built artifact run against whichever `libclang` the host
-//! carries, the path is [`crate::Options::libclang`], not a link line.
+//! time. The build generates nothing and links nothing, which is what lets one
+//! built artifact run against whichever `libclang` the host carries: the path
+//! is [`crate::Options::libclang`], in place of a link line.
 //!
 //! Every type here mirrors a `clang-c` declaration exactly. The structs are
 //! `repr(C)` and are passed and answered by value, which is how the C API
-//! spells them; nothing in this module interprets their fields, because their
-//! contents are clang's and only clang's.
+//! spells them; this module leaves their fields uninterpreted, because their
+//! contents are clang's alone.
 
 use ::core::ffi::{c_char, c_double, c_int, c_longlong, c_uint, c_void};
 
@@ -55,7 +55,7 @@ impl CXCursor {
     /// Answers the kind tag clang gave this cursor.
     ///
     /// The one field of a cursor that is clang's public reading of it; the
-    /// rest is clang's private state and is never read here.
+    /// rest is clang's private state and stays unread here.
     #[inline]
     #[must_use]
     pub const fn kind(self) -> c_int {
@@ -104,7 +104,7 @@ pub struct CXUnsavedFile {
     /// The name the parser gives this buffer in diagnostics.
     pub filename: *const c_char,
 
-    /// The buffer itself, which need not be terminated.
+    /// The buffer itself, terminated or unterminated alike.
     pub contents: *const c_char,
 
     /// How many bytes of `contents` are the source.
@@ -128,20 +128,20 @@ macro_rules! library {
     )+) => {
         /// Every libclang entry point this frontend calls, resolved once.
         ///
-        /// One struct of function pointers, and no link-time
-        /// dependency, so a missing symbol is a refusal naming the symbol
+        /// One struct of function pointers, with zero link-time
+        /// dependencies, so a missing symbol is a stop naming the symbol
         /// while the process still starts.
         ///
         /// # Why the methods below are safe
         ///
         /// Each is one call through a pointer this struct resolved from a
         /// `libclang` by the symbol's own name, with a signature declared
-        /// here to mirror `clang-c`'s. What could make such a call unsound
-        /// is passing a handle libclang did not answer, and that cannot be
-        /// arranged from outside this module: [`CXCursor`], [`CXType`],
-        /// [`CXString`], [`CXSourceLocation`] and [`CXSourceRange`] carry no
-        /// public field and no public constructor, so the only way to hold
-        /// one is to be answered it by a call through a `Library`.
+        /// here to mirror `clang-c`'s. What would make such a call unsound
+        /// is passing a handle libclang left unanswered, and this module
+        /// alone holds the means to make one: [`CXCursor`], [`CXType`],
+        /// [`CXString`], [`CXSourceLocation`] and [`CXSourceRange`] carry
+        /// zero public fields and zero public constructors, so the one way to
+        /// hold one is to be answered it by a call through a `Library`.
         /// [`crate::clang::Unit`] owns one `Library` and every handle it
         /// holds came from that one, which is the whole of the invariant.
         pub struct Library {
@@ -216,7 +216,7 @@ macro_rules! library {
                 Ok(Self { handle, $($field,)+ })
             }
 
-            /// Answers the opened object, so a caller may keep it alive.
+            /// Answers the opened object, so a caller keeps it alive.
             #[inline]
             pub const fn handle(&self) -> &::libloading::Library {
                 &self.handle
@@ -224,12 +224,19 @@ macro_rules! library {
 
             $(
                 $(#[$note])*
+                #[allow(
+                    clippy::not_unsafe_ptr_arg_deref,
+                    clippy::too_many_arguments,
+                    reason = "each entry point mirrors the C declaration \
+                              `clang-c` states, pointer arguments and \
+                              argument count alike"
+                )]
                 #[inline]
                 pub fn $field(&self, $($argument: $ty),*) $(-> $answer)? {
                     // SAFETY: see the type's own documentation. Every handle
                     // argument is answered by a call through a `Library`
-                    // and cannot are made any other way, and the
-                    // signature mirrors the one `clang-c` declares.
+                    // alone, and the signature mirrors the one `clang-c`
+                    // declares.
                     unsafe { (self.$field)($($argument),*) }
                 }
             )+

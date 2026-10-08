@@ -118,7 +118,7 @@ fn bind(
         &["status", "capacity"],
         json::at(&volume, &["spec", "capacity"])
             .cloned()
-            .unwrap_or(json!({})),
+            .unwrap_or_else(|| json!({})),
     );
     store.put(claim_key, claim);
 }

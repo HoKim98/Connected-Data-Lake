@@ -1,3 +1,5 @@
+//! Speech recognition over a ring of audio chunks.
+
 use std::{collections::VecDeque, fmt, io, str::FromStr};
 
 use whisper_rs::{
@@ -6,15 +8,28 @@ use whisper_rs::{
 };
 
 use crate::{
-    consts::asr::{PREFIX_CPU, PREFIX_GPU},
-    segment::{Segment, SpecialTokenIds},
+    consts::asr::{
+        DEFAULT_BUF_SIZE, DEFAULT_CHUNK_SIZE, DEFAULT_MIN_SEGMENT_MS,
+        DEFAULT_SAMPLE_RATE, DEFAULT_WHISPER_MODEL_PATH, PREFIX_CPU,
+        PREFIX_GPU,
+    },
+    segment::{Segment, SpecialTokenIds, parse_whisper_segment},
 };
 
+/// An [`io::ErrorKind::InvalidInput`] error with `error` as its words.
+fn invalid_input(error: impl Into<String>) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, error.into())
+}
+
+/// The segments one step of the recognizer closes.
 #[derive(Clone, Debug)]
-#[cfg_attr(feature = "serde", derive(::serde::Deserialize, ::serde::Serialize))]
+#[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 pub struct AutomaticSpeechRecognitionOutput {
+    /// The closed segments, in order.
     pub segments: Vec<Segment>,
+    /// The millisecond the heard window starts at.
     pub t0: i64,
+    /// The millisecond the heard window ends at.
     pub t1: i64,
 }
 
@@ -24,10 +39,13 @@ impl fmt::Display for AutomaticSpeechRecognitionOutput {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+/// The device whisper runs on: `cpu`, or `gpu:<index>`.
+#[derive(Copy, Clone, Debug, Default)]
 pub enum AutomaticSpeechRecognitionDevice {
+    /// The CPU.
     #[default]
     Cpu,
+    /// The GPU at this index.
     Gpu(i32),
 }
 
@@ -39,23 +57,17 @@ impl FromStr for AutomaticSpeechRecognitionDevice {
         if s == PREFIX_CPU {
             Ok(Self::Cpu)
         } else if let Some(s) = s.strip_prefix(PREFIX_GPU) {
-            match s.parse() {
-                Ok(id) => Ok(Self::Gpu(id)),
-                Err(error) => {
-                    let kind = io::ErrorKind::InvalidInput;
-                    let error = format!("Invalid GPU device id: {error}");
-                    Err(io::Error::new(kind, error))
-                }
-            }
+            s.parse().map(Self::Gpu).map_err(|error| {
+                invalid_input(format!("Invalid GPU device id: {error}"))
+            })
         } else {
-            let kind = io::ErrorKind::InvalidInput;
-            let error = "Invalid device";
-            Err(io::Error::new(kind, error))
+            Err(invalid_input("A device reads `cpu` or `gpu:<index>`"))
         }
     }
 }
 
 impl AutomaticSpeechRecognitionDevice {
+    /// The GPU index whisper takes, `-1` for the CPU.
     const fn gpu(&self) -> i32 {
         match self {
             AutomaticSpeechRecognitionDevice::Gpu(id) => *id,
@@ -64,6 +76,7 @@ impl AutomaticSpeechRecognitionDevice {
     }
 }
 
+/// The tuning of one recognizer.
 #[derive(Clone, Debug)]
 pub struct AutomaticSpeechRecognitionOptions {
     buf_size: u64,
@@ -90,42 +103,50 @@ impl Default for AutomaticSpeechRecognitionOptions {
 }
 
 impl AutomaticSpeechRecognitionOptions {
+    /// The ring length in chunks by default.
     #[inline]
     pub const fn default_buf_size() -> u64 {
-        14 * 4
+        DEFAULT_BUF_SIZE
     }
 
+    /// The samples one chunk holds by default.
     #[inline]
     pub const fn default_chunk_size() -> u64 {
-        4096
+        DEFAULT_CHUNK_SIZE
     }
 
+    /// The device by default: the CPU.
     #[inline]
     pub const fn default_device() -> AutomaticSpeechRecognitionDevice {
         AutomaticSpeechRecognitionDevice::Cpu
     }
 
+    /// The milliseconds a trailing segment waits for by default.
     #[inline]
     pub const fn default_min_segment_ms() -> i64 {
-        500
+        DEFAULT_MIN_SEGMENT_MS
     }
 
+    /// The sample rate whisper takes.
     #[inline]
     pub const fn default_sample_rate() -> u64 {
-        16_000
+        DEFAULT_SAMPLE_RATE
     }
 
+    /// Whether whisper translates into English by default: no.
     #[inline]
     pub const fn default_translate() -> bool {
         false
     }
 
+    /// The samples one chunk holds.
     #[inline]
     pub const fn chunk_size(&self) -> u64 {
         self.chunk_size
     }
 }
 
+/// The options and the model of a recognizer to build.
 #[derive(Debug)]
 pub struct AutomaticSpeechRecognitionBuilder {
     options: AutomaticSpeechRecognitionOptions,
@@ -133,54 +154,69 @@ pub struct AutomaticSpeechRecognitionBuilder {
 }
 
 impl AutomaticSpeechRecognitionBuilder {
+    /// The model file by default.
+    #[inline]
+    pub const fn default_whisper_model_path() -> &'static str {
+        DEFAULT_WHISPER_MODEL_PATH
+    }
+
+    /// Sets the ring length in chunks.
     #[inline]
     pub fn buf_size(mut self, buf_size: u64) -> Self {
         self.options.buf_size = buf_size;
         self
     }
 
+    /// Sets the samples one chunk holds.
     #[inline]
     pub fn chunk_size(mut self, chunk_size: u64) -> Self {
         self.options.chunk_size = chunk_size;
         self
     }
 
+    /// Sets the device.
     #[inline]
     pub fn device(mut self, device: AutomaticSpeechRecognitionDevice) -> Self {
         self.options.device = device;
         self
     }
 
+    /// Picks the GPU at `id`.
     #[inline]
     pub fn gpu(self, id: i32) -> Self {
         let device = AutomaticSpeechRecognitionDevice::Gpu(id);
         self.device(device)
     }
 
+    /// Sets the two-letter language, or detection when absent.
     #[inline]
     pub fn language(mut self, language: Option<String>) -> Self {
         self.options.language = language;
         self
     }
 
+    /// Sets the milliseconds a trailing segment waits for.
     #[inline]
     pub fn min_segment_ms(mut self, min_segment_ms: i64) -> Self {
         self.options.min_segment_ms = min_segment_ms;
         self
     }
 
+    /// Sets whether whisper translates into English.
     #[inline]
     pub fn translate(mut self, translate: bool) -> Self {
         self.options.translate = translate;
         self
     }
 
+    /// Sets the model file.
     #[inline]
     pub fn whisper_model_path(mut self, path: String) -> Self {
         self.whisper_model_path = path;
         self
     }
 
+    /// Checks the options, loads the model and builds the recognizer.
     pub fn build(self) -> io::Result<AutomaticSpeechRecognition> {
         let Self {
             options,
@@ -197,35 +233,30 @@ impl AutomaticSpeechRecognitionBuilder {
             translate: _,
         } = options;
 
-        // Validate the options
+        // Check the options
         if buf_size < 2 {
-            let kind = io::ErrorKind::InvalidInput;
-            let error = "Buffer size takes two chunks or more";
-            return Err(io::Error::new(kind, error));
+            return Err(invalid_input("Buffer size takes two chunks or more"));
         }
         if chunk_size == 0 {
-            let kind = io::ErrorKind::InvalidInput;
-            let error = "Chunk size takes one sample or more";
-            return Err(io::Error::new(kind, error));
+            return Err(invalid_input("Chunk size takes one sample or more"));
         }
         if let Some(language) = language
             && !(language.is_ascii() && language.len() == 2)
         {
-            let kind = io::ErrorKind::InvalidData;
-            let error = format!("Invalid language: {language:?}");
-            return Err(io::Error::new(kind, error));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Invalid language: {language:?}"),
+            ));
         }
         if min_segment_ms < 0 {
-            let kind = io::ErrorKind::InvalidInput;
-            let error = "Minimum segment duration takes zero or more";
-            return Err(io::Error::new(kind, error));
+            return Err(invalid_input(
+                "Minimum segment duration takes zero or more",
+            ));
         }
         if sample_rate
             != AutomaticSpeechRecognitionOptions::default_sample_rate()
         {
-            let kind = io::ErrorKind::InvalidInput;
-            let error = "Invalid sample rate";
-            return Err(io::Error::new(kind, error));
+            return Err(invalid_input("Sample rate takes 16 kHz"));
         }
 
         // Route whisper's logs through the logging hooks
@@ -277,6 +308,7 @@ impl AutomaticSpeechRecognitionBuilder {
     }
 }
 
+/// A whisper recognizer over a ring of audio chunks.
 #[derive(Debug)]
 pub struct AutomaticSpeechRecognition {
     buf_ring: VecDeque<Vec<f32>>,
@@ -288,18 +320,24 @@ pub struct AutomaticSpeechRecognition {
 }
 
 impl AutomaticSpeechRecognition {
+    /// Starts a recognizer with the default options and model.
     pub fn builder() -> AutomaticSpeechRecognitionBuilder {
         AutomaticSpeechRecognitionBuilder {
             options: Default::default(),
-            whisper_model_path: String::from("ggml-large-v3.bin"),
+            whisper_model_path: String::from(
+                AutomaticSpeechRecognitionBuilder::default_whisper_model_path(),
+            ),
         }
     }
 
+    /// The options the recognizer runs with.
     #[inline]
     pub const fn options(&self) -> &AutomaticSpeechRecognitionOptions {
         &self.options
     }
 
+    /// Hands the recognizer one chunk of samples at most, and answers the
+    /// segments it closes once the ring turns.
     pub fn forward(
         &mut self,
         samples: &[f32],
@@ -327,12 +365,13 @@ impl AutomaticSpeechRecognition {
         let sample_rate =
             usize::try_from(*sample_rate).map_err(io::Error::other)?;
 
-        // Validate the samples
+        // Check the samples
         let sample_size = samples.len();
         if sample_size > chunk_size {
-            let kind = io::ErrorKind::InvalidData;
-            let error = format!("Invalid sample size: {sample_size:?}");
-            return Err(io::Error::new(kind, error));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("Invalid sample size: {sample_size:?}"),
+            ));
         }
 
         // Enqueue in the ring buffer
@@ -358,9 +397,9 @@ impl AutomaticSpeechRecognition {
         // Fill in the buffer
         let samples = {
             buf_samples.clear();
-            for buf in &self.buf_ring {
-                buf_samples.extend_from_slice(&buf[..])
-            }
+            buf_ring
+                .iter()
+                .for_each(|buf| buf_samples.extend_from_slice(buf));
             &buf_samples[..]
         };
 
@@ -412,32 +451,23 @@ impl AutomaticSpeechRecognition {
         let mut segments = Vec::with_capacity(
             usize::try_from(state.full_n_segments()).unwrap_or_default(),
         );
-        for segment in state.as_iter() {
-            if let Some(segment) = crate::segment::parse_whisper_segment(
-                special_token_ids,
-                segment,
-                t0,
-            ) {
-                segments.push(segment)
-            }
-        }
+        segments.extend(state.as_iter().filter_map(|segment| {
+            parse_whisper_segment(special_token_ids, segment, t0)
+        }));
 
         // Drop the uncertain segments
-        while let Some(segment) = segments.last() {
-            if let Some(word) = segment.words.first()
-                && word.t0 + *min_segment_ms > t1
-            {
-                segments.pop();
-                continue;
-            }
-            break;
+        while segments
+            .last()
+            .and_then(|segment| segment.words.first())
+            .is_some_and(|word| word.t0 + *min_segment_ms > t1)
+        {
+            segments.pop();
         }
 
-        // Skip if no segments are detected yet
+        // Answer once a segment closes
         if segments.is_empty() {
             return Ok(None);
         }
-
         Ok(Some(AutomaticSpeechRecognitionOutput { segments, t0, t1 }))
     }
 }

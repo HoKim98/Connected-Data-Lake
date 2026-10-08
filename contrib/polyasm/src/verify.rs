@@ -1,6 +1,4 @@
-extern crate alloc;
-
-use alloc::{vec, vec::Vec};
+use alloc::{collections::BTreeSet, vec, vec::Vec};
 
 use polyasm_format::work;
 
@@ -12,24 +10,23 @@ use crate::{
     format::{
         ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
         DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
-        RECORD_FUNCTION_HEADER_BYTES, SOURCE_HEADER_SIZE,
+        RECORD_FUNCTION_HEADER_BYTES, SOURCE_HEADER_SIZE, narrow, sized,
     },
     result::Result,
 };
 
 /// Verifies all structural, type, control-flow, and debug invariants.
-#[::wasm_direct_core::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::wasm_direct_core::tracing::instrument(
     name = "verify_module",
     level = Level::INFO,
     skip(module),
     err(Display),
-)]
+))]
 pub fn verify(module: &Module) -> Result<()> {
     if module.memory_bytes == 0 {
         return Err(Error::module(ErrorKind::InvalidMemory));
     }
-    let function_count = u32::try_from(module.functions.len())
-        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+    let function_count = narrow::<u32>(module.functions.len())?;
     let has_work =
         work::decode_for_module(&module.sections, function_count)?.is_some();
     let valid_entry = match module.entry {
@@ -46,9 +43,9 @@ pub fn verify(module: &Module) -> Result<()> {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
 
+    let mut names = BTreeSet::new();
     for (index, function) in module.functions.iter().enumerate() {
-        let ordinal = u32::try_from(index)
-            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+        let ordinal = narrow::<u32>(index)?;
         if function.name().is_empty() {
             return Err(Error::instruction(Site {
                 kind: ErrorKind::InvalidInstruction,
@@ -56,11 +53,7 @@ pub fn verify(module: &Module) -> Result<()> {
                 instruction: 0,
             }));
         }
-        let earlier = module
-            .functions
-            .get(..index)
-            .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
-        if earlier.iter().any(|other| other.name() == function.name()) {
+        if !names.insert(function.name()) {
             return Err(Error::instruction(Site {
                 kind: ErrorKind::DuplicateFunction,
                 function: ordinal,
@@ -106,9 +99,8 @@ fn verify_function(
         }));
     }
 
-    for (pc, instruction) in function.code().iter().enumerate() {
-        let pc = u32::try_from(pc)
-            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+    let code_len = code_length(function)?;
+    for (pc, instruction) in (0..code_len).zip(function.code()) {
         verify_instruction(module, function_index, function, pc, instruction)?;
     }
     let Some(last) = function.code().last() else {
@@ -128,11 +120,10 @@ fn verify_function(
         return Err(Error::instruction(Site {
             kind: ErrorKind::InvalidBranch,
             function: function_index,
-            instruction: code_length(function)?.saturating_sub(1),
+            instruction: code_len.saturating_sub(1),
         }));
     }
 
-    let code_len = code_length(function)?;
     verify_always_scopes(function, function_index)?;
     for hint in function.hints() {
         if hint.start >= hint.end
@@ -253,6 +244,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
     let image = crate::executable::decode(section)?;
+    let callees = domain_callees(module);
     if image.entry() != module.entry
         || image.functions().len() != module.functions.len()
     {
@@ -262,8 +254,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
     for (index, (function, portable)) in
         module.functions.iter().zip(image.functions()).enumerate()
     {
-        let ordinal = u32::try_from(index)
-            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+        let ordinal = narrow::<u32>(index)?;
         let error = |kind| {
             Error::instruction(Site {
                 kind,
@@ -284,7 +275,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
         // Domain calls carry scalar argument types, with no indication of
         // caller-owned aggregate storage. The portable call graph preserves
         // that convention; a domain caller must not invent it from an integer.
-        if aggregate.is_some() && has_domain_caller(module, ordinal) {
+        if aggregate.is_some() && callees.contains(&ordinal) {
             return Err(error(ErrorKind::InvalidCall));
         }
         let signature_matches = portable_signature_matches(function, portable);
@@ -294,7 +285,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             && function.registers().is_empty()
             && function.result().is_none()
             && module.entry != Some(ordinal)
-            && !has_domain_caller(module, ordinal);
+            && !callees.contains(&ordinal);
         let opaque_aggregate = aggregate.is_some()
             && fallback.is_some()
             && function.params().is_empty()
@@ -319,18 +310,16 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
     Ok(())
 }
 
-/// Whether any function issues a direct call to `target`.
-///
-/// A linear scan over the whole module, and no precomputed call graph,
-/// because verification runs once per module and building the graph would cost
-/// more than the scans it saves.
-fn has_domain_caller(module: &Module, target: u32) -> bool {
-    module.functions.iter().any(|function| {
-        function.code().iter().any(|instruction| {
-            instruction.opcode == Opcode::Call
-                && u32::try_from(instruction.immediate).ok() == Some(target)
-        })
-    })
+/// Collects every function ordinal some function of the module calls
+/// directly, in one pass over the whole module.
+fn domain_callees(module: &Module) -> BTreeSet<u32> {
+    module
+        .functions
+        .iter()
+        .flat_map(Function::code)
+        .filter(|instruction| instruction.opcode == Opcode::Call)
+        .filter_map(|instruction| u32::try_from(instruction.immediate).ok())
+        .collect()
 }
 
 /// Whether a domain function and its portable image agree on the boundary they
@@ -613,13 +602,10 @@ fn verify_instruction(
         }
         Opcode::And
         | Opcode::Or
+        | Opcode::Rem
         | Opcode::ShiftLeft
         | Opcode::ShiftRight
         | Opcode::Xor => {
-            require_integer(ty, error)?;
-            binary(function, instruction, error)?;
-        }
-        Opcode::Rem => {
             require_integer(ty, error)?;
             binary(function, instruction, error)?;
         }
@@ -639,20 +625,10 @@ fn verify_instruction(
         }
         Opcode::LoadLittle | Opcode::LoadBig => {
             register(function, instruction.dst, ty, error)?;
-            let address = register_type(function, instruction.src0, error)?;
-            require_integer(address, error)?;
+            integer_register(function, instruction.src0, error)?;
         }
-        Opcode::VectorSplat8 => {
-            let source = register_type(function, instruction.src0, error)?;
-            require_integer(source, error)?;
-        }
-        Opcode::VectorLoad => {
-            let address = register_type(function, instruction.src0, error)?;
-            require_integer(address, error)?;
-        }
-        Opcode::VectorStore => {
-            let address = register_type(function, instruction.src0, error)?;
-            require_integer(address, error)?;
+        Opcode::VectorLoad | Opcode::VectorSplat8 | Opcode::VectorStore => {
+            integer_register(function, instruction.src0, error)?;
         }
         Opcode::VectorCompareEq8 | Opcode::VectorAnd | Opcode::VectorOr => {}
         Opcode::VectorBitmask8 => {
@@ -660,8 +636,7 @@ fn verify_instruction(
             require_integer(ty, error)?;
         }
         Opcode::StoreLittle | Opcode::StoreBig => {
-            let address = register_type(function, instruction.src0, error)?;
-            require_integer(address, error)?;
+            integer_register(function, instruction.src0, error)?;
             register(function, instruction.src1, ty, error)?;
         }
         Opcode::AtomicAddLittle
@@ -676,26 +651,22 @@ fn verify_instruction(
         | Opcode::AtomicXorBig => {
             require_integer(ty, error)?;
             register(function, instruction.dst, ty, error)?;
-            let address = register_type(function, instruction.src0, error)?;
-            require_integer(address, error)?;
+            integer_register(function, instruction.src0, error)?;
             register(function, instruction.src1, ty, error)?;
         }
         Opcode::AtomicLoadLittle | Opcode::AtomicLoadBig => {
             require_integer(ty, error)?;
             register(function, instruction.dst, ty, error)?;
-            let address = register_type(function, instruction.src0, error)?;
-            require_integer(address, error)?;
+            integer_register(function, instruction.src0, error)?;
         }
         Opcode::AtomicStoreLittle | Opcode::AtomicStoreBig => {
             require_integer(ty, error)?;
-            let address = register_type(function, instruction.src0, error)?;
-            require_integer(address, error)?;
+            integer_register(function, instruction.src0, error)?;
             register(function, instruction.src1, ty, error)?;
         }
         Opcode::Branch => branch(function, instruction.immediate, error)?,
         Opcode::BranchIf => {
-            let condition = register_type(function, instruction.src0, error)?;
-            require_integer(condition, error)?;
+            integer_register(function, instruction.src0, error)?;
             branch(function, instruction.immediate, error)?;
         }
         Opcode::Call => {
@@ -876,54 +847,37 @@ const fn canonical_constant(ty: ValueType, immediate: i64) -> bool {
 
 /// Computes what this module will occupy once encoded, or `None` on overflow.
 ///
-/// Every addition and multiplication is checked through the local macro, so a
-/// module whose declared sizes overflow `usize` stops here instead of
-/// producing a buffer smaller than what will be written into it. The size is
-/// derived from the same constants the encoder writes with, which is what lets
-/// the encoder's `debug_assert`s on record lengths mean anything.
+/// Every addition and multiplication is checked, so a module whose declared
+/// sizes overflow `usize` stops here. The size reads the same record constants
+/// the encoder writes with.
 fn encoded_payload_len(module: &Module) -> Option<usize> {
     let mut length = 0_usize;
-    macro_rules! add {
-        ($value:expr) => {
-            length = length.checked_add($value)?
-        };
-    }
-
     for source in &module.sources {
-        add!(SOURCE_HEADER_SIZE);
-        add!(source.path.len());
-        add!(source.contents.len());
+        length = length.checked_add(sized(&[
+            (1, SOURCE_HEADER_SIZE),
+            (source.path.len(), 1),
+            (source.contents.len(), 1),
+        ])?)?;
     }
     for function in &module.functions {
-        add!(RECORD_FUNCTION_HEADER_BYTES);
-        add!(function.name().len());
-        add!(function.params().len());
-        add!(function.registers().len());
-        add!(function.code().len().checked_mul(INSTRUCTION_SIZE)?);
-        add!(
-            function
-                .always_scopes()
-                .len()
-                .checked_mul(ALWAYS_SCOPE_SIZE)?
-        );
-        add!(function.hints().len().checked_mul(HINT_SIZE)?);
-        add!(function.locations().len().checked_mul(LOCATION_SIZE)?);
-        add!(
-            function
-                .debug_scopes()
-                .len()
-                .checked_mul(DEBUG_SCOPE_SIZE)?
-        );
+        length = length.checked_add(sized(&[
+            (1, RECORD_FUNCTION_HEADER_BYTES),
+            (function.name().len(), 1),
+            (function.params().len(), 1),
+            (function.registers().len(), 1),
+            (function.code().len(), INSTRUCTION_SIZE),
+            (function.always_scopes().len(), ALWAYS_SCOPE_SIZE),
+            (function.hints().len(), HINT_SIZE),
+            (function.locations().len(), LOCATION_SIZE),
+            (function.debug_scopes().len(), DEBUG_SCOPE_SIZE),
+        ])?)?;
         for variable in function.debug_variables() {
-            add!(DEBUG_VARIABLE_HEADER_SIZE);
-            add!(variable.name.len());
-            add!(
-                variable
-                    .projections
-                    .len()
-                    .checked_mul(DEBUG_PROJECTION_SIZE)?
-            );
-            add!(variable.ranges.len().checked_mul(DEBUG_RANGE_SIZE)?);
+            length = length.checked_add(sized(&[
+                (1, DEBUG_VARIABLE_HEADER_SIZE),
+                (variable.name.len(), 1),
+                (variable.projections.len(), DEBUG_PROJECTION_SIZE),
+                (variable.ranges.len(), DEBUG_RANGE_SIZE),
+            ])?)?;
         }
     }
     Some(length)
@@ -1044,6 +998,16 @@ fn register_type(
         .ok_or_else(|| error(ErrorKind::InvalidRegister))
 }
 
+/// Checks that one register operand names an integer register: an address,
+/// a branch condition or a splat source.
+fn integer_register(
+    function: &Function,
+    operand: Option<Register>,
+    error: impl Copy + Fn(ErrorKind) -> Error,
+) -> Result<()> {
+    require_integer(register_type(function, operand, error)?, error)
+}
+
 /// Stops on a floating-point or vector type where only an integer will do.
 ///
 /// Named as a requirement, so the failure carries the
@@ -1068,6 +1032,5 @@ fn require_integer(
 /// It stops where a saturation would let a branch past the end compare as
 /// inside it.
 fn code_length(function: &Function) -> Result<u32> {
-    u32::try_from(function.code().len())
-        .map_err(|_| Error::module(ErrorKind::LimitExceeded))
+    narrow(function.code().len())
 }

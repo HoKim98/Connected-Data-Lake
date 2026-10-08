@@ -3,17 +3,19 @@
 //!
 //! [`attach`] names the root once per process (the gateway attaches its
 //! `--fs-root`), and [`attached`] answers it everywhere else;
-//! [`attached_or_default`] answers it or attaches the root of the user's
-//! cache directory first. A [`Store`] runs each command on a thread of
-//! its own, which drives the command on a wasm-direct runtime of its own, so
-//! a caller on any thread (inside a runtime or outside one) waits for the
-//! answer the same way, and callers on several threads run side by side.
+//! [`attached_or_default`] answers it or attaches the default root a
+//! [`StoreBuilder`] names, the root of the user's cache directory, first. A
+//! [`Store`] runs each command on a thread of its own, which drives the
+//! command on a wasm-direct runtime of its own, so a caller on any thread
+//! (inside a runtime or outside one) waits for the answer the same way, and
+//! callers on several threads run side by side.
 
 extern crate std;
 
 use alloc::{string::String, vec::Vec};
 use core::future::Future;
 use std::{
+    path::PathBuf,
     sync::{OnceLock, mpsc},
     thread,
 };
@@ -23,7 +25,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use crate::consts::store::WRITER_PART;
+use crate::consts::store::{CACHE, ROOT, WRITER_PART};
 use crate::{Filesystem, Stat, rows::Values};
 
 /// A blocking handle on one root.
@@ -32,6 +34,44 @@ pub struct Store {
 }
 
 static ATTACHED: OnceLock<Store> = OnceLock::new();
+
+/// The default root [`StoreBuilder::build`] names.
+static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
+
+/// The cache directories of the user a host process names, out of which
+/// [`StoreBuilder::build`] makes the default root of [`attached_or_default`].
+#[cfg_attr(feature = "clap", derive(::clap::Parser))]
+#[cfg_attr(feature = "clap", group(skip))]
+#[derive(Clone, Debug, Default)]
+pub struct StoreBuilder {
+    /// The cache directory the default root lives in
+    #[cfg_attr(
+        feature = "clap",
+        arg(env = "XDG_CACHE_HOME", long = "fs-cache-home", global = true)
+    )]
+    pub cache_home: Option<PathBuf>,
+
+    /// The home directory whose `.cache` holds the default root otherwise
+    #[cfg_attr(
+        feature = "clap",
+        arg(env = "HOME", long = "fs-home", global = true)
+    )]
+    pub home: Option<PathBuf>,
+}
+
+impl StoreBuilder {
+    /// Names the default root of this process: `<cache_home>/wasm-direct-fs`,
+    /// else `<home>/.cache/wasm-direct-fs`; the first default a process names
+    /// stays.
+    pub fn build(self) {
+        let Self { cache_home, home } = self;
+        if let Some(cache) =
+            cache_home.or_else(|| home.map(|home| home.join(CACHE)))
+        {
+            DEFAULT.get_or_init(|| cache.join(ROOT));
+        }
+    }
+}
 
 /// Names the root of this process and answers its store; the first root a
 /// process attaches stays.
@@ -44,22 +84,14 @@ pub fn attached() -> Option<&'static Store> {
     ATTACHED.get()
 }
 
-/// The store of the root this process attached, or of
-/// `$XDG_CACHE_HOME/wasm-direct-fs` (else `$HOME/.cache/wasm-direct-fs`),
-/// attached first.
+/// The store of the root this process attached, or of the default root a
+/// [`StoreBuilder`] named, attached first.
 pub fn attached_or_default() -> Option<&'static Store> {
     if let Some(store) = attached() {
         return Some(store);
     }
-    let home = |name: &str| {
-        std::env::var_os(name)
-            .filter(|value| !value.is_empty())
-            .map(std::path::PathBuf::from)
-    };
-    let root = home("XDG_CACHE_HOME")
-        .or_else(|| home("HOME").map(|home| home.join(".cache")))?
-        .join("wasm-direct-fs");
-    std::fs::create_dir_all(&root).ok()?;
+    let root = DEFAULT.get()?;
+    std::fs::create_dir_all(root).ok()?;
     Some(attach(root.to_str()?))
 }
 

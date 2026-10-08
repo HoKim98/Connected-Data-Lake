@@ -42,9 +42,9 @@ impl ApiError {
 
     /// Adds `details`.
     pub fn about(mut self, group: &str, kind: &str, name: &str) -> Self {
-        self.group = group.to_owned();
-        self.kind = kind.to_owned();
-        self.name = name.to_owned();
+        group.clone_into(&mut self.group);
+        kind.clone_into(&mut self.kind);
+        name.clone_into(&mut self.name);
         self
     }
 

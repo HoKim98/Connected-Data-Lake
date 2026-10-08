@@ -15,7 +15,7 @@ use polylogy_graph::{Calibration, Graph, Group, Plan};
 use crate::{Report, Result, namespace::Claim};
 
 /// Where the work of one group runs.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Endpoint {
     /// In the calling process: the group sits on this machine in the
     /// physical form.

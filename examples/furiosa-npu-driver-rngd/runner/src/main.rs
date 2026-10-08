@@ -179,6 +179,17 @@ struct Arguments {
     #[arg(long, global = true, default_value = "/usr/bin/busybox")]
     busybox: PathBuf,
 
+    /// The directories `timeout` and `qemu-system-x86_64` are looked up in,
+    /// colon separated, as `PATH` lists them.
+    #[arg(
+        long,
+        global = true,
+        env = "PATH",
+        default_value = "",
+        hide_env_values = true
+    )]
+    path: String,
+
     /// The seconds a guest run is given before it is stopped.
     #[arg(long, global = true, default_value_t = 900)]
     timeout: u64,
@@ -300,6 +311,7 @@ fn guest(layout: &Layout, arguments: &Arguments) -> Outcome<()> {
     let request = vm::Request {
         kernel: arguments.kernel_image.clone(),
         busybox: arguments.busybox.clone(),
+        path: arguments.path.clone(),
         timeout: arguments.timeout,
         command_timeout: arguments.command_timeout,
         guest_memory_mib: arguments.guest_memory_mib,

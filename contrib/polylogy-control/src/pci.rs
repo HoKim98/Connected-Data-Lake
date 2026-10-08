@@ -18,7 +18,7 @@ use crate::{
 };
 
 /// The driver binding of a function.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
     /// The bound driver.
@@ -28,7 +28,7 @@ pub struct Binding {
 }
 
 /// The identity and binding of one function.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Function {
     /// Domain, bus, device and function, as sysfs names it.
@@ -48,7 +48,7 @@ pub struct Function {
 }
 
 /// One capability-list entry.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Capability {
     /// Capability id.
@@ -60,7 +60,7 @@ pub struct Capability {
 }
 
 /// The PCI Express device/port type.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PortType {
     Endpoint,

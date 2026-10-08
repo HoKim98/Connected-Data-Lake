@@ -20,6 +20,7 @@ mod watcher;
 
 use clap::{Parser, Subcommand};
 use wasm_direct_core::RuntimeBuilder;
+use wasm_direct_fs::store::StoreBuilder;
 
 /// A High-Performance WebAssembly-compatible computing runtime
 #[derive(Debug, Parser)]
@@ -29,6 +30,9 @@ struct Args {
 
     #[command(flatten)]
     rt: RuntimeBuilder,
+
+    #[command(flatten)]
+    store: StoreBuilder,
 }
 
 #[derive(Debug, Subcommand)]
@@ -45,7 +49,8 @@ enum Command {
 
 fn main() {
     // parse command-line arguments
-    let Args { command, rt } = Args::parse();
+    let Args { command, rt, store } = Args::parse();
+    store.build();
 
     // handle the selected command
     let result = match command {

@@ -14,7 +14,7 @@ pub use crate::consts::config::CONFIG_PATH;
 use crate::{attr, fault::Result};
 
 /// The control fields of the node configuration.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Config {
     /// Directory of the lease ledger, classes, process output and VM files.

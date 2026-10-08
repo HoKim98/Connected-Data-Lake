@@ -1,9 +1,9 @@
-//! Fixed `.poly` record sizes this crate reads, named once by the format.
+//! Fixed `.poly` record sizes this crate reads, named once by the format,
+//! and the arithmetic every codec pass measures records with.
 //!
-//! Every size here is defined by `polyasm-format`, which is the only place a
-//! PolyASM specification number lives. This module is the list of the ones
-//! this crate advances by, so a reader can see what shape of record it walks
-//! without the sizes themselves being restated here and free to drift.
+//! Every size here is defined by `polyasm-format`, the one place a PolyASM
+//! specification number lives. This module lists the ones this crate
+//! advances by, so a reader sees the shape of record it walks.
 
 pub(crate) use polyasm_format::{
     CONTAINER_HEADER_SIZE,
@@ -13,3 +13,22 @@ pub(crate) use polyasm_format::{
         RECORD_FUNCTION_HEADER_BYTES, SOURCE_HEADER_SIZE,
     },
 };
+
+use crate::{
+    error::{Error, ErrorKind},
+    result::Result,
+};
+
+/// Narrows one count to the width of the field that carries it, and stops
+/// with `LimitExceeded` on a count that field cannot spell.
+pub(crate) fn narrow<T: TryFrom<usize>>(count: usize) -> Result<T> {
+    T::try_from(count).map_err(|_| Error::module(ErrorKind::LimitExceeded))
+}
+
+/// Sums `count * stride` over every `(count, stride)` run of a record, and
+/// answers [`None`] when any product or the running total overflows.
+pub(crate) fn sized(runs: &[(usize, usize)]) -> Option<usize> {
+    runs.iter().try_fold(0_usize, |size, &(count, stride)| {
+        size.checked_add(count.checked_mul(stride)?)
+    })
+}

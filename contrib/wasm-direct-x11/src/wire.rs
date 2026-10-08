@@ -18,7 +18,7 @@ use wasm_direct_core::{
 };
 
 /// One X11 visual of the chosen screen.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Visual {
     pub id: u32,
     pub depth: u8,
@@ -29,7 +29,7 @@ pub struct Visual {
 }
 
 /// One pixmap format: depth, bits per pixel, scanline pad in bits.
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct Format {
     pub depth: u8,
     pub bpp: u8,
@@ -412,7 +412,7 @@ impl Conn {
                 Ok(setup)
             }
             0 => Err(error!(
-                ConnectionRefused,
+                ConnectionAborted,
                 "the X server closes the connection: {}",
                 String::from_utf8_lossy(&body[..reason.min(body.len())]).trim(),
             )),

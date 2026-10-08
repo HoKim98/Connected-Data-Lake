@@ -54,6 +54,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use core::time::Duration;
 
 use polylogy_control::{
     Config, Ledger, Outcome, Report, Request, attr, process,
@@ -74,6 +75,7 @@ use crate::consts::namespace::{STATUS_WINDOW_MS, WAIT_SLICE_MS};
 use crate::{
     Fault, Result,
     api::PREFIX,
+    consts::namespace::NOT_FOUND,
     deploy::{Deployment, Endpoint, Held},
     node::{GraphQuery, LeaseRequest, Node, PeerState, Scope},
     peers::Peer,
@@ -98,7 +100,7 @@ pub struct Namespace {
 }
 
 /// One device of a claim, in ring order.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Device {
     /// The vertex id.
@@ -124,7 +126,7 @@ pub struct Device {
 }
 
 /// Who returns a claim's devices.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 enum Owner {
     /// This machine's lease ledger: a lease it granted or a recorded lease of
@@ -139,7 +141,7 @@ enum Owner {
 /// One release of a dropped claim, the JSON argument of
 /// `polylogy-claim --return`: the lease, who returns it, and the file the
 /// run's standard error lands in.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Return {
     lease: String,
@@ -190,7 +192,7 @@ struct Releaser {
 }
 
 /// A holder Pod through one kubeconfig context.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct HolderPod {
     kubeconfig: Option<String>,
@@ -268,7 +270,8 @@ cfg_select! {
             Some(Releaser {
                 program,
                 dir,
-                wait_ms: u32::try_from(config.tool_secs.saturating_mul(1000)).unwrap_or(u32::MAX),
+                wait_ms: u32::try_from(config.tool_secs.saturating_mul(1000))
+                    .unwrap_or(u32::MAX),
             })
         }
     }
@@ -898,13 +901,7 @@ impl Namespace {
                 }],
             },
         });
-        let dir = config.state_path("holders");
-        attr::mkdir(&dir).await?;
-        let file = format!("{dir}/{}.json", pod.name);
-        attr::replace(&file, &::serde_json::to_vec(&manifest)?).await?;
-        let created = pod.kubectl(config, &["create", "-f", &file]).await;
-        let _ = attr::unlink(&file).await;
-        created?;
+        pod.create(config, &manifest).await?;
         Ok(pod)
     }
 }
@@ -954,37 +951,57 @@ fn pinned(
 }
 
 impl HolderPod {
-    async fn kubectl(&self, config: &Config, args: &[&str]) -> Result<String> {
-        let mut all: Vec<&str> = Vec::with_capacity(args.len() + 6);
-        if let Some(kubeconfig) = &self.kubeconfig {
-            all.extend(["--kubeconfig", kubeconfig.as_str()]);
-        }
-        all.extend([
-            "--context",
-            self.context.as_str(),
-            "-n",
-            self.namespace.as_str(),
-        ]);
-        all.extend_from_slice(args);
-        Ok(process::run(config, &self.kubectl, &all)
+    /// The API access of the holder's context: its kubeconfig view, printed
+    /// by kubectl.
+    async fn access(&self, config: &Config) -> Result<kube::Access> {
+        let args = kube::view_args(self.kubeconfig.as_deref(), &self.context);
+        let view = process::run(config, &self.kubectl, &args)
             .await?
             .success()?
-            .stdout)
+            .stdout;
+        kube::Access::from_view(&view)
+            .map_err(|reason| fault(ErrorKind::InvalidData, reason))
     }
 
-    async fn delete(&self, config: &Config) -> Result<String> {
-        self.kubectl(
-            config,
-            &[
-                "delete",
-                "pod",
-                &self.name,
-                "--wait=false",
-                "--ignore-not-found",
-            ],
-        )
-        .await
+    /// The pods collection of the holder's namespace.
+    fn pods(&self) -> String {
+        format!("/api/v1/namespaces/{}/pods", self.namespace)
     }
+
+    /// Creates the holder Pod of `manifest` through the API.
+    async fn create(&self, config: &Config, manifest: &Value) -> Result<()> {
+        let body = ::serde_json::to_vec(manifest)?;
+        self.access(config)
+            .await?
+            .call("POST", &self.pods(), &body, api_span(config))
+            .await
+            .map_err(|reason| fault(ErrorKind::Other, reason))?;
+        Ok(())
+    }
+
+    /// Deletes the holder Pod through the API; a Pod already gone counts as
+    /// deleted.
+    async fn delete(&self, config: &Config) -> Result<()> {
+        let path = format!("{}/{}", self.pods(), self.name);
+        let reply = self
+            .access(config)
+            .await?
+            .send("DELETE", &path, &[], api_span(config))
+            .await
+            .map_err(|reason| fault(ErrorKind::Other, reason))?;
+        if reply.status == NOT_FOUND {
+            return Ok(());
+        }
+        reply
+            .answer()
+            .map_err(|reason| fault(ErrorKind::Other, reason))?;
+        Ok(())
+    }
+}
+
+/// The deadline of one API call: the configured tool deadline.
+fn api_span(config: &Config) -> Duration {
+    Duration::from_secs(config.tool_secs.max(1))
 }
 
 impl Owner {
@@ -1112,7 +1129,11 @@ impl Drop for Claim {
                 feature = "runtime" => release_now(owner, lease),
                 _ => {
                     if let Some(releaser) = self.releaser.take() {
-                        releaser.run(Return { lease, owner, log: None });
+                        releaser.run(Return {
+                            lease,
+                            owner,
+                            log: None,
+                        });
                     }
                 }
             }

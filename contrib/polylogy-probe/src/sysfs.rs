@@ -30,7 +30,7 @@ use wasm_direct_core::{
 };
 
 /// The kind of one directory entry.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EntryKind {
     Directory,
     File,
@@ -39,7 +39,7 @@ pub enum EntryKind {
 }
 
 /// One directory entry, `.` and `..` left out.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Entry {
     pub name: String,
     pub kind: EntryKind,

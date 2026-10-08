@@ -20,7 +20,7 @@ use crate::{
 };
 
 /// One hardware change.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case", rename_all_fields = "camelCase")]
 pub enum Action {
     /// Binds a function to a driver.
@@ -61,7 +61,7 @@ pub enum Action {
 }
 
 /// The readings around one action.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Outcome {
     /// The action.

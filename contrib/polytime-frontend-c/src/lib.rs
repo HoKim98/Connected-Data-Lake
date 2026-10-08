@@ -4,23 +4,23 @@
 //!
 //! `source -> IR -> target`, and the arrow in the middle is
 //! [`::polyasm_format::ir::Program`]. This crate reads C or C++ and builds
-//! [`CIr`], which implements that trait; it emits no bytes, allocates no
-//! target register and knows no machine. What it does own is the part of the
-//! problem that is genuinely a frontend's: mapping a C object onto PolyASM's
-//! register set and frame, and mapping a C operator onto PolyASM's
-//! instruction vocabulary.
+//! [`CIr`], which implements that trait; it emits zero bytes, allocates zero
+//! target registers and knows zero machines. What it owns is the part of the
+//! problem that is a frontend's: mapping a C object onto PolyASM's register
+//! set and frame, and mapping a C operator onto PolyASM's instruction
+//! vocabulary.
 //!
 //! # Why clang parses and this crate lowers
 //!
-//! C++ is not a language a frontend can usefully re-parse. Overload resolution,
-//! template instantiation, implicit conversion sequences, record layout, name
-//! mangling and constant folding are the language, and clang does
+//! C++ is a language a frontend gains nothing by re-parsing. Overload
+//! resolution, template instantiation, implicit conversion sequences, record
+//! layout, name mangling and constant folding are the language, and clang does
 //! all of them by the time it answers an AST. So [`clang`] reads that AST
-//! through the index API (opened at run time from [`Options::libclang`], never
-//! linked), and [`lower`] turns it into [`CIr`]. Nothing between the two is a
-//! second model of C: a type's width is `clang_Type_getSizeOf`, a field's
-//! offset is `clang_Cursor_getOffsetOfField`, and `sizeof` is
-//! `clang_Cursor_Evaluate`.
+//! through the index API (opened at run time from [`Options::libclang`], with
+//! zero link-time ties), and [`lower`] turns it into [`CIr`]. Everything
+//! between the two reads clang's own answers: a type's width is
+//! `clang_Type_getSizeOf`, a field's offset is `clang_Cursor_getOffsetOfField`,
+//! and `sizeof` is `clang_Cursor_Evaluate`.
 //!
 //! # The two frontends
 //!
@@ -31,13 +31,14 @@
 //! functions, templates) reduce to constructs C has once clang
 //! resolves them.
 //!
-//! # What is refused
+//! # Where a translation ends
 //!
-//! A frontend that guesses is worse than one that says no, so anything with
-//! no PolyASM spelling is refused at the site that wrote it, with the line:
-//! a virtual call, an exception, an aggregate passed or returned by value, a
-//! bit-field, a `long double`, a vector type, and an indirect call.
+//! A frontend lowers exactly the constructs PolyASM spells. A construct
+//! outside that set ends the translation at the site that wrote it, with its
+//! line: a virtual call, an exception, an aggregate passed or returned by
+//! value, a bit-field, a `long double`, a vector type, and an indirect call.
 
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate alloc;

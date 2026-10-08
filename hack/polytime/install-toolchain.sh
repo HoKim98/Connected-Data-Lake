@@ -138,16 +138,27 @@ for LANE_TARGET in $POLYASM_TARGETS; do
     [ "$CFG_EXIT" -eq 0 ] || exit "$CFG_EXIT"
 done
 
+# The Cranelift lane runs its frontend inside the compiler: the backend links
+# `polytime-frontend-cranelift` as a library and runs the interchange link in
+# process, so its lane root is complete here.
+if [ "$LANE" = cranelift ]; then
+    printf '\n=== 7/7 the cranelift lane links its frontend in process ===\n'
+    exit 0
+fi
+
 # The LLVM lane reaches the PolyASM lowering through a program: rustc links its
 # own LLVM statically and the frontend links the system one, and two of them in
 # one address space abort on the first duplicate option registration.
 # `rustc_codegen_llvm` runs this binary from the sysroot of the rustc that runs
-# it, so one lane root holds both.
+# it, so the LLVM lane root holds both.
 printf '\n=== 7/7 installing the PolyASM LLVM emitter ===\n'
 EMITTER_TARGET="$BUILD_ROOT/emitter"
 # `tracing` names every record the lowering stubs with a `trap`, on the error
-# stream of the compiler that runs the emitter.
-timeout 3600 env CARGO_TARGET_DIR="$EMITTER_TARGET" RUSTC_BOOTSTRAP=1 cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml" -p polytime-frontend-llvm --bin polyasm-llvm-emit --features std,tracing
+# stream of the compiler that runs the emitter. The emitter is a crate of the
+# repository's own workspace, so Cargo starts in the repository root and reads
+# the repository's configuration; the compiler tree's configuration replaces
+# the registry with the compiler's vendored sources.
+timeout 3600 env -C "$REPO_ROOT" CARGO_TARGET_DIR="$EMITTER_TARGET" RUSTC_BOOTSTRAP=1 cargo build --release --manifest-path "$REPO_ROOT/Cargo.toml" -p polytime-frontend-llvm --bin polyasm-llvm-emit --features std,tracing
 EMITTER_EXIT="$?"; printf 'emitter_build_exit\t%s\n' "$EMITTER_EXIT"; [ "$EMITTER_EXIT" -eq 0 ] || exit "$EMITTER_EXIT"
 timeout 300 install -m 0755 "$EMITTER_TARGET/release/polyasm-llvm-emit" "$LANE_ROOT/bin/polyasm-llvm-emit"
 printf 'emitter_installed\t%s\n' "$?"

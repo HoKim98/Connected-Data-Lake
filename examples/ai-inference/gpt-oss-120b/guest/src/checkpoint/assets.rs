@@ -24,7 +24,7 @@ const SINGLE_FILE: &str = "model.safetensors";
 const MAX_INDEX_BYTES: u64 = 1 << 24;
 const MAX_HEADER_BYTES: u64 = 1 << 24;
 
-/// Why the checkpoint directory refused an inventory.
+/// Why the checkpoint directory rejected an inventory.
 #[derive(Debug)]
 pub enum AssetError {
     /// A file failed to open, read or close.

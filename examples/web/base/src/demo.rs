@@ -1,9 +1,15 @@
-//! A generated CNV1 backend owned by the browser demo process.
+//! A CNV1 backend child process the web demos own.
 
 use std::{
-    io::{self, BufRead},
-    process::{Child, Command, Stdio},
-    time::Duration,
+    fs, io,
+    path::{Path, PathBuf},
+    process::{Child, Command},
+    time::Instant,
+};
+
+use crate::{
+    consts::demo::{ANNOUNCE_POLL, ANNOUNCE_TIMEOUT},
+    workspace::Workspace,
 };
 
 /// A CNV1 backend child process serving a fresh file image.
@@ -12,6 +18,10 @@ pub struct NvmeDemo {
     child: Child,
     /// Address the backend listens on.
     pub address: String,
+    /// Logical block size of the namespace in bytes.
+    pub block_size: u32,
+    /// Namespace identifier.
+    pub nsid: u32,
 }
 
 impl Drop for NvmeDemo {
@@ -22,55 +32,86 @@ impl Drop for NvmeDemo {
 }
 
 impl NvmeDemo {
-    /// Builds the guest and the backend, starts the backend on a fresh file
-    /// image and waits for its listening address.
-    pub fn start() -> io::Result<Self> {
-        let module = wasm_direct_example_base::wasm(
+    /// Builds the example guest and backend in `workspace` and starts the
+    /// backend on a fresh file image serving every connection.
+    pub fn start(workspace: &Workspace) -> io::Result<Self> {
+        let image = workspace.work_dir("browser-nvme")?.join("namespace.bin");
+        Self::spawn(
+            &Self::runner(workspace)?,
+            &Self::module(workspace)?,
+            &image,
+            u32::MAX,
+        )
+    }
+
+    /// Answers the example guest module, built on demand in `workspace`.
+    pub fn module(workspace: &Workspace) -> io::Result<PathBuf> {
+        workspace.wasm(
             "web/converged-nvme-websocket",
             "wasm_direct_example_web_converged_nvme_websocket_guest",
-        )?;
-        wasm_direct_example_base::build(
+        )
+    }
+
+    /// Answers the example backend executable, built on demand in
+    /// `workspace`.
+    pub fn runner(workspace: &Workspace) -> io::Result<PathBuf> {
+        workspace.build(
             "examples/web/converged-nvme-websocket/runner/Cargo.toml",
-            &[],
+            &["--bin", "wasm-direct-example-web-converged-nvme-websocket"],
         )?;
-        let image = wasm_direct_example_base::work_dir("browser-nvme")?
-            .join("namespace.bin");
-        let child =
-            Command::new(wasm_direct_example_base::target().join(
-                "release/wasm-direct-example-web-converged-nvme-websocket",
-            ))
-            .arg("--module")
-            .arg(module)
-            .arg("--file-new")
-            .arg(image)
-            .args(["--listen", "127.0.0.1:0", "--connections", "4294967295"])
-            .env_remove("EXAMPLE_NVME_DEVICE")
-            .stdout(Stdio::piped())
-            .spawn()?;
+        Ok(workspace
+            .release("wasm-direct-example-web-converged-nvme-websocket"))
+    }
+
+    /// Starts `runner` with `module` on the new file image `image`, serving
+    /// `connections` connections, and waits for its listening record.
+    pub fn spawn(
+        runner: &Path,
+        module: &Path,
+        image: &Path,
+        connections: u32,
+    ) -> io::Result<Self> {
+        let announce = image.with_extension("listening.json");
         let mut demo = Self {
-            child,
+            child: Command::new(runner)
+                .arg("--module")
+                .arg(module)
+                .arg("--file-new")
+                .arg(image)
+                .arg("--announce")
+                .arg(&announce)
+                .args(["--listen", "127.0.0.1:0"])
+                .arg("--connections")
+                .arg(connections.to_string())
+                .spawn()?,
             address: String::new(),
+            block_size: 0,
+            nsid: 0,
         };
-        let output =
-            demo.child.stdout.take().ok_or_else(|| {
-                io::Error::other("backend stdout unavailable")
-            })?;
-        let (send, receive) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            for line in io::BufReader::new(output).lines() {
-                let Ok(line) = line else { break };
-                if let Ok(info) =
-                    crate::json::from_str::<crate::json::Value>(&line)
-                    && info["event"] == "listening"
-                    && let Some(address) = info["address"].as_str()
-                {
-                    let _ = send.send(address.to_owned());
-                }
+        let deadline = Instant::now() + ANNOUNCE_TIMEOUT;
+        let record = loop {
+            if let Ok(text) = fs::read_to_string(&announce) {
+                break crate::json::from_str::<crate::json::Value>(&text)?;
             }
-        });
-        demo.address = receive
-            .recv_timeout(Duration::from_secs(30))
-            .map_err(|_| io::Error::other("CNV1 demo backend did not start"))?;
+            if demo.child.try_wait()?.is_some() || Instant::now() > deadline {
+                return Err(io::Error::other(
+                    "CNV1 demo backend did not start",
+                ));
+            }
+            std::thread::sleep(ANNOUNCE_POLL);
+        };
+        let field = |name: &str| {
+            record[name]
+                .as_u64()
+                .and_then(|value| u32::try_from(value).ok())
+                .ok_or_else(|| crate::invalid("incomplete listening record"))
+        };
+        demo.address = record["address"]
+            .as_str()
+            .ok_or_else(|| crate::invalid("incomplete listening record"))?
+            .to_owned();
+        demo.block_size = field("blockSize")?;
+        demo.nsid = field("nsid")?;
         Ok(demo)
     }
 }

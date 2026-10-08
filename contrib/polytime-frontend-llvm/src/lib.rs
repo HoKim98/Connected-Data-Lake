@@ -1,12 +1,12 @@
 //! LLVM frontend for the PolyASM lowering.
 //!
-//! It is reached through [`::polytime_core::frontend::Frontend`] and never by
-//! name, so nothing above it carries a dependency on LLVM. It exists beside the
-//! Cranelift frontend so that the boundary is written against two
-//! implementations rather than one: everything LLVM needs that the trait does
-//! not offer (a context, a target machine, a pass pipeline, a data layout) is
-//! built and dropped inside one [`Frontend::translate`] call, and the answer is
-//! bytes in the caller's buffer.
+//! It is reached through [`::polytime_core::frontend::Frontend`] alone, so
+//! everything above it stays free of a dependency on LLVM. It exists beside
+//! the Cranelift frontend so that the boundary is written against two
+//! implementations rather than one: everything LLVM needs beyond what the
+//! trait offers (a context, a target machine, a pass pipeline, a data layout)
+//! is built and dropped inside one [`Frontend::translate`] call, and the
+//! answer is the program its `.poly` container spells.
 //!
 //! What it accepts is one LLVM module, in text or bitcode, whose bodies are
 //! scalar integer and pointer work: arithmetic and comparison, loads and
@@ -14,13 +14,13 @@
 //! switches, phis, and calls. A callee is either a body the same module defines
 //! (which becomes a record, reached directly), or a declaration naming a
 //! registered host operation, which becomes one import however many call sites
-//! name it. Anything else is stopped, because a
-//! frontend that guesses is worse than one that says no.
+//! name it. Everything else stops the translation, because a frontend that
+//! guesses is worse than one that says no.
 //!
 //! Errors are `wasm_direct_core`'s, and every tuning choice is a flag on
-//! [`LlvmFrontendOptions`], with no literal in the lowering. Nothing
-//! here prints; anything said would be said through `tracing`, behind the
-//! `tracing` and `tracing-debug` features.
+//! [`LlvmFrontendOptions`], with zero literals in the lowering. Everything
+//! said goes through `tracing`, behind the `tracing` and `tracing-debug`
+//! features.
 
 #![feature(const_trait_impl, f16, f128, macro_attr)]
 
@@ -48,18 +48,18 @@ use ::inkwell::{
     values::FunctionValue,
 };
 use ::polyasm_format::{
-    Header, encode_container,
+    Header,
     executable::{
         AbiParam, CallingConvention, Data, Image, Linkage, Relocation,
         RelocationKind, RelocationTarget, ScalarType,
-        encode as encode_executable,
     },
     operands::{self, OpCode},
     syscall,
 };
+use ::polytime_core::ir::{Image as Program, LinkedBytes};
 use ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 pub use ::polytime_core::{Result, frontend::Frontend};
-use ::polytime_machine_polyasm::{Body, Emitted, Emitter};
+use ::polytime_machine_polyasm::{Body, Emitted, Emitter, image as container};
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 use self::{
@@ -67,7 +67,8 @@ use self::{
     options::LlvmFrontendOptions,
 };
 use crate::consts::{
-    ANONYMOUS_FUNCTION_PREFIX, ANONYMOUS_GLOBAL_PREFIX, RUST_HEAP_ENTRIES,
+    ANONYMOUS_FUNCTION_PREFIX, ANONYMOUS_GLOBAL_PREFIX, LANGUAGE,
+    RUST_HEAP_ENTRIES,
 };
 use crate::lower::BasicOperand;
 
@@ -102,16 +103,16 @@ impl LlvmFrontend {
         &self.options
     }
 
-    /// Answers the PolyASM image one LLVM module becomes.
+    /// Answers the `.poly` container one LLVM module becomes.
     ///
-    /// [`Frontend::translate`] is this, copied into a caller's buffer; a
-    /// caller that wants to size its own buffer asks here first.
+    /// [`Frontend::translate`] reads this container back as the program it
+    /// spells.
     #[::wasm_direct_core::tracing::instrument(
         name = "llvm_image",
         level = Level::INFO,
         err(Display),
     )]
-    pub fn image(&self, source: &[u8]) -> Result<Vec<u8>> {
+    fn image(&self, source: &[u8]) -> Result<Vec<u8>> {
         let context = Context::create();
         let buffer = MemoryBuffer::create_from_memory_range_copy(
             source,
@@ -144,10 +145,10 @@ impl LlvmFrontend {
     /// Builds the machine one module is optimized against.
     ///
     /// The triple is the module's own whenever it names one. A module that
-    /// says what it is compiled for is not retargeted here: doing so would
-    /// change how wide a pointer is and would let a cost model that knows
-    /// about vector units rewrite scalar work into shapes this frontend has
-    /// no spelling for.
+    /// says what it is compiled for keeps that target here: retargeting it
+    /// would change how wide a pointer is and would let a cost model that
+    /// knows about vector units rewrite scalar work into shapes outside this
+    /// frontend's spellings.
     #[::wasm_direct_core::tracing::instrument(
         name = "llvm_machine",
         level = Level::INFO,
@@ -220,19 +221,19 @@ impl LlvmFrontend {
     )]
     /// Turns one optimized module into a finished PolyASM container.
     ///
-    /// Everything that must agree across the whole image is decided here (which
+    /// Everything that agrees across the whole image is decided here (which
     /// names become records, which declarations are host operations, where data
-    /// sits and what the lifecycle table points at), because a record cannot be
-    /// selected until its neighbours' indices are settled.
+    /// sits and what the lifecycle table points at), because a record is
+    /// selected after its neighbours' indices are settled.
     ///
     /// An alias carries no body of its own, so it is entered as another name
     /// for the one it stands for. The record loop below then lowers that body
     /// once under each name, which is what makes both answerable.
     ///
-    /// The record is kept so every call to it still resolves, and its body is
-    /// a stop so that entering it stops, and never answers wrongly. The
-    /// name is said here and the count below, because a trap nobody counted is
-    /// the one thing that makes this worse than not building.
+    /// A stubbed record is kept so every call to it still resolves, and its
+    /// body is a stop so that entering it stops and answers nothing wrong.
+    /// The name is said here and the count below, because a trap nobody
+    /// counted is the one thing that makes this worse than a failed build.
     fn assemble(&self, module: &Module<'_>) -> Result<Vec<u8>> {
         let layout = ::inkwell::targets::TargetData::create(
             module.get_data_layout().as_str().to_string_lossy().as_ref(),
@@ -570,12 +571,7 @@ impl LlvmFrontend {
             "data object",
             image.data().iter().map(|held| held.name.as_str()),
         )?;
-        let section = match encode_executable(&image) {
-            Err(error) => {
-                bail!(InvalidData, "the emitted image does not verify: {error}")
-            }
-            Ok(section) => section,
-        };
+        let mut sections = vec![container::executable(&image)?];
         let Some(functions) = u32::try_from_usize(image.functions().len())
         else {
             bail!(
@@ -589,52 +585,36 @@ impl LlvmFrontend {
             memory_bytes: self.options.memory_bytes,
             source_count: 0,
         };
-        let mut sections = vec![section];
         if let Some(lifecycle) =
             work::section(&index_of, image.data(), &self.options)?
         {
             sections.push(lifecycle);
         }
-        let header = Header {
-            entry: image.entry(),
-            function_count: functions,
-            memory_bytes: self.declared_memory(&sections, provisional)?,
-            source_count: 0,
-        };
-        let container = ::polyasm_format::container::Container {
-            domain: &[],
-            header,
-            sections: &sections,
-        };
-        match encode_container(container) {
-            Err(error) => {
-                bail!(InvalidData, "the container does not encode: {error}")
-            }
-            Ok(bytes) => Ok(bytes),
-        }
+        let memory_bytes = self.declared_memory(&sections, provisional)?;
+        container::sealed(&image, &sections, memory_bytes)
     }
 
     /// Answers the guest memory the emitted container declares.
     ///
     /// A container states one memory and a reader allocates exactly that, so
-    /// the number has to hold the image the reader is about to write into it.
-    /// A figure fixed here would be the wrong figure for every guest but one:
+    /// the number holds the image the reader is about to write into it. A
+    /// figure fixed here would be the wrong figure for every guest but one:
     /// this lane's demo places six hundred and twenty thousand bytes of data
     /// and the flag's default names sixty-five thousand, so the interpreter
     /// allocated sixteen pages, was handed an image thirty times that, and
     /// stopped every name asked of it while the machine ran the same image
-    /// happily, because the machine never allocates from the header.
+    /// happily, because the machine allocates nothing from the header.
     ///
     /// So the extent is asked for rather than assumed, from the one pass that
     /// settles it. The linker places this image's data and answers how many
     /// bytes that took, and this is the sum of that and the room the flag
     /// asks for, rounded up to a whole guest page. The flag keeps its meaning
     /// that way: it names the space above the image, which is the heap the
-    /// guest allocates in, rather than a total it cannot know.
+    /// guest allocates in, rather than a total it has no way to know.
     ///
     /// The placement is measured against the boundary this host lends,
-    /// because a heap boundary record is fixed against it, and reading how
-    /// far the data reached does not depend on where the heap ends.
+    /// because a heap boundary record is fixed against it, and how far the
+    /// data reached stays the same wherever the heap ends.
     fn declared_memory(
         &self,
         sections: &[::polyasm_format::Section],
@@ -677,26 +657,26 @@ impl LlvmFrontend {
     /// Answers the record index the image is entered through.
     ///
     /// An image whose entry names nothing is emitted without one, which is what
-    /// a library of records is, so the answer is absent, with no
-    /// reserved ordinal a reader could index the table by.
+    /// a library of records is, so the answer is absent, with no reserved
+    /// ordinal a reader indexes the table by.
     ///
-    /// # Why the first record is not the answer
+    /// # Why the first record falls short as the answer
     ///
     /// The records are ordered by name and the ordering mixes the bodies this
     /// image defines with the operations it imports, so the record standing
-    /// first is whichever name sorts first and is as likely to be an import as
-    /// a body. An entry naming an import is an entry naming nothing to enter:
+    /// first is whichever name sorts first, an import as often as a body. An
+    /// entry naming an import is an entry naming nothing to enter:
     /// `polyasm-format`'s own reader stops such an image with `InvalidEntry`
-    /// before it verifies a single record, which is what this lane's container
+    /// before it checks a single record, which is what this lane's container
     /// answered for every name asked of it through the interpreter while the
-    /// machine ran the same image happily, because the machine never reads the
-    /// container back.
+    /// machine ran the same image happily, because the machine skips reading
+    /// the container back.
     ///
     /// So the fallback is the first record this image *defines*. It is a
-    /// choice and not a meaning — nothing in this lane enters an image by its
-    /// entry, every name is reached by its own record — and what it has to be
-    /// is a record that exists, is defined, and is the same one on every run,
-    /// which the smallest defined index is.
+    /// choice rather than a meaning — this lane enters every name by its own
+    /// record, and the entry stands for a run as a whole — and what it has to
+    /// be is a record that exists, is defined, and is the same one on every
+    /// run, which the smallest defined index is.
     fn entry(
         &self,
         index_of: &HashMap<String, u32>,
@@ -735,47 +715,40 @@ impl Frontend for LlvmFrontend {
     /// Selection ends with bytes because it lays out the frame and the
     /// register set itself, so the cheapest shape to answer in is the one it
     /// builds.
-    type Output = ir::Image;
+    type Output = Program;
 
-    #[inline]
     /// Names the language this frontend accepts.
+    #[inline]
     fn language(&self) -> Option<&str> {
-        Some("llvm-ir")
+        Some(LANGUAGE)
     }
 
+    /// Translates one module into the program its `.poly` container spells.
+    ///
+    /// The lowering writes the container through `polytime-machine-polyasm`'s
+    /// writer, and `polytime-core`'s one reading of the format links it
+    /// against the memory the options declare. The program carries the
+    /// container bytes, which [`::polyasm_format::ir::Program::encoded`]
+    /// answers.
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` where the module stops at parsing, a record stops at
+    /// lowering, or the container stops at encoding or linking.
     #[::wasm_direct_core::tracing::instrument(
         name = "llvm_translate",
         level = Level::INFO,
         err(Display),
     )]
-    /// Translates one module into the caller's buffer.
-    ///
-    /// The buffer is the caller's so that a frontend can run where nothing
-    /// allocates; a buffer too small is stopped rather than truncated, because
-    /// a truncated image would decode as a shorter one.
     #[inline]
     fn translate(&self, source: &[u8]) -> Result<Self::Output> {
-        ir::Image::try_linked(ir::LinkedBytes {
+        Program::try_linked(LinkedBytes {
             bytes: self.image(source)?,
             heap_end: Some(self.options.memory_bytes),
         })
     }
 }
 
-/// Selects one body, narrowing the register plan until the file holds it.
-///
-/// The plan decides what lives in a register before the first instruction is
-/// emitted, and it cannot see how many working registers one selection will
-/// want at once. Where it promised too many the file runs out somewhere no
-/// eviction can help, because everything still holding a register is a phi
-/// an edge writes and taking one back would leave the edges and the reads
-/// disagreeing about where the value is.
-///
-/// So the body is selected again with fewer registers promised and more left
-/// free, and the last attempt promises none at all, which is the frame doing
-/// all of the holding. The first attempt is the fast one and is what nearly
-/// every body answers on; a body that needs the last one is slow rather than
-/// stopped, which is the trade this exists to make.
 /// Stops a table of names the reader of this container would stop.
 ///
 /// `polyasm-format` reads a name table as a strictly ascending run: a name is
@@ -822,6 +795,19 @@ fn ascending<'a>(
     Ok(())
 }
 
+/// Selects one body, narrowing the register plan until the file holds it.
+///
+/// The plan decides what lives in a register before the first instruction is
+/// emitted, and it sees one selection at a time. Where it promised too many
+/// registers the file runs out at a site eviction leaves alone, because every
+/// value still holding a register is a phi an edge writes, and the edges and
+/// the reads agree about where the value is only while it stays.
+///
+/// So the body is selected again with fewer registers promised and more left
+/// free, and the last attempt promises zero, which is the frame doing all of
+/// the holding. The first attempt is the fast one and is what nearly every
+/// body answers on; a body that needs the last one is slow and still lowers,
+/// which is the trade this exists to make.
 fn select<'ctx>(
     function: FunctionValue<'ctx>,
     environment: &Environment<'_>,
@@ -1021,7 +1007,7 @@ fn reachable_symbols(
 /// Whether any body in the module still names one declaration.
 ///
 /// LLVM keeps a declaration alive after the last call to it is gone; a
-/// declaration nothing reaches is not an import and never becomes a record.
+/// declaration nothing reaches is neither an import nor a record.
 fn is_named(module: &Module<'_>, name: &str) -> bool {
     for function in module.get_functions() {
         if function.count_basic_blocks() == 0 {
@@ -1045,12 +1031,11 @@ fn is_named(module: &Module<'_>, name: &str) -> bool {
     false
 }
 
-/// Whether one declaration names something the selection can simply drop.
+/// Whether one declaration names something the selection simply drops.
 ///
 /// LLVM leaves markers behind (lifetimes, assumptions, no-ops) that say
-/// something about the module and nothing about the machine. They are not
-/// records and they are not host operations; they are gone by the time the
-/// image exists.
+/// something about the module and nothing about the machine. They are neither
+/// records nor host operations; they are gone by the time the image exists.
 pub fn is_transparent(name: &str) -> bool {
     name.starts_with("llvm.lifetime.")
         || name.starts_with("llvm.assume")
@@ -1065,8 +1050,8 @@ pub fn is_transparent(name: &str) -> bool {
 /// and the inline form carries a further word, so the prefix is what is read.
 /// The library spelling stands beside it because a module that reaches the
 /// same work through the C name reaches the same row, and a module compiled
-/// against a library that defines it must not enter a body for a step the
-/// machine already spells.
+/// against a library that defines it enters no body for a step the machine
+/// already spells.
 pub fn names_memory_copy(name: &str) -> bool {
     name.starts_with("llvm.memcpy.") || name == "memcpy"
 }
@@ -1129,8 +1114,8 @@ pub(crate) fn named_run(name: &str) -> Option<Run> {
 /// in their order and each at most widened or narrowed, beside constants
 /// only, and which answers what that run answers, *is* that run: a call of it
 /// is the row, with the call's own operands in the run's places. This reads
-/// the body and not its name, so any producer's wrapper of a run is
-/// recognised and no symbol of any crate is named.
+/// the body rather than its name, so any producer's wrapper of a run is
+/// recognised and the lowering names zero symbols of any crate.
 pub(crate) fn forwarded_runs(module: &Module<'_>) -> BTreeMap<String, Run> {
     use ::inkwell::values::{AsValueRef, BasicValueEnum, InstructionOpcode};
 
@@ -1248,7 +1233,7 @@ pub(crate) fn forwarded_runs(module: &Module<'_>) -> BTreeMap<String, Run> {
 /// LLVM answers two things that lowered alike with one definition and an alias
 /// to it, and a vtable, a call or an exported symbol then carries the alias
 /// rather than the definition. An alias is neither a function nor a global
-/// variable, so nothing collected below sees one on its own.
+/// variable, so the collection below sees it through this map alone.
 ///
 /// A function's alias is answered by making it a record of its own that carries
 /// the same body, because the alias is a name the image is expected to answer
@@ -1257,8 +1242,8 @@ pub(crate) fn forwarded_runs(module: &Module<'_>) -> BTreeMap<String, Run> {
 /// has. Anything else's alias is pointed at what it names instead, the way a
 /// linker does, since there is no second name to keep.
 ///
-/// The chase is bounded because an alias may name another alias, and a cycle
-/// LLVM should never build must not become a hang.
+/// The chase is bounded because an alias names another alias, and a cycle
+/// LLVM keeps out of its output ends here rather than hanging.
 fn resolve_aliases(module: &Module<'_>) -> HashMap<String, String> {
     use ::llvm_sys::LLVMValueKind;
     use ::llvm_sys::core::{
@@ -1314,15 +1299,15 @@ fn printed_name(value: ::llvm_sys::prelude::LLVMValueRef) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
-/// Gives every unnamed global and function a name so the image can name it.
+/// Gives every unnamed global and function a name so the image names it.
 ///
 /// LLVM numbers a private global rather than naming it, and link-time
 /// optimization leaves many. A relocation names its target by symbol, so an
-/// unnamed global is one no data object can point at and no address can be
-/// folded to. A function is the same case one step further: a record is
-/// reached by its name, so an unnamed function is one the record loop below
-/// looks up and does not find. Naming both here, once, before anything is
-/// collected, is what lets the rest of this treat every symbol alike.
+/// unnamed global is one no data object points at and no address folds to. A
+/// function is the same case one step further: a record is reached by its
+/// name, so an unnamed function is one the record loop below looks up and
+/// misses. Naming both here, once, before anything is collected, is what lets
+/// the rest of this treat every symbol alike.
 fn name_anonymous(module: &Module<'_>) {
     let mut ordinal = 0_usize;
     for global in module.get_globals() {
@@ -1412,26 +1397,28 @@ fn keep_heap_release(module: &Module<'_>, options: &LlvmFrontendOptions) {
 /// carries the typed opcode and its named registers, so retaining a raw
 /// syscall byte beside it would be a second spelling of the same work.
 ///
-/// Every name here is an official eDMA builtin of the sanctuary crates, and
-/// `run-host-raw` is the official eDMA builtin
-/// `wasm-direct::interface::e-pipe::run-host-raw`, which `wasm-direct-core`
-/// declares in `src/builtins/epipe.rs`, serves through
-/// `EPipeModule::__run_host_raw`, and starts with `EDMABuilder::boot`. The
-/// sanctuary crates `wasm-direct-core` and `wasm-direct-http` stay exactly as
-/// written and are the sole authority for every host operation: a dedicated
-/// instruction lives exactly as long as its operation stands there, and an
-/// operation the sanctuary lacks was removed on purpose together with every
-/// instruction, lowering and symbol built on it.
+/// The names are `polyasm-format`'s one table of dedicated builtins,
+/// [`::polyasm_format::syscall::dedicated_by_name`], which every frontend
+/// reads; this maps the opcode it answers onto the callee the selection
+/// spells it through. The sanctuary crates `wasm-direct-core` and
+/// `wasm-direct-http` stay the sole authority for every host operation: a
+/// dedicated instruction lives exactly as long as its operation stands there.
 #[inline]
 fn dedicated_callee(name: &str) -> Option<Callee> {
-    match name {
-        "wasm-direct::interface::e-pipe::run-host-raw" => {
+    match ::polyasm_format::syscall::dedicated_by_name(name)? {
+        ::polyasm_format::executable::Opcode::EpipeRunHost => {
             Some(Callee::EpipeRunHost)
         }
-        "wasm-direct::runtime::current::id" => Some(Callee::RuntimeWorkRead),
-        "wasm-direct::runtime::abort" => Some(Callee::RuntimeWorkAbort),
-        "wasm-direct::runtime::wake" => Some(Callee::RuntimeWorkWake),
-        "wasm-direct::runtime::current::wake" => {
+        ::polyasm_format::executable::Opcode::RuntimeWorkRead => {
+            Some(Callee::RuntimeWorkRead)
+        }
+        ::polyasm_format::executable::Opcode::RuntimeWorkAbort => {
+            Some(Callee::RuntimeWorkAbort)
+        }
+        ::polyasm_format::executable::Opcode::RuntimeWorkWake => {
+            Some(Callee::RuntimeWorkWake)
+        }
+        ::polyasm_format::executable::Opcode::RuntimeWorkWakeCurrent => {
             Some(Callee::RuntimeWorkWakeCurrent)
         }
         _ => None,
@@ -1440,14 +1427,14 @@ fn dedicated_callee(name: &str) -> Option<Callee> {
 
 /// Whether the selection spells one intrinsic inline rather than calling it.
 ///
-/// An LLVM intrinsic is never a host operation, so none of them is an import;
+/// An LLVM intrinsic is a host operation in zero cases, so none is an import;
 /// this names the ones the selection also has a spelling for, which is what
-/// keeps a body that uses one from being stopped.
+/// keeps a body that uses one lowering.
 ///
-/// An intrinsic the lowering open-codes is never a record and never a host
-/// operation, so the declaration LLVM keeps for it is not an import. This is
-/// the same list `Lowering::intrinsic` selects from; anything absent here
-/// falls through to ordinary callee resolution and is stopped by name.
+/// An intrinsic the lowering open-codes is neither a record nor a host
+/// operation, so the declaration LLVM keeps for it stays out of the imports.
+/// This is the same list `Lowering::intrinsic` selects from; anything absent
+/// here falls through to ordinary callee resolution and is stopped by name.
 pub fn is_open_coded(name: &str) -> bool {
     if lower::packet::recognizes(name) {
         return true;
@@ -1500,20 +1487,19 @@ pub fn is_reserved(name: &str) -> bool {
 
 /// Whether one global is a boundary of the heap the linker fixes.
 ///
-/// The two names are declarations and never definitions: an allocator reads
-/// them to learn the one extent it is given, and only a linker knows that
-/// extent. So they arrive here with no initializer, which is what every other
-/// undefined global is dropped for, and they are carried through as records
-/// holding no bytes for the linker to place instead.
+/// The two names are declarations alone: an allocator reads them to learn the
+/// one extent it is given, and the linker alone knows that extent. So they
+/// arrive here with no initializer, which is what every other undefined
+/// global is dropped for, and they are carried through as records holding no
+/// bytes for the linker to place instead.
 ///
-/// A guest that cannot reach them is a guest whose allocator answers that it
-/// has no heap, which is what makes `malloc` a trap in every image this lane
-/// emits.
+/// A guest that misses them is a guest whose allocator answers that it has no
+/// heap, which is what makes `malloc` a trap in every image this lane emits.
 ///
 /// The record carries local linkage and no bytes. Import linkage is what a
 /// name reached outside the image takes, and the wire format stops it on a
-/// data record for the reason it should: a boundary is not brought in from
-/// anywhere, it is placed, and the linker recognizes it by this name.
+/// data record for the reason it should: a boundary is placed rather than
+/// brought in, and the linker recognizes it by this name.
 pub fn is_heap_boundary(name: &str) -> bool {
     name == ::polyasm_format::options::HEAP_BASE_SYMBOL
         || name == ::polyasm_format::options::HEAP_END_SYMBOL
@@ -1523,7 +1509,7 @@ pub fn is_heap_boundary(name: &str) -> bool {
 ///
 /// A signature wider than the argument window declares what the convention
 /// actually passes rather than the untruncated list, because an image that
-/// says one thing and does another cannot be linked against.
+/// says one thing and does another stops at linking.
 fn signature(
     function: FunctionValue<'_>,
     layout: &::inkwell::targets::TargetData,
@@ -1558,14 +1544,13 @@ fn signature(
 /// that says one thing and does another.
 ///
 /// A Rust function that answers a pair answers it in registers, so the ABI a
-/// record declares has to name each half. Naming the struct instead would be
-/// a value no PolyASM register is wide enough to carry.
+/// record declares names each half. Naming the struct instead would name a
+/// value wider than every PolyASM register.
 ///
-/// A wide integer is not a scalar and is not a struct either: the ABI carries
-/// it in two sixty-four bit halves, little end first, which is the shape the
-/// register file holds it in and the shape the Cranelift lane's
-/// convention assumes. Naming it as one value would name a register
-/// nothing is wide enough to be.
+/// A wide integer is neither a scalar nor a struct: the ABI carries it in two
+/// sixty-four bit halves, little end first, which is the shape the register
+/// file holds it in and the shape the Cranelift lane's convention assumes.
+/// Naming it as one value would name a register wider than any there is.
 fn flatten(
     ty: BasicTypeEnum<'_>,
     layout: &::inkwell::targets::TargetData,
@@ -1631,16 +1616,16 @@ fn aggregate_element<'ctx>(
     Some(unsafe { ::inkwell::values::BasicValueEnum::new(held) })
 }
 
-/// Whether one float is narrower than any PolyASM floating register.
+/// Whether one float is narrower than every PolyASM floating register.
 ///
 /// PolyASM publishes single and double precision and nothing below them, so a
 /// half or a brain float has no register of its own to live in. It is still a
 /// value with a width, and the sixteen bits it is stay sixteen bits: the
 /// softfloat bodies `compiler_builtins` supplies for such a width take their
 /// argument apart into bits before doing anything with it, so carrying it in
-/// the integer bank hands them exactly what they read. What this does not claim
-/// is arithmetic, no PolyASM instruction adds two of these, and one that tried
-/// would be stopped where the instruction is selected, not here.
+/// the integer bank hands them exactly what they read. This claims storage
+/// alone, with zero arithmetic: no PolyASM instruction adds two of these, and
+/// one that tried stops where the instruction is selected.
 pub(crate) fn is_narrow_float(float: &::inkwell::types::FloatType<'_>) -> bool {
     use ::llvm_sys::LLVMTypeKind;
 
@@ -1682,13 +1667,13 @@ pub(crate) fn is_half_float(float: &::inkwell::types::FloatType<'_>) -> bool {
     matches!(float_kind(float), LLVMTypeKind::LLVMHalfTypeKind)
 }
 
-/// Whether one float is wider than any PolyASM floating register.
+/// Whether one float is wider than every PolyASM floating register.
 ///
 /// The other end of [`is_narrow_float`]: quadruple precision has no register
 /// either, and it is a hundred and twenty-eight bits, which is exactly the
-/// two-half shape the integer bank carries. The softfloat bodies for
-/// it take the value apart into bits before doing anything, so the halves are
-/// what they read. As with a half, this claims storage and not arithmetic.
+/// two-half shape the integer bank carries. The softfloat bodies for it take
+/// the value apart into bits before doing anything, so the halves are what
+/// they read. As with a half, this claims storage alone.
 pub(crate) fn is_wide_float(float: &::inkwell::types::FloatType<'_>) -> bool {
     use ::llvm_sys::LLVMTypeKind;
 
@@ -1765,16 +1750,16 @@ fn pointer_width(
 /// Answers the bytes one global initializer is.
 ///
 /// A struct's fields are written where the layout puts them, so the padding
-/// between them is the target's and not zero by luck. What this cannot spell
-/// (an address, a vector, an array of anything wider than a byte) is stopped
-/// rather than filled in with zeros, because a data object that is quietly the
-/// wrong bytes is worse than an image that does not build.
+/// between them is the target's rather than zero by luck. What this leaves
+/// unspelled (an address, a vector, an array of anything wider than a byte)
+/// stops the translation rather than becoming zeros, because a data object
+/// that is quietly the wrong bytes is worse than an image that fails to build.
 ///
 /// A four-byte float initializer is narrowed with `as` because Rust spells a
-/// double-to-single conversion no other way: it is a rounding, not a cast
-/// between integer widths, so none of the three conversion spellings this
-/// tree otherwise converts through applies. LLVM holds the value at
-/// single precision; this only asks for it back.
+/// double-to-single conversion this way alone: it is a rounding rather than a
+/// cast between integer widths, so the three conversion spellings this tree
+/// otherwise converts through stay out of it. LLVM holds the value at single
+/// precision; this asks for it back.
 fn constant_bytes(
     value: Option<::inkwell::values::BasicValueEnum<'_>>,
     layout: &::inkwell::targets::TargetData,
@@ -1791,37 +1776,38 @@ fn constant_bytes(
 
 /// Writes one constant into a data object at the layout's offsets.
 ///
-/// Padding is the target's rather than zero by luck, and anything this
-/// cannot spell is stopped rather than filled in, because a data object that
-/// is quietly the wrong bytes is worse than an image that does not build.
+/// Padding is the target's rather than zero by luck, and anything this leaves
+/// unspelled stops the translation rather than becoming filler, because a data
+/// object that is quietly the wrong bytes is worse than an image that fails to
+/// build.
 ///
 /// A byte array has a shorter spelling and is taken whole. Any other array is
 /// its elements one after another at the stride the layout gives them, and each
 /// element goes through this same function, which is what lets a table of
-/// addresses carry its relocations rather than be stopped for not being text.
+/// addresses carry its relocations rather than stopping for being other than
+/// text.
 ///
 /// What kind of constant an array is gets asked before it is read as text,
-/// and the asking cannot be done with either of the two obvious questions.
-/// `as_const_string` answers an `Option`, but the `None` it can answer is a
-/// null pointer and nothing else, and `is_const_string` answers a bare
-/// boolean; both reach entry points that unwrap their argument to a
-/// `ConstantDataSequential` without asking whether it is one. Against a
-/// released LLVM that cast is unchecked, so an array constant of any other
-/// kind is reinterpreted: the predicate answers a number that is not a
-/// boolean and the accessor answers a pointer and a length that belong to
-/// neither. The copy that follows then reads memory the array never owned,
-/// which is a segmentation fault in the middle of writing a data object, with
-/// no stop and nothing said.
+/// and the two obvious questions both fall short. `as_const_string` answers
+/// an `Option`, and the `None` it answers is a null pointer and nothing else,
+/// and `is_const_string` answers a bare boolean; both reach entry points that
+/// unwrap their argument to a `ConstantDataSequential` without asking whether
+/// it is one. Against a released LLVM that cast goes unchecked, so an array
+/// constant of any other kind is reinterpreted: the predicate answers a
+/// number outside the booleans and the accessor answers a pointer and a
+/// length that belong to neither. The copy that follows then reads memory
+/// outside the array, which is a segmentation fault in the middle of writing
+/// a data object, with no stop and nothing said.
 ///
 /// `LLVMIsAConstantDataArray` is the one question that is safe to ask from
 /// outside: it answers null for anything else rather than reading the value
-/// as something it is not.
+/// as something else.
 ///
 /// A named pointer is the symbol itself. An unnamed one is a constant
 /// expression LLVM folded (a field's address, or one past a table), and what it
 /// folded to is a symbol and a displacement, which is the pair a relocation
-/// carries. Reading only the name would stop every initializer that
-/// points into something at a displacement.
+/// carries. Reading the name alone would stop every initializer that points
+/// into something at a displacement.
 ///
 /// A fold that reached no symbol is a literal address and is written as one,
 /// which is the same rule the selection keeps for a fold in instruction
@@ -1965,7 +1951,7 @@ fn write_constant(
 
 /// Writes one folded address as literal bytes or one relocation.
 ///
-/// LLVM may type the same address expression as a pointer or as the integer a
+/// LLVM types the same address expression as a pointer or as the integer a
 /// `ptrtoint` names. The fold is identical on both sides, so this boundary
 /// writes it once and preserves a narrow integer relocation instead of asking
 /// the constant-integer accessor to read a constant expression.

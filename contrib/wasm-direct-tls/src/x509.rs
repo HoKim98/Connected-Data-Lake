@@ -88,7 +88,7 @@ impl<'a> Der<'a> {
 }
 
 /// The public key algorithm of a certificate.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum KeyKind {
     /// An RSA key.
     Rsa,
@@ -99,7 +99,7 @@ enum KeyKind {
 }
 
 /// The checksum and padding a signature uses.
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 pub enum SignatureKind {
     /// RSA PKCS#1 v1.5 with SHA-256.
     RsaPkcs1Sha256,

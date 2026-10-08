@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }
@@ -21,11 +20,7 @@ workspace = true
 default = []
 # The options struct is a `clap` one, so the crate reads `std` in every
 # configuration; this feature forwards the choice to the crates below.
-std = [
-    "polytime-core/std",
-    "polytime-machine-ebpf/std",
-    "wasm-direct-core/std",
-]
+std = ["polytime-core/std", "polytime-machine-ebpf/std", "wasm-direct-core/std"]
 # Switches the spans of `::wasm_direct_core::tracing` on; a measuring build
 # leaves it off and every span costs nothing.
 tracing = ["wasm-direct-core/tracing"]

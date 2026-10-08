@@ -1,10 +1,19 @@
-use std::{fs::File, sync::Arc};
+use std::{fs::File, path::PathBuf, sync::Arc};
 
 use arrow_array::{Date32Array, Decimal128Array, RecordBatch};
 use arrow_schema::{DataType, Field, Schema};
 use parquet::{
     arrow::ArrowWriter, basic::Compression, file::properties::WriterProperties,
 };
+
+/// Writes the five-row TPC-H Q6 `lineitem` sample as one Parquet file.
+#[derive(Debug, ::clap::Parser)]
+#[command(version, about, long_about = None)]
+struct Arguments {
+    /// The Parquet file to write.
+    #[arg(value_name = "PATH")]
+    path: PathBuf,
+}
 
 fn decimal(values: Vec<i128>) -> Decimal128Array {
     Decimal128Array::from(values)
@@ -13,9 +22,7 @@ fn decimal(values: Vec<i128>) -> Decimal128Array {
 }
 
 fn main() {
-    let path = wasm_direct_example_base::arguments().into_iter()
-        .nth(1)
-        .expect("usage: lakehouse-q6-fixture PATH");
+    let Arguments { path } = ::clap::Parser::parse();
     let schema = Arc::new(Schema::new(vec![
         Field::new("l_quantity", DataType::Decimal128(15, 2), false),
         Field::new("l_extendedprice", DataType::Decimal128(15, 2), false),

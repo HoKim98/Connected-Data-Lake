@@ -1,239 +1,554 @@
-use std::fs::{self, File, OpenOptions};
-use std::io::{BufRead, BufReader, BufWriter, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::path::{Path, PathBuf};
-use std::thread;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+//! The Connectable-to-Connected placement experiment: a data holder, a
+//! gateway and a client exchange one dataset over TCP under every placement
+//! and operation condition, and each trial records its byte counters, its
+//! SHA-256 identities and its timing.
 
+mod consts;
+
+use std::{
+    fs::{self, File, OpenOptions},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
+    net::{SocketAddr, TcpListener, TcpStream},
+    path::{Path, PathBuf},
+    thread,
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+
+use sha2::{Digest, Sha256};
+
+use self::consts::{
+    ACK_MAGIC, CLIENT_MAGIC, DEFAULT_ACCEPT_DEADLINE_SECONDS,
+    DEFAULT_CHUNK_BYTES, DEFAULT_CONNECT_TIMEOUT_SECONDS, DEFAULT_ERROR_EVERY,
+    DEFAULT_NODE_LABEL, DEFAULT_PAYLOAD_BYTES, DEFAULT_SOCKET_TIMEOUT_SECONDS,
+    DEFAULT_TRIALS, DEMO_DIRECTORY_ATTEMPTS, DEMO_RECORDS, HOLDER_MAGIC,
+    LETTERS, MAX_CHUNK_BYTES, MAX_LINE_BYTES, MAX_STRING_BYTES,
+    PROTOCOL_VERSION, RESPONSE_MAGIC, SCHEMA, TERMINAL_MAGIC,
+};
+
+/// Result of one experiment step, its error a message.
 type AppResult<T> = Result<T, String>;
 
-const SCHEMA: &str = "connectable-connected-placement-v2";
-const PROTOCOL_VERSION: u32 = 3;
-const CLIENT_MAGIC: &[u8; 8] = b"CCLCLI01";
-const HOLDER_MAGIC: &[u8; 8] = b"CCLHLD01";
-const RESPONSE_MAGIC: &[u8; 8] = b"CCLRSP01";
-const TERMINAL_MAGIC: &[u8; 8] = b"CCLTRM01";
-const ACK_MAGIC: &[u8; 8] = b"CCLACK01";
-const MAX_STRING_BYTES: usize = 16 * 1024;
-const DEFAULT_CHUNK_BYTES: usize = 64 * 1024;
-const MAX_CHUNK_BYTES: usize = 16 * 1024 * 1024;
-const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
-const DEFAULT_SOCKET_TIMEOUT_SECONDS: usize = 1800;
-const DEFAULT_CONNECT_TIMEOUT_SECONDS: usize = 60;
-const DEFAULT_ACCEPT_DEADLINE_SECONDS: usize = 300;
-
+/// Runs the selected command and reports its failure.
 fn main() {
     if let Err(error) = run() {
-        eprintln!("connectable-connected-experiment: {error}");
+        ::wasm_direct_core::tracing::warn!(
+            "connectable-connected-experiment: {error}"
+        );
         ::std::process::exit(1);
     }
 }
 
 fn run() -> AppResult<()> {
-    let mut arguments = wasm_direct_example_base::arguments();
-    if arguments.len() == 1 {
-        let root = wasm_direct_example_base::work_dir("connectable-connected")
-            .map_err(|e| e.to_string())?;
-        let input = root.join("input.log");
-        let fixture = Options::parse(
-            [
-                "--output".to_owned(),
-                input.to_string_lossy().into_owned(),
-                "--records".into(),
-                "100".into(),
-            ]
-            .into_iter(),
-        )?;
-        command_fixture(fixture)?;
-        arguments.extend([
-            "campaign".into(),
-            "--dataset".into(),
-            input.to_string_lossy().into_owned(),
-            "--output-dir".into(),
-            root.join("output").to_string_lossy().into_owned(),
-            "--trials".into(),
-            "1".into(),
-        ]);
-    }
-    let mut args = arguments.into_iter();
-    let _program = args.next();
-    let command = args.next().ok_or_else(usage)?;
-    let options = Options::parse(args)?;
-    match command.as_str() {
-        "fixture" => command_fixture(options),
-        "manifest" => command_manifest(options),
-        "result-manifest" => command_result_manifest(options),
-        "schedule" => command_schedule(options),
-        "holder" => command_holder(options),
-        "gateway" => command_gateway(options),
-        "client" => command_client(options),
-        "campaign" => command_campaign(options),
-        "help" | "--help" | "-h" => {
-            println!("{}", usage());
-            Ok(())
-        }
-        other => Err(format!("unknown command {other:?}\n{}", usage())),
+    let arguments = <Arguments as ::clap::Parser>::parse();
+
+    // Print every event to the terminal
+    #[cfg(feature = "tracing")]
+    ::wasm_direct_core::edma::EDMABuilder::observe(
+        arguments.runtime.edma.openark,
+    );
+
+    match arguments.command {
+        Some(command) => run_command(command),
+        None => run_demo(arguments.data_root, arguments.target_dir),
     }
 }
 
-fn usage() -> String {
-    "Usage:\n\
-     connectable-connected-experiment fixture --output PATH [--records N] [--error-every N] [--payload-bytes N]\n\
-     connectable-connected-experiment manifest --dataset PATH [--chunk-bytes N]\n\
-     connectable-connected-experiment result-manifest --dataset PATH [--chunk-bytes N]\n\
-     connectable-connected-experiment schedule --input-sha256 HEX --artifact-sha256 HEX --output PATH [--blocks N]\n\
-     connectable-connected-experiment holder --listen ADDR --dataset PATH --expected-bytes N --expected-sha256 HEX --physical-manifest-sha256 HEX --session ID --node-label LABEL [--chunk-bytes N] [--socket-timeout-seconds N] [--connect-timeout-seconds N] [--accept-deadline-seconds N]\n\
-     connectable-connected-experiment gateway --listen ADDR --placement co-located|remote --operation client-execution|gateway-execution --expected-bytes N --expected-sha256 HEX --physical-manifest-sha256 HEX --session ID --node-label LABEL (--dataset PATH | --holder ADDR) [--chunk-bytes N] [--socket-timeout-seconds N] [--connect-timeout-seconds N] [--accept-deadline-seconds N]\n\
-     connectable-connected-experiment client --gateway ADDR --placement co-located|remote --operation client-execution|gateway-execution --expected-bytes N --expected-sha256 HEX --expected-result-bytes N --expected-result-sha256 HEX --physical-manifest-sha256 HEX --node-label LABEL --output-dir PATH [--chunk-bytes N] --session ID [--block N] [--trial N] [--randomized-position N] [--socket-timeout-seconds N] [--connect-timeout-seconds N] [--accept-deadline-seconds N]\n\
-     connectable-connected-experiment campaign --dataset PATH --output-dir PATH [--trials N] [--chunk-bytes N] [--node-label LABEL] [--socket-timeout-seconds N] [--connect-timeout-seconds N] [--accept-deadline-seconds N]"
-        .to_owned()
+/// Creates a fresh directory for the built-in demo under `data_root`, or
+/// under `examples` inside the Cargo target directory when `data_root` is
+/// omitted; a relative `target_dir` resolves against the repository root,
+/// and an omitted one names the repository's `target` directory.
+fn demo_directory(
+    data_root: Option<PathBuf>,
+    target_dir: Option<PathBuf>,
+) -> AppResult<PathBuf> {
+    let root = data_root.unwrap_or_else(|| {
+        let repository = wasm_direct_example_base::repository();
+        match target_dir {
+            Some(path) if path.is_absolute() => path,
+            Some(path) => repository.join(path),
+            None => repository.join("target"),
+        }
+        .join("examples")
+    });
+    fs::create_dir_all(&root).map_err(|error| error.to_string())?;
+    for index in 0..DEMO_DIRECTORY_ATTEMPTS {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let path = root.join(format!(
+            "connectable-connected-{}-{stamp}-{index}",
+            ::std::process::id()
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error)
+                if error.kind() == ::std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+    Err("every demo directory name is taken".to_owned())
 }
 
-#[derive(Default)]
-struct Options {
-    values: ::std::collections::BTreeMap<String, String>,
+/// Runs the built-in demo in a fresh work directory: a generated dataset
+/// of 100 records and one loopback campaign trial over it.
+fn run_demo(
+    data_root: Option<PathBuf>,
+    target_dir: Option<PathBuf>,
+) -> AppResult<()> {
+    let root = demo_directory(data_root, target_dir)?;
+    let input = root.join("input.log");
+    command_generate(GenerateArguments {
+        output: input.clone(),
+        records: DEMO_RECORDS,
+        error_every: DEFAULT_ERROR_EVERY,
+        payload_bytes: DEFAULT_PAYLOAD_BYTES,
+    })?;
+    command_campaign(CampaignArguments {
+        dataset: input,
+        output_dir: root.join("output"),
+        trials: DEFAULT_TRIALS,
+        chunk_bytes: DEFAULT_CHUNK_BYTES,
+        node_label: DEFAULT_NODE_LABEL.to_owned(),
+        timeouts: Timeouts::default(),
+    })
 }
 
-impl Options {
-    fn parse(mut args: impl Iterator<Item = String>) -> AppResult<Self> {
-        let mut values = ::std::collections::BTreeMap::new();
-        while let Some(option) = args.next() {
-            if !option.starts_with("--") || option.len() <= 2 {
-                return Err(format!("expected an option, got {option:?}"));
-            }
-            let value = args
-                .next()
-                .ok_or_else(|| format!("{option} requires a value"))?;
-            if values.insert(option.clone(), value).is_some() {
-                return Err(format!("{option} was supplied more than once"));
-            }
+/// Runs one step of the experiment.
+fn run_command(command: Command) -> AppResult<()> {
+    match command {
+        Command::Generate(arguments) => command_generate(arguments),
+        Command::Manifest(arguments) => command_manifest(arguments),
+        Command::ResultManifest(arguments) => {
+            command_result_manifest(arguments)
         }
-        Ok(Self { values })
-    }
-
-    fn take(&mut self, name: &str) -> Option<String> {
-        self.values.remove(name)
-    }
-
-    fn required(&mut self, name: &str) -> AppResult<String> {
-        self.take(name).ok_or_else(|| format!("{name} is required"))
-    }
-
-    fn usize(&mut self, name: &str, default: usize) -> AppResult<usize> {
-        match self.take(name) {
-            Some(value) => parse_usize(&value, name),
-            None => Ok(default),
-        }
-    }
-
-    fn nonnegative_usize(
-        &mut self,
-        name: &str,
-        default: usize,
-    ) -> AppResult<usize> {
-        match self.take(name) {
-            Some(value) => parse_nonnegative_usize(&value, name),
-            None => Ok(default),
-        }
-    }
-
-    fn finish(self) -> AppResult<()> {
-        if self.values.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "unknown options: {}",
-                self.values.keys().cloned().collect::<Vec<_>>().join(", ")
-            ))
-        }
+        Command::Schedule(arguments) => command_schedule(arguments),
+        Command::Holder(arguments) => command_holder(arguments),
+        Command::Gateway(arguments) => command_gateway(arguments),
+        Command::Client(arguments) => command_client(arguments),
+        Command::Campaign(arguments) => command_campaign(arguments),
     }
 }
 
-fn parse_usize(value: &str, name: &str) -> AppResult<usize> {
+/// Runs one step of the Connectable-to-Connected placement experiment; an
+/// omitted command generates a dataset and runs one loopback campaign over
+/// it.
+#[derive(Debug, ::clap::Parser)]
+#[command(version, about, long_about = None)]
+struct Arguments {
+    /// The step to run.
+    #[command(subcommand)]
+    command: Option<Command>,
+
+    /// The directory the built-in demo creates its work directory in; an
+    /// omitted one names `examples` inside the Cargo target directory.
+    #[arg(long, env = "EXAMPLE_DATA_ROOT", value_name = "PATH")]
+    data_root: Option<PathBuf>,
+
+    /// The Cargo target directory; a relative path resolves against the
+    /// repository root, and an omitted one names the repository's `target`
+    /// directory.
+    #[arg(long, env = "CARGO_TARGET_DIR", value_name = "PATH")]
+    target_dir: Option<PathBuf>,
+
+    /// The log level and export of every event the experiment records.
+    #[cfg(feature = "tracing")]
+    #[command(flatten)]
+    runtime: ::wasm_direct_core::RuntimeBuilder,
+}
+
+/// One step of the experiment.
+#[derive(Clone, Debug, ::clap::Subcommand)]
+enum Command {
+    /// Writes a generated log dataset and prints its identity.
+    Generate(GenerateArguments),
+    /// Prints the byte count and the SHA-256 of a dataset.
+    Manifest(ManifestArguments),
+    /// Prints the byte count and the SHA-256 of the `ERROR` lines of a
+    /// dataset.
+    ResultManifest(ManifestArguments),
+    /// Writes the randomized crossover schedule of every condition.
+    Schedule(ScheduleArguments),
+    /// Serves the dataset to one gateway.
+    Holder(HolderArguments),
+    /// Serves one client from a local dataset or a remote data holder.
+    Gateway(GatewayArguments),
+    /// Runs one trial against a gateway and records it.
+    Client(ClientArguments),
+    /// Runs every condition over loopback TCP and records each trial.
+    Campaign(CampaignArguments),
+}
+
+/// Options of the `generate` command.
+#[derive(Clone, Debug, ::clap::Args)]
+struct GenerateArguments {
+    /// The dataset file the command creates.
+    #[arg(long, value_name = "PATH")]
+    output: PathBuf,
+
+    /// Records the dataset carries.
+    #[arg(
+        long,
+        default_value_t = 4096,
+        value_name = "N",
+        value_parser = parse_positive::<usize>
+    )]
+    records: usize,
+
+    /// Every `N`th record, from the first on, carries the `ERROR` level.
+    #[arg(
+        long,
+        default_value_t = DEFAULT_ERROR_EVERY,
+        value_name = "N",
+        value_parser = parse_positive::<usize>
+    )]
+    error_every: usize,
+
+    /// Payload letters one record carries.
+    #[arg(
+        long,
+        default_value_t = DEFAULT_PAYLOAD_BYTES,
+        value_name = "N",
+        value_parser = parse_positive::<usize>
+    )]
+    payload_bytes: usize,
+}
+
+/// Options of the `manifest` and `result-manifest` commands.
+#[derive(Clone, Debug, ::clap::Args)]
+struct ManifestArguments {
+    /// The dataset the command identifies.
+    #[arg(long, value_name = "PATH")]
+    dataset: PathBuf,
+
+    /// Bytes of one read.
+    #[arg(
+        long,
+        default_value_t = DEFAULT_CHUNK_BYTES,
+        value_name = "N",
+        value_parser = parse_chunk_bytes
+    )]
+    chunk_bytes: usize,
+}
+
+/// Options of the `schedule` command.
+#[derive(Clone, Debug, ::clap::Args)]
+struct ScheduleArguments {
+    /// SHA-256 of the input dataset, in hexadecimal.
+    #[arg(long, value_name = "HEX", value_parser = parse_sha256)]
+    input_sha256: [u8; 32],
+
+    /// SHA-256 of the experiment artifact, in hexadecimal.
+    #[arg(long, value_name = "HEX", value_parser = parse_sha256)]
+    artifact_sha256: [u8; 32],
+
+    /// The schedule file the command creates.
+    #[arg(long, value_name = "PATH")]
+    output: PathBuf,
+
+    /// Blocks the schedule carries, each one holding every condition once.
+    #[arg(
+        long,
+        default_value_t = 10,
+        value_name = "N",
+        value_parser = parse_positive::<usize>
+    )]
+    blocks: usize,
+}
+
+/// Options of the `holder` command.
+#[derive(Clone, Debug, ::clap::Args)]
+struct HolderArguments {
+    /// The exact endpoint the data holder listens on.
+    #[arg(long, value_name = "ADDR")]
+    listen: String,
+
+    /// The dataset the data holder serves.
+    #[arg(long, value_name = "PATH")]
+    dataset: PathBuf,
+
+    #[command(flatten)]
+    role: RoleArguments,
+}
+
+/// Options of the `gateway` command.
+#[derive(Clone, Debug, ::clap::Args)]
+struct GatewayArguments {
+    /// The exact endpoint the gateway listens on.
+    #[arg(long, value_name = "ADDR")]
+    listen: String,
+
+    /// Where the data sits relative to the gateway.
+    #[arg(long, value_enum)]
+    placement: Placement,
+
+    /// Where the operation runs.
+    #[arg(long, value_enum)]
+    operation: Operation,
+
+    /// The dataset a co-located gateway reads.
+    #[arg(
+        long,
+        conflicts_with = "holder",
+        required_if_eq("placement", "co-located"),
+        value_name = "PATH"
+    )]
+    dataset: Option<PathBuf>,
+
+    /// The data holder endpoint a remote gateway dials.
+    #[arg(long, required_if_eq("placement", "remote"), value_name = "ADDR")]
+    holder: Option<String>,
+
+    #[command(flatten)]
+    role: RoleArguments,
+}
+
+/// Options of the `client` command.
+#[derive(Clone, Debug, ::clap::Args)]
+struct ClientArguments {
+    /// The exact gateway endpoint the client dials.
+    #[arg(long, value_name = "ADDR")]
+    gateway: String,
+
+    /// Where the data sits relative to the gateway.
+    #[arg(long, value_enum)]
+    placement: Placement,
+
+    /// Where the operation runs.
+    #[arg(long, value_enum)]
+    operation: Operation,
+
+    /// Bytes of the `ERROR` lines of the dataset.
+    #[arg(long, value_name = "N", value_parser = parse_canonical::<u64>)]
+    expected_result_bytes: u64,
+
+    /// SHA-256 of the `ERROR` lines of the dataset, in hexadecimal.
+    #[arg(long, value_name = "HEX", value_parser = parse_sha256)]
+    expected_result_sha256: [u8; 32],
+
+    /// The directory the trial records land in.
+    #[arg(long, value_name = "PATH")]
+    output_dir: PathBuf,
+
+    /// Schedule block of the trial.
+    #[arg(
+        long,
+        default_value_t = 0,
+        value_name = "N",
+        value_parser = parse_canonical::<usize>
+    )]
+    block: usize,
+
+    /// Index of the trial.
+    #[arg(
+        long,
+        default_value_t = 0,
+        value_name = "N",
+        value_parser = parse_canonical::<usize>
+    )]
+    trial: usize,
+
+    /// Position of the trial inside its schedule block.
+    #[arg(
+        long,
+        default_value_t = 0,
+        value_name = "N",
+        value_parser = parse_canonical::<usize>
+    )]
+    randomized_position: usize,
+
+    #[command(flatten)]
+    role: RoleArguments,
+}
+
+/// Options of the `campaign` command.
+#[derive(Clone, Debug, ::clap::Args)]
+struct CampaignArguments {
+    /// The dataset every trial transfers.
+    #[arg(long, value_name = "PATH")]
+    dataset: PathBuf,
+
+    /// The directory the trial records land in.
+    #[arg(long, value_name = "PATH")]
+    output_dir: PathBuf,
+
+    /// Blocks the campaign runs, each one holding every condition once.
+    #[arg(
+        long,
+        default_value_t = DEFAULT_TRIALS,
+        value_name = "N",
+        value_parser = parse_positive::<usize>
+    )]
+    trials: usize,
+
+    /// Bytes of one transfer frame.
+    #[arg(
+        long,
+        default_value_t = DEFAULT_CHUNK_BYTES,
+        value_name = "N",
+        value_parser = parse_chunk_bytes
+    )]
+    chunk_bytes: usize,
+
+    /// Label prefix of the loopback nodes.
+    #[arg(long, default_value = DEFAULT_NODE_LABEL, value_name = "LABEL")]
+    node_label: String,
+
+    #[command(flatten)]
+    timeouts: Timeouts,
+}
+
+/// Options every TCP role (data holder, gateway, client) carries.
+#[derive(Clone, Debug, ::clap::Args)]
+struct RoleArguments {
+    /// Bytes of the dataset.
+    #[arg(long, value_name = "N", value_parser = parse_canonical::<u64>)]
+    expected_bytes: u64,
+
+    /// SHA-256 of the dataset, in hexadecimal.
+    #[arg(long, value_name = "HEX", value_parser = parse_sha256)]
+    expected_sha256: [u8; 32],
+
+    /// SHA-256 of the physical placement manifest, in hexadecimal.
+    #[arg(long, value_name = "HEX", value_parser = parse_sha256)]
+    physical_manifest_sha256: [u8; 32],
+
+    /// Session the trial belongs to.
+    #[arg(long, value_name = "ID")]
+    session: String,
+
+    /// Label of this node.
+    #[arg(long, value_name = "LABEL")]
+    node_label: String,
+
+    /// Bytes of one transfer frame.
+    #[arg(
+        long,
+        default_value_t = DEFAULT_CHUNK_BYTES,
+        value_name = "N",
+        value_parser = parse_chunk_bytes
+    )]
+    chunk_bytes: usize,
+
+    #[command(flatten)]
+    timeouts: Timeouts,
+}
+
+impl RoleArguments {
+    /// Answers the dataset identity the role expects.
+    const fn expected(&self) -> DatasetIdentity {
+        DatasetIdentity {
+            bytes: self.expected_bytes,
+            sha256: self.expected_sha256,
+        }
+    }
+
+    /// Validates the session and answers the identity of this node.
+    fn node(&self) -> AppResult<NodeIdentity> {
+        validate_text(&self.session, "session")?;
+        NodeIdentity::local(self.node_label.clone())
+    }
+}
+
+/// Parses `value` as a canonical non-negative integer: digits alone,
+/// without a sign or a leading zero.
+fn parse_canonical<T>(value: &str) -> AppResult<T>
+where
+    T: ::std::str::FromStr,
+{
     if value.is_empty()
-        || value.starts_with('+')
         || (value.len() > 1 && value.starts_with('0'))
         || !value.bytes().all(|byte| byte.is_ascii_digit())
     {
-        return Err(format!("{name} requires a canonical positive integer"));
+        return Err("requires a canonical non-negative integer".to_owned());
     }
-    let parsed = value
-        .parse::<usize>()
-        .map_err(|_| format!("{name} does not fit usize"))?;
-    if parsed == 0 {
-        return Err(format!("{name} must be positive"));
+    value
+        .parse()
+        .map_err(|_| "exceeds its integer width".to_owned())
+}
+
+/// Parses `value` as a canonical positive integer.
+fn parse_positive<T>(value: &str) -> AppResult<T>
+where
+    T: Default + PartialEq + ::std::str::FromStr,
+{
+    let parsed = parse_canonical(value)?;
+    if parsed == T::default() {
+        return Err("must be positive".to_owned());
     }
     Ok(parsed)
 }
 
-fn parse_nonnegative_usize(value: &str, name: &str) -> AppResult<usize> {
-    if value.is_empty()
-        || value.starts_with('+')
-        || (value.len() > 1 && value.starts_with('0'))
-        || !value.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return Err(format!(
-            "{name} requires a canonical non-negative integer"
-        ));
+/// Parses `value` as the bytes of one transfer frame: a canonical positive
+/// integer up to `MAX_CHUNK_BYTES`.
+fn parse_chunk_bytes(value: &str) -> AppResult<usize> {
+    let parsed = parse_positive(value)?;
+    if parsed > MAX_CHUNK_BYTES {
+        return Err(format!("exceeds {MAX_CHUNK_BYTES} bytes"));
     }
-    value
-        .parse::<usize>()
-        .map_err(|_| format!("{name} does not fit usize"))
+    Ok(parsed)
+}
+
+/// Parses `value` as a SHA-256 in hexadecimal.
+fn parse_sha256(value: &str) -> AppResult<[u8; 32]> {
+    let mut sha256 = [0u8; 32];
+    ::hex::decode_to_slice(value, &mut sha256)
+        .map_err(|_| "requires exactly 64 hexadecimal characters".to_owned())?;
+    Ok(sha256)
 }
 
 /// Wall-clock guards for the three TCP roles. A slow fabric, a large dataset
-/// or a hand-started peer moves every one of them, so none is compiled in:
-/// the three options below carry them, the `DEFAULT_*` constants above are
-/// only this program's declared defaults, and `environment.txt` records the
-/// values the run actually used.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+/// or a hand-started peer moves every one of them, so the three options
+/// carry them: the `DEFAULT_*` constants hold this program's declared
+/// defaults, and `environment.txt` records the values the run used.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ::clap::Args)]
 struct Timeouts {
+    /// Seconds a socket read or write waits.
+    #[arg(
+        long = "socket-timeout-seconds",
+        default_value_t = DEFAULT_SOCKET_TIMEOUT_SECONDS,
+        value_name = "N",
+        value_parser = parse_positive::<u64>
+    )]
     socket_seconds: u64,
+
+    /// Seconds a role waits to connect.
+    #[arg(
+        long = "connect-timeout-seconds",
+        default_value_t = DEFAULT_CONNECT_TIMEOUT_SECONDS,
+        value_name = "N",
+        value_parser = parse_positive::<u64>
+    )]
     connect_seconds: u64,
+
+    /// Seconds a role waits for its peer to connect.
+    #[arg(
+        long = "accept-deadline-seconds",
+        default_value_t = DEFAULT_ACCEPT_DEADLINE_SECONDS,
+        value_name = "N",
+        value_parser = parse_positive::<u64>
+    )]
     accept_seconds: u64,
 }
 
-fn parse_timeouts(options: &mut Options) -> AppResult<Timeouts> {
-    Ok(Timeouts {
-        socket_seconds: options
-            .usize("--socket-timeout-seconds", DEFAULT_SOCKET_TIMEOUT_SECONDS)?
-            as u64,
-        connect_seconds: options.usize(
-            "--connect-timeout-seconds",
-            DEFAULT_CONNECT_TIMEOUT_SECONDS,
-        )? as u64,
-        accept_seconds: options.usize(
-            "--accept-deadline-seconds",
-            DEFAULT_ACCEPT_DEADLINE_SECONDS,
-        )? as u64,
-    })
-}
-
-fn parse_chunk_bytes(options: &mut Options) -> AppResult<usize> {
-    let value = options.usize("--chunk-bytes", DEFAULT_CHUNK_BYTES)?;
-    if value > MAX_CHUNK_BYTES {
-        return Err(format!("--chunk-bytes exceeds {MAX_CHUNK_BYTES} bytes"));
+impl Default for Timeouts {
+    /// Answers the declared default of every wait.
+    fn default() -> Self {
+        Self {
+            socket_seconds: DEFAULT_SOCKET_TIMEOUT_SECONDS,
+            connect_seconds: DEFAULT_CONNECT_TIMEOUT_SECONDS,
+            accept_seconds: DEFAULT_ACCEPT_DEADLINE_SECONDS,
+        }
     }
-    Ok(value)
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ::clap::ValueEnum)]
 enum Placement {
     CoLocated,
     Remote,
 }
 
 impl Placement {
-    fn parse(value: &str) -> AppResult<Self> {
-        match value {
-            "co-located" => Ok(Self::CoLocated),
-            "remote" => Ok(Self::Remote),
-            _ => Err(format!(
-                "--placement must be co-located or remote, got {value:?}"
-            )),
-        }
-    }
-
     fn as_str(self) -> &'static str {
         match self {
             Self::CoLocated => "co-located",
@@ -257,23 +572,13 @@ impl Placement {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, ::clap::ValueEnum)]
 enum Operation {
     ClientExecution,
     GatewayExecution,
 }
 
 impl Operation {
-    fn parse(value: &str) -> AppResult<Self> {
-        match value {
-            "client-execution" => Ok(Self::ClientExecution),
-            "gateway-execution" => Ok(Self::GatewayExecution),
-            _ => Err(format!(
-                "--operation must be client-execution or gateway-execution, got {value:?}"
-            )),
-        }
-    }
-
     fn as_str(self) -> &'static str {
         match self {
             Self::ClientExecution => "client-execution",
@@ -361,12 +666,12 @@ impl NodeIdentity {
             .map_err(|error| format!("cannot read boot_id: {error}"))?;
         let mut hash = Sha256::new();
         hash.update(b"connectable-connected-node-v1\0");
-        hash.update(&machine);
+        hash.update(machine);
         hash.update(b"\0");
-        hash.update(&boot);
+        hash.update(boot);
         Ok(Self {
             label,
-            fingerprint: hash.finalize(),
+            fingerprint: hash.finalize().into(),
         })
     }
 }
@@ -375,64 +680,6 @@ impl NodeIdentity {
 struct DatasetIdentity {
     bytes: u64,
     sha256: [u8; 32],
-}
-
-fn parse_expected_dataset(options: &mut Options) -> AppResult<DatasetIdentity> {
-    parse_identity(options, "--expected-bytes", "--expected-sha256")
-}
-
-fn parse_expected_result(options: &mut Options) -> AppResult<DatasetIdentity> {
-    parse_identity(
-        options,
-        "--expected-result-bytes",
-        "--expected-result-sha256",
-    )
-}
-
-fn parse_identity(
-    options: &mut Options,
-    bytes_option: &str,
-    hash_option: &str,
-) -> AppResult<DatasetIdentity> {
-    let bytes_text = options.required(bytes_option)?;
-    if bytes_text.is_empty()
-        || bytes_text.starts_with('+')
-        || (bytes_text.len() > 1 && bytes_text.starts_with('0'))
-        || !bytes_text.bytes().all(|byte| byte.is_ascii_digit())
-    {
-        return Err(format!(
-            "{bytes_option} requires a canonical non-negative integer"
-        ));
-    }
-    let bytes = bytes_text
-        .parse::<u64>()
-        .map_err(|_| format!("{bytes_option} does not fit u64"))?;
-    let hash_text = options.required(hash_option)?;
-    let sha256 = parse_sha256(&hash_text, hash_option)?;
-    Ok(DatasetIdentity { bytes, sha256 })
-}
-
-fn parse_sha256(value: &str, option: &str) -> AppResult<[u8; 32]> {
-    if value.len() != 64 || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
-    {
-        return Err(format!(
-            "{option} requires exactly 64 hexadecimal characters"
-        ));
-    }
-    let mut sha256 = [0u8; 32];
-    for (index, pair) in value.as_bytes().chunks_exact(2).enumerate() {
-        sha256[index] = (hex_nibble(pair[0])? << 4) | hex_nibble(pair[1])?;
-    }
-    Ok(sha256)
-}
-
-fn hex_nibble(byte: u8) -> AppResult<u8> {
-    match byte {
-        b'0'..=b'9' => Ok(byte - b'0'),
-        b'a'..=b'f' => Ok(byte - b'a' + 10),
-        b'A'..=b'F' => Ok(byte - b'A' + 10),
-        _ => Err("invalid hexadecimal digit".to_owned()),
-    }
 }
 
 fn identify_file(
@@ -463,7 +710,7 @@ fn identify_file(
             break;
         }
         bytes = bytes
-            .checked_add(count as u64)
+            .checked_add(wide(count))
             .ok_or_else(|| "dataset byte count overflow".to_owned())?;
         hash.update(&buffer[..count]);
     }
@@ -475,7 +722,7 @@ fn identify_file(
     }
     Ok(DatasetIdentity {
         bytes,
-        sha256: hash.finalize(),
+        sha256: hash.finalize().into(),
     })
 }
 
@@ -512,15 +759,15 @@ fn identify_result_file(
             return Err(format!("oracle line exceeds {MAX_LINE_BYTES} bytes"));
         }
         input_bytes = input_bytes
-            .checked_add(count as u64)
+            .checked_add(wide(count))
             .ok_or_else(|| "oracle input byte count overflow".to_owned())?;
         let matches = line.windows(5).any(|window| window == b"ERROR");
         if matches {
             result_bytes =
-                result_bytes.checked_add(count as u64).ok_or_else(|| {
+                result_bytes.checked_add(wide(count)).ok_or_else(|| {
                     "oracle result byte count overflow".to_owned()
                 })?;
-            result_hash.update(&line);
+            result_hash.update(line.as_slice());
         }
     }
     let final_metadata = reader
@@ -532,7 +779,7 @@ fn identify_result_file(
     }
     Ok(DatasetIdentity {
         bytes: result_bytes,
-        sha256: result_hash.finalize(),
+        sha256: result_hash.finalize().into(),
     })
 }
 
@@ -567,7 +814,7 @@ impl MeteredTcp {
             .map_err(|error| format!("TCP read failed: {error}"))?;
         self.read_wire = self
             .read_wire
-            .checked_add(bytes.len() as u64)
+            .checked_add(wide(bytes.len()))
             .ok_or_else(|| "read wire counter overflow".to_owned())?;
         Ok(())
     }
@@ -578,7 +825,7 @@ impl MeteredTcp {
             .map_err(|error| format!("TCP write failed: {error}"))?;
         self.write_wire = self
             .write_wire
-            .checked_add(bytes.len() as u64)
+            .checked_add(wide(bytes.len()))
             .ok_or_else(|| "write wire counter overflow".to_owned())?;
         Ok(())
     }
@@ -664,57 +911,51 @@ fn parse_exact_endpoint(value: &str, label: &str) -> AppResult<SocketAddr> {
     Ok(address)
 }
 
-fn write_magic(stream: &mut MeteredTcp, magic: &[u8; 8]) -> AppResult<()> {
-    stream.write_all(magic)
+/// Reads exactly `N` bytes.
+fn read_array<const N: usize>(stream: &mut MeteredTcp) -> AppResult<[u8; N]> {
+    let mut value = [0u8; N];
+    stream.read_exact(&mut value)?;
+    Ok(value)
 }
 
+/// Reads one protocol tag and stops unless it is `expected`.
 fn read_magic(stream: &mut MeteredTcp, expected: &[u8; 8]) -> AppResult<()> {
-    let mut observed = [0u8; 8];
-    stream.read_exact(&mut observed)?;
+    let observed = read_array::<8>(stream)?;
     if &observed != expected {
         return Err(format!("protocol magic mismatch: {observed:?}"));
     }
     Ok(())
 }
 
+/// Writes one byte.
 fn write_u8(stream: &mut MeteredTcp, value: u8) -> AppResult<()> {
     stream.write_all(&[value])
 }
 
+/// Reads one byte.
 fn read_u8(stream: &mut MeteredTcp) -> AppResult<u8> {
-    let mut value = [0u8; 1];
-    stream.read_exact(&mut value)?;
-    Ok(value[0])
+    let [value] = read_array(stream)?;
+    Ok(value)
 }
 
+/// Writes one little-endian 32-bit integer.
 fn write_u32(stream: &mut MeteredTcp, value: u32) -> AppResult<()> {
     stream.write_all(&value.to_le_bytes())
 }
 
+/// Reads one little-endian 32-bit integer.
 fn read_u32(stream: &mut MeteredTcp) -> AppResult<u32> {
-    let mut value = [0u8; 4];
-    stream.read_exact(&mut value)?;
-    Ok(u32::from_le_bytes(value))
+    read_array(stream).map(u32::from_le_bytes)
 }
 
+/// Writes one little-endian 64-bit integer.
 fn write_u64(stream: &mut MeteredTcp, value: u64) -> AppResult<()> {
     stream.write_all(&value.to_le_bytes())
 }
 
+/// Reads one little-endian 64-bit integer.
 fn read_u64(stream: &mut MeteredTcp) -> AppResult<u64> {
-    let mut value = [0u8; 8];
-    stream.read_exact(&mut value)?;
-    Ok(u64::from_le_bytes(value))
-}
-
-fn write_hash(stream: &mut MeteredTcp, value: &[u8; 32]) -> AppResult<()> {
-    stream.write_all(value)
-}
-
-fn read_hash(stream: &mut MeteredTcp) -> AppResult<[u8; 32]> {
-    let mut value = [0u8; 32];
-    stream.read_exact(&mut value)?;
-    Ok(value)
+    read_array(stream).map(u64::from_le_bytes)
 }
 
 fn write_optional_hash(
@@ -724,18 +965,18 @@ fn write_optional_hash(
     match value {
         Some(hash) => {
             write_u8(stream, 1)?;
-            write_hash(stream, &hash)
+            stream.write_all(&hash)
         }
         None => {
             write_u8(stream, 0)?;
-            write_hash(stream, &[0u8; 32])
+            stream.write_all(&[0u8; 32])
         }
     }
 }
 
 fn read_optional_hash(stream: &mut MeteredTcp) -> AppResult<Option<[u8; 32]>> {
     let present = read_u8(stream)?;
-    let hash = read_hash(stream)?;
+    let hash = read_array(stream)?;
     match present {
         0 if hash == [0u8; 32] => Ok(None),
         1 if hash != [0u8; 32] => Ok(Some(hash)),
@@ -752,7 +993,7 @@ fn write_string(stream: &mut MeteredTcp, value: &str) -> AppResult<()> {
 }
 
 fn read_string(stream: &mut MeteredTcp) -> AppResult<String> {
-    let len = read_u32(stream)? as usize;
+    let len = narrow(read_u32(stream)?);
     if len > MAX_STRING_BYTES {
         return Err(format!(
             "protocol string exceeds {MAX_STRING_BYTES} bytes"
@@ -776,13 +1017,13 @@ fn validate_text(value: &str, label: &str) -> AppResult<()> {
 
 fn write_node(stream: &mut MeteredTcp, node: &NodeIdentity) -> AppResult<()> {
     write_string(stream, &node.label)?;
-    write_hash(stream, &node.fingerprint)
+    stream.write_all(&node.fingerprint)
 }
 
 fn read_node(stream: &mut MeteredTcp) -> AppResult<NodeIdentity> {
     Ok(NodeIdentity {
         label: read_string(stream)?,
-        fingerprint: read_hash(stream)?,
+        fingerprint: read_array(stream)?,
     })
 }
 
@@ -791,13 +1032,13 @@ fn write_dataset(
     dataset: DatasetIdentity,
 ) -> AppResult<()> {
     write_u64(stream, dataset.bytes)?;
-    write_hash(stream, &dataset.sha256)
+    stream.write_all(&dataset.sha256)
 }
 
 fn read_dataset(stream: &mut MeteredTcp) -> AppResult<DatasetIdentity> {
     Ok(DatasetIdentity {
         bytes: read_u64(stream)?,
-        sha256: read_hash(stream)?,
+        sha256: read_array(stream)?,
     })
 }
 
@@ -978,7 +1219,7 @@ impl<'a> FrameWriter<'a> {
         self.hash.update(bytes);
         self.payload_bytes = self
             .payload_bytes
-            .checked_add(bytes.len() as u64)
+            .checked_add(wide(bytes.len()))
             .ok_or_else(|| "payload counter overflow".to_owned())?;
         while !bytes.is_empty() {
             let space = self.chunk_bytes - self.buffer.len();
@@ -1018,7 +1259,7 @@ impl<'a> FrameWriter<'a> {
             frames: self.frames,
         };
         counters.validate()?;
-        Ok((counters, self.hash.finalize()))
+        Ok((counters, self.hash.finalize().into()))
     }
 }
 
@@ -1033,7 +1274,7 @@ fn read_frames(
     let mut hash = Sha256::new();
     let mut buffer = vec![0u8; max_frame];
     loop {
-        let len = read_u32(stream)? as usize;
+        let len = narrow(read_u32(stream)?);
         if len == 0 {
             break;
         }
@@ -1045,7 +1286,7 @@ fn read_frames(
         stream.read_exact(&mut buffer[..len])?;
         let bytes = &buffer[..len];
         payload_bytes = payload_bytes
-            .checked_add(len as u64)
+            .checked_add(wide(len))
             .ok_or_else(|| "payload counter overflow".to_owned())?;
         frames = frames
             .checked_add(1)
@@ -1059,7 +1300,7 @@ fn read_frames(
         frames,
     };
     counters.validate()?;
-    Ok((counters, hash.finalize()))
+    Ok((counters, hash.finalize().into()))
 }
 
 struct LineFilter {
@@ -1158,12 +1399,12 @@ impl RemoteSource {
         let mut stream = connect_metered(socket, "holder", timeouts)?;
         let receiver_local = stream.local_addr()?;
         let receiver_peer = stream.peer_addr()?;
-        write_magic(&mut stream, HOLDER_MAGIC)?;
+        stream.write_all(HOLDER_MAGIC)?;
         write_u32(&mut stream, PROTOCOL_VERSION)?;
         write_string(&mut stream, session)?;
         write_optional_hash(&mut stream, physical_manifest_sha256)?;
         write_node(&mut stream, gateway)?;
-        write_u32(&mut stream, chunk_bytes as u32)?;
+        write_u32(&mut stream, frame_bytes(chunk_bytes)?)?;
         write_dataset(&mut stream, expected)?;
         stream.flush()?;
         read_magic(&mut stream, RESPONSE_MAGIC)?;
@@ -1214,7 +1455,7 @@ impl RemoteSource {
             read_frames(&mut self.stream, self.chunk_bytes, consume)?;
         read_magic(&mut self.stream, TERMINAL_MAGIC)?;
         let holder_sender = read_counters(&mut self.stream)?;
-        let terminal_hash = read_hash(&mut self.stream)?;
+        let terminal_hash = read_array(&mut self.stream)?;
         let status = read_u8(&mut self.stream)?;
         let message = read_string(&mut self.stream)?;
         if status != 1 || message != "success" {
@@ -1280,12 +1521,12 @@ fn stream_local_input(
             break;
         }
         bytes = bytes
-            .checked_add(count as u64)
+            .checked_add(wide(count))
             .ok_or_else(|| "input byte count overflow".to_owned())?;
         hash.update(&buffer[..count]);
         consume(&buffer[..count])?;
     }
-    let observed_hash = hash.finalize();
+    let observed_hash: [u8; 32] = hash.finalize().into();
     let final_metadata = reader.get_ref().metadata().map_err(|error| {
         format!("cannot final-stat co-located dataset: {error}")
     })?;
@@ -1362,7 +1603,7 @@ fn serve_holder_once(
         );
     }
     let _gateway = read_node(&mut stream)?;
-    let requested_chunk = read_u32(&mut stream)? as usize;
+    let requested_chunk = narrow(read_u32(&mut stream)?);
     let requested_dataset = read_dataset(&mut stream)?;
     if requested_chunk == 0
         || requested_chunk > MAX_CHUNK_BYTES
@@ -1385,7 +1626,7 @@ fn serve_holder_once(
             metadata.len()
         ));
     }
-    write_magic(&mut stream, RESPONSE_MAGIC)?;
+    stream.write_all(RESPONSE_MAGIC)?;
     write_u32(&mut stream, PROTOCOL_VERSION)?;
     write_string(&mut stream, &config.session)?;
     write_optional_hash(&mut stream, config.physical_manifest_sha256)?;
@@ -1418,9 +1659,9 @@ fn serve_holder_once(
             "holder dataset differs from manifest during transfer".to_owned()
         );
     }
-    write_magic(&mut stream, TERMINAL_MAGIC)?;
+    stream.write_all(TERMINAL_MAGIC)?;
     write_counters(&mut stream, counters)?;
-    write_hash(&mut stream, &observed_hash)?;
+    stream.write_all(&observed_hash)?;
     write_u8(&mut stream, 1)?;
     write_string(&mut stream, "success")?;
     stream.flush()
@@ -1452,7 +1693,7 @@ fn serve_gateway_once(
     let requested_placement = Placement::from_code(read_u8(&mut client)?)?;
     let requested_operation = Operation::from_code(read_u8(&mut client)?)?;
     let _client_node = read_node(&mut client)?;
-    let requested_chunk = read_u32(&mut client)? as usize;
+    let requested_chunk = narrow(read_u32(&mut client)?);
     let requested_dataset = read_dataset(&mut client)?;
     if requested_placement != config.placement
         || requested_operation != config.operation
@@ -1499,7 +1740,7 @@ fn serve_gateway_once(
             }
         };
 
-    write_magic(&mut client, RESPONSE_MAGIC)?;
+    client.write_all(RESPONSE_MAGIC)?;
     write_u32(&mut client, PROTOCOL_VERSION)?;
     write_string(&mut client, &config.session)?;
     write_optional_hash(&mut client, config.physical_manifest_sha256)?;
@@ -1607,17 +1848,17 @@ fn write_gateway_terminal(
     stream: &mut MeteredTcp,
     terminal: &GatewayTerminal,
 ) -> AppResult<()> {
-    write_magic(stream, TERMINAL_MAGIC)?;
+    stream.write_all(TERMINAL_MAGIC)?;
     write_dataset(stream, terminal.input)?;
     write_u64(stream, terminal.result_bytes)?;
     match terminal.result_sha256 {
         Some(hash) => {
             write_u8(stream, 1)?;
-            write_hash(stream, &hash)?;
+            stream.write_all(&hash)?;
         }
         None => {
             write_u8(stream, 0)?;
-            write_hash(stream, &[0u8; 32])?;
+            stream.write_all(&[0u8; 32])?;
         }
     }
     write_counters(stream, terminal.holder_gateway_sender)?;
@@ -1634,7 +1875,7 @@ fn read_gateway_terminal(
     let input = read_dataset(stream)?;
     let result_bytes = read_u64(stream)?;
     let has_result_hash = read_u8(stream)?;
-    let result_hash = read_hash(stream)?;
+    let result_hash = read_array(stream)?;
     let holder_gateway_sender = read_counters(stream)?;
     let holder_gateway_receiver = read_counters(stream)?;
     let gateway_client_sender = read_counters(stream)?;
@@ -1751,14 +1992,14 @@ fn run_client(config: ClientConfig) -> AppResult<ClientOutcome> {
     let mut stream = connect_metered(gateway_addr, "gateway", config.timeouts)?;
     let client_local = stream.local_addr()?;
     let client_peer = stream.peer_addr()?;
-    write_magic(&mut stream, CLIENT_MAGIC)?;
+    stream.write_all(CLIENT_MAGIC)?;
     write_u32(&mut stream, PROTOCOL_VERSION)?;
     write_string(&mut stream, &config.session)?;
     write_optional_hash(&mut stream, config.physical_manifest_sha256)?;
     write_u8(&mut stream, config.placement.code())?;
     write_u8(&mut stream, config.operation.code())?;
     write_node(&mut stream, &config.node)?;
-    write_u32(&mut stream, config.chunk_bytes as u32)?;
+    write_u32(&mut stream, frame_bytes(config.chunk_bytes)?)?;
     write_dataset(&mut stream, config.expected)?;
     stream.flush()?;
 
@@ -1811,11 +2052,10 @@ fn run_client(config: ClientConfig) -> AppResult<ClientOutcome> {
                 raw_hash.update(chunk);
                 filter.push(chunk, |line| {
                     result_hash.update(line);
-                    result_bytes = result_bytes
-                        .checked_add(line.len() as u64)
-                        .ok_or_else(|| {
-                            "result byte count overflow".to_owned()
-                        })?;
+                    result_bytes =
+                        result_bytes.checked_add(wide(line.len())).ok_or_else(
+                            || "result byte count overflow".to_owned(),
+                        )?;
                     Ok(())
                 })
             })?
@@ -1824,7 +2064,7 @@ fn run_client(config: ClientConfig) -> AppResult<ClientOutcome> {
             read_frames(&mut stream, config.chunk_bytes, |chunk| {
                 result_hash.update(chunk);
                 result_bytes = result_bytes
-                    .checked_add(chunk.len() as u64)
+                    .checked_add(wide(chunk.len()))
                     .ok_or_else(|| "result byte count overflow".to_owned())?;
                 Ok(())
             })?
@@ -1834,12 +2074,12 @@ fn run_client(config: ClientConfig) -> AppResult<ClientOutcome> {
         filter.finish(|line| {
             result_hash.update(line);
             result_bytes = result_bytes
-                .checked_add(line.len() as u64)
+                .checked_add(wide(line.len()))
                 .ok_or_else(|| "result byte count overflow".to_owned())?;
             Ok(())
         })?;
     }
-    let result_sha256 = result_hash.finalize();
+    let result_sha256: [u8; 32] = result_hash.finalize().into();
     let terminal = read_gateway_terminal(&mut stream)?;
     let mut failures = Vec::new();
     let result_oracle_conservation = result_bytes
@@ -1853,7 +2093,7 @@ fn run_client(config: ClientConfig) -> AppResult<ClientOutcome> {
     }
     let raw_input_conservation = if operation == Operation::ClientExecution {
         observed_client.payload_bytes == dataset.bytes
-            && raw_hash.finalize() == dataset.sha256
+            && <[u8; 32]>::from(raw_hash.finalize()) == dataset.sha256
     } else {
         true
     };
@@ -2028,7 +2268,7 @@ fn run_client(config: ClientConfig) -> AppResult<ClientOutcome> {
     } else {
         format!("fail:{}", failures.join(";"))
     };
-    write_magic(&mut stream, ACK_MAGIC)?;
+    stream.write_all(ACK_MAGIC)?;
     write_u8(&mut stream, u8::from(failures.is_empty()))?;
     write_string(
         &mut stream,
@@ -2203,10 +2443,10 @@ fn placement_record_id(
     let (data_node, gateway_node, client_node) = node_fingerprints;
     let mut hash = Sha256::new();
     hash.update(SCHEMA.as_bytes());
-    hash.update(&dataset.bytes.to_le_bytes());
-    hash.update(&dataset.sha256);
-    hash.update(&[placement.code()]);
-    hash.update(&[operation.code()]);
+    hash.update(dataset.bytes.to_le_bytes());
+    hash.update(dataset.sha256);
+    hash.update([placement.code()]);
+    hash.update([operation.code()]);
     hash.update(data_node);
     hash.update(gateway_node);
     hash.update(match operation {
@@ -2214,22 +2454,23 @@ fn placement_record_id(
         Operation::GatewayExecution => gateway_node,
     });
     hash.update(client_node);
-    hash.update(&[u8::from(physical_manifest_sha256.is_some())]);
-    hash.update(&physical_manifest_sha256.unwrap_or([0u8; 32]));
+    hash.update([u8::from(physical_manifest_sha256.is_some())]);
+    hash.update(physical_manifest_sha256.unwrap_or([0u8; 32]));
     hash.update(session.as_bytes());
     hex(&hash.finalize())
 }
 
-fn command_fixture(mut options: Options) -> AppResult<()> {
-    let output = PathBuf::from(options.required("--output")?);
-    let records = options.usize("--records", 4096)?;
-    let error_every = options.usize("--error-every", 17)?;
-    let payload_bytes = options.usize("--payload-bytes", 64)?;
-    options.finish()?;
-    generate_fixture(&output, records, error_every, payload_bytes)?;
+fn command_generate(arguments: GenerateArguments) -> AppResult<()> {
+    let GenerateArguments {
+        output,
+        records,
+        error_every,
+        payload_bytes,
+    } = arguments;
+    generate_dataset(&output, records, error_every, payload_bytes)?;
     let identity = identify_file(&output, DEFAULT_CHUNK_BYTES)?;
-    println!(
-        "fixture={} bytes={} sha256={}",
+    ::wasm_direct_core::tracing::info!(
+        "dataset={} bytes={} sha256={}",
         output.display(),
         identity.bytes,
         hex(&identity.sha256)
@@ -2237,12 +2478,13 @@ fn command_fixture(mut options: Options) -> AppResult<()> {
     Ok(())
 }
 
-fn command_manifest(mut options: Options) -> AppResult<()> {
-    let dataset = PathBuf::from(options.required("--dataset")?);
-    let chunk_bytes = parse_chunk_bytes(&mut options)?;
-    options.finish()?;
+fn command_manifest(arguments: ManifestArguments) -> AppResult<()> {
+    let ManifestArguments {
+        dataset,
+        chunk_bytes,
+    } = arguments;
     let identity = identify_file(&dataset, chunk_bytes)?;
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "dataset={} expected_bytes={} expected_sha256={}",
         dataset.display(),
         identity.bytes,
@@ -2251,12 +2493,13 @@ fn command_manifest(mut options: Options) -> AppResult<()> {
     Ok(())
 }
 
-fn command_result_manifest(mut options: Options) -> AppResult<()> {
-    let dataset = PathBuf::from(options.required("--dataset")?);
-    let chunk_bytes = parse_chunk_bytes(&mut options)?;
-    options.finish()?;
+fn command_result_manifest(arguments: ManifestArguments) -> AppResult<()> {
+    let ManifestArguments {
+        dataset,
+        chunk_bytes,
+    } = arguments;
     let identity = identify_result_file(&dataset, chunk_bytes)?;
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "dataset={} expected_result_bytes={} expected_result_sha256={}",
         dataset.display(),
         identity.bytes,
@@ -2265,16 +2508,13 @@ fn command_result_manifest(mut options: Options) -> AppResult<()> {
     Ok(())
 }
 
-fn command_schedule(mut options: Options) -> AppResult<()> {
-    let input_sha =
-        parse_sha256(&options.required("--input-sha256")?, "--input-sha256")?;
-    let artifact_sha = parse_sha256(
-        &options.required("--artifact-sha256")?,
-        "--artifact-sha256",
-    )?;
-    let output = PathBuf::from(options.required("--output")?);
-    let blocks = options.usize("--blocks", 10)?;
-    options.finish()?;
+fn command_schedule(arguments: ScheduleArguments) -> AppResult<()> {
+    let ScheduleArguments {
+        input_sha256: input_sha,
+        artifact_sha256: artifact_sha,
+        output,
+        blocks,
+    } = arguments;
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).map_err(|error| {
             format!("cannot create schedule directory: {error}")
@@ -2282,10 +2522,10 @@ fn command_schedule(mut options: Options) -> AppResult<()> {
     }
     let mut seed_hash = Sha256::new();
     seed_hash.update(b"LAKEHOUSE placement crossover");
-    seed_hash.update(&input_sha);
-    seed_hash.update(&artifact_sha);
+    seed_hash.update(input_sha);
+    seed_hash.update(artifact_sha);
     seed_hash.update(b"ERROR");
-    let seed = seed_hash.finalize();
+    let seed: [u8; 32] = seed_hash.finalize().into();
     let mut random = DeterministicRandom::new(seed);
     let mut writer = create_new_writer(&output)?;
     writeln!(
@@ -2324,7 +2564,7 @@ fn command_schedule(mut options: Options) -> AppResult<()> {
         .get_ref()
         .sync_all()
         .map_err(|error| error.to_string())?;
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "schedule={} blocks={} seed_sha256={}",
         output.display(),
         blocks,
@@ -2340,11 +2580,9 @@ struct DeterministicRandom {
 impl DeterministicRandom {
     fn new(seed: [u8; 32]) -> Self {
         let mut state = 0u64;
-        for (index, chunk) in seed.chunks_exact(8).enumerate() {
-            let value = u64::from_le_bytes(
-                chunk.try_into().expect("eight-byte seed word"),
-            );
-            state ^= value.rotate_left((index * 13) as u32);
+        for (shift, chunk) in (0_u32..).step_by(13).zip(seed.as_chunks::<8>().0)
+        {
+            state ^= u64::from_le_bytes(*chunk).rotate_left(shift);
         }
         if state == 0 {
             state = 0x9e37_79b9_7f4a_7c15;
@@ -2362,11 +2600,11 @@ impl DeterministicRandom {
     }
 
     fn bounded(&mut self, upper: usize) -> usize {
-        (self.next() % upper as u64) as usize
+        usize::try_from(self.next() % wide(upper)).unwrap_or_default()
     }
 }
 
-fn generate_fixture(
+fn generate_dataset(
     output: &Path,
     records: usize,
     error_every: usize,
@@ -2374,13 +2612,13 @@ fn generate_fixture(
 ) -> AppResult<()> {
     if output.exists() {
         return Err(format!(
-            "fixture output already exists: {}",
+            "the dataset output exists already: {}",
             output.display()
         ));
     }
     if let Some(parent) = output.parent() {
         fs::create_dir_all(parent).map_err(|error| {
-            format!("cannot create fixture directory: {error}")
+            format!("cannot create dataset directory: {error}")
         })?;
     }
     let file = OpenOptions::new()
@@ -2388,7 +2626,7 @@ fn generate_fixture(
         .write(true)
         .open(output)
         .map_err(|error| {
-            format!("cannot create fixture {}: {error}", output.display())
+            format!("cannot create dataset {}: {error}", output.display())
         })?;
     let mut writer = BufWriter::new(file);
     for index in 0..records {
@@ -2398,48 +2636,42 @@ fn generate_fixture(
             "INFO"
         };
         write!(writer, "record={index:08} level={level} payload=")
-            .map_err(|error| format!("fixture write failed: {error}"))?;
-        let mut state = (index as u64).wrapping_add(0x9e37_79b9_7f4a_7c15);
+            .map_err(|error| format!("dataset write failed: {error}"))?;
+        let mut state = wide(index).wrapping_add(0x9e37_79b9_7f4a_7c15);
         for _ in 0..payload_bytes {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
-            let byte = b'a' + (state % 26) as u8;
+            let byte = LETTERS[usize::try_from(state % wide(LETTERS.len()))
+                .unwrap_or_default()];
             writer
                 .write_all(&[byte])
-                .map_err(|error| format!("fixture write failed: {error}"))?;
+                .map_err(|error| format!("dataset write failed: {error}"))?;
         }
         writer
             .write_all(b"\n")
-            .map_err(|error| format!("fixture write failed: {error}"))?;
+            .map_err(|error| format!("dataset write failed: {error}"))?;
     }
     writer
         .flush()
-        .map_err(|error| format!("fixture flush failed: {error}"))?;
+        .map_err(|error| format!("dataset flush failed: {error}"))?;
     writer
         .get_ref()
         .sync_all()
-        .map_err(|error| format!("fixture sync failed: {error}"))
+        .map_err(|error| format!("dataset sync failed: {error}"))
 }
 
-fn command_holder(mut options: Options) -> AppResult<()> {
-    let listen = options.required("--listen")?;
+fn command_holder(arguments: HolderArguments) -> AppResult<()> {
+    let HolderArguments {
+        listen,
+        dataset,
+        role,
+    } = arguments;
     let listen_addr = parse_exact_endpoint(&listen, "holder listen")?;
-    let dataset = PathBuf::from(options.required("--dataset")?);
-    let expected = parse_expected_dataset(&mut options)?;
-    let physical_manifest_sha256 = Some(parse_sha256(
-        &options.required("--physical-manifest-sha256")?,
-        "--physical-manifest-sha256",
-    )?);
-    let session = options.required("--session")?;
-    validate_text(&session, "session")?;
-    let node = NodeIdentity::local(options.required("--node-label")?)?;
-    let chunk_bytes = parse_chunk_bytes(&mut options)?;
-    let timeouts = parse_timeouts(&mut options)?;
-    options.finish()?;
+    let node = role.node()?;
     let listener = TcpListener::bind(listen_addr)
         .map_err(|error| format!("cannot bind holder {listen}: {error}"))?;
-    eprintln!(
+    ::wasm_direct_core::tracing::info!(
         "holder-listening={}",
         listener.local_addr().map_err(|e| e.to_string())?
     );
@@ -2449,118 +2681,86 @@ fn command_holder(mut options: Options) -> AppResult<()> {
             configured_listen: listen_addr.to_string(),
             dataset_path: dataset,
             node,
-            expected,
-            session,
-            physical_manifest_sha256,
-            chunk_bytes,
-            timeouts,
+            expected: role.expected(),
+            session: role.session,
+            physical_manifest_sha256: Some(role.physical_manifest_sha256),
+            chunk_bytes: role.chunk_bytes,
+            timeouts: role.timeouts,
         },
     )
 }
 
-fn parse_gateway_config(
-    options: &mut Options,
-) -> AppResult<(String, GatewayConfig)> {
-    let listen = options.required("--listen")?;
+fn command_gateway(arguments: GatewayArguments) -> AppResult<()> {
+    let GatewayArguments {
+        listen,
+        placement,
+        operation,
+        dataset,
+        holder,
+        role,
+    } = arguments;
     let listen_addr = parse_exact_endpoint(&listen, "gateway listen")?;
-    let placement = Placement::parse(&options.required("--placement")?)?;
-    let operation = Operation::parse(&options.required("--operation")?)?;
-    let expected = parse_expected_dataset(options)?;
-    let physical_manifest_sha256 = Some(parse_sha256(
-        &options.required("--physical-manifest-sha256")?,
-        "--physical-manifest-sha256",
-    )?);
-    let session = options.required("--session")?;
-    validate_text(&session, "session")?;
-    let node = NodeIdentity::local(options.required("--node-label")?)?;
-    let dataset = options.take("--dataset").map(PathBuf::from);
-    let holder = options.take("--holder");
+    let node = role.node()?;
     if let Some(endpoint) = holder.as_deref() {
         parse_exact_endpoint(endpoint, "holder dial")?;
     }
-    let chunk_bytes = parse_chunk_bytes(options)?;
-    let timeouts = parse_timeouts(options)?;
-    match placement {
-        Placement::CoLocated if dataset.is_none() || holder.is_some() => {
-            return Err(
-                "co-located gateway requires --dataset and forbids --holder"
-                    .to_owned(),
-            );
-        }
-        Placement::Remote if holder.is_none() || dataset.is_some() => {
-            return Err(
-                "remote gateway requires --holder and forbids --dataset"
-                    .to_owned(),
-            );
-        }
-        _ => {}
-    }
-    Ok((
-        listen_addr.to_string(),
+    let listener = TcpListener::bind(listen_addr)
+        .map_err(|error| format!("cannot bind gateway {listen}: {error}"))?;
+    ::wasm_direct_core::tracing::info!(
+        "gateway-listening={}",
+        listener.local_addr().map_err(|e| e.to_string())?
+    );
+    serve_gateway_once(
+        listener,
         GatewayConfig {
             placement,
             operation,
             node,
             dataset,
             holder,
-            expected,
-            session,
-            physical_manifest_sha256,
+            expected: role.expected(),
+            session: role.session,
+            physical_manifest_sha256: Some(role.physical_manifest_sha256),
             configured_listen: listen_addr.to_string(),
-            chunk_bytes,
-            timeouts,
+            chunk_bytes: role.chunk_bytes,
+            timeouts: role.timeouts,
         },
-    ))
+    )
 }
 
-fn command_gateway(mut options: Options) -> AppResult<()> {
-    let (listen, config) = parse_gateway_config(&mut options)?;
-    options.finish()?;
-    let listener = TcpListener::bind(&listen)
-        .map_err(|error| format!("cannot bind gateway {listen}: {error}"))?;
-    eprintln!(
-        "gateway-listening={}",
-        listener.local_addr().map_err(|e| e.to_string())?
-    );
-    serve_gateway_once(listener, config)
-}
-
-fn command_client(mut options: Options) -> AppResult<()> {
-    let gateway = options.required("--gateway")?;
+fn command_client(arguments: ClientArguments) -> AppResult<()> {
+    let ClientArguments {
+        gateway,
+        placement,
+        operation,
+        expected_result_bytes,
+        expected_result_sha256,
+        output_dir,
+        block,
+        trial,
+        randomized_position,
+        role,
+    } = arguments;
     parse_exact_endpoint(&gateway, "gateway dial")?;
-    let placement = Placement::parse(&options.required("--placement")?)?;
-    let operation = Operation::parse(&options.required("--operation")?)?;
-    let expected = parse_expected_dataset(&mut options)?;
-    let expected_result = parse_expected_result(&mut options)?;
-    let physical_manifest_sha256 = Some(parse_sha256(
-        &options.required("--physical-manifest-sha256")?,
-        "--physical-manifest-sha256",
-    )?);
-    let node = NodeIdentity::local(options.required("--node-label")?)?;
-    let output_dir = PathBuf::from(options.required("--output-dir")?);
-    let chunk_bytes = parse_chunk_bytes(&mut options)?;
-    let session = options.required("--session")?;
-    validate_text(&session, "session")?;
-    let block = options.nonnegative_usize("--block", 0)?;
-    let trial = options.nonnegative_usize("--trial", 0)?;
-    let randomized_position =
-        options.nonnegative_usize("--randomized-position", 0)?;
-    let timeouts = parse_timeouts(&mut options)?;
-    options.finish()?;
+    let node = role.node()?;
+    let timeouts = role.timeouts;
     let config = ClientConfig {
         gateway,
         placement,
         operation,
         node,
-        expected,
-        expected_result,
-        chunk_bytes,
-        session,
+        expected: role.expected(),
+        expected_result: DatasetIdentity {
+            bytes: expected_result_bytes,
+            sha256: expected_result_sha256,
+        },
+        chunk_bytes: role.chunk_bytes,
+        session: role.session,
         block,
         trial,
         randomized_position,
         diagnostic_only: false,
-        physical_manifest_sha256,
+        physical_manifest_sha256: Some(role.physical_manifest_sha256),
         timeouts,
     };
     let fallback_start_wall = SystemTime::now()
@@ -2592,16 +2792,15 @@ fn command_client(mut options: Options) -> AppResult<()> {
     }
 }
 
-fn command_campaign(mut options: Options) -> AppResult<()> {
-    let dataset = PathBuf::from(options.required("--dataset")?);
-    let output_dir = PathBuf::from(options.required("--output-dir")?);
-    let trials = options.usize("--trials", 1)?;
-    let chunk_bytes = parse_chunk_bytes(&mut options)?;
-    let label = options
-        .take("--node-label")
-        .unwrap_or_else(|| "loopback".to_owned());
-    let timeouts = parse_timeouts(&mut options)?;
-    options.finish()?;
+fn command_campaign(arguments: CampaignArguments) -> AppResult<()> {
+    let CampaignArguments {
+        dataset,
+        output_dir,
+        trials,
+        chunk_bytes,
+        node_label: label,
+        timeouts,
+    } = arguments;
     let expected = identify_file(&dataset, chunk_bytes)?;
     let expected_result = identify_result_file(&dataset, chunk_bytes)?;
     let session = session_id();
@@ -2750,7 +2949,7 @@ fn command_campaign(mut options: Options) -> AppResult<()> {
         "loopback-protocol-validation",
         timeouts,
     )?;
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "session={} trials={} output={}",
         session,
         records.len(),
@@ -2788,7 +2987,7 @@ fn write_outputs(
     ] {
         if path.exists() {
             return Err(format!(
-                "refusing to overwrite output: {}",
+                "the output exists already: {}",
                 path.display()
             ));
         }
@@ -3086,366 +3285,31 @@ fn csv(value: &str) -> String {
     }
 }
 
+/// Widens a byte count into the 64-bit counters the protocol carries.
+#[allow(
+    clippy::as_conversions,
+    reason = "a `usize` spans at most 64 bits on every target the experiment runs on"
+)]
+const fn wide(count: usize) -> u64 {
+    count as u64
+}
+
+/// Widens a 32-bit length the protocol carries into a byte count.
+#[allow(
+    clippy::as_conversions,
+    reason = "a `usize` spans at least 32 bits on every target the experiment runs on"
+)]
+const fn narrow(len: u32) -> usize {
+    len as usize
+}
+
+/// The 32-bit frame size the protocol carries for `chunk_bytes`.
+fn frame_bytes(chunk_bytes: usize) -> AppResult<u32> {
+    u32::try_from(chunk_bytes)
+        .map_err(|_| format!("--chunk-bytes {chunk_bytes} exceeds 32 bits"))
+}
+
+/// Spells `bytes` as lowercase hexadecimal.
 fn hex(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for byte in bytes {
-        output.push(TABLE[(byte >> 4) as usize] as char);
-        output.push(TABLE[(byte & 0x0f) as usize] as char);
-    }
-    output
-}
-
-#[derive(Clone)]
-struct Sha256 {
-    state: [u32; 8],
-    buffer: [u8; 64],
-    buffer_len: usize,
-    total_bytes: u64,
-}
-
-impl Sha256 {
-    fn new() -> Self {
-        Self {
-            state: [
-                0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f,
-                0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
-            ],
-            buffer: [0; 64],
-            buffer_len: 0,
-            total_bytes: 0,
-        }
-    }
-
-    fn update(&mut self, mut input: &[u8]) {
-        self.total_bytes = self
-            .total_bytes
-            .checked_add(input.len() as u64)
-            .expect("SHA-256 input length overflow");
-        if self.buffer_len > 0 {
-            let take = (64 - self.buffer_len).min(input.len());
-            self.buffer[self.buffer_len..self.buffer_len + take]
-                .copy_from_slice(&input[..take]);
-            self.buffer_len += take;
-            input = &input[take..];
-            if self.buffer_len == 64 {
-                let block = self.buffer;
-                self.compress(&block);
-                self.buffer_len = 0;
-            } else {
-                return;
-            }
-        }
-        while input.len() >= 64 {
-            let block: &[u8; 64] =
-                input[..64].try_into().expect("exact SHA-256 block");
-            self.compress(block);
-            input = &input[64..];
-        }
-        self.buffer[..input.len()].copy_from_slice(input);
-        self.buffer_len = input.len();
-    }
-
-    fn finalize(mut self) -> [u8; 32] {
-        let bit_len = self
-            .total_bytes
-            .checked_mul(8)
-            .expect("SHA-256 bit length overflow");
-        self.buffer[self.buffer_len] = 0x80;
-        self.buffer_len += 1;
-        if self.buffer_len > 56 {
-            self.buffer[self.buffer_len..].fill(0);
-            let block = self.buffer;
-            self.compress(&block);
-            self.buffer = [0; 64];
-        } else {
-            self.buffer[self.buffer_len..56].fill(0);
-        }
-        self.buffer[56..64].copy_from_slice(&bit_len.to_be_bytes());
-        let block = self.buffer;
-        self.compress(&block);
-        let mut output = [0u8; 32];
-        for (chunk, word) in output.chunks_exact_mut(4).zip(self.state) {
-            chunk.copy_from_slice(&word.to_be_bytes());
-        }
-        output
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        const K: [u32; 64] = [
-            0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b,
-            0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
-            0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7,
-            0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
-            0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152,
-            0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
-            0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
-            0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-            0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
-            0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
-            0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f,
-            0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
-            0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-        ];
-        let mut words = [0u32; 64];
-        for (index, chunk) in block.chunks_exact(4).enumerate() {
-            words[index] =
-                u32::from_be_bytes(chunk.try_into().expect("four-byte word"));
-        }
-        for index in 16..64 {
-            let s0 = words[index - 15].rotate_right(7)
-                ^ words[index - 15].rotate_right(18)
-                ^ (words[index - 15] >> 3);
-            let s1 = words[index - 2].rotate_right(17)
-                ^ words[index - 2].rotate_right(19)
-                ^ (words[index - 2] >> 10);
-            words[index] = words[index - 16]
-                .wrapping_add(s0)
-                .wrapping_add(words[index - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] =
-            self.state;
-        for index in 0..64 {
-            let s1 =
-                e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let choice = (e & f) ^ ((!e) & g);
-            let temp1 = h
-                .wrapping_add(s1)
-                .wrapping_add(choice)
-                .wrapping_add(K[index])
-                .wrapping_add(words[index]);
-            let s0 =
-                a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let majority = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(majority);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temp1);
-            d = c;
-            c = b;
-            b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-        for (state, value) in
-            self.state.iter_mut().zip([a, b, c, d, e, f, g, h])
-        {
-            *state = state.wrapping_add(value);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sha256_vectors() {
-        assert_eq!(
-            hex(&Sha256::new().finalize()),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        let mut hash = Sha256::new();
-        hash.update(b"a");
-        hash.update(b"bc");
-        assert_eq!(
-            hex(&hash.finalize()),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-    }
-
-    #[test]
-    fn filter_preserves_records_across_boundaries() {
-        let mut filter = LineFilter::new();
-        let mut output = Vec::new();
-        filter
-            .push(b"first INFO\nsecond ER", |line| {
-                output.extend_from_slice(line);
-                Ok(())
-            })
-            .unwrap();
-        filter
-            .push(b"ROR value\nthird ERROR", |line| {
-                output.extend_from_slice(line);
-                Ok(())
-            })
-            .unwrap();
-        filter
-            .finish(|line| {
-                output.extend_from_slice(line);
-                Ok(())
-            })
-            .unwrap();
-        assert_eq!(output, b"second ERROR value\nthird ERROR");
-    }
-
-    #[test]
-    fn completed_oversize_matching_line_is_rejected_before_emit() {
-        let mut line = vec![b'a'; MAX_LINE_BYTES + 1];
-        line[..5].copy_from_slice(b"ERROR");
-        *line.last_mut().unwrap() = b'\n';
-        let mut emitted = false;
-        let error = LineFilter::new()
-            .push(&line, |_| {
-                emitted = true;
-                Ok(())
-            })
-            .unwrap_err();
-        assert!(!emitted);
-        assert!(error.contains("completed line exceeds"));
-    }
-
-    #[test]
-    fn condition_names_make_operation_placement_explicit() {
-        assert_eq!(
-            condition_name(Operation::ClientExecution, Placement::Remote),
-            "client-execution--remote"
-        );
-        assert_eq!(
-            condition_name(Operation::GatewayExecution, Placement::CoLocated),
-            "gateway-execution--co-located"
-        );
-    }
-
-    #[test]
-    fn wire_conservation_is_exact() {
-        StreamCounters {
-            payload_bytes: 10,
-            wire_bytes: 22,
-            frames: 2,
-        }
-        .validate()
-        .unwrap();
-        assert!(
-            StreamCounters {
-                payload_bytes: 10,
-                wire_bytes: 21,
-                frames: 2,
-            }
-            .validate()
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn frozen_thunderbird_manifests_parse_exactly() {
-        let arguments = vec![
-            "--expected-bytes".to_owned(),
-            "31788301041".to_owned(),
-            "--expected-sha256".to_owned(),
-            "3e8659d6efdf048bca6d682d376c74cf742a43cac66cb2a514241a103284f289"
-                .to_owned(),
-            "--expected-result-bytes".to_owned(),
-            "6966888".to_owned(),
-            "--expected-result-sha256".to_owned(),
-            "256358e3c3faf140412d17fac0ec40981c97301a9a5c54c8a9bc4e238c114aac"
-                .to_owned(),
-        ];
-        let mut options = Options::parse(arguments.into_iter()).unwrap();
-        let input = parse_expected_dataset(&mut options).unwrap();
-        let result = parse_expected_result(&mut options).unwrap();
-        options.finish().unwrap();
-        assert_eq!(input.bytes, 31_788_301_041);
-        assert_eq!(
-            hex(&input.sha256),
-            "3e8659d6efdf048bca6d682d376c74cf742a43cac66cb2a514241a103284f289"
-        );
-        assert_eq!(result.bytes, 6_966_888);
-        assert_eq!(
-            hex(&result.sha256),
-            "256358e3c3faf140412d17fac0ec40981c97301a9a5c54c8a9bc4e238c114aac"
-        );
-    }
-
-    #[test]
-    fn placement_record_id_binds_operation_client_and_manifest() {
-        let dataset = DatasetIdentity {
-            bytes: 7,
-            sha256: [1u8; 32],
-        };
-        let base = placement_record_id(
-            dataset,
-            Placement::CoLocated,
-            Operation::ClientExecution,
-            (&[2u8; 32], &[3u8; 32], &[4u8; 32]),
-            Some([5u8; 32]),
-            "session",
-        );
-        let operation = placement_record_id(
-            dataset,
-            Placement::CoLocated,
-            Operation::GatewayExecution,
-            (&[2u8; 32], &[3u8; 32], &[4u8; 32]),
-            Some([5u8; 32]),
-            "session",
-        );
-        let client = placement_record_id(
-            dataset,
-            Placement::CoLocated,
-            Operation::ClientExecution,
-            (&[2u8; 32], &[3u8; 32], &[9u8; 32]),
-            Some([5u8; 32]),
-            "session",
-        );
-        let manifest = placement_record_id(
-            dataset,
-            Placement::CoLocated,
-            Operation::ClientExecution,
-            (&[2u8; 32], &[3u8; 32], &[4u8; 32]),
-            Some([8u8; 32]),
-            "session",
-        );
-        assert_ne!(base, operation);
-        assert_ne!(base, client);
-        assert_ne!(base, manifest);
-    }
-
-    #[test]
-    fn predicate_is_evidence_gated_with_a_byte_falsifier() {
-        assert_eq!(
-            evaluate_in_storage_node_predicate(
-                true,
-                Placement::CoLocated,
-                Operation::GatewayExecution,
-                true,
-                false,
-                true,
-            ),
-            Predicate::Indeterminate
-        );
-        assert_eq!(
-            evaluate_in_storage_node_predicate(
-                false,
-                Placement::CoLocated,
-                Operation::GatewayExecution,
-                false,
-                true,
-                false,
-            ),
-            Predicate::False
-        );
-        assert_eq!(
-            evaluate_in_storage_node_predicate(
-                false,
-                Placement::Remote,
-                Operation::GatewayExecution,
-                false,
-                false,
-                false,
-            ),
-            Predicate::Indeterminate
-        );
-        assert_eq!(
-            evaluate_in_storage_node_predicate(
-                false,
-                Placement::CoLocated,
-                Operation::GatewayExecution,
-                true,
-                false,
-                true,
-            ),
-            Predicate::True
-        );
-    }
+    ::hex::encode(bytes)
 }

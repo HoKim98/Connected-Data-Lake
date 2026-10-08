@@ -1,10 +1,9 @@
 //! Every tuning choice this frontend makes, named once.
 //!
-//! Nothing in the lowering reads a literal for something a caller could
-//! reasonably want to move: the pipeline it runs, the register file it
-//! allocates out of, the frame it lays out and the instruction pitch it
-//! encodes at are all named here, each with a long flag, an environment
-//! variable and a default.
+//! The lowering reads zero literals for anything a caller reasonably wants to
+//! move: the pipeline it runs, the register file it allocates out of, the
+//! frame it lays out and the instruction pitch it encodes at are all named
+//! here, each with a long flag, an environment variable and a default.
 
 use ::clap::{ArgAction, Parser};
 
@@ -77,7 +76,7 @@ pub struct LlvmFrontendOptions {
     )]
     pub verify_each: bool,
 
-    /// Memory-dependency queries one loop-invariant promotion may spend.
+    /// Memory-dependency queries one loop-invariant promotion spends.
     #[arg(
         long = "llvm-licm-promotion-cap",
         env = "POLYTIME_LLVM_LICM_PROMOTION_CAP",
@@ -85,7 +84,7 @@ pub struct LlvmFrontendOptions {
     )]
     pub licm_promotion_cap: u32,
 
-    /// Memory-dependency queries one loop-invariant hoist may spend.
+    /// Memory-dependency queries one loop-invariant hoist spends.
     #[arg(
         long = "llvm-licm-opt-cap",
         env = "POLYTIME_LLVM_LICM_OPT_CAP",
@@ -93,7 +92,7 @@ pub struct LlvmFrontendOptions {
     )]
     pub licm_opt_cap: u32,
 
-    /// Guest registers this lowering may allocate out of.
+    /// Guest registers this lowering allocates out of.
     ///
     /// The default is the register file PolyASM declares, so a narrower one
     /// is a deliberate experiment, with no assumption left in the code.
@@ -106,10 +105,10 @@ pub struct LlvmFrontendOptions {
 
     /// Leading registers reserved to carry call arguments and results.
     ///
-    /// The default is the count the portable ABI passes integers in. Choosing
-    /// a smaller one does not make a call cheaper; it makes a call with more
-    /// arguments than that impossible, which is most of a real Rust program
-    /// once a pair is spread across two registers.
+    /// The default is the count the portable ABI passes integers in. A smaller
+    /// one leaves every call as costly as before and rules out every call with
+    /// more arguments than that, which is most of a real Rust program once a
+    /// pair is spread across two registers.
     #[arg(
         long = "llvm-argument-registers",
         env = "POLYTIME_LLVM_ARGUMENT_REGISTERS",
@@ -131,16 +130,16 @@ pub struct LlvmFrontendOptions {
     )]
     pub scratch_registers: u8,
 
-    /// Whether a narrowed attempt gives the frame what a register cannot give
-    /// back.
+    /// Whether a narrowed attempt gives the frame what a register holds for
+    /// good.
     ///
-    /// A value a turn of a loop carries through and a parameter the file
-    /// cannot hold above its window are both seats no eviction can ever take
-    /// back, so narrowing the plan around them changes nothing and the body
-    /// is stopped at the same place on every rung. With this on, the second
-    /// attempt and every attempt after it gives those values frame slots at
-    /// their definition instead. Turning it off is how the cost of that is
-    /// read, since a load per reading is what it buys the body with.
+    /// A value a turn of a loop carries through and a parameter above the
+    /// window of the file are both seats eviction leaves in place, so
+    /// narrowing the plan around them changes nothing and the body stops at
+    /// the same place on every rung. With this on, the second attempt and
+    /// every attempt after it gives those values frame slots at their
+    /// definition instead. Turning it off is how the cost of that is read,
+    /// since a load per reading is what it buys the body with.
     #[arg(
         long = "llvm-narrowed-frames",
         env = "POLYTIME_LLVM_NARROWED_FRAMES",
@@ -149,14 +148,14 @@ pub struct LlvmFrontendOptions {
     )]
     pub narrowed_frames: bool,
 
-    /// Whether the plan may seat a value below the bank where no call reaches
+    /// Whether the plan seats a value below the bank where no call reaches
     /// it.
     ///
     /// The plan's seat count is capped at the bank in every body that calls
     /// anything, and the cap is what the three hottest bodies of the standing
-    /// guest stand at. A value read across no call and carried around no turn
-    /// is one nothing can destroy, so the cap is not about it. Turning this
-    /// off is how what the cap costs is read.
+    /// guest stand at. A value read across zero calls and carried around zero
+    /// turns stays intact through every call, so the cap concerns the other
+    /// values. Turning this off is how what the cap costs is read.
     #[arg(
         long = "llvm-spared-seats",
         env = "POLYTIME_LLVM_SPARED_SEATS",
@@ -165,11 +164,11 @@ pub struct LlvmFrontendOptions {
     )]
     pub spared_seats: bool,
 
-    /// Registers one body may spend holding constants it uses more than once.
+    /// Registers one body spends holding constants it uses more than once.
     ///
     /// A constant is immutable, so a register holding one is live everywhere
-    /// and never has to be reloaded. Materializing it at every use instead is
-    /// what makes an unrolled loop cost far more than the work in it.
+    /// and stays loaded. Materializing it at every use instead is what makes
+    /// an unrolled loop cost far more than the work in it.
     #[arg(
         long = "llvm-constant-registers",
         env = "POLYTIME_LLVM_CONSTANT_REGISTERS",
@@ -189,11 +188,11 @@ pub struct LlvmFrontendOptions {
     /// Whether a constant address computation is folded into the accesses
     /// that read it.
     ///
-    /// A GEP with none but constant indices is one addition of a constant to
-    /// a pointer, and every access carries a signed displacement of its own
-    /// which this frontend filled with nought. With this on the accesses
-    /// spell the constant and the addition is never emitted. Turning it off
-    /// is how what the row cost is read.
+    /// A GEP with constant indices alone is one addition of a constant to a
+    /// pointer, and every access carries a signed displacement of its own
+    /// which this frontend filled with nought. With this on the accesses spell
+    /// the constant and the addition stays unemitted. Turning it off is how
+    /// what the row cost is read.
     #[arg(
         long = "llvm-fold-addresses",
         env = "POLYTIME_LLVM_FOLD_ADDRESSES",
@@ -276,14 +275,15 @@ pub struct LlvmFrontendOptions {
     )]
     pub fuse_counted_branches: bool,
 
-    /// Whether a body this selection cannot spell becomes a trapping record.
+    /// Whether a body outside this selection's spellings becomes a trapping
+    /// record.
     ///
-    /// One instruction it has no spelling for otherwise stops the whole
-    /// image, however far from the guest's actual work that instruction sits.
-    /// A trapping stub keeps the image buildable and keeps the stop
-    /// where it belongs (at the body, if anything ever enters it) rather
-    /// than at the link. It is off by default, because an image full of
-    /// traps that nobody counted is worse than one that did not build.
+    /// One instruction without a spelling otherwise stops the whole image,
+    /// however far from the guest's actual work that instruction sits. A
+    /// trapping stub keeps the image buildable and keeps the stop where it
+    /// belongs (at the body, when something enters it) rather than at the
+    /// link. It is off by default, because an image full of traps that nobody
+    /// counted is worse than one that failed to build.
     #[arg(
         long = "llvm-stub-unlowerable",
         env = "POLYTIME_LLVM_STUB_UNLOWERABLE",
@@ -292,16 +292,16 @@ pub struct LlvmFrontendOptions {
     )]
     pub stub_unlowerable: bool,
 
-    /// Most frame slots one body may keep for values evicted while it is
+    /// Most frame slots one body keeps for values evicted while it is
     /// selected.
     ///
-    /// The plan decides up front what lives in a register, but selection
-    /// still needs working registers it cannot foresee. When it runs out,
+    /// The plan decides up front what lives in a register, and selection
+    /// still needs working registers beyond the plan. When it runs out,
     /// something holding one is written to a slot and read back at its
     /// following use, so running out of registers stands short of a stop. A
-    /// body reserves one slot per value it defines, which is the most it can
-    /// ever evict; this is the ceiling on that, so a pathological body is
-    /// stopped rather than given an enormous frame.
+    /// body reserves one slot per value it defines, which is the most it ever
+    /// evicts; this is the ceiling on that, so a pathological body stops
+    /// rather than taking an enormous frame.
     #[arg(
         long = "llvm-spill-slots",
         env = "POLYTIME_LLVM_SPILL_SLOTS",
@@ -379,9 +379,9 @@ pub struct LlvmFrontendOptions {
     /// Symbol prefix the module's generated lifecycle records carry.
     ///
     /// A frontend translates source into bytecode; which prefix an embedder
-    /// puts its exports under is that embedder's convention and not something
-    /// the bytecode format defines. It is named here so a different embedder
-    /// is a flag, with no fork behind it.
+    /// puts its exports under is that embedder's convention, outside the
+    /// bytecode format. It is named here so a different embedder is a flag,
+    /// with no fork behind it.
     #[arg(
         long = "llvm-guest-prefix",
         env = "POLYTIME_LLVM_GUEST_PREFIX",
@@ -425,13 +425,50 @@ pub struct LlvmFrontendOptions {
 }
 
 impl Default for LlvmFrontendOptions {
-    /// Reads every default from the flag that declares it.
+    /// Answers the compiled-in tuning every flag defaults to.
     ///
-    /// The defaults live on the flags, so this parses an empty command line
-    /// rather than repeating them.
+    /// A runner's command line fills the deployed tuning through its own
+    /// `clap` struct, which flattens this one, and hands it down.
     #[inline]
     fn default() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
+        Self {
+            argument_registers: crate::consts::ARGUMENT_REGISTERS,
+            constant_registers: crate::consts::CONSTANT_REGISTERS,
+            cpu: String::from(crate::consts::TARGET_CPU),
+            entry: String::from(crate::consts::TARGET_ENTRY),
+            features: String::from(crate::consts::TARGET_FEATURES),
+            fold_addresses: crate::consts::FOLD_ADDRESSES,
+            fold_immediates: crate::consts::FOLD_IMMEDIATES,
+            frame_align: crate::consts::FRAME_ALIGNMENT,
+            fuse_counted_branches: crate::consts::FUSE_COUNTED_BRANCHES,
+            guest_prefix: String::from(crate::consts::GUEST_PREFIX),
+            heap_alloc: String::from(crate::consts::HEAP_ALLOC),
+            heap_dealloc: String::from(crate::consts::HEAP_DEALLOC),
+            host_module: String::from(crate::consts::DEFAULT_HOST_MODULE),
+            licm_opt_cap: crate::consts::LICM_OPT_CAP,
+            licm_promotion_cap: crate::consts::LICM_PROMOTION_CAP,
+            loop_interleaving: crate::consts::LOOP_INTERLEAVING,
+            loop_unrolling: crate::consts::LOOP_UNROLLING,
+            loop_vectorization: crate::consts::LOOP_VECTORIZATION,
+            memory_bytes: crate::consts::MEMORY_BYTES,
+            merge_functions: crate::consts::MERGE_FUNCTIONS,
+            narrowed_frames: crate::consts::NARROWED_FRAMES,
+            operand_offset: crate::consts::OPERAND_OFFSET,
+            opt_level: crate::consts::OPTIMIZATION_LEVEL,
+            readonly_page_align: crate::consts::READONLY_PAGE_ALIGNMENT,
+            record_align: crate::consts::RECORD_ALIGNMENT,
+            registers: crate::consts::REGISTER_LIMIT,
+            resident_hold: crate::consts::RESIDENT_HOLD,
+            resident_reloads: crate::consts::RESIDENT_RELOADS,
+            resident_window: crate::consts::RESIDENT_WINDOW,
+            scratch_registers: crate::consts::SCRATCH_REGISTERS,
+            slp_vectorization: crate::consts::SLP_VECTORIZATION,
+            spared_seats: crate::consts::SPARED_SEATS,
+            spill_slots: crate::consts::SPILL_SLOTS,
+            stub_unlowerable: crate::consts::STUB_UNLOWERABLE,
+            triple: String::from(crate::consts::TARGET_TRIPLE),
+            verify_each: crate::consts::VERIFY_EACH,
+        }
     }
 }
 
@@ -442,7 +479,7 @@ impl LlvmFrontendOptions {
         format!("default<O{}>", self.opt_level.min(3))
     }
 
-    /// Answers the first register general allocation may take.
+    /// Answers the first register general allocation takes.
     #[inline]
     pub const fn first_allocatable(&self) -> u8 {
         self.argument_registers

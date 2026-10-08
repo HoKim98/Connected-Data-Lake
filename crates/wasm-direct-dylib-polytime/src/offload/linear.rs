@@ -6,8 +6,8 @@
 //!   since the lowering reads the image alone: one compile (cached by the
 //!   image's sha256, the heap end and the lowering options), a device (the RNGD
 //!   PE), the text, the page log and the launcher. Until it serves, every call
-//!   runs its CPU body; `POLYTIME_NPU_WAIT=1` holds each call until the
-//!   deployment serves.
+//!   runs its CPU body; a lane built with `--polytime-npu-wait`
+//!   (`POLYTIME_NPU_WAIT=1`) holds each call until the deployment serves.
 //! - Coherence: the device block mirrors the guest memory. The first call
 //!   uploads every present page; each later call uploads the page runs any
 //!   write reached since (userfaultfd write protection, `WriteWatch`). The body
@@ -443,11 +443,13 @@ pub(crate) struct LinearModule {
 
 static REGISTERED: Mutex<Vec<Weak<LinearExecution>>> = Mutex::new(Vec::new());
 
-/// Binds the call sites of `callees` and starts their deployment.
+/// Binds the call sites of `callees` and starts their deployment; `wait`
+/// holds each call until the deployment serves.
 pub(crate) fn open(
     poly: &[u8],
     image: &polytime::RuntimeImage,
     callees: &[polytime_machine_npu::compiler::trace::Candidate],
+    wait: bool,
 ) -> Result<LinearModule, String> {
     let heap_end =
         polytime_core::geometry::stack_base_for(image.pointer_width())
@@ -471,8 +473,7 @@ pub(crate) fn open(
             })
             .collect(),
         phase: AtomicU8::new(DEPLOYING),
-        wait: std::env::var_os("POLYTIME_NPU_WAIT")
-            .is_some_and(|value| value != "0"),
+        wait,
         deployed: (Mutex::new(false), Condvar::new()),
         state: Mutex::new(State::default()),
         host_ranges: Mutex::new(Vec::new()),

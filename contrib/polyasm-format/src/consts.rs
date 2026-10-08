@@ -5,11 +5,10 @@
 //! it. Three groups. The container and executable record widths, each of which
 //! is what its fields sum to, so a writer and a reader advance by the same
 //! stride. The module limits, each of which is the largest count the field
-//! carrying it can express. And the parameter signatures of the closed
-//! syscall table, built from a handful of shared shapes so two calls that
-//! take the same arguments cannot come to disagree about them. Each name is
-//! re-exported from the module that owns its subject, so the public paths are
-//! unchanged.
+//! carrying it expresses. And the parameter signatures of the closed syscall
+//! table, built from a handful of shared shapes so two calls that take the
+//! same arguments agree about them by construction. Each name is re-exported
+//! from the module that owns its subject, so the public paths stay put.
 
 use ::core::num::NonZeroUsize;
 
@@ -27,9 +26,8 @@ pub const ALWAYS_CAPABILITY_MASK: u32 = u32::from(u16::MAX);
 /// block, the instruction and the capability mask as three `u32`s: sixteen
 /// bytes. The padding is there so every `u32` field lands on a four-byte
 /// boundary, which lets a reader take the record as a whole rather than byte
-/// at a time. Both the encoder and the verifier size the section from this
-/// one declaration, so a record cannot be written at one width and measured
-/// at another.
+/// at a time. Both the encoder and the reader size the section from this one
+/// declaration, so a record is written and measured at one width.
 pub const ALWAYS_SCOPE_SIZE: usize = 16;
 
 /// Atomic addresses retain the complete integer register and add a signed
@@ -60,9 +58,9 @@ pub const ATOMIC_SPELLINGS: u16 = 7;
 /// These are the complete set the engine this project is measured against
 /// gives its own Cranelift: `enable_verifier` and `opt_level` in
 /// `crates/cranelift/src/builder.rs` and `enable_probestack` in
-/// `crates/cranelift/src/isa_builder.rs`. Every other shared setting is left
-/// at the Cranelift default there, so it is left at the default here too, and
-/// one table serves both lanes so the two cannot drift apart.
+/// `crates/cranelift/src/isa_builder.rs`. Every other shared setting keeps the
+/// Cranelift default there, so it keeps the default here too, and one table
+/// serves both lanes so the two stay in step.
 pub const CLIF_SHARED_SETTINGS: [(&str, &str); 3] = [
     ("enable_probestack", "false"),
     ("enable_verifier", "false"),
@@ -154,14 +152,14 @@ macro_rules! heap_boundaries {
 /// The symbol the linker places the first byte of the guest heap on.
 ///
 /// PolyASM spells its own boundary. `__heap_base` is wasm-lld's convention and
-/// carries wasm-lld's contract with it, and an image linked here has neither:
+/// carries wasm-lld's terms with it, and an image linked here has neither:
 /// this linker places the heap, this format states where, and a guest that
-/// reads the wasm spelling is reading a name whose owner never linked it.
+/// reads the wasm spelling reads a name its owner left unlinked.
 ///
-/// It names an address and never an object. The linker alone places it, and
-/// a definition in an input object stops the link, because two answers to
-/// where the heap starts is one heap the allocator and the linker disagree
-/// about.
+/// It names an address rather than an object. The linker alone places it,
+/// and a definition in an input object stops the link, because two answers
+/// to where the heap starts make one heap the allocator and the linker
+/// disagree about.
 pub const HEAP_BASE_SYMBOL: &str = crate::heap_symbol!(base);
 
 /// The symbol the linker places the byte past the guest heap on.
@@ -176,10 +174,9 @@ pub const HEAP_END_SYMBOL: &str = crate::heap_symbol!(end);
 /// A closed name for what [`HEAP_BASE_SYMBOL`] and [`HEAP_END_SYMBOL`] spell.
 /// Those two are `&str`, which is the widest type there is: a linker matching
 /// a symbol against them writes two string comparisons and a third arm for
-/// every other name, and that third arm is the one the compiler cannot help
-/// with. Nothing tells such a match that the set has two members, so nothing
-/// notices when a third boundary is spelled and the match keeps answering
-/// "some ordinary symbol" for it.
+/// every other name, and that third arm is the one the compiler stays silent
+/// about. A closed set of two tells such a match its members, so a third
+/// boundary spelled later surfaces at every match.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Boundary {
     /// The first byte of the guest heap.
@@ -224,23 +221,23 @@ pub fn boundary(name: &str) -> Option<Boundary> {
 /// **PolyASM has no page, and this is what a guest allocator asking for one is
 /// answered with.** The format carries WebAssembly's family and none of its
 /// instructions, so nothing grows a heap: an image states its memory in bytes
-/// ([`crate::container::Header::memory_bytes`] is a length and never a page
+/// ([`crate::container::Header::memory_bytes`] is a length rather than a page
 /// count, for the reason stated there), and the linker fixes the one extent a
 /// guest gets. What is left to state is how coarse that extent is cut, and
 /// this is it.
 ///
-/// It answers a [`Span`] and not a number, because the grain *is* one: a heap
-/// whose first byte sits finer than the widest access this instruction set can
-/// name has a first byte that no whole-width access can land on, and
+/// It answers a [`Span`] rather than a number, because the grain *is* one: a
+/// heap whose first byte sits finer than the widest access this instruction
+/// set names has a first byte that every whole-width access misses, and
 /// [`Span::SixtyFour`] is that widest access. Read from the scale the registry
 /// already carries rather than written again as a byte count, so a scale that
 /// grows a wider access moves this with it. A consumer wanting the count asks
-/// [`Span::bytes`], which cannot answer zero.
+/// [`Span::bytes`], which answers a positive count.
 ///
-/// The number a host maps at is a different fact with a different owner, and
-/// it is not this one: an image is as valid on a host with a wider page as on
-/// one with a narrower, and `polytime-core`'s `geometry` answers that from the
-/// host it is running on.
+/// The number a host maps at is a different fact with a different owner: an
+/// image is as valid on a host with a wider page as on one with a narrower,
+/// and `polytime-core`'s `geometry` answers that from the host it is running
+/// on.
 #[inline]
 #[must_use]
 pub const fn heap_grain() -> Span {
@@ -249,10 +246,10 @@ pub const fn heap_grain() -> Span {
 
 /// The two addresses the linker placed the guest heap between.
 ///
-/// One argument and not two. Both ends are plain addresses of the same width,
-/// so a positional pair let a caller hand them over the other way round and
-/// still compile: the difference is then a number the allocator reads as a
-/// length, and it is the length of nothing.
+/// One argument rather than two. Both ends are plain addresses of the same
+/// width, so a positional pair let a caller hand them over the other way
+/// round and still compile: the difference is then a number the allocator
+/// reads as a length, and it is the length of nothing.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct HeapExtent {
     /// The first byte of the heap, where [`Boundary::Base`] was placed.
@@ -265,13 +262,13 @@ pub struct HeapExtent {
 /// Answers how many bytes the linker gave the guest heap, or `None` where the
 /// pair names no heap at all.
 ///
-/// The length is the linker's answer and never this format's, so there is no
-/// constant here: an allocator reads the two boundary symbols and asks this
-/// what they come to. Absence is an [`Option`] and not a zero, and it is the
-/// case that actually arrives — an image linked by something that placed
-/// neither boundary leaves both symbols at the same address, and the
-/// subtraction answers zero for a heap that does not exist rather than for one
-/// that is empty.
+/// The length is the linker's answer rather than this format's, so it is a
+/// function rather than a constant: an allocator reads the two boundary
+/// symbols and asks this what they come to. Absence is an [`Option`] rather
+/// than a zero, and it is the case that actually arrives — an image linked by
+/// something that placed neither boundary leaves both symbols at the same
+/// address, and the subtraction answers zero for an absent heap as much as
+/// for an empty one.
 #[inline]
 #[must_use]
 pub const fn heap_bytes(extent: HeapExtent) -> Option<NonZeroUsize> {
@@ -292,17 +289,17 @@ pub const fn heap_bytes(extent: HeapExtent) -> Option<NonZeroUsize> {
 /// Within one operation the spellings run in
 /// [`crate::executable::AtomicSpelling`]'s own order, which is **ascending
 /// width, little-endian before big**: `I8`, `I16Little`, `I16Big`, `I32Little`,
-/// `I32Big`, `I64Little`, `I64Big`. That is **not** alphabetical order, and the
-/// difference is not cosmetic, alphabetical would put `I16Big` at index one and
-/// `I8` at index six, so a table built in alphabetical order and indexed by
-/// this arithmetic pairs an eight-bit operation with a sixteen-bit big-endian
-/// opcode and every access after it is wrong by a lane. Nothing at run time
-/// would notice.
+/// `I32Big`, `I64Little`, `I64Big`. That differs from alphabetical order, and
+/// the difference carries meaning: alphabetical would put `I16Big` at index
+/// one and `I8` at index six, so a table built in alphabetical order and
+/// indexed by this arithmetic pairs an eight-bit operation with a sixteen-bit
+/// big-endian opcode and every access after it is wrong by a lane, silently at
+/// run time.
 ///
-/// A consumer should name the opcode of each pair rather than compute it, so
-/// the compiler checks the pairing. The order is stated here because a
-/// consumer that has to read the registry to learn it is a consumer that will
-/// reach for the arithmetic instead.
+/// A consumer names the opcode of each pair rather than computing it, so the
+/// compiler checks the pairing. The order is stated here because a consumer
+/// that reads the registry to learn it is a consumer that reaches for the
+/// arithmetic instead.
 pub const FIRST_ATOMIC_OPCODE: Opcode = Opcode::AtomicLoadI8;
 
 /// How many floating registers one guest register bank names.
@@ -310,11 +307,10 @@ pub const FIRST_ATOMIC_OPCODE: Opcode = Opcode::AtomicLoadI8;
 /// The same [`REGISTER_SET_WIDTH`] the integer bank uses, because a register
 /// set is one machine word of bits whichever bank it describes. It is named
 /// apart from the width so that a lane addressing the floating bank says
-/// which bank it means, and so the two could diverge without every reader of
-/// the width having to be found.
+/// which bank it means, and so the two diverge in one edit when they diverge.
 ///
 /// Every lane sizes its bank from this, so a difference between two lanes
-/// would be a guest reading a register the other lane never wrote; that is
+/// would be a guest reading a register the other lane left unwritten; that is
 /// why the bank width is the specification's rather than each lane's.
 pub const FLOATING_REGISTERS: usize = REGISTER_SET_WIDTH;
 
@@ -347,18 +343,17 @@ pub const GUARDED_ADDRESS_SHIFT: u32 = 16;
 ///
 /// The highest of the three, so a word's fields read base, bound, address
 /// from the top down. That descent is the order the promoted register slots
-/// follow, which is what keeps one statement of the field order rather than
-/// two that could disagree.
+/// follow, which keeps the field order one statement.
 pub const GUARDED_BASE_SHIFT: u32 = 26;
 
 /// Where the bound register sits inside a guarded address word.
 ///
 /// What the register holds differs between the two guarded families and its
-/// position does not: in `G32` it is the byte limit itself, and in `G32Bne`
-/// it is the address in host memory the limit is read from. Both are a
-/// register of the integer file named at this shift, so a reader recovering
-/// registers does not have to tell the families apart; a reader that has to
-/// know what the number *means* reads the opcode.
+/// position stays: in `G32` it is the byte limit itself, and in `G32Bne` it is
+/// the address in host memory the limit is read from. Both are a register of
+/// the integer file named at this shift, so a reader recovering registers
+/// treats the families alike; a reader asking what the number *means* reads
+/// the opcode.
 pub const GUARDED_BOUND_SHIFT: u32 = 21;
 
 /// The mask that recovers a guarded address word's immediate half.
@@ -368,9 +363,8 @@ pub const GUARDED_BOUND_SHIFT: u32 = 21;
 /// displacement in `G32`, a bound displacement and an access displacement in
 /// `G32Bne`), so this recovers them as one number and leaves the reading to the
 /// opcode. Derived from `u16::MAX` rather than written out, so the mask and the
-/// width the half is carried at cannot disagree. The widening is infallible, so
-/// there is no arm here that would have to answer a placeholder for a case that
-/// cannot arise.
+/// width the half is carried at agree. The widening is infallible, so every
+/// arm here answers a real value.
 pub const GUARDED_IMMEDIATE_MASK: u32 = u32::from(u16::MAX);
 
 /// How many registers one guarded address word packs beside its value.
@@ -390,8 +384,8 @@ pub const GUARDED_REGISTERS: usize = 3;
 /// from it so the two stay one number: the guarded families and the
 /// packed-register layout name registers out of the same file and mask the
 /// same five bits. The mask is carried at `u16` and read at `u32`, so the
-/// widening is infallible and this states one number with no arm answering a
-/// placeholder for a width that cannot be too narrow.
+/// widening is infallible and this states one number with every arm
+/// answering a real value.
 pub const GUARDED_REGISTER_MASK: u32 = u32::from(PACKED_REGISTER_MASK);
 
 /// The encoded bytes of one optimization hint.
@@ -404,8 +398,8 @@ pub const HINT_SIZE: usize = 20;
 
 /// Number of timing classes in one board ABI profile.
 ///
-/// A count and never an enum: what it sizes is the cycle table each board
-/// carries, and a table is an array. It has to equal the arity of
+/// A count rather than an enum: what it sizes is the cycle table each board
+/// carries, and a table is an array. It equals the arity of
 /// [`InstructionClass`], and the compiler holds it there because
 /// [`FpgaBoard::cycles`] destructures the array against the variants instead
 /// of indexing it, so a ninth class stops the build until the width follows.
@@ -418,13 +412,13 @@ pub const INSTRUCTION_CLASS_COUNT: usize = 8;
 ///
 /// An opcode byte, a value-type byte, three `u16` register operands and an
 /// `i64` immediate: sixteen bytes, and a power of two, so instruction `n` of a
-/// function is found by shifting rather than multiplying and no instruction
-/// straddles a cache line it need not. `polyasm`'s own `consts.rs` holds its
-/// in-memory `Instruction` to this size with a compile-time assertion, so the
-/// decoded form and the wire form cannot drift apart. The `Instruction` of
-/// this crate is a different shape and is held to no such size: it borrows
-/// its operands, so what it occupies is a pointer and a length and never the
-/// bytes it names.
+/// function is found by shifting rather than multiplying and each instruction
+/// sits inside one cache line. `polyasm`'s own `consts.rs` holds its in-memory
+/// `Instruction` to this size with a compile-time assertion, so the decoded
+/// form and the wire form stay one size. The `Instruction` of this crate is a
+/// different shape and stays free of that size: it borrows its operands, so
+/// what it occupies is a pointer and a length rather than the bytes it
+/// names.
 pub const INSTRUCTION_SIZE: usize = 16;
 
 /// How many integer arguments one call lands in registers.
@@ -472,15 +466,14 @@ pub const LOCATION_SIZE: usize = 16;
 /// this format leaves to a plugin.
 pub const MAX_EXECUTABLE_FUNCTIONS: usize = usize::from(u16::MAX);
 
-/// Maximum bytes of linear memory one image may declare, per guest.
+/// Maximum bytes of linear memory one image declares, per guest.
 ///
 /// Two to the forty-eighth, which is where the userspace virtual address
 /// range stops on every supported host, x86-64's canonical low half, AArch64
 /// at a 48-bit VA and RISC-V Sv48. This is a property of the machine that
 /// maps it, so the check lives with the mapping, in `polytime-machine-host`,
-/// and the decoders leave it there. Declared in bytes
-/// because the header is: there is one unit for the size of a memory, and no
-/// second one that has to agree with it.
+/// and the decoders leave it there. Declared in bytes because the header is:
+/// a memory's size has one unit.
 pub const MAX_MEMORY_BYTES: u64 = 1 << 48;
 
 /// The entry ordinal a header carries where an image names no entry.
@@ -494,11 +487,11 @@ pub const MAX_MEMORY_BYTES: u64 = 1 << 48;
 /// ever compares against it.
 pub const NO_ENTRY: u32 = u32::MAX;
 
-/// The record index a work role may not name.
+/// The record index a work role keeps clear of.
 ///
 /// Every one of a lifecycle's five roles is a `u32` record index and all five
 /// are required, so unlike the other reserved spellings in this file this one
-/// is never carried: [`crate::work::verify`] stops on a role that holds it.
+/// stays off the wire: [`crate::work::verify`] stops on a role that holds it.
 /// It is reserved rather than merely out of range because `u32::MAX` is what
 /// the container's entry field spells absence with, and a role resolved
 /// against a table that had a record there would enter whatever the absent
@@ -512,62 +505,58 @@ pub const NO_FUNCTION: u32 = u32::MAX;
 ///
 /// A scope index is a position in the function's own scope table, and a table
 /// that reaches this many entries stops at the section limits, so the
-/// reserved spelling never names a real scope. It
-/// stops at the decoder: the model carries `Option<u32>`.
+/// reserved spelling names a real scope in zero cases. It stops at the
+/// decoder: the model carries `Option<u32>`.
 pub const NO_PARENT_SCOPE: u32 = u32::MAX;
 
 /// The one spelling every absent register field is encoded as.
 ///
 /// A function's register count is written through a `u16`, so it is at most
 /// `u16::MAX` and its highest index is one below that. The reserved spelling
-/// can therefore never name a register a function actually has. It stops at
-/// the decoder: the model carries an `Option` of whatever names a register.
+/// therefore names a register outside every function's file. It stops at the
+/// decoder: the model carries an `Option` of whatever names a register.
 ///
-/// # Why one spelling and not one per field
+/// # Why one spelling serves every field
 ///
-/// Two fields carry an absent register — an instruction's unused operand
-/// slot and a debug variable that lives in no register — and this crate
-/// declared a constant for each, both `u16::MAX`, with two paragraphs of
-/// reasoning that were the same paragraph. A second statement of one number
-/// is right only while the two agree, and nothing was holding them together:
-/// a reader that took one and a writer that took the other would have parted
-/// silently at whichever one moved. There is one field shape here, so there
-/// is one spelling.
+/// Two fields carry an absent register — an instruction's unused operand slot
+/// and a debug variable that lives in no register — and both take this one
+/// number. One field shape has one spelling, so a reader and a writer agree
+/// by construction.
 pub const NO_REGISTER: u16 = u16::MAX;
 
 /// The result-type byte a function with no result is encoded as.
 ///
-/// A fixed-width field has to carry something for a function that answers
+/// A fixed-width field carries something for a function that answers
 /// nothing, and the type table has no member at this tag, so the reserved
-/// spelling can never collide with a real type. It stops at the decoder: the
+/// spelling stays apart from every real type. It stops at the decoder: the
 /// model carries `Option<ValueType>`.
 pub const NO_RESULT_TYPE: u8 = u8::MAX;
 
 /// The block and instruction fields a root `Always` scope is encoded as.
 ///
 /// A root scope covers a whole callable and sits at no block and no
-/// instruction, but the record is fixed width and both fields have to carry
+/// instruction, and the record is fixed width, so both fields carry
 /// something. A block or instruction ordinal is written through a `u32`, so
-/// the highest a real site can take is one below this and the reserved
-/// spelling can never name a site a body has. It stops at the decoder: the
-/// model carries `Option<u32>` for each.
+/// the highest a real site takes is one below this and the reserved spelling
+/// names a site outside every body. It stops at the decoder: the model carries
+/// `Option<u32>` for each.
 pub const NO_SCOPE_SITE: u32 = u32::MAX;
 
 /// The source field a function with no recorded source unit is encoded as.
 ///
 /// A module's source count is written through a `u32`, so its highest index
-/// is one below this and the reserved spelling can never name a source the
-/// module carries. It stops at the decoder: the model carries `Option<u32>`.
+/// is one below this and the reserved spelling names a source outside every
+/// module. It stops at the decoder: the model carries `Option<u32>`.
 pub const NO_SOURCE: u32 = u32::MAX;
 
 /// The struct size a parameter that describes no struct is encoded as.
 ///
 /// The fourth through eighth bytes of a parameter record are its struct size
-/// and every parameter writes them, so a parameter that is not a struct
-/// argument has to put something there. Zero is that something, and it can
-/// never collide with a real size because a struct argument of no bytes
-/// stops at the same check that reads this. It stops at the decoder: the
-/// model carries `Option<u32>`.
+/// and every parameter writes them, so a parameter other than a struct
+/// argument puts something there. Zero is that something, and it stays apart
+/// from every real size because a struct argument of no bytes stops at the
+/// same check that reads this. It stops at the decoder: the model carries
+/// `Option<u32>`.
 pub const NO_STRUCT_SIZE: u32 = 0;
 
 /// The syscall ID a function record carries where it names no syscall.
@@ -592,8 +581,8 @@ pub const NO_TARGET_INDEX: u32 = u32::MAX;
 
 /// How many registers one packed-register operand carries.
 ///
-/// Three, because `OperandLayout::PackedRegisters` spells them in one `u16`
-/// at [`PACKED_REGISTER_BITS`] each and a fourth would not fit. It is the
+/// Three, because `OperandLayout::PackedRegisters` spells them in one `u16` at
+/// [`PACKED_REGISTER_BITS`] each and a fourth would overflow it. It is the
 /// count both the reader and the writer of that layout walk, so it is stated
 /// once here rather than being a literal three in each of them.
 pub const PACKED_REGISTERS: usize = 3;
@@ -603,8 +592,8 @@ pub const PACKED_REGISTERS: usize = 3;
 /// `OperandLayout::PackedRegisters` spells three register numbers in one
 /// `u16`, so each gets five bits and one bit of the word is left over. Five
 /// is what [`REGISTER_SET_WIDTH`] needs: thirty-two registers is exactly the
-/// range five bits can name, so the packing is tight rather than chosen.
-/// Every reader of that layout shifts by this and masks with
+/// range five bits name, so the packing is tight by construction. Every
+/// reader of that layout shifts by this and masks with
 /// [`PACKED_REGISTER_MASK`].
 pub const PACKED_REGISTER_BITS: u16 = 5;
 
@@ -635,9 +624,9 @@ pub const PACKED_SHIFT_AMOUNT_MASK: u16 = 0x3f;
 /// The four bytes a `.poly` container file begins with.
 ///
 /// `POLY`, so a reader stops on another file before it trusts any length in
-/// the header. Named for the bytes it spells, because
-/// `PXE2_MAGIC` is also a magic in this crate, and a bare `MAGIC`
-/// in either module could not say which file it opened.
+/// the header. Named for the bytes it spells, because `PXE2_MAGIC` is also a
+/// magic in this crate, and a bare `MAGIC` in either module would leave the
+/// file it opened unnamed.
 pub const POLY_MAGIC: [u8; 4] = *b"POLY";
 
 /// The encoded bytes of one function's fixed header.
@@ -650,21 +639,21 @@ pub const POLY_MAGIC: [u8; 4] = *b"POLY";
 /// header are the only thing that says how much.
 pub const RECORD_FUNCTION_HEADER_BYTES: usize = 36;
 
-/// How many registers one packed operand field can name in each bank.
+/// How many registers one packed operand field names in each bank.
 ///
 /// A set of registers (the ones a call clobbers, the ones a body touches) is
-/// carried as one `u32` of bits, so exactly thirty-two registers per bank can
-/// be named. The width is written as `u32::BITS`, so that it
-/// stays tied to the type that actually bounds it: widening the mask would
-/// widen this, and nothing would need to be found and changed.
+/// carried as one `u32` of bits, so exactly thirty-two registers per bank are
+/// named. The width is written as `u32::BITS`, so that it stays tied to the
+/// type that actually bounds it: widening the mask widens this in the same
+/// edit.
 ///
 /// This is the PolyASM bytecode specification's own number, so this crate is
-/// its only definition site; a machine that needs a register count reads it
-/// from here rather than restating a literal that could drift from the mask.
+/// its one definition site; a machine that needs a register count reads it
+/// from here rather than restating a literal beside the mask.
 ///
-/// A target that could not index a file this wide could not name a register
-/// at all, so the second arm answers zero: every name is then out of range
-/// and stops where a name is checked.
+/// A target whose index is narrower than this file names zero registers, so
+/// the second arm answers zero: every name is then out of range and stops
+/// where a name is checked.
 pub const REGISTER_SET_WIDTH: usize = match usize::try_from(u32::BITS) {
     Ok(width) => width,
     Err(_) => 0,
@@ -682,7 +671,7 @@ pub const SECTION_HEADER_SIZE: usize = 6;
 /// A language byte, one reserved byte, the path length as a `u16` and the
 /// contents length as a `u32`: eight bytes. The path and the contents follow
 /// it, and their two lengths are what a reader advances by, which is why the
-/// header is fixed while the record is not.
+/// header is fixed while the record varies.
 pub const SOURCE_HEADER_SIZE: usize = 8;
 
 /// The integer register holding the guest stack pointer.
@@ -690,14 +679,14 @@ pub const SOURCE_HEADER_SIZE: usize = 8;
 /// [`Register::R30`], near the top of the thirty-two-register file, so the
 /// low-numbered registers stay available to argument passing and to a
 /// lowering that allocates upward. It is fixed rather than chosen per body
-/// because every call, return and frame adjustment in the machine has to
-/// agree on which register the stack lives in.
+/// because every call, return and frame adjustment in the machine agrees on
+/// which register the stack lives in.
 ///
-/// Which register the stack lives in is part of the PolyASM calling contract
-/// and no one machine's choice, so it is defined here: two machines
-/// that disagreed about it would hand the same body different frames.
+/// Which register the stack lives in is part of the PolyASM calling convention
+/// rather than one machine's choice, so it is defined here: two machines that
+/// disagreed about it would hand the same body different frames.
 ///
-/// # Why a name and not the number thirty
+/// # Why a name rather than the number thirty
 ///
 /// [`crate::register`] declares that a register is a name instead of an
 /// integer, and the stack pointer follows: `register == STACK_POINTER`
@@ -713,22 +702,21 @@ pub const STACK_POINTER: Register = Register::R30;
 /// access of the widest width be performed on a stack address without a
 /// separate alignment check.
 ///
-/// It is a stack stride and not an address width. How wide a guest address is,
-/// is named by the opcode that forms it (the `O32` and `G32` families address
-/// thirty-two bits and the `O64` and `G64` families sixty-four), so one number
-/// here could only ever be wrong for one of them. What this follows from is the
-/// register file, which the specification fixes at sixty-four bits for every
-/// target.
+/// It is a stack stride rather than an address width. How wide a guest
+/// address is, is named by the opcode that forms it (the `O32` and `G32`
+/// families address thirty-two bits and the `O64` and `G64` families
+/// sixty-four), so one number here would be wrong for one of them. What this
+/// follows from is the register file, which the specification fixes at
+/// sixty-four bits for every target.
 pub const STACK_SLOT_BYTES: usize = 8;
 
-/// How many registers one decoded instruction can name.
+/// How many registers one decoded instruction names at most.
 ///
 /// Six, because [`SixRegisters`](crate::executable::OperandLayout) is the
-/// widest register
-/// schema any opcode in the registry carries and no instruction can name
-/// more. Fixing it here, once for every reader, is what lets a decoded
-/// instruction be a `Copy` value of known size, which is what a stage that
-/// may not allocate needs in order to read one out and write one back.
+/// widest register schema any opcode in the registry carries. Fixing it here,
+/// once for every reader, is what lets a decoded instruction be a `Copy`
+/// value of known size, which is what a stage that allocates nothing needs in
+/// order to read one out and write one back.
 pub const SCHEMA_SLOTS: usize = 6;
 
 /// How many bytes one transfer's relative distance takes.
@@ -745,7 +733,7 @@ pub const TRANSFER_BYTES: usize = 4;
 ///
 /// Source: `compute_arg_locs` in cranelift-codegen
 /// `src/isa/pulley_shared/abi.rs`, `v_end = 15`. The third ceiling of the
-/// same contract, defined here so all three move together or not at all.
+/// same convention, defined here so all three move together.
 pub const VECTOR_ARGUMENT_REGISTERS: usize = 16;
 
 /// The access width at or above which a load fills the whole register.
@@ -775,28 +763,28 @@ pub(crate) const DATA_HEADER_BYTES: usize = 16;
 /// The encoded bytes preceding one instruction's operands in a `.poly`
 /// executable.
 ///
-/// The opcode as a `u16`, the operand length, the program counter advance,
-/// the operand offset and one reserved word as four more `u16`s: ten bytes.
-/// Carrying the operand length in the frame is what lets a reader walk a code
-/// section without knowing any opcode's schema, which is what keeps a decoder
-/// forward-compatible with instructions it has never seen.
-///
-/// The reserved word is written and never read, and it is counted here
-/// because the encoder writes it: a doc naming four fields and a constant
-/// naming ten bytes disagree by two, and a reader who trusts the enumeration
-/// over the number places every operand two bytes early.
+/// The opcode, the operand length, the program counter advance and the
+/// operand offset as four `u16`s, then the placement request's property and
+/// architecture bytes: ten bytes. The operand length in the frame lets a
+/// reader walk a code section without any opcode's schema, so a decoder
+/// steps over instructions outside its registry.
 pub(crate) const FRAME_HEADER_BYTES: usize = 10;
+
+/// Where the placement request begins inside one instruction frame header.
+///
+/// The four `u16` fields before it take eight bytes, and the request's two
+/// bytes close the header at [`FRAME_HEADER_BYTES`].
+pub(crate) const FRAME_REQUEST_OFFSET: usize = 8;
 
 /// The architecture a function record carries where it requests none.
 ///
 /// A function record spells the architecture its offload request names in a
 /// fixed byte, so a record that asks for nothing still occupies that byte;
 /// zero is the value, because [`crate::ir::Architecture`] numbers its rows
-/// from one for exactly this reason. It is the **encoding's** spelling and
-/// nothing else: [`crate::ir::Request::architecture`] answers an
-/// `Option<Architecture>`, and both codecs convert here rather than passing
-/// the sentinel on, so no reader downstream can index the architecture table
-/// by a number that names no architecture.
+/// from one for exactly this reason. It is the **encoding's** spelling alone:
+/// [`crate::ir::Request::architecture`] answers an `Option<Architecture>`, and
+/// both codecs convert here rather than passing the sentinel on, so every
+/// reader downstream indexes the architecture table by a real architecture.
 pub const NO_ARCHITECTURE: u8 = 0;
 
 /// The encoded bytes of one function's fixed header in a `.poly` executable.
@@ -806,12 +794,12 @@ pub const NO_ARCHITECTURE: u8 = 0;
 /// parameter and return counts as `u16`s, the alignment, the code length, the
 /// code size and the relocation count as `u32`s, and the syscall id as a
 /// `u16`: twenty-nine bytes. `code_size` is carried beside the code length
-/// because the two differ once a body is linked, and a reader that had only
-/// the length could not tell how much room the body occupies.
+/// because the two differ once a body is linked, and the length alone leaves
+/// the room the body occupies unknown.
 ///
 /// The byte at offset 5 holds the offload request's claims:
 /// [`crate::ir::Attributes`] is what a producer claims of one body, and every
-/// declared claim fits in a byte. A claim this build leaves unnamed stops at
+/// declared claim fits in a byte. A claim outside this build's names stops at
 /// the decoder.
 ///
 /// The byte at offset 6 is the other half of the same request: a guest's
@@ -824,17 +812,16 @@ pub(crate) const FUNCTION_HEADER_BYTES: usize = 32;
 ///
 /// The four magic bytes, then the function count, the data count and the
 /// entry record as `u32`s: sixteen bytes. Everything else in the section is
-/// found by walking from here, so this is the one offset a reader may
-/// assume.
+/// found by walking from here, so this is the one offset a reader assumes.
 pub(crate) const HEADER_BYTES: usize = 16;
 
 /// The four bytes a `.poly` executable section begins with.
 ///
 /// `PXE2`, spelling the PolyASM eXecutable at its second revision, so a reader
-/// stops on a section whose framing it cannot walk before it trusts any
-/// length inside. Named for the bytes it spells, because
-/// `POLY_MAGIC` is also a magic in this crate, and a bare `MAGIC` in either
-/// module could not say which thing it opened.
+/// stops on a section whose framing it leaves unwalked before it trusts any
+/// length inside. Named for the bytes it spells, because `POLY_MAGIC` is also
+/// a magic in this crate, and a bare `MAGIC` in either module would leave the
+/// thing it opened unnamed.
 pub(crate) const PXE2_MAGIC: [u8; 4] = *b"PXE2";
 
 /// The encoded bytes of one relocation's fixed header in a `.poly` executable.
@@ -959,6 +946,69 @@ const _: () = {
     }
 };
 
+pub(crate) mod always {
+
+    /// The record is reached by a portable trusted accelerator lane.
+    pub const ACCELERATOR: u32 = 1 << 9;
+
+    /// The record lowers through CUDA.
+    pub const CUDA: u32 = 1 << 11;
+
+    /// The record lowers onto a data-path accelerator.
+    pub const DPA: u32 = 1 << 12;
+
+    /// The record is spellable in the eBPF instruction set.
+    pub const EBPF: u32 = 1 << 2;
+
+    /// Every lane a hardware lowering owns, the ones a backward branch or an
+    /// unbounded clock takes away together.
+    pub const HARDWARE: u32 =
+        EBPF | XDP | VERILOG | LINUX_SAFE | ACCELERATOR | CUDA | DPA | PTX | P4;
+
+    /// The record is safe to run in Linux kernel space.
+    pub const LINUX_SAFE: u32 = 1 << 7;
+
+    /// The record crosses into LLVM through the bridge lane.
+    pub const LLVM_BRIDGE: u32 = 1 << 15;
+
+    /// The record runs on the host's native lowering.
+    pub const NATIVE: u32 = 1 << 10;
+
+    /// How many capabilities an `Always` report names, one bit each below
+    /// [`crate::record::ALWAYS_CAPABILITY_MASK`].
+    pub const NAMED: usize = 16;
+
+    /// The record lowers onto a P4 pipeline.
+    pub const P4: u32 = 1 << 14;
+
+    /// Every accelerator lane that addresses through pointers.
+    pub const POINTER_ACCELERATORS: u32 = ACCELERATOR | CUDA | DPA | PTX | P4;
+
+    /// The record lowers through PTX.
+    pub const PTX: u32 = 1 << 13;
+
+    /// The record stays a Rust body.
+    pub const RUST: u32 = 1 << 1;
+
+    /// The record's timing is fixed at compile time.
+    pub const STATIC_CLOCK: u32 = 1 << 8;
+
+    /// The record addresses only memory fixed before it runs.
+    pub const STATIC_MEMORY: u32 = 1 << 5;
+
+    /// The record addresses only memory below a fixed bound.
+    pub const STATIC_MEMORY_UPPER: u32 = 1 << 6;
+
+    /// The record lowers to Verilog.
+    pub const VERILOG: u32 = 1 << 4;
+
+    /// The record lowers to WebAssembly.
+    pub const WASM: u32 = 1 << 0;
+
+    /// The record runs as an XDP program.
+    pub const XDP: u32 = 1 << 3;
+}
+
 pub(crate) mod board {
     use crate::board::{AtomicImplementation, FpgaBoard};
 
@@ -1001,11 +1051,11 @@ pub(crate) mod executable {
     /// What the wire writes where a data object asks no alignment of a
     /// placement.
     ///
-    /// Zero, which is the one figure no object can be asking for: an alignment
-    /// is a modulus and zero is not one. The in-memory type is
-    /// [`Option<u32>`] and this spelling exists only between the encoder
-    /// and the decoder, so a reader that takes the field as a number never
-    /// sees a modulus it cannot divide by.
+    /// Zero, which is the one figure no object asks for: an alignment is a
+    /// modulus and zero falls outside the moduli. The in-memory type is
+    /// [`Option<u32>`] and this spelling exists between the encoder and the
+    /// decoder alone, so a reader that takes the field as a number sees a
+    /// modulus it divides by.
     pub(crate) const NO_ALIGNMENT: u32 = 0;
 }
 
@@ -1062,6 +1112,116 @@ pub(crate) mod operator {
     }
 }
 
+pub(crate) mod packet {
+    use crate::executable::Opcode;
+
+    /// The prefix every packet intrinsic symbol opens with.
+    pub const SYMBOL_PREFIX: &str = "__polyasm_packet_";
+
+    /// The intrinsic symbol each packet row is declared under, by symbol.
+    ///
+    /// `core::polyasm::packet` declares one intrinsic per row, and a codegen
+    /// backend lowers a call of it to a call of the symbol here. Every
+    /// frontend reads a packet site through this one table.
+    pub const SYMBOLS: [(&str, Opcode); 21] = [
+        ("__polyasm_packet_data_end", Opcode::PacketDataEnd),
+        (
+            "__polyasm_packet_data_load16be_abs",
+            Opcode::PacketDataLoad16BeAbs,
+        ),
+        (
+            "__polyasm_packet_data_load16be_ind",
+            Opcode::PacketDataLoad16BeInd,
+        ),
+        (
+            "__polyasm_packet_data_load32be_abs",
+            Opcode::PacketDataLoad32BeAbs,
+        ),
+        (
+            "__polyasm_packet_data_load32be_ind",
+            Opcode::PacketDataLoad32BeInd,
+        ),
+        (
+            "__polyasm_packet_data_load8_abs",
+            Opcode::PacketDataLoad8Abs,
+        ),
+        (
+            "__polyasm_packet_data_load8_ind",
+            Opcode::PacketDataLoad8Ind,
+        ),
+        ("__polyasm_packet_data_range", Opcode::PacketDataRange),
+        ("__polyasm_packet_data_start", Opcode::PacketDataStart),
+        (
+            "__polyasm_packet_mac_load16be_abs",
+            Opcode::PacketMacLoad16BeAbs,
+        ),
+        (
+            "__polyasm_packet_mac_load16be_ind",
+            Opcode::PacketMacLoad16BeInd,
+        ),
+        (
+            "__polyasm_packet_mac_load32be_abs",
+            Opcode::PacketMacLoad32BeAbs,
+        ),
+        (
+            "__polyasm_packet_mac_load32be_ind",
+            Opcode::PacketMacLoad32BeInd,
+        ),
+        ("__polyasm_packet_mac_load8_abs", Opcode::PacketMacLoad8Abs),
+        ("__polyasm_packet_mac_load8_ind", Opcode::PacketMacLoad8Ind),
+        (
+            "__polyasm_packet_network_load16be_abs",
+            Opcode::PacketNetworkLoad16BeAbs,
+        ),
+        (
+            "__polyasm_packet_network_load16be_ind",
+            Opcode::PacketNetworkLoad16BeInd,
+        ),
+        (
+            "__polyasm_packet_network_load32be_abs",
+            Opcode::PacketNetworkLoad32BeAbs,
+        ),
+        (
+            "__polyasm_packet_network_load32be_ind",
+            Opcode::PacketNetworkLoad32BeInd,
+        ),
+        (
+            "__polyasm_packet_network_load8_abs",
+            Opcode::PacketNetworkLoad8Abs,
+        ),
+        (
+            "__polyasm_packet_network_load8_ind",
+            Opcode::PacketNetworkLoad8Ind,
+        ),
+    ];
+}
+
+pub(crate) mod runtime {
+
+    /// The official eDMA builtin a host-owned ePipe command enters.
+    ///
+    /// `wasm-direct-core` declares it in `src/builtins/epipe.rs`, serves it
+    /// through `EPipeModule::__run_host_raw` and starts it with
+    /// `EDMABuilder::boot`. The sanctuary crates stay the sole authority for
+    /// every host operation: a dedicated instruction lives exactly as long as
+    /// its operation stands there.
+    pub const EPIPE_RUN_HOST_SYMBOL: &str =
+        "wasm-direct::interface::e-pipe::run-host-raw";
+
+    /// The runtime builtin that answers the current work's identifier.
+    pub const WORK_READ_SYMBOL: &str = "wasm-direct::runtime::current::id";
+
+    /// The runtime builtin that aborts one work.
+    pub const WORK_ABORT_SYMBOL: &str = "wasm-direct::runtime::abort";
+
+    /// The runtime builtin that wakes one work.
+    pub const WORK_WAKE_SYMBOL: &str = "wasm-direct::runtime::wake";
+
+    /// The runtime builtin that wakes the current work.
+    pub const WORK_WAKE_CURRENT_SYMBOL: &str =
+        "wasm-direct::runtime::current::wake";
+}
+
 pub(crate) mod syscall {
     use crate::{
         executable::{AbiParam, Extension, Purpose, ScalarType},
@@ -1071,8 +1231,8 @@ pub(crate) mod syscall {
     /// An argument list of eight machine words.
     ///
     /// The widest all-word signature in the table. Eight is also the number of
-    /// integer argument registers the host ABI passes in, so a call of this shape
-    /// is still made without touching the stack.
+    /// integer argument registers the host ABI passes in, so a call of this
+    /// shape is still made without touching the stack.
     const EIGHT_I64: &[Param] = &[
         Param::Scalar(I64),
         Param::Scalar(I64),
@@ -1097,19 +1257,21 @@ pub(crate) mod syscall {
     /// One ordinary thirty-two-bit ABI parameter.
     ///
     /// The shape of every descriptor, count, and status in the table. `normal`
-    /// means no extension and no special purpose, which is what a value narrower
-    /// than a register gets when the ABI does not care about its upper bits.
+    /// means no extension and no special purpose, which is what a value
+    /// narrower than a register gets when the ABI leaves its upper bits
+    /// open.
     const I32: AbiParam = AbiParam::normal(ScalarType::I32);
 
     /// A return list of one thirty-two-bit value.
     ///
-    /// The shape of a call that answers a status or a descriptor and nothing else.
+    /// The shape of a call that answers a status or a descriptor and nothing
+    /// else.
     const I32_RESULT: &[Param] = &[Param::Scalar(I32)];
 
     /// One ordinary sixty-four-bit ABI parameter.
     ///
-    /// The shape of every guest address, length and timestamp in the table, a full
-    /// machine word, so no extension question arises.
+    /// The shape of every guest address, length and timestamp in the table, a
+    /// full machine word, so no extension question arises.
     const I64: AbiParam = AbiParam::normal(ScalarType::I64);
 
     /// A return list of one sixty-four-bit value.
@@ -1119,9 +1281,9 @@ pub(crate) mod syscall {
 
     /// The plain return list: one status.
     ///
-    /// Almost every call in the table answers exactly this, so it is the default
-    /// shape and the longer `RET_*` lists are the exceptions that carry an
-    /// out-value alongside the status.
+    /// Almost every call in the table answers exactly this, so it is the
+    /// default shape and the longer `RET_*` lists are the exceptions that
+    /// carry an out-value alongside the status.
     const RET: &[Param] = &[Param::Address];
 
     /// A return list of a status and one guest address.
@@ -1164,8 +1326,8 @@ pub(crate) mod syscall {
     /// A return list of a status, a descriptor, a path address, a mode and a
     /// recursive flag.
     ///
-    /// The flag is [`I8_U`] rather than `I32` because it is a boolean and the ABI
-    /// has to say that its upper bits are zero, not sign.
+    /// The flag is [`I8_U`] rather than `I32` because it is a boolean and the
+    /// ABI says that its upper bits are zero rather than sign.
     const RET_PATH_MODE_RECURSIVE: &[Param] = &[
         Param::Address,
         Param::Address,
@@ -1174,7 +1336,8 @@ pub(crate) mod syscall {
         Param::Scalar(I8_U),
     ];
 
-    /// A return list of a status, a descriptor, a path address and an options word.
+    /// A return list of a status, a descriptor, a path address and an options
+    /// word.
     const RET_PATH_OPTIONS: &[Param] = &[
         Param::Address,
         Param::Address,
@@ -1182,8 +1345,8 @@ pub(crate) mod syscall {
         Param::Scalar(I32),
     ];
 
-    /// A return list for a pipe copy: a status, the two descriptors and offsets it
-    /// names, and the byte count moved.
+    /// A return list for a pipe copy: a status, the two descriptors and offsets
+    /// it names, and the byte count moved.
     const RET_PIPE_COPY: &[Param] = &[
         Param::Address,
         Param::Scalar(I32),
@@ -1193,8 +1356,8 @@ pub(crate) mod syscall {
         Param::Scalar(I64),
     ];
 
-    /// A return list for a pipe read: a status, a descriptor, a buffer address, a
-    /// length, an offset and a blocking flag.
+    /// A return list for a pipe read: a status, a descriptor, a buffer address,
+    /// a length, an offset and a blocking flag.
     const RET_PIPE_READ: &[Param] = &[
         Param::Address,
         Param::Scalar(I32),
@@ -1204,8 +1367,9 @@ pub(crate) mod syscall {
         Param::Scalar(I8_U),
     ];
 
-    /// A return list for a sequential pipe read: a status, the source descriptor,
-    /// the destination buffer address, a length and a blocking flag.
+    /// A return list for a sequential pipe read: a status, the source
+    /// descriptor, the destination buffer address, a length and a blocking
+    /// flag.
     const RET_PIPE_READ_SEQUENTIAL: &[Param] = &[
         Param::Address,
         Param::Scalar(I32),
@@ -1224,8 +1388,8 @@ pub(crate) mod syscall {
         Param::Scalar(I8_U),
     ];
 
-    /// A return list for a pipe write: a status, a descriptor, a length, a buffer
-    /// address, an offset and a blocking flag.
+    /// A return list for a pipe write: a status, a descriptor, a length, a
+    /// buffer address, an offset and a blocking flag.
     const RET_PIPE_WRITE: &[Param] = &[
         Param::Address,
         Param::Address,
@@ -1236,8 +1400,8 @@ pub(crate) mod syscall {
     ];
 
     /// A return list for a process spawn: a status and five spans, each an
-    /// address and a length, naming the program, the NUL-separated arguments, the
-    /// working directory and the two output paths.
+    /// address and a length, naming the program, the NUL-separated arguments,
+    /// the working directory and the two output paths.
     const RET_PROCESS_SPAWN: &[Param] = &[
         Param::Address,
         Param::Address,
@@ -1252,7 +1416,8 @@ pub(crate) mod syscall {
         Param::Scalar(I64),
     ];
 
-    /// A return list for a random fill: a status, a length and a buffer address.
+    /// A return list for a random fill: a status, a length and a buffer
+    /// address.
     const RET_RANDOM_FILL: &[Param] =
         &[Param::Address, Param::Address, Param::Scalar(I64)];
 
@@ -1271,8 +1436,8 @@ pub(crate) mod syscall {
         Param::Scalar(I8_U),
     ];
 
-    /// A return list for a socket send: a status, a descriptor, a length, a buffer
-    /// address and a blocking flag.
+    /// A return list for a socket send: a status, a descriptor, a length, a
+    /// buffer address and a blocking flag.
     const RET_SOCKET_WRITE: &[Param] = &[
         Param::Address,
         Param::Address,
@@ -1291,9 +1456,10 @@ pub(crate) mod syscall {
     /// One unsigned eight-bit ABI parameter.
     ///
     /// The only sub-word parameter the syscall table uses, and it is explicitly
-    /// unsigned because an eight-bit value passed in a machine register has to say
-    /// how the upper bits are filled; a signed spelling would sign-extend a boolean
-    /// flag into all ones. It is the shape every boolean syscall argument takes.
+    /// unsigned because an eight-bit value passed in a machine register has to
+    /// say how the upper bits are filled; a signed spelling would
+    /// sign-extend a boolean flag into all ones. It is the shape every
+    /// boolean syscall argument takes.
     const I8_U: AbiParam = AbiParam {
         extension: Extension::Unsigned,
         purpose: Purpose::Normal,
@@ -1404,4 +1570,13 @@ pub(crate) mod work {
     /// The symbol kind a guest library publishes a work's manifest address
     /// under.
     pub const MANIFEST_POINTER_KIND: &str = "manifest-ptr";
+
+    /// The guest heap allocator every lifecycle table names.
+    ///
+    /// A work's memory comes from the guest's own heap, so the table carries
+    /// the record that allocates it beside the works, under this symbol.
+    pub const HEAP_ALLOC_SYMBOL: &str = "wasm-direct::alloc::alloc";
+
+    /// The guest heap deallocator every lifecycle table names.
+    pub const HEAP_DEALLOC_SYMBOL: &str = "wasm-direct::alloc::dealloc";
 }

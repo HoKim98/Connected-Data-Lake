@@ -4,7 +4,7 @@ nameOverride: ""
 
 connected:
   ## Connected Data Lake endpoint URL
-  ## TODO(user): Fill it with your own Connected Data Lake endpoint URL containing scheme (https://)
+  ## Set it to your Connected Data Lake endpoint URL with its scheme (https://)
   ##
   endpointUrl: ""
 
@@ -18,13 +18,12 @@ gateway:
 minio:
   ## @section Global parameters
   ## Global Docker image parameters
-  ## Please, note that this will override the image parameters, including dependencies, configured to use the global value
-  ## Current available global Docker image parameters: imageRegistry, imagePullSecrets and storageClass
+  ## They override the image parameters of every dependency configured to use the global value
+  ## The global Docker image parameters: imageRegistry, imagePullSecrets and storageClass
 
   ## @param global.imageRegistry Global Docker image registry
   ## @param global.imagePullSecrets Global Docker registry secret names as an array
   ## @param global.defaultStorageClass Global default StorageClass for Persistent Volume(s)
-  ## @param global.storageClass DEPRECATED: use global.defaultStorageClass instead
   ##
   global:
     defaultStorageClass: ceph-block
@@ -108,15 +107,14 @@ minio:
   ## ref: https://kubernetes.io/docs/concepts/storage/persistent-volumes/
   ##
   persistence:
-    ## @param persistence.enabled Enable MinIO&reg; data persistence using PVC. If false, use emptyDir
+    ## @param persistence.enabled Enable MinIO&reg; data persistence using PVC; `false` mounts an emptyDir
     ##
     enabled: true
     ## @param persistence.storageClass PVC Storage Class for MinIO&reg; data volume
     ## If defined, storageClassName: <storageClass>
     ## If set to "-", storageClassName: "", which disables dynamic provisioning
-    ## If undefined (the default) or set to null, no storageClassName spec is
-    ##   set, choosing the default provisioner.  (gp2 on AWS, standard on
-    ##   GKE, AWS & OpenStack)
+    ## A null value (the default) leaves storageClassName out and selects the
+    ##   default provisioner (gp2 on AWS, standard on GKE, AWS & OpenStack)
     ##
     storageClass: ceph-block
     ## @param persistence.accessModes PVC Access Modes for MinIO&reg; data volume
@@ -136,7 +134,7 @@ minio:
     ## @param pdb.create Enable/disable a Pod Disruption Budget creation
     ##
     create: true
-    ## @param pdb.minAvailable Minimum number/percentage of pods that must still be available after the eviction
+    ## @param pdb.minAvailable Minimum number/percentage of pods available after the eviction
     ##
     minAvailable: ""
     ## @param pdb.maxUnavailable Maximum number/percentage of pods that may be made unavailable after the eviction

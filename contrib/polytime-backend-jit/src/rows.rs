@@ -27,8 +27,8 @@
 //! What this crate still owns is [`operand`], which is the other half of a
 //! source: `polyasm-format` says *which field of the decoded step* an operand
 //! was read out of, and this says where that field sits in an [`Issue`]. That
-//! is one arm per source and not one per row, so a row joining the registry
-//! reaches every reading below without a word written here.
+//! is one arm per source, so a row joining the registry reaches every reading
+//! below with this file unchanged.
 //!
 //! A hand-written `match` over opcodes would be a place where a row added to
 //! the registry is answered by a spelling nobody wrote. There is none here.
@@ -42,25 +42,25 @@ use ::polyasm_format::register::{Banked, Register};
 
 /// Everything one directed row reads its operands out of.
 ///
-/// A walk hands this over instead of a step, because not every directive it
-/// issues is a step the guest wrote. A materialised constant, the register
-/// forms one folded step widens into and the transfers a jump table becomes
-/// are all the walk's own spellings, and each is issued as the row it is with
-/// the operands the walk chose. Reading a `Step` directly would leave those
-/// with nowhere to say what they carry.
+/// A walk hands this over in place of a step, because some directives it issues
+/// are the walk's own spellings. A materialised constant, the register forms
+/// one folded step widens into and the transfers a jump table becomes are all
+/// the walk's own spellings, and each is issued as the row it is with the
+/// operands the walk chose. This record is where those say what they carry.
 ///
-/// The fields that can be absent are absent as [`Option`]. A row whose
-/// signature names no landing has no ordinal to give, a row that enters no
-/// record has no record number, and a row whose signature names no wide
-/// constant has no arena slot; a number standing for any of them would be a
-/// value the row never carried.
+/// The fields that are absent for some rows are [`Option`]s. A row whose
+/// signature names zero landings carries `None` for the ordinal, a row that
+/// enters zero records carries `None` for the record number, and a row whose
+/// signature names zero wide constants carries `None` for the arena slot;
+/// `None` keeps each absent value apart from every number a row carries.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Issue {
     /// The registry row being directed.
     pub opcode: Opcode,
     /// The registers the row's operand signature names, in schema order.
     ///
-    /// A slot the signature leaves unnamed is `None`, and never register zero.
+    /// A slot the signature leaves unnamed is `None`, apart from register
+    /// zero.
     pub registers: [Option<Register>; SCHEMA_SLOTS],
     /// The signed immediate the row's operand signature names.
     pub immediate: i64,
@@ -68,23 +68,22 @@ pub struct Issue {
     pub aux: u32,
     /// The record a relocation names, where the row's signature names one.
     ///
-    /// A relocation is spelled as a record and a distance into it rather than
-    /// as a resolved number, because the address is not known until the
-    /// records are laid down. A row whose signature names no relocation never
-    /// reads this.
+    /// A relocation is spelled as a record and a distance into it, because the
+    /// address is known once the records are laid down. A row whose signature
+    /// names a relocation is the one that reads this.
     pub target_index: u32,
     /// The distance into that record the relocation names.
     ///
     /// Bytes from the record's own start, so a machine that lays the records
     /// down adds this to where it put the one [`Issue::target_index`] names.
     pub target_offset: u32,
-    /// The amount a stepped branch adds to its register before it tests it.
+    /// The amount a stepped branch adds to its register before it compares it.
     ///
-    /// Its own field and never folded into [`Issue::immediate`] or
-    /// [`Issue::aux`]. `XaddBrIfXneq32I32` carries three constants — the
-    /// step, the value the sum is compared against and the landing — and
-    /// those two fields already hold two of them, so a step handed over in
-    /// either would reach a machine as the comparand or as the landing.
+    /// Its own field, apart from [`Issue::immediate`] and [`Issue::aux`].
+    /// `XaddBrIfXneq32I32` carries three constants (the step, the value the
+    /// sum is compared against and the landing), and those two fields hold
+    /// two of them, so this third field keeps the step from reaching a
+    /// machine as the comparand or as the landing.
     pub step: i32,
     /// The wide constant the row's operand signature names, where it names
     /// one.
@@ -103,10 +102,10 @@ pub struct Issue {
     pub target: Option<u32>,
     /// The record this row enters, where it enters one.
     ///
-    /// A record number and not a position in this record, which is why it is
-    /// a field of its own: nothing converts one into the other, and a walk
-    /// that had one place for both would let a call land on a step ordinal
-    /// and a branch land on a record.
+    /// A record number, which is why it is a field of its own: a record number
+    /// and a position in this record are two kinds of number, and a walk keeps
+    /// each in its own place so a call lands on a record and a branch lands on
+    /// a step.
     pub record: Option<u32>,
     /// The image address a relocation resolved for this row.
     ///
@@ -118,19 +117,19 @@ pub struct Issue {
     /// address of a record arriving as a jump into the body making the
     /// reference.
     ///
-    /// Not an `Option`, unlike the two above, and the difference is which end
-    /// resolves the number. A landing and a record are what a *walk* worked
-    /// out and it can fail to; this is what a decoder read out of the bytes a
-    /// linker wrote, and a walk that has a step has it.
+    /// An `Option`-free field, unlike the two above, and the difference is
+    /// which end resolves the number. A landing and a record are what a *walk*
+    /// works out, and a walk at times comes up empty; this is what a decoder
+    /// read out of the bytes a linker wrote, and a walk that holds a step
+    /// holds it.
     pub address: u32,
 }
 
 /// Answers the directed step one row's transfer lands on.
 ///
-/// A row whose signature names a landing is only ever directed by a walk that
-/// resolved one, so an absence here is the walk having issued a transfer it
-/// never named a landing for, and that is a stop rather than a jump to
-/// somewhere.
+/// A row whose signature names a landing is directed by a walk that resolved
+/// one, so an absence here is the walk having issued a transfer with an unnamed
+/// landing, and that is a stop.
 pub fn target(issue: &Issue) -> Result<u32> {
     let Some(target) = issue.target else {
         bail!(
@@ -172,8 +171,9 @@ where
 
 /// One slot of one issued row.
 ///
-/// A slot index beside the row it indexes, and not two parameters: the index
-/// is a `usize` and every other number reaching this file is one too.
+/// A slot index beside the row it indexes, as one record: the index is a
+/// `usize` and every other number reaching this file is one too, so each
+/// carries its name.
 #[derive(Copy, Clone, Debug)]
 pub struct Slotted<'a> {
     /// The row whose operands are being read.
@@ -185,21 +185,19 @@ pub struct Slotted<'a> {
 /// Answers the register one slot of one row names, in the file that row
 /// declares for the slot.
 ///
-/// A row whose signature names a register in that slot is only ever issued by
-/// a walk that resolved one, so an absence here is the walk having spelled a
-/// row without the register its schema names — which is a stop rather than
-/// register zero. That substitution is the whole reason the slots are
-/// `Option<Register>` and not a `u8` array: an unnamed slot decoded as zero,
-/// and zero is `R0`'s own number.
+/// A row whose signature names a register in that slot is issued by a walk that
+/// resolved one, so an absence here is the walk having spelled a row without
+/// the register its schema names, and that is a stop, apart from register zero.
+/// That is the whole reason the slots are `Option<Register>`: an unnamed slot
+/// decoded as a bare byte would read as zero, and zero is `R0`'s own number.
 ///
-/// The file is the **row's** answer and never this reader's. A walk carries
-/// its registers as bare slot numbers, because which file a slot indexes is
-/// not something a walk chooses; the registry's bank column already said it,
+/// The file is the **row's** answer. A walk carries its registers as bare slot
+/// numbers, because the registry's bank column says which file a slot indexes,
 /// and `operand_signature` spells that column into each field's type. So
 /// `Which` is inferred from the field being filled and [`File::FILE`] is the
-/// one value that type has — a register read into `Fadd32`'s `lhs` can only
-/// come back a `Banked<FloatFile>`, and handing it to an integer field is a
-/// compile error at the field rather than a bank confusion at run time.
+/// one value that type has: a register read into `Fadd32`'s `lhs` comes back a
+/// `Banked<FloatFile>`, and handing it to an integer field is a compile error
+/// at the field, well before any bank confusion at run time.
 pub fn register<Which>(named: &Slotted<'_>) -> Result<Banked<Which>>
 where
     Which: File,
@@ -276,12 +274,11 @@ where
 /// The extent travels in the signed immediate, which is where
 /// [`::polytime_core::portable::decode`] puts it and so where a step read
 /// through either door carries it. What comes back is an
-/// [`::core::num::NonZeroU32`] behind an [`Option`] and never a width of
-/// zero: a frame that reserves nothing is a frame that is not there, and the
-/// registry says so in the type rather than leaving every reader to know that
-/// one particular number means "no frame". A width that will not fit an
-/// unsigned word is a stop, because a negative reservation is a frame
-/// growing the wrong way and there is no honest narrowing of it.
+/// [`::core::num::NonZeroU32`] behind an [`Option`]: a frame that reserves zero
+/// bytes is an absent frame, and the registry says so in the type, so every
+/// reader reads `None` for "no frame". A width wider than an unsigned word is a
+/// stop, because a negative reservation is a frame growing the wrong way and
+/// every narrowing of it would be a lie.
 pub fn extent(issue: &Issue) -> Result<Option<::core::num::NonZeroU32>> {
     let Ok(width) = u32::try_from(issue.immediate) else {
         bail!(
@@ -298,13 +295,13 @@ pub fn extent(issue: &Issue) -> Result<Option<::core::num::NonZeroU32>> {
 ///
 /// A jump table becomes one equality branch per arm and an unconditional
 /// transfer to the last, because the last arm is what the format says an index
-/// outside the table reaches. So the table row itself is never handed to a
-/// machine: what a machine sees is the transfers it became, and an [`Issue`]
-/// carries no arms because the walk has no table left to put in one.
+/// outside the table reaches. So a machine receives the transfers the table row
+/// became, and an [`Issue`] carries zero arms because the walk has spelled the
+/// table out as branches.
 ///
-/// It is a stop of the *operand* and not an arm of the fan-out, so the
-/// table row calls its own method like every other row and the reason it
-/// cannot be answered is a value the caller reads.
+/// It is a stop of the *operand*, apart from the arms of the fan-out, so the
+/// table row calls its own method like every other row and the reason it stops
+/// is a value the caller reads.
 pub fn arms(issue: &Issue) -> Result<&'static [Option<u32>]> {
     bail!(
         Unsupported,
@@ -318,10 +315,9 @@ pub fn arms(issue: &Issue) -> Result<&'static [Option<u32>]> {
 ///
 /// The whole of what this crate says about operands. `polyasm-format` states
 /// which field of the decoded step each operand was read into, and this says
-/// where that field sits here — one arm per source, eleven of them, and none
-/// of them naming a row. A source that can be absent stops through the
-/// caller's own `?`, so which operands are fallible is the source's answer and
-/// not a list.
+/// where that field sits here: one arm per source, eleven of them, each one
+/// free of any row name. A source that is absent for some rows stops through
+/// the caller's own `?`, so which operands are fallible is the source's answer.
 macro_rules! operand {
     ($issued:ident [$kind:ty] (spill_slot)) => {
         ::polyasm_format::spill::Slot {
@@ -380,12 +376,10 @@ pub(crate) use operand;
 /// Writes the call one directed row goes through.
 ///
 /// The record is built here from the signature's own names and sources, and
-/// handed over whole. It stood as an argument list, which is the shape a
-/// machine's method may not take: a row with three registers passed three
-/// bytes whose order nothing held, so a walk reading the destination out of
-/// the second field and a machine expecting it in the first agreed at every
-/// compile. A struct literal names each field, so a field written in the wrong
-/// place is a field named twice and a field left out.
+/// handed over whole. A struct literal names each field, so a row with three
+/// registers hands each one to the field named for it, and a field written in
+/// the wrong place is a field named twice and a field left out, both compile
+/// errors.
 ///
 /// An operand read out of the wrong source is still a type error, at the field
 /// rather than at the position.
@@ -420,10 +414,10 @@ macro_rules! directed {
     ) => {
         /// Directs one row into `machine`.
         ///
-        /// The one place a walk names an instruction. Which method is called
-        /// is the row, and the row alone: no tag crosses into a machine, and a
-        /// machine that has not answered a row is named by the compiler at the
-        /// method rather than by a stop at run time.
+        /// The one place a walk names an instruction. Which method is called is
+        /// the row, and the row alone: the call itself is the tag a machine
+        /// receives, and a machine that leaves a row unanswered is named by the
+        /// compiler at the method, well before run time.
         pub fn issue<M>(directed: Directing<'_, M>) -> Result<()>
         where
             M: Emitter + ?Sized,
@@ -442,3 +436,184 @@ macro_rules! directed {
 }
 
 ::polyasm_format::opcode_registry!(directed);
+
+/// Writes the body [`crate::walk::Counting`] answers every registry row with.
+///
+/// One directive per row, which is the whole of what a counter says about a
+/// row. An operator row keeps the `Emitter` default, which enters the row's
+/// portable body through `Call1` and is counted there, so the count of an
+/// operator row is the count of the call it becomes.
+macro_rules! counted_rows {
+    (
+        $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+            => $banks:tt => $immediate:expr
+            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
+    ) => {
+        $($crate::rows::counted_row! { $name $($family)? })+
+    };
+}
+pub(crate) use counted_rows;
+
+/// Writes one row of [`counted_rows`].
+macro_rules! counted_row {
+    ($name:ident described) => {};
+    ($name:ident $($family:ident)?) => {
+        #[inline]
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            _operands: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> ::polytime_core::Result<()> {
+            self.directives = self.directives.saturating_add(1);
+            self.opened = self.opened.saturating_add(1);
+            Ok(())
+        }
+    };
+}
+pub(crate) use counted_row;
+
+/// Writes the body [`crate::analysis::recording::RecordingMachine`] answers
+/// every registry row with.
+///
+/// What a row is written down as is read off the registry's own columns: a
+/// row whose layout names a landing records the landing, a row whose layout
+/// enters a record records the record, a row whose layout carries symbolic or
+/// packet operands records them whole, and a row naming a vector register is
+/// recorded only by a machine that holds a vector file. An operator row keeps
+/// the `Emitter` default, which is recorded as the `Call1` it becomes.
+macro_rules! recorded_rows {
+    (
+        $($name:ident = $tag:literal => $layout:ident $(($named:tt))?
+            => $banks:tt => $immediate:expr
+            $(, $packed:expr)? $(=> $family:ident ($($declared:tt)*))?;)+
+    ) => {
+        $($crate::rows::recorded_row! { $name $layout $banks $($family)? })+
+    };
+}
+pub(crate) use recorded_rows;
+
+/// Writes one row of [`recorded_rows`].
+macro_rules! recorded_row {
+    (@banks $name:ident [Vector $($rest:tt)*]) => {
+        #[inline]
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            _operands: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> ::polytime_core::Result<()> {
+            self.capabilities.vector_bytes().ok_or_else(|| {
+                ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::Unsupported,
+                )
+            })?;
+            $crate::rows::recorded_row!(@directed self $name None)
+        }
+    };
+    (@banks $name:ident [$first:tt $($rest:tt)*]) => {
+        $crate::rows::recorded_row! { @banks $name [$($rest)*] }
+    };
+    (@banks $name:ident []) => {
+        #[inline]
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            _operands: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> ::polytime_core::Result<()> {
+            $crate::rows::recorded_row!(@directed self $name None)
+        }
+    };
+    (@reached $name:ident $field:ident) => {
+        #[inline]
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            operands: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> ::polytime_core::Result<()> {
+            $crate::rows::recorded_row!(@directed self $name Some(operands.$field))
+        }
+    };
+    (@whole $name:ident) => {
+        #[inline]
+        fn ${concat(emit_, $name)}(
+            &mut self,
+            operands: &::polyasm_format::operands::carried::$name<'_>,
+        ) -> ::polytime_core::Result<()> {
+            $crate::rows::recorded_row!(@opened self);
+            self.steps += 1;
+            self.directives.push(
+                $crate::analysis::recording::Directive::$name(*operands),
+            );
+            Ok(())
+        }
+    };
+    (@directed $machine:ident $name:ident $reached:expr) => {{
+        $crate::rows::recorded_row!(@opened $machine);
+        $machine.steps += 1;
+        $machine.directives.push(
+            $crate::analysis::recording::Directive::Directed {
+                opcode: ::polyasm_format::executable::Opcode::$name,
+                reached: $reached,
+            },
+        );
+        Ok(())
+    }};
+    (@opened $machine:ident) => {
+        $machine.open.as_ref().ok_or_else(|| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::InvalidInput,
+            )
+        })?;
+    };
+    ($name:ident $layout:ident $banks:tt described) => {};
+    ($name:ident FourRegistersRecord $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name record }
+    };
+    ($name:ident IntegerRestore $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @whole $name }
+    };
+    ($name:ident IntegerSpill $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @whole $name }
+    };
+    ($name:ident OneRegisterRecord $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name record }
+    };
+    ($name:ident PacketAbsolute $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @whole $name }
+    };
+    ($name:ident PacketBoundary $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @whole $name }
+    };
+    ($name:ident PacketIndirect $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @whole $name }
+    };
+    ($name:ident PacketRange $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @whole $name }
+    };
+    ($name:ident Record $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name record }
+    };
+    ($name:ident RegisterImmediate32Target $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name target }
+    };
+    ($name:ident RegisterImmediate8Target $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name target }
+    };
+    ($name:ident RegisterRelocation $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @whole $name }
+    };
+    ($name:ident RegisterTarget $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name target }
+    };
+    ($name:ident Target $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name target }
+    };
+    ($name:ident ThreeRegistersRecord $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name record }
+    };
+    ($name:ident TwoRegistersRecord $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name record }
+    };
+    ($name:ident TwoRegistersTarget $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @reached $name target }
+    };
+    ($name:ident $layout:ident $banks:tt $($family:ident)?) => {
+        $crate::rows::recorded_row! { @banks $name $banks }
+    };
+}
+pub(crate) use recorded_row;

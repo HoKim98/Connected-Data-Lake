@@ -22,10 +22,12 @@ pub(crate) mod discover {
 }
 
 pub(crate) mod kube {
-    /// One pod per line: namespace, name, node, phase, then the requests of
-    /// every container and of every init container, each a JSON object
-    /// followed by `|`.
-    pub(crate) const POD_REQUESTS: &str = r#"jsonpath={range .items[*]}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.spec.nodeName}{"\t"}{.status.phase}{"\t"}{range .spec.containers[*]}{.resources.requests}{"|"}{end}{"\t"}{range .spec.initContainers[*]}{.resources.requests}{"|"}{end}{"\n"}{end}"#;
+    /// The API paths of one read: the version, every node, every pod and the
+    /// `resource.k8s.io` group document.
+    pub(crate) const VERSION: &str = "/version";
+    pub(crate) const NODES: &str = "/api/v1/nodes";
+    pub(crate) const PODS: &str = "/api/v1/pods";
+    pub(crate) const RESOURCE_GROUP: &str = "/apis/resource.k8s.io";
 }
 
 pub(crate) mod net {

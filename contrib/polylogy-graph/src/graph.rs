@@ -15,7 +15,7 @@ use crate::{
 };
 
 /// Vertices and edges, as one fragment or as the merged whole.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Graph {
     #[serde(default)]
     pub vertices: Vec<Vertex>,
@@ -24,7 +24,7 @@ pub struct Graph {
 }
 
 /// Vertex and edge counts per kind.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Summary {
     pub vertices: usize,
     pub edges: usize,

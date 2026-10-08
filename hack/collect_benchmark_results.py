@@ -22,9 +22,7 @@ def flatten_json_dict(
     '''Flatten a json dictionary'''
 
     # Parse the input
-    if isinstance(data, MutableMapping):
-        data = data
-    else:
+    if not isinstance(data, MutableMapping):
         data = json.loads(data)
 
     # Check the input
@@ -40,30 +38,20 @@ def flatten_json_dict(
         if ignore is not None and ignore.matches(new_key):
             continue
 
+        # Operations: the last entry stands for the list
+        if isinstance(v, list) and new_key == 'operations':
+            v = v[-1]
+
         if isinstance(v, MutableMapping):
             # Dict: Flatten recursively
-            for key, value in flatten_json_dict(
+            yield from flatten_json_dict(
                 v,
                 parent_key=new_key,
                 sep=sep,
                 ignore=ignore,
-            ):
-                yield key, value
-        elif isinstance(v, list):
-            if new_key == 'operations':
-                # Dict: Flatten recursively
-                for key, value in flatten_json_dict(
-                    v[-1],
-                    parent_key=new_key,
-                    sep=sep,
-                    ignore=ignore,
-                ):
-                    yield key, value
-            else:
-                # List: Stringify
-                yield new_key, str(v)
+            )
         else:
-            # Primitive: Stringify
+            # List and primitive: Stringify
             yield new_key, str(v)
 
 
@@ -92,13 +80,25 @@ def flatten_jsons_dict(
         yield dict(flatten_json_dict(value, sep=sep, ignore=ignore))
 
 
+# Each 9-line `pidstat` report: the line of each metric group within the
+# report, and the column names of its fields from the fourth token on.
+PIDSTAT_FIELDS = (
+    # CPU metrics
+    (3, ('cpu_usr', 'cpu_sys', 'cpu_guest', 'cpu_wait', 'cpu_usage')),
+    # Memory metrics
+    (6, ('memory_minflt', 'memory_majflt', 'memory_vsz', 'memory_rss',
+         'memory')),
+    # Disk metrics
+    (9, ('disk_kB_rd', 'disk_kB_wr', 'disk_kB_ccwr', 'disk_iodelay')),
+)
+
+
 def parse_pidstat(
     data: str,
     path: str = '',
 ) -> Generator[dict[str, str], Any, None]:
     '''Parse a `pidstat` data'''
 
-    # Create a regex
     lines = data.splitlines()
     num_lines = (len(lines) - 2) // 9
     for index in range(num_lines):
@@ -107,32 +107,9 @@ def parse_pidstat(
             '__lineno': index,
             '__line_end': index + 1 == num_lines
         }
-
-        # Parse CPU metrics
-        line = lines[9 * index + 3]
-        tokens = [t for t in line.split(' ') if t]
-        row['cpu_usr'] = tokens[3]
-        row['cpu_sys'] = tokens[4]
-        row['cpu_guest'] = tokens[5]
-        row['cpu_wait'] = tokens[6]
-        row['cpu_usage'] = tokens[7]
-
-        # Parse Memory metrics
-        line = lines[9 * index + 6]
-        tokens = [t for t in line.split(' ') if t]
-        row['memory_minflt'] = tokens[3]
-        row['memory_majflt'] = tokens[4]
-        row['memory_vsz'] = tokens[5]
-        row['memory_rss'] = tokens[6]
-        row['memory'] = tokens[7]
-
-        # Parse Disk metrics
-        line = lines[9 * index + 9]
-        tokens = [t for t in line.split(' ') if t]
-        row['disk_kB_rd'] = tokens[3]
-        row['disk_kB_wr'] = tokens[4]
-        row['disk_kB_ccwr'] = tokens[5]
-        row['disk_iodelay'] = tokens[6]
+        for offset, names in PIDSTAT_FIELDS:
+            tokens = lines[9 * index + offset].split()
+            row.update(zip(names, tokens[3:]))
         yield row
 
 
@@ -141,8 +118,8 @@ def flatten(
     path: str,
     sep: str = '_',
     ignore: Regex | None = None,
-) -> dict[str, str] | list[dict[str, str]]:
-    '''Flatten a data with given type'''
+) -> list[dict[str, str]]:
+    '''Flatten a data with given type into its rows'''
     _, file_ext = os.path.splitext(path)
     match file_ext.lower():
         case '':
@@ -150,9 +127,11 @@ def flatten(
         case '.json':
             row = dict(flatten_json_dict(data, sep=sep, ignore=ignore))
             row['__filepath'] = path
-            return row
+            return [row]
         case '.jsons':
-            return list(flatten_jsons_dict(data, path=path, sep=sep, ignore=ignore))
+            return list(
+                flatten_jsons_dict(data, path=path, sep=sep, ignore=ignore)
+            )
         case '.stat':
             return list(parse_pidstat(data, path=path))
         case _:
@@ -186,60 +165,43 @@ def main():
         if os.path.isfile(path)
     ]
     if not file_list:
-        print(f'Could not found the files: {args.input!r}', file=sys.stderr)
+        print(f'Zero files match {args.input!r}', file=sys.stderr)
         return
     print(f'Found {len(file_list)} files', file=sys.stderr)
 
-    # Infer the schema
+    # Parse every file once, inferring the schema on the way
     print('Parsing schema', file=sys.stderr)
     fieldnames = set()
-    valid_file_list = list()
+    rows = []
+    num_parsed = 0
     for file_path in tqdm.tqdm(file_list, file=sys.stderr):
         with open(file_path, 'r', encoding='utf-8') as f:
             try:
-                data = flatten(f.read(), file_path, ignore=args.ignore)
-                if isinstance(data, dict):
-                    fieldnames.update(data.keys())
-                elif isinstance(data, list):
-                    for row in data:
-                        fieldnames.update(row.keys())
-                else:
-                    raise ValueError('Invalid flattened data type')
-                valid_file_list.append(file_path)
+                file_rows = flatten(f.read(), file_path, ignore=args.ignore)
             except ValueError as e:
-                print(
-                    f'Could not parse the data: {e}: {file_path!r}; ignoring...', file=sys.stderr)
-    print(f'Parsed {len(valid_file_list)} files', file=sys.stderr)
+                print(f'Skipping {file_path!r}: {e}', file=sys.stderr)
+                continue
+        for row in file_rows:
+            fieldnames.update(row.keys())
+        rows.extend(file_rows)
+        num_parsed += 1
+    print(f'Parsed {num_parsed} files', file=sys.stderr)
 
-    # Sort keys
-    fieldnames = sorted(list(fieldnames))
+    # Check the schema
     if not fieldnames:
-        print(f'Could not infer the schema: {args.input!r}', file=sys.stderr)
+        print(f'Zero fields in {args.input!r}', file=sys.stderr)
         return
 
     # Write to `.csv` format
     print('Collecting data', file=sys.stderr)
     writer = csv.DictWriter(
-        sys.stdout, fieldnames=fieldnames, extrasaction='ignore')
+        sys.stdout, fieldnames=sorted(fieldnames), extrasaction='ignore')
     writer.writeheader()
-    for file_path in tqdm.tqdm(valid_file_list, file=sys.stderr):
-        with open(file_path, 'r', encoding='utf-8') as fin:
-            try:
-                data = flatten(fin.read(), file_path)
-            except ValueError:
-                continue
-
-            if isinstance(data, dict):
-                writer.writerow(data)
-            elif isinstance(data, list):
-                for row in data:
-                    writer.writerow(row)
-            else:
-                raise ValueError('Invalid flattened data type')
+    writer.writerows(rows)
 
     # Complete
     print(
-        f'Collected {len(valid_file_list)} files',
+        f'Collected {num_parsed} files',
         file=sys.stderr,
     )
 

@@ -1,91 +1,64 @@
 #!/usr/bin/env python
+"""Prints a crate root with every `mod name;` file inlined as a module block.
+
+Usage: hack/integrate-src.py [crate root, `src/main.rs` by default]
+"""
 
 import os
 import re
 import sys
 
-
-def extract_mod_statements(source_code):
-    return list(re.finditer(r'^\s*mod\s+([a-zA-Z0-9_]+);', source_code, re.MULTILINE))
+MOD = re.compile(
+    r'^[ \t]*((?:pub(?:\([^)]*\))?\s+)?)mod\s+([a-zA-Z0-9_]+);', re.MULTILINE
+)
+ROOTS = ('lib.rs', 'main.rs', 'mod.rs')
 
 
 def resolve_module_path(base_dir, mod_name):
-    candidates = [
-        os.path.join(base_dir, f"{mod_name}.rs"),
-        os.path.join(base_dir, mod_name, "mod.rs")
-    ]
-    for path in candidates:
+    for path in (
+        os.path.join(base_dir, f'{mod_name}.rs'),
+        os.path.join(base_dir, mod_name, 'mod.rs'),
+    ):
         if os.path.exists(path):
             return path
     return None
 
 
-def read_file(path):
-    with open(path, 'r', encoding='utf-8') as f:
-        return f.read()
+def indent_code(code, indent='    '):
+    return '\n'.join(
+        indent + line if line.strip() else line for line in code.splitlines()
+    )
 
 
-def indent_code(code, indent="    "):
-    return "\n".join(indent + line if line.strip() != "" else line for line in code.splitlines())
+def inline(path):
+    """Returns the source of `path` with each module file inlined in place."""
+    with open(path, encoding='utf-8') as f:
+        source = f.read()
+    if os.path.basename(path) in ROOTS:
+        base_dir = os.path.dirname(path)
+    else:
+        base_dir = os.path.splitext(path)[0]
 
-
-def inline_module_content(mod_path, base_dir, indent_level=0):
-    source = read_file(mod_path)
-    mod_dir = os.path.dirname(mod_path)
-
-    mods = extract_mod_statements(source)
-    new_source = ""
+    out = []
     last_index = 0
-    indent_str = "    " * indent_level
+    for mod_match in MOD.finditer(source):
+        vis, mod_name = mod_match.groups()
+        sub_path = resolve_module_path(base_dir, mod_name)
 
-    for mod_match in mods:
-        mod_name = mod_match.group(1)
-        sub_path = resolve_module_path(mod_dir, mod_name)
-
-        new_source += source[last_index:mod_match.start()]
+        out.append(source[last_index:mod_match.start()])
         if sub_path:
-            sub_content = inline_module_content(
-                sub_path, mod_dir, indent_level + 1)
-            wrapped_submod = f"{indent_str}/// {sub_path}\n{indent_str}mod {mod_name} {{\n{sub_content}\n{indent_str}}}\n"
-            new_source += wrapped_submod
+            body = indent_code(inline(sub_path))
+            out.append(f'/// {sub_path}\n{vis}mod {mod_name} {{\n{body}\n}}')
         else:
             print(
-                f"Error: module file for '{mod_name}' not found in '{mod_dir}'.", file=sys.stderr)
-            new_source += source[mod_match.start():mod_match.end()]
+                f"Error: '{base_dir}' lacks a module file for '{mod_name}'.",
+                file=sys.stderr,
+            )
+            out.append(mod_match.group(0))
         last_index = mod_match.end()
-
-    new_source += source[last_index:]
-    return indent_code(new_source, indent="    ")
-
-
-def inline_modules_to_stdout(main_rs_path):
-    base_dir = os.path.dirname(main_rs_path)
-    source = read_file(main_rs_path)
-    mods = extract_mod_statements(source)
-
-    new_source = ""
-    last_index = 0
-
-    for mod_match in mods:
-        mod_name = mod_match.group(1)
-        mod_path = resolve_module_path(base_dir, mod_name)
-
-        new_source += source[last_index:mod_match.start()]
-        if mod_path:
-            inlined = inline_module_content(mod_path, base_dir)
-            doc_comment = f"/// {mod_path}\n"
-            wrapped = f"{doc_comment}mod {mod_name} {{\n{inlined}\n}}\n"
-            new_source += wrapped
-        else:
-            print(
-                f"Error: module file for '{mod_name}' not found in '{base_dir}'.", file=sys.stderr)
-            new_source += mod_match.group(0) + "\n"
-        last_index = mod_match.end()
-
-    new_source += source[last_index:]
-    print(new_source)
+    out.append(source[last_index:])
+    return ''.join(out)
 
 
-# Example usage
-main_rs = 'src/main.rs'
-inline_modules_to_stdout(main_rs)
+if __name__ == '__main__':
+    print(inline(sys.argv[1] if len(sys.argv) > 1 else 'src/main.rs'))

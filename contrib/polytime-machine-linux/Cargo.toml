@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = "Linux eBPF and XDP execution boundary for Polytime machine artifacts"
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }

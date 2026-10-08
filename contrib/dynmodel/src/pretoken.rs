@@ -5,8 +5,9 @@
 //! `char::is_alphabetic`, which also admits some combining marks. Added
 //! special tokens leave the text before it reaches this segmenter.
 
-use crate::consts::QWEN_APOSTROPHE_SUFFIXES;
 use wasm_direct_core::math::consts::{ONE, ZERO};
+
+use crate::consts::QWEN_APOSTROPHE_SUFFIXES;
 
 /// Disjoint properties used by the model's split expression.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -17,6 +18,7 @@ pub enum Class {
     Number,
     /// The tokenizer regular expression engine's whitespace property.
     Whitespace,
+    /// Every other character.
     Other,
 }
 
@@ -38,6 +40,8 @@ impl<'a, C: Fn(char) -> Class> Pieces<'a, C> {
         }
     }
 
+    /// Measures the bytes of the leading run of `text` that `predicate`
+    /// accepts.
     fn prefix(&self, text: &str, predicate: impl Fn(char) -> bool) -> usize {
         text.chars()
             .take_while(|&value| predicate(value))
@@ -45,6 +49,7 @@ impl<'a, C: Fn(char) -> Class> Pieces<'a, C> {
             .sum()
     }
 
+    /// Measures the next piece, in the order of Qwen3's split alternatives.
     fn length(&self) -> Option<usize> {
         let text = self.remaining;
         let first = text.chars().next()?;

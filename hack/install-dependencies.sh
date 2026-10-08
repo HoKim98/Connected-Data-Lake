@@ -10,8 +10,8 @@ set -e -o pipefail
 #   Check OS / Dist                                       #
 ###########################################################
 
-if ! cat /etc/os-release | grep -Posq '^ID_LIKE=debian$'; then
-    echo "Error: Only Debian/Ubuntu OS are supporeted"
+if ! grep -Posq '^ID_LIKE=debian$' /etc/os-release; then
+    echo 'Error: the installer runs on Debian and Ubuntu' >&2
     exit 1
 fi
 

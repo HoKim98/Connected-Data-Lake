@@ -1,10 +1,9 @@
 //! Every choice the shape passes let a caller make.
 //!
-//! The crate that owns a pass owns its flag, so these are spelled once here
-//! rather than once per backend. Two backends linked into one binary then name
-//! the same option instead of colliding over two spellings of it, and a backend
-//! flattens this struct into its own and adds only the choices that are its
-//! alone, when it reaches a body, not what it does to one.
+//! The crate that owns a pass owns its flag, so these are spelled once here for
+//! every backend. Two backends linked into one binary then name the same option
+//! once, and a backend flattens this struct into its own and adds the choices
+//! that are its alone: when it reaches a body, apart from what it does to one.
 
 #[cfg(feature = "clap")]
 use crate::consts::{FORWARD_CELLS, SWEEPS, THREAD_LIMIT};
@@ -15,14 +14,14 @@ use alloc::string::String;
 
 /// The policy one shaping is asked for.
 ///
-/// `Copy` because every field is a decision and none is a resource: a caller
-/// that carries this policy from a command line down to two backends hands
-/// the same decisions to both, and a clone there would read as though the two
-/// could differ.
+/// `Copy` because every field is a decision, free of every resource: a caller
+/// that carries this policy from a command line down to two backends hands the
+/// same decisions to both, and a copy says the two are equal by construction.
 #[derive(Copy, Clone, Debug)]
 #[cfg_attr(feature = "clap", derive(::clap::Args))]
 pub struct ShapeOptions {
-    /// Whether a leaf body's frame is dropped when nothing can reach it
+    /// Whether a leaf body's frame is dropped when every access leaves it
+    /// unreached
     #[cfg_attr(feature = "clap", arg(
         long = "polytime-shape-elide-frames",
         env = "POLYTIME_SHAPE_ELIDE_FRAMES",
@@ -40,7 +39,7 @@ pub struct ShapeOptions {
     ))]
     pub thread_jumps: bool,
 
-    /// How many transfers one retargeting may walk through
+    /// The most transfers one retargeting walks through
     #[cfg_attr(feature = "clap", arg(
         long = "polytime-shape-thread-limit",
         env = "POLYTIME_SHAPE_THREAD_LIMIT",
@@ -57,7 +56,7 @@ pub struct ShapeOptions {
     ))]
     pub drop_unreachable: bool,
 
-    /// Whether a top-tested loop is rewritten to test at its bottom
+    /// Whether a loop checked at its top is rewritten to check at its bottom
     #[cfg_attr(feature = "clap", arg(
         long = "polytime-shape-rotate-loops",
         env = "POLYTIME_SHAPE_ROTATE_LOOPS",
@@ -75,7 +74,7 @@ pub struct ShapeOptions {
     ))]
     pub forward_loads: bool,
 
-    /// Whether a store no load can observe is dropped
+    /// Whether a store every load leaves unobserved is dropped
     #[cfg_attr(feature = "clap", arg(
         long = "polytime-shape-drop-dead-stores",
         env = "POLYTIME_SHAPE_DROP_DEAD_STORES",

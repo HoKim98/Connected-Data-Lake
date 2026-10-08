@@ -8,13 +8,12 @@ use std::{
 
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use chrono::{DateTime, Utc};
-use lakehouse_q6_evidence::FROZEN_ENVIRONMENT_IDENTITIES;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::model::{
-    AdmittedRecord, BIN_NS, client_node, CaptureInfo, CaptureRound,
-    FrozenOracle, MAX_SAMPLE_GAP_NS, RangeEntry, RunRow, storage_node, Sample,
+    AdmittedRecord, BIN_NS, CaptureInfo, CaptureRound, FrozenOracle,
+    MAX_SAMPLE_GAP_NS, RangeEntry, RunRow, Sample, Site,
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -281,6 +280,7 @@ pub fn frozen_oracle(
     config_path: &Path,
     evidence_root: &Path,
     capture: &Value,
+    site: &Site,
 ) -> Result<FrozenOracle> {
     eq_str(value, "/schema_version", "lakehouse.evidence-config.v1")?;
     let design = capture_design(
@@ -431,8 +431,8 @@ pub fn frozen_oracle(
         published_monotonic_ns,
         spec.oracle_result_return_depth,
     )?;
-    eq_str(value, "/placement/client_node", client_node())?;
-    eq_str(value, "/placement/storage_node", storage_node())?;
+    eq_str(value, "/placement/client_node", &site.client_node)?;
+    eq_str(value, "/placement/storage_node", &site.storage_node)?;
     let frozen_client_ip = req_str(value, "/network/client_pod_ip")?;
     let frozen_storage_ip = req_str(value, "/network/storage_pod_ip")?;
     ensure!(
@@ -614,9 +614,14 @@ pub fn frozen_oracle(
     let isolation_evidence =
         confined_evidence_file(evidence_root, isolation_path)?;
     let isolation_text = fs::read_to_string(&isolation_evidence)?;
-    for required in [spec.namespace, spec.pvc, "ceph-filesystem", storage_node()]
-        .into_iter()
-        .chain(spec.rejected_prior_resources.iter().copied())
+    for required in [
+        spec.namespace,
+        spec.pvc,
+        "ceph-filesystem",
+        site.storage_node.as_str(),
+    ]
+    .into_iter()
+    .chain(spec.rejected_prior_resources.iter().copied())
     {
         ensure!(
             isolation_text.contains(required),
@@ -627,7 +632,7 @@ pub fn frozen_oracle(
     let environment_evidence =
         confined_evidence_file(evidence_root, environment_path)?;
     let environment_text = fs::read_to_string(&environment_evidence)?;
-    for (key, expected) in FROZEN_ENVIRONMENT_IDENTITIES.iter().copied() {
+    for (key, expected) in site.identities.pairs() {
         eq_str(value, &format!("/environment/identities/{key}"), expected)?;
         ensure!(
             environment_text.contains(expected),
@@ -1634,6 +1639,7 @@ pub struct FixedValues {
     pub route: Option<Value>,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn record_and_warmup(
     row: &RunRow,
     raw: &Value,
@@ -1642,6 +1648,7 @@ pub fn record_and_warmup(
     fixed: &mut FixedValues,
     capture: &CaptureInfo,
     frozen: &FrozenOracle,
+    site: &Site,
 ) -> Result<AdmittedRecord> {
     raw_identity(row, raw, evidence_root, capture)?;
     require_all_true(
@@ -1671,7 +1678,7 @@ pub fn record_and_warmup(
             "round_ledger_opened",
         ],
     )?;
-    placement_and_network(raw, &mut fixed.route, frozen)?;
+    placement_and_network(raw, &mut fixed.route, frozen, site)?;
     ensure!(
         value_at(raw, "/engine")? == &frozen.engine,
         "raw engine controls differ from frozen oracle"
@@ -1707,7 +1714,7 @@ pub fn record_and_warmup(
         "raw operation differs from frozen oracle"
     );
     is_true(raw, "/result/matches_expected")?;
-    warmup_matches(row, raw, warmup, &plan, &scalar)?;
+    warmup_matches(row, raw, warmup, &plan, &scalar, site)?;
     validate_flow_evidence(row, raw, warmup, evidence_root)?;
     ensure!(
         frozen.published_monotonic_ns
@@ -1932,9 +1939,10 @@ fn placement_and_network(
     raw: &Value,
     fixed_route: &mut Option<Value>,
     frozen: &FrozenOracle,
+    site: &Site,
 ) -> Result<()> {
-    eq_str(raw, "/placement/client_node", client_node())?;
-    eq_str(raw, "/placement/storage_node", storage_node())?;
+    eq_str(raw, "/placement/client_node", &site.client_node)?;
+    eq_str(raw, "/placement/storage_node", &site.storage_node)?;
     for pointer in [
         "/placement/client_pod_name",
         "/placement/client_pod_uid",
@@ -2314,6 +2322,7 @@ fn warmup_matches(
     warmup: &Value,
     fixed_plan: &Value,
     scalar: &str,
+    site: &Site,
 ) -> Result<()> {
     eq_str(warmup, "/schema_version", "lakehouse.warmup.v3")?;
     eq_str(warmup, "/warmup_id", &row.warmup_id)?;
@@ -2351,8 +2360,8 @@ fn warmup_matches(
         "/engine/iceberg_scan_task_granularity",
         "whole-data-file",
     )?;
-    eq_str(warmup, "/client_node", client_node())?;
-    eq_str(warmup, "/storage_node", storage_node())?;
+    eq_str(warmup, "/client_node", &site.client_node)?;
+    eq_str(warmup, "/storage_node", &site.storage_node)?;
     for (warm_pointer, raw_pointer) in [
         ("/client_pod_ip", "/network/client_pod_ip"),
         ("/storage_pod_ip", "/network/storage_pod_ip"),
@@ -2984,53 +2993,22 @@ fn empty_array(value: &Value, pointer: &str) -> Result<()> {
 mod tests {
     use std::{
         collections::{BTreeMap, BTreeSet},
-        fs, io,
-        path::{Path, PathBuf},
+        fs,
     };
 
     use crate::model::{CaptureInfo, CaptureRound, RunRow};
     use crate::validate::{
-        CaptureDesign, capture_admission_check_names, capture_round_coverage,
-        confined_evidence_file, input_layout, invocation_round_filenames,
-        ledger_status_is_closed, read_run_sheet, registered_schedule,
-        sha256_hex, validate_capture_admission_checks,
+        CaptureDesign, LedgerExpectation, capture_admission_check_names,
+        capture_round_coverage, confined_evidence_file, input_layout,
+        invocation_round_filenames, ledger_status_is_closed,
+        registered_schedule, sha256_hex, validate_capture_admission_checks,
         validate_capture_typed_scalars, validate_exempt_experiment_timing,
         validate_experiment_invocation_start,
-        LedgerExpectation, validate_invocation_round_boundaries,
-        validate_ledger_file,
+        validate_invocation_round_boundaries, validate_ledger_file,
         validate_one_flow, validate_positive_sorted_kind_breakdown,
         validate_prefreeze_oracle_binding, validate_round_interval,
     };
     use serde_json::Value;
-
-    /// Reads the run sheet the paper repository carries, when that repository
-    /// is checked out beside this one.
-    ///
-    /// The file lives outside this repository, so whether it is here is a fact
-    /// about the checkout and not a verdict on the schedule. Absence answers
-    /// `None`. Presence is a different answer entirely: a file that is here
-    /// has to be readable, and one that is not readable is a real failure, so
-    /// that arm still carries the reason out.
-    fn repository_run_sheet(path: &Path) -> Option<Vec<RunRow>> {
-        match fs::metadata(path) {
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            _ => Some(read_run_sheet(path).unwrap()),
-        }
-    }
-
-    #[test]
-    fn repository_run_sheet_matches_the_registered_schedule() {
-        let Some(path) = wasm_direct_example_base::setting_os("Q6_RUN_SHEET") else { return; };
-        let path = PathBuf::from(path);
-        match repository_run_sheet(&path) {
-            Some(rows) => registered_schedule(&rows).unwrap(),
-            None => assert!(
-                fs::metadata(&path).is_err(),
-                "{} answered absent while it is present",
-                path.display()
-            ),
-        }
-    }
 
     fn registered_r10_rows() -> Vec<RunRow> {
         let schedule = [

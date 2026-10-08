@@ -2,7 +2,7 @@
 
 use std::{
     fs::OpenOptions,
-    io::{self, Write},
+    io,
     net::{SocketAddr, TcpListener, TcpStream},
     os::unix::fs::OpenOptionsExt,
     path::{Path, PathBuf},
@@ -10,7 +10,9 @@ use std::{
 };
 
 use clap::Parser;
-use wasm_direct_example_web::{Request, asset, receive, respond, send};
+use wasm_direct_example_web::{
+    Request, asset, receive, respond, send, workspace,
+};
 use wasm_direct_example_web_block_websocket_guest::{
     BLOCK, MAX_MESSAGE, execute,
 };
@@ -28,6 +30,14 @@ struct Args {
     /// Loopback address the server listens on.
     #[arg(default_value = "127.0.0.1:8091", env = "EXAMPLE_BLOCK_LISTEN")]
     listen: SocketAddr,
+    /// Cargo target directory; a relative path starts at the repository
+    /// root.
+    #[arg(long, env = "CARGO_TARGET_DIR", default_value = "target")]
+    target_dir: PathBuf,
+    /// Root of the generated example inputs; `examples` inside the target
+    /// directory stands in when it is absent.
+    #[arg(long, env = "EXAMPLE_DATA_ROOT")]
+    data_root: Option<PathBuf>,
 }
 
 /// Answers one connection: a block WebSocket on `/blocks`, else a static
@@ -84,9 +94,12 @@ fn serve(
     respond(&mut stream, 404, "text/plain", b"not found")
 }
 
-/// Opens the image, writes the server URL to stdout and serves each
-/// connection on its own thread.
+/// Opens the image, reports the server URL and serves each connection on
+/// its own thread.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Print every event to the terminal
+    ::wasm_direct_example_web::init();
+
     let args = Args::parse();
     if !args.listen.ip().is_loopback() {
         return Err("loopback address required".into());
@@ -94,8 +107,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let file = match args.image {
         Some(path) => path,
         None => {
-            let path = wasm_direct_example_base::work_dir("block-websocket")?
-                .join("disk.img");
+            let root = workspace::data_root(args.data_root, &args.target_dir);
+            let path =
+                workspace::work_dir(&root, "block-websocket")?.join("disk.img");
             OpenOptions::new()
                 .write(true)
                 .create_new(true)
@@ -120,7 +134,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let capacity = meta.len() / block;
     let disk = Arc::new(Mutex::new(disk));
     let listener = TcpListener::bind(args.listen)?;
-    writeln!(io::stdout(), "http://{}", listener.local_addr()?)?;
+    ::wasm_direct_core::tracing::info!(
+        url = %format_args!("http://{}", listener.local_addr()?),
+        "the server listens"
+    );
     for stream in listener.incoming() {
         let stream = stream?;
         let disk = disk.clone();

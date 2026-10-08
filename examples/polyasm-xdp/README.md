@@ -65,7 +65,7 @@ require_always::<XDP, arch::Xdp, _>(filter);
 require_always::<XDP, arch::Xdp, _>(polyasm_entry);
 ```
 
-XDP 범위 밖의 연산이 함수에 들어오면 `.poly` 빌드가 실패합니다. 실제 패킷 주소와 모든 실행 경로의 범위는 이어지는 Linux verifier가 판정합니다.
+XDP 범위 밖의 연산이 함수에 들어오면 `.poly` 빌드가 실패합니다. 실제 패킷 주소와 모든 실행 경로의 범위는 적재 단계에서 Linux 커널의 BPF 적재 검사가 판정합니다.
 
 ## 6. PolyASM으로 컴파일하기
 

@@ -23,6 +23,9 @@ COLOR_MAP = {
     'usr/minio/STAT': '#F3DC73',
 }
 
+# Each store with the bar slot of its GET bars; its PUT bars sit two slots on.
+KINDS = (('cdl', 0), ('minio', 1))
+
 # Define a size map
 SIZE_MAP = {
     4096: '4KiB',
@@ -33,6 +36,9 @@ SIZE_MAP = {
     4194304: '4MiB',
     16777216: '16MiB',
 }
+
+# Four bars per object size: GET and PUT of each store.
+WIDTH = 1.0 / (4 + 1)
 
 # Import data
 df = pd.read_csv('outputs.csv')
@@ -50,14 +56,13 @@ df['throughput'] = 8.0 * df['obj_size'] * df['requests'] / \
     (1000 * 1000 * df['duration_seconds'])
 
 
-# Describe about the data
+# Describe the data
 def show_rel(
     df: pd.DataFrame, y: str, /,
     reverse: bool = False,
 ) -> None:
     df_cdl = df[df['kind'] == 'cdl'].reset_index(drop=True)
     df_minio = df[df['kind'] == 'minio'].reset_index(drop=True)
-    assert len(df_cdl) == len(df_minio)
 
     if reverse:
         df_cdl['ratio'] = (100.0 * df_minio[y] / df_cdl[y]) - 100.0
@@ -80,448 +85,141 @@ show_rel(df, 'avg_cpu_system', reverse=True)
 show_rel(df, 'avg_mem', reverse=True)
 
 
-# Draw I/O throughput
-def draw_io_throughput(
-    fig: Figure, ax: Axes, /,
-    df: pd.DataFrame | pd.Series, path: str,
-):
-    num_category = 4
-    width = 1.0 / (num_category + 1)
-
-    def get_y(df: pd.DataFrame | pd.Series):
-        return df['throughput']
-
-    def draw_by(df: pd.DataFrame | pd.Series, kind: str, offset: int):
-        df_get = df[df['type'] == 'GET']
-        df_put = df[df['type'] == 'PUT']
-        assert len(df_get) == len(df_put)
-
-        y_get = get_y(df_get)
-        y_put = get_y(df_put)
-
-        x = [SIZE_MAP[size] for size in df_get['obj_size']]
-        index = np.arange(len(x))
-
-        label = f'{kind}/GET'
-        color = COLOR_MAP[label]
-        ax.bar(index + offset * width, y_get,
-               width, label=label, color=color)
-
-        label = f'{kind}/PUT'
-        color = COLOR_MAP[label]
-        ax.bar(index + (offset + 2) * width, y_put,
-               width, label=label, color=color)
-
-        ax.set_xticks(np.arange(width, width + len(x), 1), x)
-
-    draw_by(df[df['kind'] == 'cdl'], 'cdl', 0)
-    draw_by(df[df['kind'] == 'minio'], 'minio', 1)
-
-    ax.grid(which='both', axis='y')
-    ax.set_axisbelow(True)
-
-    ax.set_xlabel('Object Size')
-    ax.set_ylabel('Throughput (Mbps)')
-    ax.set_yscale('log')
-
-    ax.legend(loc='upper right')
-    fig.savefig(path)
-
-
-for concurrency in df['concurrency'].unique():
-    fig, ax = plt.subplots()
-    ax.set_title('Average I/O Throughput')
-    draw_io_throughput(
-        fig, ax,
-        df=df[df['concurrency'] == concurrency],
-        path=f'images/benchmark-io-throughput-c{concurrency}.svg',
-    )
-
-
-# Draw I/O latency
-def draw_io_latency(
-    fig: Figure, ax: Axes, /,
-    df: pd.DataFrame | pd.Series, path: str,
-    key: str,
-):
-    num_category = 4
-    width = 1.0 / (num_category + 1)
-
-    def get_y(df: pd.DataFrame | pd.Series):
-        return df[key]
-
-    def draw_by(df: pd.DataFrame | pd.Series, kind: str, offset: int):
-        df_get = df[df['type'] == 'GET']
-        df_put = df[df['type'] == 'PUT']
-        assert len(df_get) == len(df_put)
-
-        y_get = get_y(df_get)
-        y_put = get_y(df_put)
-
-        x = [SIZE_MAP[size] for size in df_get['obj_size']]
-        index = np.arange(len(x))
-
-        label = f'{kind}/GET'
-        color = COLOR_MAP[label]
-        ax.bar(index + offset * width, y_get,
-               width, label=label, color=color)
-
-        label = f'{kind}/PUT'
-        color = COLOR_MAP[label]
-        ax.bar(index + (offset + 2) * width, y_put,
-               width, label=label, color=color)
-
-        ax.set_xticks(np.arange(width, width + len(x), 1), x)
-
-    draw_by(df[df['kind'] == 'cdl'], 'cdl', 0)
-    draw_by(df[df['kind'] == 'minio'], 'minio', 1)
-
-    ax.grid(which='both', axis='y')
-    ax.set_axisbelow(True)
-
-    ax.set_xlabel('Object Size')
-    ax.set_ylabel('Latency (ms)')
-    ax.set_yscale('log')
-
-    ax.legend(loc='upper right')
-    fig.savefig(path)
-
-
-for concurrency in df['concurrency'].unique():
-    fig, ax = plt.subplots()
-    ax.set_title('I/O p50 Latency')
-    draw_io_latency(
-        fig, ax,
-        df=df[df['concurrency'] == concurrency],
-        key='dur_median_millis',
-        path=f'images/benchmark-io-latency-p50-c{concurrency}.svg',
-    )
-
-    fig, ax = plt.subplots()
-    ax.set_title('I/O p90 Latency')
-    draw_io_latency(
-        fig, ax,
-        df=df[df['concurrency'] == concurrency],
-        key='dur_90_millis',
-        path=f'images/benchmark-io-latency-p90-c{concurrency}.svg',
-    )
-
-    fig, ax = plt.subplots()
-    ax.set_title('I/O p99 Latency')
-    draw_io_latency(
-        fig, ax,
-        df=df[df['concurrency'] == concurrency],
-        key='dur_99_millis',
-        path=f'images/benchmark-io-latency-p99-c{concurrency}.svg',
-    )
-
-
-# Draw GET TTFB latency
-def draw_get_ttfb_latency(
-    fig: Figure, ax: Axes, /,
-    df: pd.DataFrame | pd.Series, path: str,
-):
-    num_category = 4
-    width = 1.0 / (num_category + 1)
-
-    def get_y(df: pd.DataFrame | pd.Series):
-        return df['ttfb_average_millis']
-
-    def draw_by(df: pd.DataFrame | pd.Series, kind: str, offset: int):
-        df_get = df[df['type'] == 'GET']
-
-        y_get = get_y(df_get)
-
-        x = [SIZE_MAP[size] for size in df_get['obj_size']]
-        index = np.arange(len(x))
-
-        label = f'{kind}/GET'
-        color = COLOR_MAP[label]
-        ax.bar(index + offset * width, y_get,
-               width, label=label, color=color)
-
-        ax.set_xticks(np.arange(width, width + len(x), 1), x)
-
-    draw_by(df[df['kind'] == 'cdl'], 'cdl', 0)
-    draw_by(df[df['kind'] == 'minio'], 'minio', 1)
-
-    ax.grid(which='both', axis='y')
-    ax.set_axisbelow(True)
-
-    ax.set_xlabel('Object Size')
-    ax.set_ylabel('Latency (ms)')
-    # ax.set_yscale('log')
-
-    ax.legend(loc='upper right')
-    fig.savefig(path)
-
-
-for concurrency in df['concurrency'].unique():
-    fig, ax = plt.subplots()
-    ax.set_title('GET Operation\'s Average TTFB Latency')
-    draw_get_ttfb_latency(
-        fig, ax,
-        df=df[df['concurrency'] == concurrency],
-        path=f'images/benchmark-get-ttfb-avg-c{concurrency}.svg',
-    )
-
-
-# Draw STAT operations
-def draw_stat_operations(
-    fig: Figure, ax: Axes, /,
-    df: pd.DataFrame | pd.Series, path: str,
-):
-    num_category = 2
-    width = 1.0 / (num_category + 1)
-
-    def get_y(df: pd.DataFrame | pd.Series):
-        return df['requests']
-
-    def draw_by(df: pd.DataFrame | pd.Series):
-        df_stat = df[df['type'] == 'STAT']
-
-        y_stat = get_y(df_stat)
-
-        x = list(df_stat['kind'])
-        index = np.arange(len(x))
-
-        ax.bar(index, y_stat, width)
-
-        ax.set_xticks(np.arange(0, len(x), 1), x)
-
-    draw_by(df)
-
-    ax.grid(which='both', axis='y')
-    ax.set_axisbelow(True)
-
-    ax.set_xlabel('Kind')
-    ax.set_ylabel('Operations (obj/s)')
-    # ax.set_yscale('log')
-
-    fig.savefig(path)
-
-
-for concurrency in df['concurrency'].unique():
-    fig, ax = plt.subplots()
-    ax.set_title('STAT Operations')
-    draw_stat_operations(
-        fig, ax,
-        df=df[df['concurrency'] == concurrency],
-        path=f'images/benchmark-stat-operations-c{concurrency}.svg',
-    )
-
-
-# Draw STAT latency
-def draw_stat_latency(
-    fig: Figure, ax: Axes, /,
-    df: pd.DataFrame | pd.Series, path: str,
-):
-    num_category = 4
-    width = 1.0 / (num_category + 1)
-
-    df = df[df['type'] == 'STAT']
-
-    def draw_by(df: pd.DataFrame | pd.Series):
-        df_stat = df[df['type'] == 'STAT']
-
-        y_p50 = df_stat['dur_median_millis']
-        y_p90 = df_stat['dur_90_millis']
-        y_p99 = df_stat['dur_99_millis']
-
-        x = list(df_stat['kind'])
-        index = np.arange(len(x))
-
-        ax.bar(index + 0 * width, y_p50,
-               width, color='b', label='p50')
-        ax.bar(index + 1 * width, y_p90,
-               width, color='g', label='p90')
-        ax.bar(index + 2 * width, y_p99,
-               width, color='r', label='p99')
-
-    draw_by(df)
-
-    x = list(df['kind'].unique())
-    ax.set_xticks(np.arange(width, width + len(x), 1), x)
-
-    ax.grid(which='both', axis='y')
-    ax.set_axisbelow(True)
-
-    ax.set_xlabel('Kind')
-    ax.set_ylabel('Operations (obj/s)')
-    # ax.set_yscale('log')
-
-    ax.legend(loc='upper right')
-    fig.savefig(path)
-
-
-for concurrency in df['concurrency'].unique():
-    fig, ax = plt.subplots()
-    ax.set_title('STAT Operation Latency')
-    draw_stat_latency(
-        fig, ax,
-        df=df[df['concurrency'] == concurrency],
-        path=f'images/benchmark-stat-latency-c{concurrency}.svg',
-    )
-
-
-# Draw CPU Usage
-def draw_cpu(
-    fig: Figure, ax: Axes, /,
-    df: pd.DataFrame | pd.Series, path: str,
-):
-    num_category_io = 4
-    width_io = 1.0 / (num_category_io + 1)
-
-    def get_y(df: pd.DataFrame | pd.Series, y: str, /):
-        return df[y] / 100.0
-
-    def draw_io_by(
-        df: pd.DataFrame | pd.Series,
-        kind: str,
-        offset: int,
-        prefix: str, y: str,
-    ):
-        df_get = df[df['type'] == 'GET']
-        df_put = df[df['type'] == 'PUT']
-        assert len(df_get) == len(df_put)
-
-        # Use stacked bar
-        y_get = get_y(df_get, y)
-        y_put = get_y(df_put, y)
-
-        x = [SIZE_MAP[size] for size in df_get['obj_size']]
-        index = np.arange(len(x))
-
-        label = f'{kind}/GET'
-        color = COLOR_MAP[f'{prefix}{label}']
-        label = label if not prefix else None
-        ax.bar(1 + index + offset * width_io, y_get,
-               width_io, label=label, color=color)
-
-        label = f'{kind}/PUT'
-        color = COLOR_MAP[f'{prefix}{label}']
-        label = label if not prefix else None
-        ax.bar(1 + index + (offset + 2) * width_io, y_put,
-               width_io, label=label, color=color)
-
+def draw_sizes(
+    ax: Axes, df: pd.DataFrame, y, /,
+    types: tuple[str, ...] = ('GET', 'PUT'),
+    prefix: str = '',
+    shift: int = 0,
+) -> None:
+    '''Draws one bar per store, operation type and object size.
+
+    `y` maps the rows of one store and type to the bar heights. A `prefix`
+    picks the colors of a second layer, which leaves the legend to the first
+    one, and a `shift` of one keeps the first tick, `0`, for the STAT bars.
+    '''
+    for kind, offset in KINDS:
+        df_kind = df[df['kind'] == kind]
+        for slot, type_ in zip((offset, offset + 2), types):
+            rows = df_kind[df_kind['type'] == type_]
+            label = f'{kind}/{type_}'
+            ax.bar(shift + np.arange(len(rows)) + slot * WIDTH, y(rows),
+                   WIDTH, label=None if prefix else label,
+                   color=COLOR_MAP[f'{prefix}{label}'])
+
+    x = [SIZE_MAP[size] for size in rows['obj_size']]
+    if shift:
         x = ['0', *x]
-        ax.set_xticks(np.arange(width_io, width_io + len(x), 1), x)
+    ax.set_xticks(np.arange(WIDTH, WIDTH + len(x), 1), x)
 
-    def draw_stat_by(
-        df: pd.DataFrame | pd.Series,
-        kind: str,
-        offset: int,
-        prefix: str, y: str,
-    ):
-        df_stat = df[df['type'] == 'STAT']
 
-        y_put = get_y(df_stat, y)
-
-        x = ['0']
-        index = np.arange(len(x))
-
+def draw_stat(
+    ax: Axes, df: pd.DataFrame, y, /,
+    prefix: str = '',
+) -> None:
+    '''Draws the STAT bar of each store at the `0` tick.'''
+    for kind, offset in KINDS:
+        rows = df[(df['kind'] == kind) & (df['type'] == 'STAT')]
         label = f'{kind}/STAT'
-        color = COLOR_MAP[f'{prefix}{label}']
-        label = label if not prefix else None
-        ax.bar(index + offset * width_io, y_put,
-               width_io, label=label, color=color)
-
-    for prefix, y in [('usr/', 'avg_cpu'), ('', 'avg_cpu_system')]:
-        draw_io_by(df[df['kind'] == 'cdl'], 'cdl', 0, prefix, y)
-        draw_io_by(df[df['kind'] == 'minio'], 'minio', 1, prefix, y)
-
-        draw_stat_by(df[df['kind'] == 'cdl'], 'cdl', 0, prefix, y)
-        draw_stat_by(df[df['kind'] == 'minio'], 'minio', 1, prefix, y)
-
-    ax.grid(which='both', axis='y')
-    ax.set_axisbelow(True)
-
-    ax.set_xlabel('Object Size')
-    ax.set_ylabel('CPU usage (cores/sec)')
-
-    ax.legend(loc='upper right')
-    fig.savefig(path)
+        ax.bar(offset * WIDTH, y(rows),
+               WIDTH, label=None if prefix else label,
+               color=COLOR_MAP[f'{prefix}{label}'])
 
 
-for concurrency in df['concurrency'].unique():
-    fig, ax = plt.subplots()
-    ax.set_title('Average CPU usage')
-    draw_cpu(
-        fig, ax,
-        df=df[df['concurrency'] == concurrency],
-        path=f'images/benchmark-cpu-c{concurrency}.svg',
-    )
-
-
-# Draw Memory Usage
-def draw_memory(
+def finish(
     fig: Figure, ax: Axes, /,
-    df: pd.DataFrame | pd.Series, path: str,
-):
-    num_category_io = 4
-    width_io = 1.0 / (num_category_io + 1)
-
-    def get_y(df: pd.DataFrame | pd.Series):
-        return df['avg_mem'] / 1024.0  # MiB
-
-    def draw_io_by(df: pd.DataFrame | pd.Series, kind: str, offset: int):
-        df_get = df[df['type'] == 'GET']
-        df_put = df[df['type'] == 'PUT']
-        assert len(df_get) == len(df_put)
-
-        y_get = get_y(df_get)
-        y_put = get_y(df_put)
-
-        x = [SIZE_MAP[size] for size in df_get['obj_size']]
-        index = np.arange(len(x))
-
-        label = f'{kind}/GET'
-        color = COLOR_MAP[label]
-        ax.bar(1 + index + offset * width_io, y_get,
-               width_io, label=label, color=color)
-
-        label = f'{kind}/PUT'
-        color = COLOR_MAP[label]
-        ax.bar(1 + index + (offset + 2) * width_io, y_put,
-               width_io, label=label, color=color)
-
-        x = ['0', *x]
-        ax.set_xticks(np.arange(width_io, width_io + len(x), 1), x)
-
-    def draw_stat_by(df: pd.DataFrame | pd.Series, kind: str, offset: int):
-        df_stat = df[df['type'] == 'STAT']
-
-        y_put = get_y(df_stat)
-
-        x = ['0']
-        index = np.arange(len(x))
-
-        label = f'{kind}/STAT'
-        color = COLOR_MAP[label]
-        ax.bar(index + offset * width_io, y_put,
-               width_io, label=label, color=color)
-
-    draw_io_by(df[df['kind'] == 'cdl'], 'cdl', 0)
-    draw_io_by(df[df['kind'] == 'minio'], 'minio', 1)
-
-    draw_stat_by(df[df['kind'] == 'cdl'], 'cdl', 0)
-    draw_stat_by(df[df['kind'] == 'minio'], 'minio', 1)
-
+    path: str, xlabel: str, ylabel: str,
+    legend: bool = True,
+    log: bool = False,
+) -> None:
+    '''Labels the axes and writes the figure to `path`.'''
     ax.grid(which='both', axis='y')
     ax.set_axisbelow(True)
 
-    ax.set_xlabel('Object Size')
-    ax.set_ylabel('RAM usage (MiB)')
+    ax.set_xlabel(xlabel)
+    ax.set_ylabel(ylabel)
+    if log:
+        ax.set_yscale('log')
 
-    ax.legend(loc='upper right')
+    if legend:
+        ax.legend(loc='upper right')
     fig.savefig(path)
 
 
-for concurrency in df['concurrency'].unique():
+def figure(title: str) -> tuple[Figure, Axes]:
+    '''Opens a figure with one titled plot.'''
     fig, ax = plt.subplots()
-    ax.set_title('Average Memory usage')
-    draw_memory(
-        fig, ax,
-        df=df[df['concurrency'] == concurrency],
-        path=f'images/benchmark-memory-c{concurrency}.svg',
-    )
+    ax.set_title(title)
+    return fig, ax
+
+
+for concurrency in df['concurrency'].unique():
+    df_c = df[df['concurrency'] == concurrency]
+
+    # Draw I/O throughput and latency
+    for title, key, ylabel, name in (
+        ('Average I/O Throughput', 'throughput',
+         'Throughput (Mbps)', 'io-throughput'),
+        ('I/O p50 Latency', 'dur_median_millis',
+         'Latency (ms)', 'io-latency-p50'),
+        ('I/O p90 Latency', 'dur_90_millis',
+         'Latency (ms)', 'io-latency-p90'),
+        ('I/O p99 Latency', 'dur_99_millis',
+         'Latency (ms)', 'io-latency-p99'),
+    ):
+        fig, ax = figure(title)
+        draw_sizes(ax, df_c, lambda rows: rows[key])
+        finish(fig, ax, f'images/benchmark-{name}-c{concurrency}.svg',
+               'Object Size', ylabel, log=True)
+
+    # Draw GET TTFB latency
+    fig, ax = figure('GET Operation\'s Average TTFB Latency')
+    draw_sizes(ax, df_c, lambda rows: rows['ttfb_average_millis'],
+               types=('GET',))
+    finish(fig, ax, f'images/benchmark-get-ttfb-avg-c{concurrency}.svg',
+           'Object Size', 'Latency (ms)')
+
+    df_stat = df_c[df_c['type'] == 'STAT']
+    x = list(df_stat['kind'])
+    index = np.arange(len(x))
+
+    # Draw STAT operations
+    fig, ax = figure('STAT Operations')
+    ax.bar(index, df_stat['requests'], 1.0 / (2 + 1))
+    ax.set_xticks(index, x)
+    finish(fig, ax, f'images/benchmark-stat-operations-c{concurrency}.svg',
+           'Kind', 'Operations (obj/s)', legend=False)
+
+    # Draw STAT latency
+    fig, ax = figure('STAT Operation Latency')
+    for slot, (key, color, label) in enumerate((
+        ('dur_median_millis', 'b', 'p50'),
+        ('dur_90_millis', 'g', 'p90'),
+        ('dur_99_millis', 'r', 'p99'),
+    )):
+        ax.bar(index + slot * WIDTH, df_stat[key],
+               WIDTH, color=color, label=label)
+    kinds = list(df_stat['kind'].unique())
+    ax.set_xticks(np.arange(WIDTH, WIDTH + len(kinds), 1), kinds)
+    finish(fig, ax, f'images/benchmark-stat-latency-c{concurrency}.svg',
+           'Kind', 'Latency (ms)')
+
+    # Draw CPU usage: the user time layer under the system time layer
+    fig, ax = figure('Average CPU usage')
+    for prefix, key in (('usr/', 'avg_cpu'), ('', 'avg_cpu_system')):
+        def cores(rows, key=key):
+            return rows[key] / 100.0
+
+        draw_sizes(ax, df_c, cores, prefix=prefix, shift=1)
+        draw_stat(ax, df_c, cores, prefix=prefix)
+    finish(fig, ax, f'images/benchmark-cpu-c{concurrency}.svg',
+           'Object Size', 'CPU usage (cores/sec)')
+
+    # Draw memory usage
+    def mebibytes(rows):
+        return rows['avg_mem'] / 1024.0
+
+    fig, ax = figure('Average Memory usage')
+    draw_sizes(ax, df_c, mebibytes, shift=1)
+    draw_stat(ax, df_c, mebibytes)
+    finish(fig, ax, f'images/benchmark-memory-c{concurrency}.svg',
+           'Object Size', 'RAM usage (MiB)')

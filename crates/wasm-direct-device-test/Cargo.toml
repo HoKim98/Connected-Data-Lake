@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -23,7 +22,7 @@ workspace = true
 default = []
 
 # Tracing
-tracing = ["wasm-direct-core/tracing"]
+tracing = ["wasm-direct-core/opentelemetry-all", "wasm-direct-core/tracing"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
@@ -43,5 +42,4 @@ clap = { workspace = true, features = [
     "unicode",
     "usage",
 ] }
-futures = { workspace = true, features = ["std"] }
 rand = { workspace = true, features = ["std", "thread_rng"] }

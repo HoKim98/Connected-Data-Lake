@@ -56,11 +56,3 @@ impl Default for BuildOptions {
         }
     }
 }
-
-#[cfg(feature = "clap")]
-impl BuildOptions {
-    #[inline]
-    pub fn from_env() -> Self {
-        <Self as ::clap::Parser>::parse_from([env!("CARGO_PKG_NAME")])
-    }
-}

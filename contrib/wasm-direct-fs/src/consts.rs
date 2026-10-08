@@ -74,10 +74,13 @@ pub(crate) mod object {
 }
 
 pub(crate) mod parquet {
+    /// The bytes that open and close a Parquet file.
     pub(crate) const MAGIC: &[u8; 4] = b"PAR1";
-    pub(crate) const BYTE_ARRAY: i32 = 6;
 
+    /// The physical type of a 64-bit integer column.
     pub(crate) const INT64: i32 = 2;
+    /// The physical type of a variable-length bytes column.
+    pub(crate) const BYTE_ARRAY: i32 = 6;
 }
 
 pub(crate) mod stage {
@@ -110,6 +113,12 @@ pub(crate) mod stats {
 
 #[cfg(feature = "store")]
 pub(crate) mod store {
+    /// Directory of the home directory that holds the user's cache.
+    pub(crate) const CACHE: &str = ".cache";
+
+    /// Directory of the user's cache that holds the default root.
+    pub(crate) const ROOT: &str = "wasm-direct-fs";
+
     /// Bytes a [`Writer`] hands over at once.
     pub(crate) const WRITER_PART: usize = 1 << 20;
 }
@@ -139,16 +148,36 @@ pub(crate) mod table {
 }
 
 pub(crate) mod thrift {
-    pub(crate) const I32: u8 = 5;
-    pub(crate) const BINARY: u8 = 8;
-
-    pub(crate) const STRUCT: u8 = 12;
+    /// The compact-protocol type of a `true` field.
     pub(crate) const TRUE: u8 = 1;
-
+    /// The compact-protocol type of a `false` field.
     pub(crate) const FALSE: u8 = 2;
+    /// The compact-protocol type of an `i8` field.
+    pub(crate) const BYTE: u8 = 3;
+    /// The compact-protocol type of an `i16` field.
+    pub(crate) const I16: u8 = 4;
+    /// The compact-protocol type of an `i32` field.
+    pub(crate) const I32: u8 = 5;
+    /// The compact-protocol type of an `i64` field.
     pub(crate) const I64: u8 = 6;
-
+    /// The compact-protocol type of a `double` field.
+    pub(crate) const DOUBLE: u8 = 7;
+    /// The compact-protocol type of a binary or string field.
+    pub(crate) const BINARY: u8 = 8;
+    /// The compact-protocol type of a list field.
     pub(crate) const LIST: u8 = 9;
+    /// The compact-protocol type of a set field.
+    pub(crate) const SET: u8 = 10;
+    /// The compact-protocol type of a map field.
+    pub(crate) const MAP: u8 = 11;
+    /// The compact-protocol type of a struct field.
+    pub(crate) const STRUCT: u8 = 12;
+
+    /// The list size nibble that sends the size as a varint of its own.
+    pub(crate) const LONG_LIST: u8 = 15;
+    /// The deepest struct nesting a [`Cursor`](crate::thrift::Cursor)
+    /// follows.
+    pub(crate) const DEPTH: usize = 8;
 }
 
 #[cfg(feature = "works")]

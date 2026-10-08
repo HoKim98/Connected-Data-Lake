@@ -6,7 +6,7 @@
 //! `time::sleep` between polls, and reads both files back.
 
 use alloc::{format, string::String, vec::Vec};
-use core::time::Duration;
+use core::{fmt::Write, time::Duration};
 
 use serde::{Deserialize, Serialize};
 use wasm_direct_core::builtins;
@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// The finished run of one tool.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Exit {
     /// The absolute program path.
@@ -55,7 +55,7 @@ impl Exit {
 }
 
 /// A spawned process and its output files.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Spawned {
     /// The core process handle, valid inside the spawning runtime.
@@ -90,7 +90,7 @@ pub async fn uuid() -> Result<String> {
         if matches!(index, 4 | 6 | 8 | 10) {
             text.push('-');
         }
-        text.push_str(&format!("{byte:02x}"));
+        let _ = write!(text, "{byte:02x}");
     }
     Ok(text)
 }

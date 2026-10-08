@@ -9,9 +9,8 @@ include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+rust-version = { workspace = true }
 version = { workspace = true }
 
 [lints]
@@ -36,8 +35,13 @@ tracing = ["wasm-direct-core/tracing"]
 tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
-clap = { workspace = true, optional = true, features = ["derive", "env", "std"] }
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "env",
+    "std",
+] }
 polyasm-format = { workspace = true }
 polytime-backend-jit = { workspace = true }
 polytime-core = { workspace = true }
+spin = { workspace = true, features = ["rwlock"] }
 wasm-direct-core = { workspace = true }

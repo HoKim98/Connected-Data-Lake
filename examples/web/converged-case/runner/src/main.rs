@@ -2,18 +2,20 @@
 //! matching records to a browser.
 
 use std::{
-    fs,
-    io::{self, BufRead, Write},
+    fs, io,
     net::{TcpListener, TcpStream},
     path::{Path, PathBuf},
-    process::{Child, Command, Stdio},
 };
 
 use clap::Parser;
+use wasm_direct_core::primitive::U64Primitive;
 use wasm_direct_example_web::{
-    Request, digest,
-    json::{self, Value, json},
+    Request,
+    demo::NvmeDemo,
+    digest,
+    json::{Value, json},
     respond,
+    workspace::Workspace,
 };
 
 use wasm_direct_example_web_converged_nvme_websocket::{
@@ -33,16 +35,17 @@ struct Args {
     /// New directory receiving the image and the results.
     #[arg(env = "EXAMPLE_CASE_OUTPUT")]
     output: Option<PathBuf>,
-}
-
-/// A CNV1 backend child process, stopped on drop.
-struct Backend(Child);
-
-impl Drop for Backend {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
+    /// Cargo executable that builds the backend and its guest.
+    #[arg(long, env = "CARGO", default_value = "cargo")]
+    cargo: PathBuf,
+    /// Cargo target directory; a relative path starts at the repository
+    /// root.
+    #[arg(long, env = "CARGO_TARGET_DIR", default_value = "target")]
+    target_dir: PathBuf,
+    /// Root of the generated example inputs; `examples` inside the target
+    /// directory stands in when it is absent.
+    #[arg(long, env = "EXAMPLE_DATA_ROOT")]
+    data_root: Option<PathBuf>,
 }
 
 /// One immutable log the backend holds.
@@ -105,12 +108,13 @@ fn prepare(ns: &mut Namespace, directory: &Path) -> io::Result<Vec<Dataset>> {
         fs::write(directory.join(format!("{id}.log")), &data)?;
         let mut padded = data.clone();
         padded.resize(data.len().div_ceil(4096) * 4096, 0);
-        let blocks = (padded.len() / 4096) as u32;
+        let blocks =
+            u32::try_from(padded.len() / 4096).map_err(io::Error::other)?;
         for (index, chunk) in padded.chunks(MAX_DATA).enumerate() {
             ns.exchange(
                 WRITE,
-                lba + (index * MAX_DATA / 4096) as u64,
-                (chunk.len() / 4096) as u32,
+                lba + (index * MAX_DATA / 4096).to_u64(),
+                u32::try_from(chunk.len() / 4096).map_err(io::Error::other)?,
                 chunk,
             )?;
         }
@@ -121,8 +125,9 @@ fn prepare(ns: &mut Namespace, directory: &Path) -> io::Result<Vec<Dataset>> {
     ns.exchange(FLUSH, 0, 0, &[])?;
     let disk = fs::read(directory.join("namespace.bin"))?;
     for d in &datasets {
-        let start = d.lba as usize * 4096;
-        let size = d.metadata["bytes"].as_u64().unwrap() as usize;
+        let start = usize::try_from(d.lba).map_err(io::Error::other)? * 4096;
+        let size = usize::try_from(d.metadata["bytes"].as_u64().unwrap())
+            .map_err(io::Error::other)?;
         if digest(&disk[start..start + size]) != d.metadata["sha256"] {
             return Err(io::Error::other(
                 "the file image readback differs from the written log",
@@ -143,7 +148,10 @@ fn read(ns: &mut Namespace, d: &Dataset) -> io::Result<Vec<u8>> {
             &[],
         )?);
     }
-    bytes.truncate(d.metadata["bytes"].as_u64().unwrap() as usize);
+    bytes.truncate(
+        usize::try_from(d.metadata["bytes"].as_u64().unwrap())
+            .map_err(io::Error::other)?,
+    );
     if digest(&bytes) != d.metadata["sha256"] {
         return Err(io::Error::other("immutable dataset digest mismatch"));
     }
@@ -280,77 +288,41 @@ fn serve(
     )
 }
 
-/// Starts the backend, writes the logs, writes the page URL to stdout and
-/// serves the page.
+/// Starts the backend, writes the logs, reports the page URL and serves the
+/// page.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Print every event to the terminal
+    ::wasm_direct_example_web::init();
+
     let args = Args::parse();
+    let workspace =
+        Workspace::new(args.cargo, &args.target_dir, args.data_root);
     let module = match args.module {
         Some(path) => path,
-        None => wasm_direct_example_base::wasm(
-            "web/converged-nvme-websocket",
-            "wasm_direct_example_web_converged_nvme_websocket_guest",
-        )?,
+        None => NvmeDemo::module(&workspace)?,
     };
     let runner = match args.runner {
         Some(path) => path,
-        None => {
-            wasm_direct_example_base::build(
-                "examples/web/converged-nvme-websocket/runner/Cargo.toml",
-                &["--bin", "wasm-direct-example-web-converged-nvme-websocket"],
-            )?;
-            wasm_direct_example_base::target().join(
-                "release/wasm-direct-example-web-converged-nvme-websocket",
-            )
-        }
+        None => NvmeDemo::runner(&workspace)?,
     };
     let directory = match args.output {
         Some(path) => path,
-        None => {
-            wasm_direct_example_base::work_dir("converged-case")?.join("output")
-        }
+        None => workspace.work_dir("converged-case")?.join("output"),
     };
     fs::create_dir(&directory)?;
-    let mut child = Backend(
-        Command::new(runner)
-            .arg("--module")
-            .arg(module)
-            .arg("--file-new")
-            .arg(directory.join("namespace.bin"))
-            .arg("--connections")
-            .arg("1")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::inherit())
-            .spawn()?,
-    );
-    let stdout = child.0.stdout.take().unwrap();
-    let (tx, rx) = std::sync::mpsc::sync_channel(1);
-    std::thread::spawn(move || {
-        let mut announced = false;
-        for line in io::BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            if !announced
-                && let Ok(info) = json::from_str::<Value>(&line)
-                && info["event"] == "listening"
-            {
-                let _ = tx.send(info);
-                announced = true;
-            }
-        }
-    });
-    let ready = rx
-        .recv_timeout(std::time::Duration::from_secs(30))
-        .map_err(|_| "backend failed to start within 30 seconds")?;
-    let mut ns = Namespace::connect(
-        ready["address"].as_str().ok_or("missing address")?,
-        ready["nsid"].as_u64().ok_or("missing nsid")? as u32,
-        ready["blockSize"].as_u64().ok_or("missing block size")? as u32,
-    )?;
+    let backend =
+        NvmeDemo::spawn(&runner, &module, &directory.join("namespace.bin"), 1)?;
+    let mut ns =
+        Namespace::connect(&backend.address, backend.nsid, backend.block_size)?;
     if ns.block_size != 4096 {
         return Err("the case needs 4096-byte blocks".into());
     }
     let datasets = prepare(&mut ns, &directory)?;
     let listener = TcpListener::bind("127.0.0.1:0")?;
-    writeln!(io::stdout(), "http://{}", listener.local_addr()?)?;
+    ::wasm_direct_core::tracing::info!(
+        url = %format_args!("http://{}", listener.local_addr()?),
+        "the page serves"
+    );
     let mut sequence = 0;
     for stream in listener.incoming() {
         if let Err(error) =

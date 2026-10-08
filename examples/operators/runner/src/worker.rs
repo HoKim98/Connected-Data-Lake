@@ -3,10 +3,9 @@
 
 use std::io;
 
-use clap::Parser;
 use wasm_direct_core::dylib::Symbol;
 use wasm_direct_core::dylib::handle::{GuestWorkHandleExt, TypedGuestWork};
-use wasm_direct_dylib_polytime::{PolytimeLaneBuilder, ResidentPhase};
+use wasm_direct_dylib_polytime::ResidentPhase;
 
 use crate::Arguments;
 
@@ -28,14 +27,7 @@ pub fn run(args: &Arguments) -> io::Result<()> {
         devices = %devices.join(" "),
         "operators device pool"
     );
-    let lane = PolytimeLaneBuilder::try_parse_from([
-        "operators-worker",
-        "--polytime-mode",
-        "aot",
-    ])
-    .map_err(io::Error::other)?
-    .build()
-    .map_err(io::Error::other)?;
+    let lane = args.lane.build().map_err(io::Error::other)?;
     let module = lane.open(&args.guest).map_err(io::Error::other)?;
     let template = module
         .get(&Symbol {

@@ -24,24 +24,25 @@ class FilterModule:
         for (index, step_name) in enumerate(pipeline['steps'], 1):
             # Get a command
             cmd_def = commands[step_name]
-            
+
             # Append pipe
             if command:
                 command += ' | '
-            command += f'{dynstat_bin} --output-dir {f"{output_dir}/stats/{benchmark_id}-{step_name}"!r}'
-            
+            stats_dir = f'{output_dir}/stats/{benchmark_id}-{step_name}'
+            command += f'{dynstat_bin} --output-dir {stats_dir!r}'
+
             # Append builtin arguments
             for key in sorted(builtin_args.keys()):
                 value = builtin_args[key]
                 command += f' --{key} {value}'
-                
+
             # Capture stdout
             if index == len(pipeline['steps']):
-                command += f' --capture-stdout'
-            
+                command += ' --capture-stdout'
+
             # Append command-line
             command += f' -- {cmd_def['run']}'
-        
+
         # Append header
         if command:
             command = f'set -e -o pipefail && {command}'
@@ -52,7 +53,7 @@ class FilterModule:
         vars: dict[str, Any],
         sets: dict[str, dict[str, list[dict[str, Any]]]] = None,
     ) -> dict[str, Any]:
-        '''Generate all available variable sets with given `vars` and `sets`.'''
+        '''Generate every variable set of the given `vars` and `sets`.'''
         # Collect axes
         axes = []
         for key in sorted(vars.keys()):
@@ -66,7 +67,9 @@ class FilterModule:
             for group_name in sorted(sets.keys()):
                 group = sets[group_name]
                 if not isinstance(group, list):
-                    raise TypeError(f'Variable set {group_name!r} must a list of dict')
+                    raise TypeError(
+                        f'Variable set {group_name!r} takes a list of dict'
+                    )
                 axes.append(group)
 
         # Product

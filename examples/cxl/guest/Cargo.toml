@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -18,8 +17,9 @@ version = { workspace = true }
 workspace = true
 
 # This crate is a *wasm-direct guest*: a no_std sandbox module that exports
-# `#[export] async fn` entry points. It is compiled either as a native `.so`
+# `#[export] async fn` entry points. It compiles either to a native `.so`
 # (loaded by the runner via `NativeWorkModule`) or to `wasm32-unknown-unknown`.
+
 [lib]
 crate-type = ["cdylib", "rlib", "staticlib"]
 
@@ -27,18 +27,16 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 
 [features]
 default = ["unwind"]
-# `std` gates nothing: `lib.rs` is `#![no_std]` and reaches every host
-# facility through the runner, so the only wasm-direct-core features it
-# needs are the per-functionality ones listed under `[dependencies]`.
-# Forwarding to `wasm-direct-core/std` would pull the whole suite.
+# `std` stays empty: `lib.rs` is `#![no_std]` and reaches every host facility
+# through the runner, so the per-functionality wasm-direct-core features under
+# `[dependencies]` cover the guest, and the whole `std` suite stays out.
 std = []
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-# A guest cannot use the host's std/mmap; it only needs `alloc` (for its global
-# allocator + the #[export] state allocation) and `macros` (for #[export]).
-# A direct path dep (not workspace inheritance) so `default-features = false`
-# applies — the same pattern `hello-world` uses.
+# The guest reaches host facilities through the runner: `alloc` serves its
+# global allocator and the #[export] state, `macros` serves #[export], and
+# `builtins-epipe` with `epipe-parser` evaluate the ePipe commands it builds.
 wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-epipe",

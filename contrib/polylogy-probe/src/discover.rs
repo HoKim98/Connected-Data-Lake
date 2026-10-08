@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// Everything one walk observes.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Observation {
     /// `/proc/sys/kernel/arch`.
     pub arch: Option<String>,
@@ -123,7 +123,7 @@ pub struct Reach {
 }
 
 /// What the parts past the walk answer besides the graph.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Report {
     pub clusters: Vec<Reading>,
     pub traces: Vec<Trace>,

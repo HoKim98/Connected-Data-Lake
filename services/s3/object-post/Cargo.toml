@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -24,8 +23,8 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["export", "unwind"]
-export = []
 std = ["cdl/std", "serde/std"]
+export = []
 unwind = ["cdl/unwind"]
 
 # Tracing

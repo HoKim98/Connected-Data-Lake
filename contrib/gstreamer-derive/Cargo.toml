@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -24,9 +23,9 @@ proc-macro = true
 
 [features]
 default = []
-# `std` gates no item: this proc-macro crate expands into the caller's crate
-# and names only `syn`, `quote` and `darling`, none of which exposes a `std`
-# feature to forward to.  Nothing here pulls a suite.
+# `std` stays empty: this proc-macro crate expands into the caller's crate,
+# and its dependencies `syn`, `quote` and `darling` run with the compiler's own
+# `std`.
 std = []
 
 [dependencies]

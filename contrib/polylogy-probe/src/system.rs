@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// The identity of one machine.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity {
     /// `/etc/machine-id`.
     pub machine_id: String,
@@ -28,7 +28,7 @@ pub struct Identity {
 }
 
 /// One NUMA node.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Node {
     pub index: u32,
     pub cpus: Vec<u32>,
@@ -43,7 +43,7 @@ pub struct Node {
 }
 
 /// One CXL object on `/sys/bus/cxl/devices`.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CxlDevice {
     pub name: String,
     pub devtype: Option<String>,
@@ -55,7 +55,7 @@ pub struct CxlDevice {
 }
 
 /// The machine part of one discovery.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct System {
     pub identity: Identity,
     pub cpu_model: Option<String>,

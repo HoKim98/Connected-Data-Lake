@@ -1,14 +1,10 @@
-use std::{
-    io::{self, Write as _},
-    task::Poll,
-    time::Instant,
-};
+use std::{task::Poll, time::Instant};
 
 use clap::Parser;
-use futures::StreamExt;
 use rand::{Rng, RngExt};
 use wasm_direct_core::{
     buf::{BufMut, DMABuf},
+    futures::StreamExt,
     main,
     page::PAGE_SIZE,
     primitive::{BigPrimitive, Primitive, ShortPrimitive, U64Primitive},
@@ -62,7 +58,7 @@ async fn main() -> Result<()> {
     // Create a queue pair
     let mut queue = device.create_queue(queue_size).await.unwrap();
     queue.alloc_namespace(nsid).await.unwrap();
-    ::wasm_direct_core::tracing::info!("NvmeDevice::identify");
+    ::wasm_direct_core::tracing::info!("NvmeQueue::alloc_namespace");
 
     // Create a DMA buffer
     let buf = DMABuf::anonymous(PAGE_SIZE)?;
@@ -124,7 +120,7 @@ async fn main() -> Result<()> {
         let mut buf = device.attach_dma_buffer(buf).await.unwrap();
 
         // Fill the buffer with random data
-        // SAFETY: This will initialize the data
+        // SAFETY: `fill_bytes` writes every byte of the slice before any read.
         let mut rng = ::rand::rng();
         rng.fill_bytes(unsafe { buf.as_mut_slice().assume_init_mut() });
 
@@ -153,6 +149,9 @@ async fn main() -> Result<()> {
                 }
 
                 // Handle SQ
+                // SAFETY: `index` stays under `batch_size`, so the address
+                // lies inside the attached buffer, and the queue holds fewer
+                // than `queue_size` running commands.
                 unsafe {
                     let cid = 0;
                     let lba = select_lba();
@@ -187,11 +186,10 @@ async fn main() -> Result<()> {
         // Show the summary
         let elapsed = begin.elapsed();
         let iops = total_ops.to_f64_rounded() / elapsed.as_secs_f64();
-        writeln!(
-            io::stdout(),
+        ::wasm_direct_core::tracing::info!(
             "[Bench] Op: {name:5} | Batch Size: {batch_size:3} | Elapsed: \
              {elapsed:.06?} | IOPS = {iops:8.0}"
-        )?;
+        );
 
         // Close
         queue.delete().await;

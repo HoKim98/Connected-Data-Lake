@@ -16,7 +16,7 @@ fi
 # Find the target device
 device="/sys/bus/pci/devices/${addr}"
 if [ ! -L "${device}" ]; then
-    echo "Fatal: PCI device not found: ${addr}" >&2
+    echo "Fatal: the PCI device ${addr} is absent" >&2
     exit 1
 fi
 

@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -23,9 +22,7 @@ workspace = true
 default = []
 std = [
     "cdl-model-s3/std",
-    "itertools/use_std",
     "jiff/std",
-    "serde/std",
     "uuid/std",
     "wasm-direct-core/std",
     "wasm-direct-http/std",
@@ -57,7 +54,5 @@ wasm-direct-core = { workspace = true, features = [
 wasm-direct-http = { workspace = true, features = ["macros"] }
 wasm-direct-s3v4 = { workspace = true }
 
-itertools = { workspace = true, features = ["use_alloc"] }
 jiff = { workspace = true, features = ["alloc"] }
-serde = { workspace = true, features = ["alloc"] }
 uuid = { workspace = true, features = ["serde"] }

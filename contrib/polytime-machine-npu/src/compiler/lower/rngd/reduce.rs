@@ -3891,21 +3891,21 @@ fn place(row: Opcode, form: &Form, unit: &mut Unit) -> Result<bool, String> {
     }
 }
 
-fn softmax_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn softmax_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
     place(Opcode::Softmax, form, unit)
 }
-fn reduce_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn reduce_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
     place(Opcode::Reduce, form, unit)
 }
-fn normalize_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn normalize_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
     place(Opcode::Normalize, form, unit)
 }
-fn rotate_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn rotate_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
     place(Opcode::Rotate, form, unit)
 }
-fn scan_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn scan_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
     place(Opcode::Scan, form, unit)
 }
-fn top_k_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
+pub(crate) fn top_k_program(form: &Form, unit: &mut Unit) -> Result<bool, String> {
     place(Opcode::TopK, form, unit)
 }

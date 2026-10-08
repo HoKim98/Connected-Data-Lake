@@ -21,7 +21,7 @@ use wasm_direct_core::math::{kernel::code, op::View};
 use wasm_direct_core::path::{Path, PathBuf};
 
 use crate::{
-    config::Config, consts::SERVED_CONTEXT, engine::Refusal, model,
+    config::Config, consts::SERVED_CONTEXT, engine::Rejection, model,
     tokenizer::OfficialTokenizer,
 };
 
@@ -103,31 +103,32 @@ pub fn is_held() -> bool {
 }
 
 /// Reads every published tensor into resident memory and binds the stages.
-async fn load_and_hold(directory: &Path) -> Result<(), Refusal> {
+async fn load_and_hold(directory: &Path) -> Result<(), Rejection> {
     let inventory = assets::inspect(directory)
         .await
-        .map_err(|_| Refusal::CheckpointRejected)?;
+        .map_err(|_| Rejection::CheckpointRejected)?;
     let tokenizer = OfficialTokenizer::load(directory)
         .await
-        .map_err(|_| Refusal::CheckpointRejected)?;
+        .map_err(|_| Rejection::CheckpointRejected)?;
     let required = inventory
         .payload_bytes()
         .checked_add(1 << 30)
-        .ok_or(Refusal::CheckpointRejected)?;
+        .ok_or(Rejection::CheckpointRejected)?;
     if host_resident_budget()
         .await
         .is_none_or(|budget| budget < required)
     {
-        return Err(Refusal::CheckpointAbsent);
+        return Err(Rejection::CheckpointAbsent);
     }
     let config = read_config(directory)
         .await
-        .ok_or(Refusal::CheckpointRejected)?;
+        .ok_or(Rejection::CheckpointRejected)?;
     let mut placed: model::Tensors = BTreeMap::new();
     let names: Vec<String> = inventory.names().map(String::from).collect();
     for name in names {
-        let tensor =
-            inventory.tensor(&name).ok_or(Refusal::CheckpointRejected)?;
+        let tensor = inventory
+            .tensor(&name)
+            .ok_or(Rejection::CheckpointRejected)?;
         let encoding = match tensor.dtype.as_str() {
             "BF16" => code::BF16,
             "F16" => code::F16,
@@ -140,7 +141,7 @@ async fn load_and_hold(directory: &Path) -> Result<(), Refusal> {
         let bytes = inventory
             .read_tensor(&name)
             .await
-            .map_err(|_| Refusal::CheckpointRejected)?;
+            .map_err(|_| Rejection::CheckpointRejected)?;
         // The resident payload lives as long as the published placement.
         let resident: &'static [u8] = Box::leak(bytes.into_boxed_slice());
         placed.insert(
@@ -151,9 +152,9 @@ async fn load_and_hold(directory: &Path) -> Result<(), Refusal> {
     inventory
         .close()
         .await
-        .map_err(|_| Refusal::CheckpointRejected)?;
+        .map_err(|_| Rejection::CheckpointRejected)?;
     let model = model::Model::bind(&placed, config)
-        .ok_or(Refusal::CheckpointRejected)?;
+        .ok_or(Rejection::CheckpointRejected)?;
     let raw = Box::into_raw(Box::new(Placement {
         model,
         tokenizer,
@@ -170,26 +171,26 @@ async fn load_and_hold(directory: &Path) -> Result<(), Refusal> {
     {
         // SAFETY: the failed publication leaves this allocation private.
         drop(unsafe { Box::from_raw(raw) });
-        return Err(Refusal::CheckpointRejected);
+        return Err(Rejection::CheckpointRejected);
     }
     Ok(())
 }
 
 /// Starts the single checkpoint placement on the first decoding request.
 /// Concurrent arrivals receive a service-unavailable value while it loads.
-pub async fn ensure_loaded() -> Result<(), Refusal> {
+pub async fn ensure_loaded() -> Result<(), Rejection> {
     if held().is_some() {
         return Ok(());
     }
     match INIT_STATE.compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
     {
         Ok(_) => {}
-        Err(1) => return Err(Refusal::CheckpointAbsent),
-        Err(_) => return Err(Refusal::CheckpointRejected),
+        Err(1) => return Err(Rejection::CheckpointAbsent),
+        Err(_) => return Err(Rejection::CheckpointRejected),
     }
     let result = match PathBuf::try_from(CHECKPOINT_PATH) {
         Ok(path) => load_and_hold(&path).await,
-        Err(_) => Err(Refusal::CheckpointRejected),
+        Err(_) => Err(Rejection::CheckpointRejected),
     };
     INIT_STATE.store(if result.is_ok() { 2 } else { 3 }, Ordering::Release);
     result

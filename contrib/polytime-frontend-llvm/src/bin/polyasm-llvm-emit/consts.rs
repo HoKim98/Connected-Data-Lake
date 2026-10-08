@@ -1,12 +1,11 @@
 //! Every constant this program defines.
 //!
 //! The library beside it carries its own `consts.rs`, and this is the one
-//! for the program: a binary is its own crate, so a constant only the
-//! program uses belongs here. Publishing it through the library's surface
-//! would put a value in that API which nothing in the library reads.
+//! for the program: a binary is its own crate, so a constant the program
+//! alone reads lives here, outside the library's surface.
 
-/// The span identity this subscriber answers, which it never looks up again.
+/// The span identity this subscriber answers.
 ///
-/// Nothing here keeps span state: an emitter run is one module and one
-/// answer, so a span is only ever entered and left, never queried.
+/// An emitter run is one module and one answer, so a span is entered and
+/// left and holds no state.
 pub const ONLY_SPAN: u64 = 1;

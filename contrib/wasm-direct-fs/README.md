@@ -194,8 +194,11 @@ functions (the gateway, the compiler, the AOT lane, the offload runtime):
 
 - `store::attach(root)` names the root of the process (the gateway attaches
   its `--fs-root`; the first root stays), `store::attached()` answers it, and
-  `store::attached_or_default()` attaches `$XDG_CACHE_HOME/wasm-direct-fs`
-  (else `$HOME/.cache/wasm-direct-fs`) for a process that names none.
+  `store::attached_or_default()` attaches the default root for a process that
+  names none. `store::StoreBuilder::build` names that default:
+  `<--fs-cache-home>/wasm-direct-fs` (else `<--fs-home>/.cache/wasm-direct-fs`);
+  the `clap` feature fills both options from `XDG_CACHE_HOME` and `HOME`, and
+  the `wasm-direct` command line flattens them.
 - `Store` runs each command on a thread of its own, which drives it on a
   wasm-direct runtime of its own, so callers inside a runtime and outside one
   wait the same way and callers on several threads run side by side:

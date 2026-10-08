@@ -5,11 +5,6 @@
 //! the module that owns its subject, so no public path changes by living
 //! here.
 
-//! The constants below `DEFAULT_MACHINE` came from `polytime-portable`'s own
-//! `consts.rs` with the linker and the decoder they serve. They are the wire
-//! format's numbers and the guest address space's, so they keep the values
-//! and the reasons they are given there.
-
 use ::polyasm_format::syscall::PointerWidth;
 
 /// How many bucket entries the index carries past the highest counter's own.
@@ -30,18 +25,18 @@ pub const BUCKET_SHIFT: u32 = 6;
 /// answers when it declines to move a record.
 ///
 /// Zero, because the machine set is a slice and the first element is the one a
-/// caller can always supply: the target it is going to build for anyway. A
-/// caller must make that machine accept every record, which is what lets
-/// [`crate::placement::Placement::machine_for`] be total, a record no
-/// accelerator will take is not a failed compilation, only one that stayed
-/// home.
+/// caller always supplies: the target it is going to build for anyway. A
+/// caller makes that machine accept every record, which is what keeps
+/// [`crate::placement::Placement::machine_for`] total: a record no
+/// accelerator takes is a compilation that stayed home, and the compilation
+/// succeeds.
 pub const DEFAULT_MACHINE: u16 = 0;
 
 /// Fields the guest-work layout descriptor block carries.
 ///
 /// Six: three layouts (the future, its parameters and its result), a size and
-/// an alignment each. The count belongs to the descriptor and never to a
-/// target, so it stands alone while the field width follows the guest.
+/// an alignment each. The count belongs to the descriptor alone, so it stands
+/// apart from every target while the field width follows the guest.
 pub const GUEST_LAYOUT_FIELDS: usize = 6;
 
 /// The bytes one field of the guest-work layout descriptor block occupies.
@@ -52,10 +47,9 @@ pub const GUEST_LAYOUT_FIELDS: usize = 6;
 /// alignment of the next and leaves an alignment of zero where the guest
 /// wrote a whole number.
 ///
-/// How wide a guest address is, is the format's fact and not this crate's, so
-/// [`PointerWidth::bytes`] answers it and this names what the block does with
-/// the answer. It matched the two variants itself until that call existed,
-/// and so did the x86-64 host stub a few lines from where it calls this.
+/// How wide a guest address is, is the format's fact and stays the format's,
+/// so [`PointerWidth::bytes`] answers it and this names what the block does
+/// with the answer.
 pub const fn guest_layout_field_bytes(width: PointerWidth) -> usize {
     width.bytes()
 }
@@ -65,7 +59,7 @@ pub const fn guest_layout_field_bytes(width: PointerWidth) -> usize {
 /// One field, because the block is a run of them. It is named apart from
 /// [`guest_layout_bytes`] because the two are handed to the guest's own
 /// allocator as separate arguments (`heap_alloc` takes a size and an
-/// alignment), and the ABI that pairing has to match is verified in
+/// alignment), and the ABI that pairing has to match is checked in
 /// [`crate::portable::link`].
 pub const fn guest_layout_align(width: PointerWidth) -> usize {
     self::guest_layout_field_bytes(width)
@@ -76,7 +70,7 @@ pub const fn guest_layout_align(width: PointerWidth) -> usize {
 /// A guest reports three `Layout`s (its future, its parameters and its return)
 /// as [`GUEST_LAYOUT_FIELDS`] words, a size and an alignment each. It is a
 /// product of the count and the width so the block stays sized by the fields
-/// it holds, and never by a number a reader has to trust.
+/// it holds, and every factor of it is named.
 ///
 /// Both the compiled lane and the switch loop allocate this block through the
 /// guest's own `heap_alloc` and read it back, so the two have to agree on its
@@ -90,11 +84,11 @@ pub const fn guest_layout_bytes(width: PointerWidth) -> usize {
 ///
 /// Zero, because a `.bss`-like object holds zero before anything writes it
 /// and a placed object is copied over this. It is the value the region
-/// truthfully holds and not a stand-in for one that is unknown.
+/// truthfully holds, and it stands for nothing else.
 pub const NULL_BYTE: u8 = 0;
 
-/// The bytes reserved at guest address zero so that no object can be placed
-/// there.
+/// The bytes reserved at guest address zero so that every object is placed
+/// above it.
 ///
 /// Placement starts one byte in, above zero, which is what keeps a null
 /// guest pointer distinguishable from a pointer to the first data object. One

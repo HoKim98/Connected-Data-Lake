@@ -1,98 +1,112 @@
+//! Transcribes a WAV file chunk by chunk and writes every closed sentence
+//! with the second its heard window ends at.
+
 use std::{
-    io::{self, Write},
+    fs::File,
+    io::{self, BufWriter, Write},
     path::PathBuf,
 };
 
 use clap::Parser;
 use hound::WavReader;
-use itertools::Itertools;
 use wasm_direct_transcriber_rt::asr::{
     AutomaticSpeechRecognition, AutomaticSpeechRecognitionDevice,
+    AutomaticSpeechRecognitionOptions,
 };
 
+/// The command line of the transcriber.
 #[derive(Debug, Parser)]
 struct Args {
+    /// The WAV file to transcribe.
     #[arg(value_name = "PATH")]
     audio: PathBuf,
 
-    /// How many samples the recognizer is handed at a time.
-    ///
-    /// `u64` because that is what
-    /// [`AutomaticSpeechRecognitionBuilder::chunk_size`] takes; the one place
-    /// that needs it as a `usize` is the iterator adapter below, and it asks
-    /// for the conversion by name there.
-    #[arg(long, default_value_t = 4096)]
+    /// The samples the recognizer takes at a time.
+    #[arg(
+        long,
+        default_value_t = AutomaticSpeechRecognitionOptions::default_chunk_size()
+    )]
     chunk_size: u64,
 
+    /// The device whisper runs on: `cpu` or `gpu:<index>`.
     #[arg(short = 'd', long)]
     device: AutomaticSpeechRecognitionDevice,
 
+    /// The file the transcript lands in.
+    #[arg(
+        short = 'o',
+        long,
+        value_name = "PATH",
+        default_value = "/dev/stdout"
+    )]
+    output: PathBuf,
+
+    /// Wraps every word in `<` and `>`.
     #[arg(short = 'v', long)]
     verbose: bool,
 
+    /// The whisper model file.
     #[arg(short = 'm', long, value_name = "PATH")]
     whisper_model: String,
 }
 
-fn main() {
+fn main() -> io::Result<()> {
     let Args {
         audio,
         chunk_size,
         device,
+        output,
         verbose,
         whisper_model,
-    } = Parser::parse();
+    } = Args::parse();
 
     // Create a new ASR state
     let mut state = AutomaticSpeechRecognition::builder()
         .chunk_size(chunk_size)
         .device(device)
         .whisper_model_path(whisper_model)
-        .build()
-        .unwrap();
+        .build()?;
 
-    // Open an audio file
-    let mut reader =
-        WavReader::open(&audio).expect("Failed to open a wav file");
+    // Open the audio file and the transcript
+    let mut samples = WavReader::open(&audio)
+        .map_err(io::Error::other)?
+        .into_samples::<f32>();
+    let mut output = BufWriter::new(File::create(output)?);
 
-    // Execute ASR
-    let mut stdout = io::stdout().lock();
-    let samples_per_chunk = usize::try_from(chunk_size)
-        .expect("`--chunk-size` does not fit this machine's pointer width");
-    for samples in reader
-        .samples::<f32>()
-        .map(|result| result.unwrap())
-        .chunks(samples_per_chunk)
-        .into_iter()
-        .map(Itertools::collect_vec)
-    {
-        // The recognizer answers nothing until it hears enough to close a
-        // segment, and `forward` says so with `None`. A chunk that closes no
-        // segment carries nothing to print.
-        let Some(output) = state.forward(&samples).unwrap() else {
+    // Execute ASR, one chunk per step
+    let chunk_size = usize::try_from(chunk_size).map_err(io::Error::other)?;
+    let mut chunk = Vec::with_capacity(chunk_size);
+    let mut sentence = String::new();
+    loop {
+        chunk.clear();
+        for sample in samples.by_ref().take(chunk_size) {
+            chunk.push(sample.map_err(io::Error::other)?);
+        }
+        if chunk.is_empty() {
+            break;
+        }
+
+        // A step answers `Some` once it closes a segment
+        let Some(step) = state.forward(&chunk)? else {
             continue;
         };
 
-        // `t1` counts milliseconds. Its quotient and remainder by 1000 say
-        // what a float division says, and say it exactly.
-        let seconds = output.t1.div_euclid(1_000);
-        let millis = output.t1.rem_euclid(1_000);
+        // `t1` counts milliseconds
+        let seconds = step.t1.div_euclid(1_000);
+        let millis = step.t1.rem_euclid(1_000);
 
-        // Print the outputs
-        let sentence = output
-            .segments
-            .into_iter()
-            .flat_map(|s| s.words)
-            .map(|w| {
-                let mut text = w.text;
-                if verbose {
-                    text.insert(0, '<');
-                    text.push('>');
-                }
-                text
-            })
-            .join("");
-        writeln!(stdout, "[{seconds:02}.{millis:03}] {sentence}")
-            .expect("stdout takes the transcript");
+        // Write the sentence
+        sentence.clear();
+        for word in step.segments.iter().flat_map(|s| &s.words) {
+            if verbose {
+                sentence.push('<');
+                sentence.push_str(&word.text);
+                sentence.push('>');
+            } else {
+                sentence.push_str(&word.text);
+            }
+        }
+        writeln!(output, "[{seconds:02}.{millis:03}] {sentence}")?;
     }
+    output.flush()
 }

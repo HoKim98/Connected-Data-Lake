@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -223,7 +222,12 @@ notify = { workspace = true }
 
 # Deployments
 serde-json = { workspace = true, features = ["std"] }
-wasm-direct-fs = { workspace = true, features = ["std", "store"] }
+wasm-direct-fs = { workspace = true, features = ["clap", "std", "store"] }
 
 [target.'cfg(not(target_arch = "arm"))'.dependencies]
-wasm-direct-core = { workspace = true, features = ["builtins-full", "edma-full", "epipe-full", "hw"] }
+wasm-direct-core = { workspace = true, features = [
+    "builtins-full",
+    "edma-full",
+    "epipe-full",
+    "hw",
+] }

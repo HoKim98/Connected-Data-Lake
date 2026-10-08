@@ -27,8 +27,8 @@
   ansible.builtin.include_tasks: combinations.yaml
   with_sequence: start=1 end={{ benchmark_epochs }}
   loop_control:
-    label: "{{ _epoch }}"
-    loop_var: _epoch
+    label: "{{ benchmark_index }}"
+    loop_var: benchmark_index
 
 - name: Cleanup all artifacts
   ansible.builtin.file:

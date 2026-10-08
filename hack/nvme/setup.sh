@@ -14,14 +14,14 @@ if [ "x${addr}" == 'x' ]; then
 fi
 
 # Enable hugepages-2048kB
-for node in $(find /sys/devices/system/node -maxdepth 1 -mindepth 1 -name 'node*' -type d); do
-    echo 512 | sudo tee "${node}/hugepages/hugepages-2048kB/nr_hugepages" >/dev/null
+for node in /sys/devices/system/node/node*/; do
+    echo 512 | sudo tee "${node}hugepages/hugepages-2048kB/nr_hugepages" >/dev/null
 done
 
 # Find the target device
 device="/sys/bus/pci/devices/${addr}"
 if [ ! -L "${device}" ]; then
-    echo "Fatal: PCI device not found: ${addr}" >&2
+    echo "Fatal: the PCI device ${addr} is absent" >&2
     exit 1
 fi
 
@@ -57,10 +57,8 @@ echo "${driver_name}" | sudo tee "${device}/driver_override" >/dev/null
 echo "${addr}" | sudo tee "${driver}/bind" >/dev/null
 until [ -L "${device}/driver" ]; do sleep 0.01; done
 
+# Hand the IOMMU group to the user
 if [ "x${iommu_group_id}" != 'x' ]; then
     until [ -c "${dev_iommu_group}" ]; do sleep 0.01; done
-fi
-
-if [ "x${iommu_group_id}" != 'x' ]; then
     sudo chown "$(id -u):$(id -g)" /dev/vfio/vfio "${dev_iommu_group}"
 fi

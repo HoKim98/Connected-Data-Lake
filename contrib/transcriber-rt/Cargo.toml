@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -26,9 +25,8 @@ cuda = ["whisper-rs/cuda"]
 # Common hardware acceleration.
 openblas = ["whisper-rs/openblas"]
 serde = ["dep:serde"]
-# `std` gates no item: `whisper-rs` requires the standard library
-# unconditionally, so this host runtime keeps it. The feature exists so a
-# consumer reaches no `std` suite through this crate.
+# `std` stays empty: `whisper-rs` links the standard library in every build,
+# so this host runtime always has it.
 std = []
 # Routes whisper's logs into `tracing`.
 tracing = ["whisper-rs/tracing_backend"]
@@ -40,16 +38,5 @@ serde = { workspace = true, optional = true, features = ["derive", "std"] }
 whisper-rs = { workspace = true }
 
 [dev-dependencies]
-clap = { workspace = true, features = [
-    "color",
-    "derive",
-    "env",
-    "error-context",
-    "help",
-    "std",
-    "suggestions",
-    "unicode",
-    "usage",
-] }
+clap = { workspace = true, features = ["derive", "error-context", "help", "std", "usage"] }
 hound = { workspace = true }
-itertools = { workspace = true, features = ["use_std"] }

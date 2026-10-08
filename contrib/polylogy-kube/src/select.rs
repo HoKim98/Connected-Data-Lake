@@ -12,7 +12,7 @@ use serde_json::Value;
 use crate::json;
 
 /// One requirement of a selector.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Requirement {
     Equals(String, String),
     NotEquals(String, String),
@@ -52,7 +52,7 @@ impl Requirement {
 }
 
 /// A conjunction of requirements; the empty selector matches everything.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Selector {
     pub requirements: Vec<Requirement>,
     /// A `metav1.LabelSelector` that matches nothing (`null` in a set-based

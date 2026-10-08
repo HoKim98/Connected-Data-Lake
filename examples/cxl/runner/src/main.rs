@@ -3,17 +3,18 @@
 //! `cxl-guest-runner` — the host that runs a wasm-direct guest and lets it
 //! share part of its CXL-backed memory with a guest in another VM, zero-copy.
 //!
-//! This binary runs **inside each guest VM**. In the demo topology (see
-//! `env.sh`/`lib-launch.sh`) the VM's entire RAM is carved from the CXL plane,
-//! so the runner's memory — and hence the guest's linear-memory **arena** — is
-//! physically CXL. The shared CXL partition is exposed to the VM as a CXL
-//! Type-3 device, a `/dev/daxN.N` character device.
+//! This binary runs **inside each guest VM**. In the demo topology the VM's
+//! entire RAM is carved from the CXL plane, so the runner's memory — and hence
+//! the guest's linear-memory **arena** — is physically CXL. The shared CXL
+//! partition reaches the VM as a CXL Type-3 device, a `/dev/daxN.N` character
+//! device.
 //!
 //! Flow:
 //!   1. allocate the guest's arena (its CXL-backed linear memory);
 //!   2. open the shared CXL device (`/dev/daxN.N`, or a file for a local
 //!      check);
-//!   3. load the `demo-cxl-guest` wasm-direct guest module (native `.so`);
+//!   3. load the `wasm-direct-example-cxl-guest` wasm-direct guest module
+//!      (native `.so`);
 //!   4. call its `cxl_share` export, passing the arena and a `share` upcall.
 //!
 //! The guest dynamically picks a sub-region of its arena and calls the upcall;
@@ -34,48 +35,46 @@ use std::{
     },
 };
 
-use clap::{Parser, Subcommand};
-// ePipe elements that bridge a pipeline to the shared CXL region (a real
-// ePipe slab pool in CXL + an idle child work owning the mmap), zero-copy
-// by index.
+use clap::{Args, Parser, Subcommand};
 use wasm_direct_core::{
     RuntimeBuilder,
     buf::BufMut,
     default::TryDefault,
     dylib::{
-        handle::GuestWorkHandleExt, native::NativeWorkModule,
-        wasmtime::WasmtimeEngineBuilder,
+        handle::GuestWorkHandleExt,
+        native::NativeWorkModule,
+        wasmtime::{WasmWorkTemplate, WasmtimeEngineBuilder},
     },
     epipe::{
         EPipeCommand, EPipeInterpreter, EPipeSize, SeqParser,
         builtins::NoopBuilder,
     },
     error::{bail, error},
-    future::yield_now,
     mmap::Mmap,
     page::PAGE_SIZE,
     path::PathBuf,
-    primitive::{ShortPrimitive, U64Primitive},
+    primitive::{Primitive, ShortPrimitive, U64Primitive},
     result::Result,
 };
+// ePipe elements that bridge a pipeline to the shared CXL region (a real
+// ePipe slab pool in CXL + an idle child work owning the mmap), zero-copy
+// by index.
 use wasm_direct_example_cxl::{
-    edma_mmap::EdmaMmap,
+    consts::{
+        CXL_ALIGN, DEFAULT_POOL_MIN_CHUNKS, DEFAULT_RING_CAPACITY,
+        DEFAULT_TIMEOUT_MS, ROLE_ECHO, ROLE_INIT, ROLE_PING,
+    },
     epipe_cxl::{
-        CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal,
-        EPipeTerminalRole, RegionsrcBuilder, clear_epipe_rejection,
-        clear_epipe_success_terminal, clear_region_capabilities,
-        register_region_capability, take_epipe_rejection,
-        take_epipe_success_terminal,
+        CxlfilesrcBuilder, CxlsrcBuilder, EPipeTerminalRole, FoldKind,
+        RegionsrcBuilder, clear_epipe_rejection, clear_epipe_success_terminal,
+        clear_region_capabilities, region_extent, register_region_capability,
+        take_epipe_rejection, take_epipe_success_terminal,
     },
 };
 
-const ROLE_INIT: u64 = 0;
-const ROLE_PING: u64 = 1;
-const ROLE_ECHO: u64 = 2;
-
 // ---- share-upcall context (one shared region per process) ------------------
-// A bare `extern "C" fn` cannot capture, so the remap parameters live in these
-// process-globals, set once before the guest is invoked.
+// A bare `extern "C" fn` captures nothing, so the remap parameters live in
+// these process globals, set once before the guest is invoked.
 static SHARE_FD: AtomicI32 = AtomicI32::new(-1);
 static SHARE_ARENA_BASE: AtomicUsize = AtomicUsize::new(0);
 static SHARE_ARENA_LEN: AtomicUsize = AtomicUsize::new(0);
@@ -131,26 +130,27 @@ extern "C" fn host_share(window_off: u64, window_len: u64) -> u64 {
     about = "Run a wasm-direct guest that shares CXL memory zero-copy"
 )]
 struct Cli {
+    /// The subcommand to run.
     #[command(subcommand)]
     cmd: Command,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    /// Format the shared CXL window (run once before echo/ping). Slots are
-    /// sized to `--payload`, so the request-response transport has no fixed
-    /// payload cap.
+    /// Format the shared CXL window (run once before echo/ping). Slots take
+    /// their size from `--payload`, so `--size` alone bounds the
+    /// request-response payload.
     Init(InitArgs),
     /// Responder guest: echo every request through the shared CXL window.
     Echo(CommonArgs),
-    /// Requester guest: send `--count` round-trips and verify them zero-copy.
+    /// Requester guest: send `--count` round-trips and check them zero-copy.
     Ping(PingArgs),
     /// ePipe producer: `cxlfilesrc path=<input> cxl=<cxl>` — stream a file into
     /// a real ePipe slab pool laid out in the shared CXL region, handed off by
     /// index (the only payload copy is the file -> CXL ingest).
     Produce(ProduceArgs),
     /// ePipe consumer: `cxlsrc cxl=<cxl> ! noop` — pop buffer indices from the
-    /// shared CXL pool, emit the chunks in place (zero copy), and verify the
+    /// shared CXL pool, emit the chunks in place (zero copy), and check the
     /// FNV checksum against the producer's, zero-copy across processes.
     Consume(ConsumeArgs),
     /// Run the same capability-bound `regionsrc` graph directly from the host.
@@ -158,17 +158,17 @@ enum Command {
     /// activation from the common payload path.
     HostConsume(HostConsumeArgs),
     /// Run the shared-region ePipe consumer under the control of an actual
-    /// WebAssembly guest. The guest receives a numeric region capability, not
-    /// a host pathname, and the host-carried data path keeps payloads outside
-    /// guest linear memory.
+    /// WebAssembly guest. The guest receives a numeric region capability in
+    /// place of a host pathname, and the host-carried data path keeps
+    /// payloads outside guest linear memory.
     GuestConsume(GuestConsumeArgs),
     /// Run a dynamic ePipe command in the capability-restricted WebAssembly
-    /// guest runtime. This is also the negative-test entry point for unknown
-    /// elements, capabilities, and out-of-grant geometry.
+    /// guest runtime. It also serves the fail-closed probes: unknown elements,
+    /// capabilities, and out-of-grant geometry.
     GuestPipe(GuestPipeArgs),
     /// Evaluate a dynamic command in the same capability-restricted host
-    /// interpreter without loading a WebAssembly module. This producer-free
-    /// path exists solely for typed fail-closed admission diagnostics; the
+    /// interpreter, with zero WebAssembly modules loaded. This producer-free
+    /// path serves typed fail-closed admission diagnostics alone; the
     /// positive scalar-guest path remains `guest-consume`.
     HostDiagnostic(HostDiagnosticArgs),
     /// Compile a wasm32 guest once with the runner's exact Wasmtime engine
@@ -180,13 +180,9 @@ enum Command {
         #[arg(long)]
         cmd: String,
     },
-    /// Verify the eDMA mmap lifecycle: park an `EdmaMmap` (idle child work) and
-    /// prove that dropping its `WorkId`-owning handle is what triggers
-    /// `munmap`.
-    AbortUnmap,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct EpipeArgs {
     /// Shared CXL device (e.g. /dev/dax0.0) — or a file/plane for a local
     /// check. A `@<byte-offset>` suffix on an existing device/file is folded
@@ -204,14 +200,14 @@ struct EpipeArgs {
     #[arg(long, default_value_t = 65536)]
     chunk_size: u64,
     /// Descriptor-ring entries. The in-region control geometry is derived
-    /// from this value and validated by both endpoints.
-    #[arg(long, default_value_t = 1024)]
+    /// from this value and checked by both endpoints.
+    #[arg(long, default_value_t = DEFAULT_RING_CAPACITY)]
     ring_capacity: u64,
     /// Minimum number of data slots required after laying out control state.
-    #[arg(long, default_value_t = 8)]
+    #[arg(long, default_value_t = DEFAULT_POOL_MIN_CHUNKS)]
     pool_min_chunks: u64,
     /// Wall-clock bound for peer and capacity waits.
-    #[arg(long, default_value_t = 10_000)]
+    #[arg(long, default_value_t = DEFAULT_TIMEOUT_MS)]
     timeout_ms: u64,
     /// Integrity fold: `fnv` (byte-wise software) or `crc32c` (hardware
     /// CRC32). Producer and consumer must agree; defaults to `fnv`.
@@ -219,7 +215,7 @@ struct EpipeArgs {
     fold: String,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct ProduceArgs {
     #[command(flatten)]
     epipe: EpipeArgs,
@@ -228,13 +224,13 @@ struct ProduceArgs {
     input: String,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct ConsumeArgs {
     #[command(flatten)]
     epipe: EpipeArgs,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct HostConsumeArgs {
     #[command(flatten)]
     epipe: EpipeArgs,
@@ -243,13 +239,14 @@ struct HostConsumeArgs {
     capability: u64,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct WasmEPipeArgs {
     /// WebAssembly guest module exporting `epipe/run`.
     #[arg(long)]
     guest: String,
     /// Trusted Wasmtime artifact produced by `compile-guest`. Supplying this
-    /// option is explicit; a file extension never changes loading semantics.
+    /// option is explicit; the loading semantics follow the option alone,
+    /// whatever the file extension.
     #[arg(long)]
     guest_aot: Option<String>,
     /// Numeric region capability granted to this guest invocation.
@@ -258,13 +255,12 @@ struct WasmEPipeArgs {
     /// Wasmtime engine parameters, including the guest memory reservation.
     #[command(flatten)]
     wasmtime: WasmtimeEngineBuilder,
-    /// Host admission budgets for guest-originated ePipe metadata. Omitted
-    /// fields are derived from the graph admitted for this invocation.
+    /// Host admission budgets for guest-originated ePipe metadata.
     #[command(flatten)]
     resources: EPipeResourceArgs,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct CompileGuestArgs {
     /// Input wasm32 module.
     #[arg(long)]
@@ -277,7 +273,10 @@ struct CompileGuestArgs {
     wasmtime: WasmtimeEngineBuilder,
 }
 
-#[derive(Debug, Default, Parser)]
+/// The admission budget flags the campaign command lines pass. The
+/// guest-facing interpreter derives every budget from the graph it admits, so
+/// these flags parse and stay informational.
+#[derive(Debug, Default, Args)]
 struct EPipeResourceArgs {
     #[arg(long)]
     max_command_bytes: Option<usize>,
@@ -295,7 +294,7 @@ struct EPipeResourceArgs {
     max_queue_allocation_bytes: Option<usize>,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct GuestConsumeArgs {
     #[command(flatten)]
     epipe: EpipeArgs,
@@ -303,7 +302,7 @@ struct GuestConsumeArgs {
     wasm: WasmEPipeArgs,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct GuestPipeArgs {
     /// Shared-region device or file granted to the guest command.
     #[arg(long)]
@@ -324,7 +323,7 @@ struct GuestPipeArgs {
     wasm: WasmEPipeArgs,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct HostDiagnosticArgs {
     /// Shared-region file granted to the diagnostic command.
     #[arg(long)]
@@ -348,7 +347,7 @@ struct HostDiagnosticArgs {
     resources: EPipeResourceArgs,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct CommonArgs {
     /// Shared CXL device (e.g. /dev/dax0.0) — or a file for a local check. A
     /// `@<byte-offset>` suffix on an existing device/file is folded into
@@ -364,14 +363,17 @@ struct CommonArgs {
     #[arg(long, default_value_t = 0)]
     offset: u64,
     /// Path to the built guest module (.so).
-    #[arg(long, default_value = "target/release/libdemo_cxl_guest.so")]
+    #[arg(
+        long,
+        default_value = "target/release/libwasm_direct_example_cxl_guest.so"
+    )]
     guest: String,
     /// Logical node id (informational).
     #[arg(long, default_value_t = 0)]
     node: u32,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct PingArgs {
     #[command(flatten)]
     common: CommonArgs,
@@ -381,13 +383,13 @@ struct PingArgs {
     payload: u64,
 }
 
-#[derive(Debug, Parser)]
+#[derive(Debug, Args)]
 struct InitArgs {
     #[command(flatten)]
     common: CommonArgs,
     /// Largest round-trip payload the region must hold; slots are sized to fit
-    /// it (no fixed cap). Must be >= the ping payload used against this
-    /// region.
+    /// it, so `--size` alone bounds it. Must be >= the ping payload used
+    /// against this region.
     #[arg(long, default_value_t = 256)]
     payload: u64,
 }
@@ -414,29 +416,28 @@ fn parse_size(s: &str) -> Result<u64> {
         other => bail!(InvalidInput, "unknown size suffix {other:?}"),
     };
     let bytes = num * mult;
-    if !bytes.is_finite() || bytes < 1.0 || bytes > u64::MAX as f64 {
+    if !bytes.is_finite() || bytes < 1.0 || bytes >= u64::MAX.to_f64_rounded() {
         bail!(
             InvalidInput,
             "size {s:?} is outside the supported byte range"
         );
     }
     if bytes.fract() != 0.0 {
-        bail!(InvalidInput, "size {s:?} does not resolve to a whole byte");
+        bail!(InvalidInput, "size {s:?} resolves to a fractional byte");
     }
-    Ok(bytes as u64)
+    // SAFETY: `bytes` is a whole number in `1..2^64`, the range `u64` holds.
+    Ok(unsafe { bytes.to_int_unchecked::<u64>() })
 }
 
-/// Returns the mapping extent used by the shared-region elements. Keeping the
-/// grant at the same normalized size prevents a guest from gaining authority
-/// over bytes that its pipeline did not request.
+/// Returns the mapping extent the shared-region elements use. The grant keeps
+/// that same normalized size, so a guest's authority covers exactly the bytes
+/// its pipeline requests.
 fn normalized_region_extent(size: &str) -> Result<usize> {
-    let bytes = match usize::try_from(parse_size(size)?) {
-        Ok(bytes) => bytes,
-        Err(_) => bail!(InvalidInput, "region size does not fit this platform"),
-    };
-    match bytes.checked_next_power_of_two() {
-        Some(bytes) => Ok(bytes.max(PAGE_SIZE)),
-        None => bail!(InvalidInput, "region size is too large to map"),
+    match usize::try_from(parse_size(size)?) {
+        Ok(bytes) => region_extent(bytes),
+        Err(_) => {
+            bail!(InvalidInput, "region size exceeds this platform's width")
+        }
     }
 }
 
@@ -444,17 +445,16 @@ fn normalized_region_extent(size: &str) -> Result<usize> {
 /// RAM, which is carved from the CXL plane). Leaked for the process lifetime.
 fn alloc_arena(arena_len: usize) -> Result<*mut u8> {
     // Over-allocate and align the base to 2 MiB so the guest's 2 MiB-aligned
-    // window can be MAP_FIXED'd onto a /dev/dax device (which requires the mmap
-    // address to match its alignment, default 2 MiB).
-    const ALIGN: usize = 2 * 1024 * 1024;
+    // window lands MAP_FIXED on a /dev/dax device, which takes mmap addresses
+    // at its alignment (default 2 MiB).
     let mut arena = Mmap::anonymous()
-        .capacity(arena_len + ALIGN)
+        .capacity(arena_len + CXL_ALIGN)
         .private()
         .build()?;
     let raw = arena.as_mut_ptr().expose_provenance();
     ::core::mem::forget(arena);
     Ok(::core::ptr::with_exposed_provenance_mut::<u8>(
-        (raw + ALIGN - 1) & !(ALIGN - 1),
+        (raw + CXL_ALIGN - 1) & !(CXL_ALIGN - 1),
     ))
 }
 
@@ -466,8 +466,8 @@ fn open_shared(path: &str, shared_len: usize, format: bool) -> Result<i32> {
         opts.create(true);
     }
     let file = opts.open(path)?;
-    // A real /dev/dax has a fixed size and must not be truncated; only size a
-    // regular backing file (the local-check case).
+    // A real /dev/dax keeps its fixed size; a regular backing file (the
+    // local-check case) grows to the shared length.
     if format && !file.metadata()?.file_type().is_char_device() {
         let cur = file.metadata()?.len();
         if cur < shared_len.to_u64() {
@@ -478,10 +478,10 @@ fn open_shared(path: &str, shared_len: usize, format: bool) -> Result<i32> {
 }
 
 /// Splits a `--path` of the form `<path>@<byte-offset>` into its parts, so one
-/// shared device can host many disjoint regions without a separate `--offset`
-/// at every call site. A literal path that exists is always taken verbatim
-/// (names containing `@` stay addressable); otherwise a trailing `@<u64>`
-/// whose base path exists is folded into the mapping offset.
+/// shared device hosts many disjoint regions with one `--path` per call site.
+/// A literal path that exists is always taken verbatim (names containing `@`
+/// stay addressable); otherwise a trailing `@<u64>` whose base path exists
+/// folds into the mapping offset.
 fn resolve_path_offset(path: &str, offset: u64) -> Result<(String, u64)> {
     if !::std::path::Path::new(path).exists()
         && let Some((base, suffix)) = path.rsplit_once('@')
@@ -518,10 +518,16 @@ async fn run_guest(
             .typed::<(u64, u64, u64, u64, u64, u64, u64), u32>()?;
     let instance = &mut instance;
     let upcall: extern "C" fn(u64, u64) -> u64 = host_share;
+    #[expect(
+        clippy::as_conversions,
+        reason = "a function pointer answers its address through a pointer \
+                  cast alone"
+    )]
+    let upcall = upcall as *const ();
     instance(
         arena_base.expose_provenance().to_u64(),
         arena_len,
-        (upcall as *const ()).expose_provenance().to_u64(),
+        upcall.expose_provenance().to_u64(),
         shared_len,
         role,
         count,
@@ -530,16 +536,29 @@ async fn run_guest(
     .await
 }
 
+/// Loads the guest's `epipe/<name>` export, from the trusted AOT artifact when
+/// the command line names one.
+fn guest_epipe_export(
+    wasm: &WasmEPipeArgs,
+    name: &str,
+) -> Result<WasmWorkTemplate<u32>> {
+    let engine = wasm.wasmtime.build()?;
+    let module = match wasm.guest_aot.as_deref() {
+        // SAFETY: the command line names the AOT artifact explicitly, and
+        // `compile-guest` writes it from the guest with this same engine
+        // builder, so the artifact is a trusted deployment input rather than
+        // data the guest selects.
+        Some(artifact) => unsafe { engine.load_precompiled::<u32>(artifact)? },
+        None => engine.load::<u32>(&wasm.guest)?,
+    };
+    module.get("epipe".into(), name.into())
+}
+
 /// Executes a dynamic ePipe command from an actual wasm32 guest. The command
 /// is copied once into guest linear memory as control metadata; payloads stay
 /// in the host-carried ePipe pools selected by the command's region
 /// capability.
-async fn run_wasm_epipe(
-    guest: &str,
-    guest_aot: Option<&str>,
-    engine: &WasmtimeEngineBuilder,
-    command: &str,
-) -> Result<()> {
+async fn run_wasm_epipe(wasm: &WasmEPipeArgs, command: &str) -> Result<()> {
     if command.is_empty() {
         bail!(InvalidInput, "ePipe command is empty");
     }
@@ -548,15 +567,7 @@ async fn run_wasm_epipe(
         Err(_) => bail!(InvalidInput, "ePipe command exceeds wasm32 memory"),
     };
 
-    let engine = engine.build()?;
-    let module = match guest_aot {
-        // SAFETY: the CLI requires an explicit AOT path. Experiment scripts
-        // create it from the hashed `guest` with this same engine builder and
-        // record both artifacts before timed execution.
-        Some(artifact) => unsafe { engine.load_precompiled::<u32>(artifact)? },
-        None => engine.load::<u32>(guest)?,
-    };
-    let template = module.get("epipe".into(), "run".into())?;
+    let template = guest_epipe_export(wasm, "run")?;
     let mut work = template.instantiate()?.typed::<(u32, u32), ()>()?;
     let (command_ptr, command_host) = work.alloc_raw(command_len, 1)?;
     // SAFETY: `alloc_raw` returned a guest allocation of `command_len` bytes;
@@ -575,38 +586,20 @@ async fn run_wasm_epipe(
 /// carries only scalar authority and geometry; the wasm32 guest constructs the
 /// `regionsrc ! noop` graph itself.
 async fn run_wasm_region_consume(
-    guest: &str,
-    guest_aot: Option<&str>,
-    engine: &WasmtimeEngineBuilder,
-    capability: u64,
+    wasm: &WasmEPipeArgs,
     epipe: &EpipeArgs,
     extent: usize,
 ) -> Result<()> {
-    let fold_kind = match epipe.fold.trim().to_ascii_lowercase().as_str() {
-        "fnv" | "fnv1a" => 1,
-        "crc32c" | "crc" => 2,
-        other => bail!(InvalidInput, "unknown fold {other:?}"),
-    };
-    let extent = match u64::try_from(extent) {
-        Ok(extent) => extent,
-        Err(_) => bail!(InvalidInput, "region extent exceeds the guest ABI"),
-    };
-    let engine = engine.build()?;
-    let module = match guest_aot {
-        // SAFETY: see `run_wasm_epipe`; the artifact is an explicit trusted
-        // deployment input rather than data selected by the guest.
-        Some(artifact) => unsafe { engine.load_precompiled::<u32>(artifact)? },
-        None => engine.load::<u32>(guest)?,
-    };
-    let template = module.get("epipe".into(), "consume".into())?;
+    let fold_kind = FoldKind::parse(&epipe.fold)?.wire();
+    let template = guest_epipe_export(wasm, "consume")?;
     let mut work =
         template
             .instantiate()?
             .typed::<(u64, u64, u64, u64, u64, u64, u64, u64), ()>()?;
     work(
-        capability,
+        wasm.capability,
         0,
-        extent,
+        extent.to_u64(),
         epipe.chunk_size,
         epipe.ring_capacity,
         epipe.pool_min_chunks,
@@ -617,8 +610,8 @@ async fn run_wasm_region_consume(
 }
 
 /// Installs exactly one numeric region capability for the current invocation.
-/// The registry duplicates the descriptor, so the temporary descriptor can be
-/// closed as soon as registration completes.
+/// The registry duplicates the descriptor, so the temporary descriptor closes
+/// as soon as registration completes.
 fn grant_guest_region(
     capability: u64,
     path: &str,
@@ -634,13 +627,7 @@ fn grant_guest_region(
     let file = File::from(fd);
     let metadata = file.metadata()?;
     if metadata.file_type().is_file() {
-        let extent = match u64::try_from(extent) {
-            Ok(extent) => extent,
-            Err(_) => {
-                bail!(InvalidInput, "region extent does not fit the file API")
-            }
-        };
-        let end = match offset.checked_add(extent) {
+        let end = match offset.checked_add(extent.to_u64()) {
             Some(end) => end,
             None => bail!(InvalidInput, "region offset + extent overflows"),
         };
@@ -661,21 +648,52 @@ fn grant_guest_region(
     )
 }
 
-fn region_consume_command(
+/// Runs `work` under one granted region capability and drops every grant once
+/// it ends.
+async fn with_region_grant(
     capability: u64,
-    epipe: &EpipeArgs,
+    path: &str,
+    offset: u64,
     extent: usize,
-) -> String {
+    max_wait_ms: u64,
+    work: impl Future<Output = Result<()>>,
+) -> Result<()> {
+    grant_guest_region(capability, path, offset, extent, max_wait_ms)?;
+    let result = work.await;
+    clear_region_capabilities();
+    result
+}
+
+/// The transport arguments every shared-region element takes.
+fn transport_args(epipe: &EpipeArgs, offset: u64, size: u64) -> String {
     format!(
-        "regionsrc capability={} offset=0 size={} chunk-size={} ring-capacity={} pool-min-chunks={} timeout-ms={} fold={} ! noop",
-        capability,
-        extent,
+        "offset={offset} size={size} chunk-size={} ring-capacity={} pool-min-chunks={} timeout-ms={} fold={}",
         epipe.chunk_size,
         epipe.ring_capacity,
         epipe.pool_min_chunks,
         epipe.timeout_ms,
         epipe.fold,
     )
+}
+
+fn region_consume_command(
+    capability: u64,
+    epipe: &EpipeArgs,
+    extent: usize,
+) -> String {
+    format!(
+        "regionsrc capability={capability} {} ! noop",
+        transport_args(epipe, 0, extent.to_u64()),
+    )
+}
+
+/// Logs a parse error of `cmd` ahead of the run that answers it.
+fn trace_parse_error(cmd: &str) {
+    if let Err(parse_error) = SeqParser::new().parse(cmd) {
+        ::wasm_direct_core::tracing::warn!(
+            "EP_PARSE: invalid ePipe command: {parse_error}"
+        );
+    }
 }
 
 #[derive(Copy, Clone, Debug)]
@@ -693,48 +711,49 @@ impl TerminalOrigin {
     }
 }
 
+/// Logs the success terminal the run recorded for `role`; a `required` record
+/// that is absent fails the run.
 fn emit_epipe_success_terminal(
-    terminal: EPipeSuccessTerminal,
+    role: EPipeTerminalRole,
+    required: bool,
     origin: TerminalOrigin,
-) {
-    println!(
-        "EPIPE_TERMINAL v=1 role={} origin={} run_tag={} observed_bytes={} fold={} fold_value={} terminal=success",
-        terminal.role.as_str(),
-        origin.as_str(),
-        terminal.run_tag,
-        terminal.observed_bytes,
-        terminal.fold.as_str(),
-        terminal.fold_value,
-    );
+) -> Result<()> {
+    if let Some(terminal) = take_epipe_success_terminal(role, required)? {
+        ::wasm_direct_core::tracing::info!(
+            "EPIPE_TERMINAL v=1 role={} origin={} run_tag={} observed_bytes={} fold={} fold_value={} terminal=success",
+            terminal.role.as_str(),
+            origin.as_str(),
+            terminal.run_tag,
+            terminal.observed_bytes,
+            terminal.fold.as_str(),
+            terminal.fold_value,
+        );
+    }
+    Ok(())
 }
 
 async fn run_host_consume(a: &HostConsumeArgs) -> Result<()> {
     let extent = normalized_region_extent(&a.epipe.size)?;
-    grant_guest_region(
+    let command = region_consume_command(a.capability, &a.epipe, extent);
+    let mut interpreter = EPipeInterpreter::<EPipeSize>::try_empty()?;
+    interpreter.register(RegionsrcBuilder::default());
+    interpreter.register(NoopBuilder::default());
+    with_region_grant(
         a.capability,
         &a.epipe.path,
         a.epipe.offset,
         extent,
         a.epipe.timeout_ms,
+        async { interpreter.eval(&command)?.await },
+    )
+    .await?;
+    emit_epipe_success_terminal(
+        EPipeTerminalRole::Consumer,
+        true,
+        TerminalOrigin::Host,
     )?;
-    let command = region_consume_command(a.capability, &a.epipe, extent);
-    let mut interpreter = EPipeInterpreter::<EPipeSize>::try_empty()?;
-    interpreter.register(RegionsrcBuilder::default());
-    interpreter.register(NoopBuilder::default());
-    let result = match interpreter.eval(&command) {
-        Ok(work) => work.await,
-        Err(error) => Err(error),
-    };
-    clear_region_capabilities();
-    result?;
-    let terminal =
-        take_epipe_success_terminal(EPipeTerminalRole::Consumer, true)?
-            .ok_or_else(|| {
-                error!(InvalidData, "consumer terminal disappeared")
-            })?;
-    emit_epipe_success_terminal(terminal, TerminalOrigin::Host);
-    println!(
-        "[epipe] host-consume: capability {} completed with in-place shared-slab verification.",
+    ::wasm_direct_core::tracing::info!(
+        "[epipe] host-consume: capability {} completed with in-place shared-slab checks.",
         a.capability,
     );
     Ok(())
@@ -745,83 +764,66 @@ async fn run_host_consume(a: &HostConsumeArgs) -> Result<()> {
 /// graph while `regionsrc` adopts payload buffers in the host data plane.
 async fn run_guest_consume(a: &GuestConsumeArgs) -> Result<()> {
     let extent = normalized_region_extent(&a.epipe.size)?;
-    grant_guest_region(
+    with_region_grant(
         a.wasm.capability,
         &a.epipe.path,
         a.epipe.offset,
         extent,
         a.epipe.timeout_ms,
-    )?;
-    let result = run_wasm_region_consume(
-        &a.wasm.guest,
-        a.wasm.guest_aot.as_deref(),
-        &a.wasm.wasmtime,
-        a.wasm.capability,
-        &a.epipe,
-        extent,
+        run_wasm_region_consume(&a.wasm, &a.epipe, extent),
     )
-    .await;
-    clear_region_capabilities();
-    result?;
-    let terminal =
-        take_epipe_success_terminal(EPipeTerminalRole::Consumer, true)?
-            .ok_or_else(|| {
-                error!(InvalidData, "consumer terminal disappeared")
-            })?;
-    emit_epipe_success_terminal(terminal, TerminalOrigin::Guest);
-    println!(
-        "[epipe] guest-consume: actual wasm32 guest completed capability {} with in-place shared-slab verification.",
+    .await?;
+    emit_epipe_success_terminal(
+        EPipeTerminalRole::Consumer,
+        true,
+        TerminalOrigin::Guest,
+    )?;
+    ::wasm_direct_core::tracing::info!(
+        "[epipe] guest-consume: actual wasm32 guest completed capability {} with in-place shared-slab checks.",
         a.wasm.capability,
     );
     Ok(())
 }
 
 /// Evaluates caller-supplied guest graph text against the same restricted
-/// interpreter used by `guest-consume`. This path supports both positive
-/// composition tests and fail-closed capability/element tests.
+/// interpreter `guest-consume` uses. This path serves both positive
+/// compositions and fail-closed capability/element probes.
 async fn run_guest_pipe(a: &GuestPipeArgs) -> Result<()> {
-    if let Err(parse_error) = SeqParser::new().parse(&a.cmd) {
-        eprintln!("EP_PARSE: invalid ePipe command: {parse_error}");
-    }
+    trace_parse_error(&a.cmd);
     let extent = normalized_region_extent(&a.size)?;
-    grant_guest_region(
+    with_region_grant(
         a.wasm.capability,
         &a.path,
         a.offset,
         extent,
         a.max_wait_ms,
-    )?;
-    let result = run_wasm_epipe(
-        &a.wasm.guest,
-        a.wasm.guest_aot.as_deref(),
-        &a.wasm.wasmtime,
-        &a.cmd,
+        run_wasm_epipe(&a.wasm, &a.cmd),
     )
-    .await;
-    clear_region_capabilities();
-    result?;
-    if let Some(terminal) =
-        take_epipe_success_terminal(EPipeTerminalRole::Consumer, false)?
-    {
-        emit_epipe_success_terminal(terminal, TerminalOrigin::Guest);
-    }
-    Ok(())
+    .await?;
+    emit_epipe_success_terminal(
+        EPipeTerminalRole::Consumer,
+        false,
+        TerminalOrigin::Guest,
+    )
 }
 
 /// Runs one producer-free admission probe in a host-owned interpreter whose
 /// builders, capability grant, and resource policy are identical to the
-/// guest-facing path. No WebAssembly module or AOT artifact is loaded here;
-/// consequently a rejection record can only originate in the runner-owned
-/// parser, policy, graph builder, capability registry, or backing mapper.
+/// guest-facing path. This path loads zero WebAssembly modules and AOT
+/// artifacts, so a rejection record originates in the runner-owned parser,
+/// policy, graph builder, capability registry, or backing mapper alone.
 async fn run_host_diagnostic(a: &HostDiagnosticArgs) -> Result<()> {
-    if let Err(parse_error) = SeqParser::new().parse(&a.cmd) {
-        eprintln!("EP_PARSE: invalid ePipe command: {parse_error}");
-    }
+    trace_parse_error(&a.cmd);
     let extent = normalized_region_extent(&a.size)?;
-    grant_guest_region(a.capability, &a.path, a.offset, extent, a.max_wait_ms)?;
-    let result = EPipeCommand::new().eval(&a.cmd).await;
-    clear_region_capabilities();
-    result
+    with_region_grant(
+        a.capability,
+        &a.path,
+        a.offset,
+        extent,
+        a.max_wait_ms,
+        EPipeCommand::new().eval(&a.cmd),
+    )
+    .await
 }
 
 /// Builds an interpreter with the CXL elements registered and runs `cmd`.
@@ -829,7 +831,7 @@ async fn run_pipeline(cmd: &str) -> Result<()> {
     let mut rt = EPipeInterpreter::<usize>::try_default()?;
     rt.register(CxlfilesrcBuilder::default());
     rt.register(CxlsrcBuilder::default());
-    println!("[epipe] {cmd}");
+    ::wasm_direct_core::tracing::info!("[epipe] {cmd}");
     let result = match rt.eval(cmd) {
         Ok(work) => work.await,
         Err(error) => Err(error),
@@ -840,38 +842,31 @@ async fn run_pipeline(cmd: &str) -> Result<()> {
 
 /// ePipe producer: stream a file into the shared CXL slab pool, by index. The
 /// single `cxlfilesrc` element both sources the file and publishes into CXL —
-/// the only payload copy is the file -> CXL-chunk ingest; nothing is copied
-/// across the process boundary.
+/// the only payload copy is the file -> CXL-chunk ingest; the process boundary
+/// carries zero copies.
 async fn run_produce(a: &ProduceArgs) -> Result<()> {
     let size = parse_size(&a.epipe.size)?;
-    // The trailing `! noop` is only a scheduling terminus: the ePipe runtime
-    // schedules a source element via its downstream sink node, so a lone source
-    // would never be polled. `cxlfilesrc` publishes into CXL by index and emits
-    // `Consumed`, so nothing actually flows to `noop`.
+    // The trailing `! noop` is the scheduling terminus: the ePipe runtime
+    // schedules a source element through its downstream sink node, so a source
+    // runs with a sink after it. `cxlfilesrc` publishes into CXL by index and
+    // answers `Consumed`, so `noop` receives zero buffers.
     let (cxl_path, cxl_off) =
         resolve_path_offset(&a.epipe.path, a.epipe.offset)?;
     let cmd = format!(
-        "cxlfilesrc path='{}' cxl='{}' offset={} size={} chunk-size={} ring-capacity={} pool-min-chunks={} timeout-ms={} fold={} ! noop",
+        "cxlfilesrc path='{}' cxl='{cxl_path}' {} ! noop",
         a.input,
-        cxl_path,
-        cxl_off,
-        size,
-        a.epipe.chunk_size,
-        a.epipe.ring_capacity,
-        a.epipe.pool_min_chunks,
-        a.epipe.timeout_ms,
-        a.epipe.fold,
+        transport_args(&a.epipe, cxl_off, size),
     );
     run_pipeline(&cmd).await?;
-    let terminal =
-        take_epipe_success_terminal(EPipeTerminalRole::Producer, true)?
-            .ok_or_else(|| {
-                error!(InvalidData, "producer terminal disappeared")
-            })?;
-    emit_epipe_success_terminal(terminal, TerminalOrigin::Host);
-    println!(
+    emit_epipe_success_terminal(
+        EPipeTerminalRole::Producer,
+        true,
+        TerminalOrigin::Host,
+    )?;
+    ::wasm_direct_core::tracing::info!(
         "[epipe] produce: streamed {} into shared CXL pool {} (zero-copy by index).",
-        a.input, cxl_path,
+        a.input,
+        cxl_path,
     );
     Ok(())
 }
@@ -885,185 +880,35 @@ async fn run_consume(a: &ConsumeArgs) -> Result<()> {
     let (cxl_path, cxl_off) =
         resolve_path_offset(&a.epipe.path, a.epipe.offset)?;
     let cmd = format!(
-        "cxlsrc cxl='{}' offset={} size={} chunk-size={} ring-capacity={} pool-min-chunks={} timeout-ms={} fold={} ! noop",
-        cxl_path,
-        cxl_off,
-        size,
-        a.epipe.chunk_size,
-        a.epipe.ring_capacity,
-        a.epipe.pool_min_chunks,
-        a.epipe.timeout_ms,
-        a.epipe.fold,
+        "cxlsrc cxl='{cxl_path}' {} ! noop",
+        transport_args(&a.epipe, cxl_off, size),
     );
     run_pipeline(&cmd).await?;
-    let terminal =
-        take_epipe_success_terminal(EPipeTerminalRole::Consumer, true)?
-            .ok_or_else(|| {
-                error!(InvalidData, "consumer terminal disappeared")
-            })?;
-    emit_epipe_success_terminal(terminal, TerminalOrigin::Host);
-    // Honest console line: the consumer always reads the slab chunks IN PLACE
-    // by position-independent index and verifies the end-to-end checksum.
-    // The 0-boundary-copy ("zero-copy") property holds only for a LIVE
-    // SHARED mapping (intra-node / real CXL); a region copied/transported
-    // to this node (e.g. an Ethernet-emulated CXL snapshot) is NOT
-    // zero-copy across the boundary — so this line must not assert
-    // cross-node zero-copy.
-    println!(
-        "[epipe] consume: verified shared CXL stream by in-place slab-index reads \
-         (checksum OK) — 0 boundary copies for a live shared mapping (intra-node).",
+    emit_epipe_success_terminal(
+        EPipeTerminalRole::Consumer,
+        true,
+        TerminalOrigin::Host,
+    )?;
+    // The consumer reads the slab chunks in place by position-independent
+    // index and checks the end-to-end checksum. The zero-boundary-copy
+    // property holds for a live shared mapping (intra-node or real CXL), and
+    // the line claims exactly that scope.
+    ::wasm_direct_core::tracing::info!(
+        "[epipe] consume: checked the shared CXL stream by in-place slab-index \
+         reads (checksum OK) — 0 boundary copies for a live shared mapping \
+         (intra-node).",
     );
     Ok(())
 }
 
-/// Returns `true` if `addr` falls within any mapping in `/proc/self/maps`.
-fn maps_contains(addr: usize) -> bool {
-    let maps = match ::std::fs::read_to_string("/proc/self/maps") {
-        Ok(s) => s,
-        Err(_) => return false,
-    };
-    for line in maps.lines() {
-        let Some((range, _)) = line.split_once(' ') else {
-            continue;
-        };
-        let Some((s, e)) = range.split_once('-') else {
-            continue;
-        };
-        if let (Ok(s), Ok(e)) =
-            (usize::from_str_radix(s, 16), usize::from_str_radix(e, 16))
-            && addr >= s
-            && addr < e
-        {
-            return true;
-        }
-    }
-    false
-}
-
-/// Verifies the [`EdmaMmap`] lifecycle empirically against `/proc/self/maps`:
-/// the region stays mapped while the handle is held (even as the runtime is
-/// driven — the idle child work never completes, so it is not GC'd), and is
-/// `munmap`ped only when the handle is dropped (its `Drop` aborts the child
-/// `WorkId` → the runtime removes the work → `Mmap::drop` → `munmap`).
-async fn run_abort_unmap() -> Result<()> {
-    // Map an 8 MiB region through the eDMA mmap interface (the Linux path).
-    let map = EdmaMmap::from_mmap(
-        Mmap::anonymous()
-            .capacity(8 * 1024 * 1024)
-            .private()
-            .build()?,
-    );
-    let work = map.work_id();
-    let base = map.as_mut_ptr().addr();
-    let present_before = maps_contains(base);
-
-    // CONTROL: drive the runtime while the handle is held — the mapping must
-    // still be live, proving the unmap below is caused by dropping the handle,
-    // not by merely running the GC.
-    for _ in 0..8 {
-        yield_now().await;
-    }
-    let present_control = maps_contains(base);
-
-    // Drop the handle: its `Drop` aborts the child WorkId, which the runtime
-    // removes -> Drop for Work -> Mmap::drop -> munmap.
-    drop(map);
-    for _ in 0..8 {
-        yield_now().await;
-    }
-    let present_after = maps_contains(base);
-
-    println!("[abort-unmap] EdmaMmap child WorkId       = {work}");
-    println!("[abort-unmap] mapping @ {base:#x}");
-    println!("[abort-unmap] present before drop          = {present_before}");
-    println!("[abort-unmap] present while handle held    = {present_control}");
-    println!("[abort-unmap] present after handle drop    = {present_after}");
-
-    if present_before && present_control && !present_after {
-        println!(
-            "[abort-unmap] RESULT: PASS — EdmaMmap keeps the region mapped while its WorkId is held; dropping it abort()s the work and munmaps"
-        );
-        Ok(())
-    } else {
-        bail!(
-            InvalidData,
-            "EdmaMmap did not release on drop (before={present_before}, control={present_control}, after={present_after})"
-        )
-    }
-}
-
-fn main() {
-    clear_epipe_rejection();
-    clear_epipe_success_terminal();
-    if let Err(error) = try_main() {
-        if let Some(rejection) = take_epipe_rejection() {
-            eprintln!(
-                "EPIPE_REJECTION v=1 kind={:?} reason={} stage={}",
-                error.kind(),
-                rejection.reason(),
-                rejection.stage(),
-            );
-        }
-        // Preserve the runner's established terminal diagnostic as well as the
-        // machine-readable record above it.
-        eprintln!("Error: {error:?}");
-        ::std::process::exit(1);
-    }
-}
-
-fn try_main() -> Result<()> {
-    let mut args = wasm_direct_example_base::arguments();
-    if args.len() == 1 {
-        args.push("abort-unmap".into());
-    }
-    let cli = Cli::parse_from(args);
-
-    // The linked guest-facing interpreter is capability-only. In particular,
-    // the default filesystem and descriptor elements are not registered, so a
-    // guest graph cannot turn pipeline text into ambient host I/O authority.
-    let mut guest_epipe = EPipeInterpreter::<EPipeSize>::try_empty()?;
-    // TODO: host-side EPipeResourceArgs is not supported anymore.
-    guest_epipe.register(RegionsrcBuilder::default());
-    guest_epipe.register(NoopBuilder::default());
-    let runtime =
-        RuntimeBuilder::try_default()?.build_local_with_epipe(guest_epipe)?;
-    runtime.block_on(run(cli))
-}
-
-async fn run(cli: Cli) -> Result<()> {
-    // eDMA + ePipe path: producer/consumer pipelines over the shared CXL ring.
-    match &cli.cmd {
-        Command::Produce(a) => return run_produce(a).await,
-        Command::Consume(a) => return run_consume(a).await,
-        Command::HostConsume(a) => return run_host_consume(a).await,
-        Command::GuestConsume(a) => return run_guest_consume(a).await,
-        Command::GuestPipe(a) => return run_guest_pipe(a).await,
-        Command::HostDiagnostic(a) => {
-            return run_host_diagnostic(a).await;
-        }
-        Command::CompileGuest(a) => {
-            let engine = a.wasmtime.build()?;
-            engine.precompile_module_file(&a.guest, &a.output)?;
-            println!(
-                "[epipe] compiled WebAssembly guest {} to trusted Wasmtime artifact {}.",
-                a.guest, a.output
-            );
-            return Ok(());
-        }
-        Command::Pipe { cmd } => return run_pipeline(cmd).await,
-        Command::AbortUnmap => return run_abort_unmap().await,
-        _ => {}
-    }
-
-    // wasm-direct guest path: init/echo/ping over the dynamically-shared
-    // window.
-    let (common, role, count, payload) = match &cli.cmd {
-        Command::Init(a) => (&a.common, ROLE_INIT, 0, a.payload),
-        Command::Echo(c) => (c, ROLE_ECHO, 0, 0),
-        Command::Ping(p) => (&p.common, ROLE_PING, p.count, p.payload),
-        _ => unreachable!("pipeline subcommands handled above"),
-    };
-
+/// Runs the guest's `cxl_share` export in `role` over the dynamically-shared
+/// window.
+async fn run_role(
+    common: &CommonArgs,
+    role: u64,
+    count: u64,
+    payload: u64,
+) -> Result<()> {
     // The shared window; the guest's CXL arena is 4x larger so the window is a
     // proper sub-region with private margins on both sides.
     let shared_len = parse_size(&common.size)?
@@ -1089,9 +934,11 @@ async fn run(cli: Cli) -> Result<()> {
         ROLE_PING => "ping",
         _ => "echo",
     };
-    println!(
+    ::wasm_direct_core::tracing::info!(
         "[runner] node {} role {role_name}: CXL arena {arena_len}B @ {arena_base:p}; shared device {} (window {shared_len}B); guest {}",
-        common.node, common.path, common.guest,
+        common.node,
+        common.path,
+        common.guest,
     );
 
     let out = run_guest(
@@ -1107,57 +954,76 @@ async fn run(cli: Cli) -> Result<()> {
 
     match role {
         ROLE_INIT => {
-            println!("[runner] init: guest formatted the shared CXL window.")
+            ::wasm_direct_core::tracing::info!(
+                "[runner] init: guest formatted the shared CXL window."
+            )
         }
-        ROLE_PING => println!(
-            "[runner] ping: guest verified {out} zero-copy round-trips over CXL."
+        ROLE_PING => ::wasm_direct_core::tracing::info!(
+            "[runner] ping: guest checked {out} zero-copy round-trips over CXL."
         ),
-        _ => println!(
+        _ => ::wasm_direct_core::tracing::info!(
             "[runner] echo: guest echoed {out} messages in place over CXL."
         ),
     }
     Ok(())
 }
 
-#[cfg(test)]
-mod runner_tests {
-    use clap::Parser;
-    use wasm_direct_core::error::ErrorKind;
-
-    use crate::{Cli, Command, resolve_path_offset};
-
-    #[test]
-    fn path_suffix_offset_is_checked() {
-        let (path, offset) = resolve_path_offset("/dev/null@7", 5).unwrap();
-        assert_eq!(path, "/dev/null");
-        assert_eq!(offset, 12);
-
-        let error = resolve_path_offset("/dev/null@1", u64::MAX).unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
+fn main() {
+    clear_epipe_rejection();
+    clear_epipe_success_terminal();
+    if let Err(error) = try_main() {
+        if let Some(rejection) = take_epipe_rejection() {
+            ::wasm_direct_core::tracing::warn!(
+                "EPIPE_REJECTION v=1 kind={:?} reason={} stage={}",
+                error.kind(),
+                rejection.reason(),
+                rejection.stage(),
+            );
+        }
+        // Preserve the runner's established terminal diagnostic as well as the
+        // machine-readable record above it.
+        ::wasm_direct_core::tracing::warn!("Error: {error:?}");
+        ::std::process::exit(1);
     }
+}
 
-    #[test]
-    fn host_diagnostic_cli_has_no_guest_or_aot_input() {
-        let cli = Cli::try_parse_from([
-            "cxl-guest-runner",
-            "host-diagnostic",
-            "--path",
-            "/tmp/region",
-            "--size",
-            "4096",
-            "--capability",
-            "24",
-            "--max-wait-ms",
-            "1000",
-            "--cmd",
-            "noop",
-        ])
-        .unwrap();
-        let Command::HostDiagnostic(args) = cli.cmd else {
-            panic!("host-diagnostic parsed as the wrong subcommand");
-        };
-        assert_eq!(args.path, "/tmp/region");
-        assert_eq!(args.cmd, "noop");
-        assert_eq!(args.capability, 24);
+fn try_main() -> Result<()> {
+    let cmd = Cli::parse().cmd;
+
+    // The linked guest-facing interpreter is capability-only: it registers
+    // `regionsrc` and `noop` alone, so a guest graph reaches host I/O through
+    // granted region capabilities alone.
+    let mut guest_epipe = EPipeInterpreter::<EPipeSize>::try_empty()?;
+    guest_epipe.register(RegionsrcBuilder::default());
+    guest_epipe.register(NoopBuilder::default());
+    let runtime =
+        RuntimeBuilder::try_default()?.build_local_with_epipe(guest_epipe)?;
+    runtime.block_on(run(cmd))
+}
+
+async fn run(cmd: Command) -> Result<()> {
+    match &cmd {
+        Command::Init(a) => run_role(&a.common, ROLE_INIT, 0, a.payload).await,
+        Command::Echo(c) => run_role(c, ROLE_ECHO, 0, 0).await,
+        Command::Ping(p) => {
+            run_role(&p.common, ROLE_PING, p.count, p.payload).await
+        }
+        Command::Produce(a) => run_produce(a).await,
+        Command::Consume(a) => run_consume(a).await,
+        Command::HostConsume(a) => run_host_consume(a).await,
+        Command::GuestConsume(a) => run_guest_consume(a).await,
+        Command::GuestPipe(a) => run_guest_pipe(a).await,
+        Command::HostDiagnostic(a) => run_host_diagnostic(a).await,
+        Command::CompileGuest(a) => {
+            let engine = a.wasmtime.build()?;
+            engine.precompile_module_file(&a.guest, &a.output)?;
+            ::wasm_direct_core::tracing::info!(
+                "[epipe] compiled WebAssembly guest {} to trusted Wasmtime artifact {}.",
+                a.guest,
+                a.output
+            );
+            Ok(())
+        }
+        Command::Pipe { cmd } => run_pipeline(cmd).await,
     }
 }

@@ -1,6 +1,7 @@
 # CXL experiments
 
-Runs the socketpair round-trip demo. Additional binaries and hack/cxl-experiments scripts provide the existing CXL, TCP and RDMA experiments.
+Runs the socketpair round-trip demo. The runner builds and runs every CXL,
+TCP and shared-window experiment binary of this crate.
 
 ```sh
 just example cxl-experiments
@@ -19,5 +20,9 @@ just example cxl-experiments run capability --help
 just example cxl-experiments run rttbaseline 256 2000
 ```
 
-The retained shell entrypoint delegates these commands to the Rust runner.
-Legacy distributed orchestration and analysis scripts remain under `hack/cxl-experiments/`.
+Each measurement binary appends its result lines to the file its `--output`
+option names, standard output by default; `exp-foldpipe` appends its terminal
+records to the file `--records` names, standard error by default.
+`runner/config` holds the source-frozen configurations of the Primary and
+auxiliary campaigns, and `runner/src/native` holds the C sources of the
+two-node RDMA and TCP region emulation.

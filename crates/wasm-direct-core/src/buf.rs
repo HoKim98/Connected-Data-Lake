@@ -906,7 +906,8 @@ where
         let (prefix, _, suffix) = unsafe { value.align_to::<PageBuf>() };
 
         if prefix.is_empty() && suffix.is_empty() {
-            let (ptr, len, capacity, alloc) = value.into_raw_parts_with_alloc();
+            let (ptr, len, capacity, alloc) =
+                value.into_raw_parts_with_allocator();
             let inner = {
                 let ptr = ptr.cast();
                 let length = len.div_ceil(page::PAGE_SIZE);
@@ -930,7 +931,7 @@ where
     #[inline]
     fn from(value: PagedBytesMut<A>) -> Self {
         let PagedBytesMut { inner, len: length } = value;
-        let (ptr, _, capacity, alloc) = inner.into_raw_parts_with_alloc();
+        let (ptr, _, capacity, alloc) = inner.into_raw_parts_with_allocator();
         let capacity = capacity * page::PAGE_SIZE;
         unsafe { Vec::from_raw_parts_in(ptr.cast(), length, capacity, alloc) }
     }
@@ -1684,8 +1685,8 @@ cfg_select! {
             }
         }
         pub use self::mmap::{MmapDMABuf, TypedMmapDMABuf};
-    },
-    _ => {},
+    }
+    _ => {}
 }
 
 /// A DMA-capable and sliceable chunk of contiguous memory.

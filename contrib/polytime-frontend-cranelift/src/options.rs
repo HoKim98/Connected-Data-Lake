@@ -1,15 +1,17 @@
 //! Every tuning choice this frontend makes, named once.
 //!
 //! Nothing in the lowering spells a threshold, a width or a register number
-//! as a literal: each one is a field here, each field has a long flag, an
-//! environment variable and a default, and [`Options::default`] is the
-//! parser's own answer for an empty command line so the default is stated
-//! exactly once.
+//! as a literal: each one is a field here, and each field has a long flag, an
+//! environment variable a runner's own parser reads, and a default stated
+//! once in `consts.rs`. [`Options::default`] takes every field from those
+//! defaults and reads nothing else.
 
 use ::alloc::{string::String, vec::Vec};
 use ::clap::Parser;
 use ::cranelift_codegen::ir::UserExternalName;
 use ::polyasm_format::register::Register;
+
+use crate::consts::polysrc;
 
 /// One module symbol associated with a Cranelift external reference.
 #[derive(Clone, Debug)]
@@ -42,7 +44,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-isa",
         env = "POLYTIME_CRANELIFT_ISA",
-        default_value = crate::consts::ISA
+        default_value = crate::consts::polysrc::ISA
     )]
     pub isa: String,
 
@@ -50,7 +52,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-opt-level",
         env = "POLYTIME_CRANELIFT_OPT_LEVEL",
-        default_value = crate::consts::OPT_LEVEL
+        default_value = crate::consts::polysrc::OPT_LEVEL
     )]
     pub opt_level: String,
 
@@ -58,7 +60,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-verifier",
         env = "POLYTIME_CRANELIFT_VERIFIER",
-        default_value_t = crate::consts::VERIFIER
+        default_value_t = crate::consts::polysrc::VERIFIER
     )]
     pub verifier: bool,
 
@@ -66,7 +68,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-probestack",
         env = "POLYTIME_CRANELIFT_PROBESTACK",
-        default_value_t = crate::consts::PROBESTACK
+        default_value_t = crate::consts::polysrc::PROBESTACK
     )]
     pub probestack: bool,
 
@@ -74,7 +76,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-entry-record",
         env = "POLYTIME_CRANELIFT_ENTRY_RECORD",
-        default_value_t = crate::consts::ENTRY_RECORD
+        default_value_t = crate::consts::polysrc::ENTRY_RECORD
     )]
     pub entry_record: u32,
 
@@ -86,7 +88,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-memory-bytes",
         env = "POLYTIME_CRANELIFT_MEMORY_BYTES",
-        default_value_t = crate::consts::MEMORY_BYTES
+        default_value_t = crate::consts::polysrc::MEMORY_BYTES
     )]
     pub memory_bytes: u64,
 
@@ -94,7 +96,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-record-alignment",
         env = "POLYTIME_CRANELIFT_RECORD_ALIGNMENT",
-        default_value_t = crate::consts::RECORD_ALIGNMENT
+        default_value_t = crate::consts::polysrc::RECORD_ALIGNMENT
     )]
     pub record_alignment: u32,
 
@@ -102,7 +104,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-copy-word-bytes",
         env = "POLYTIME_CRANELIFT_COPY_WORD_BYTES",
-        default_value_t = crate::consts::COPY_WORD_BYTES
+        default_value_t = crate::consts::polysrc::COPY_WORD_BYTES
     )]
     pub copy_word_bytes: u32,
 
@@ -113,7 +115,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-unroll-limit",
         env = "POLYTIME_CRANELIFT_UNROLL_LIMIT",
-        default_value_t = crate::consts::UNROLL_LIMIT
+        default_value_t = crate::consts::polysrc::UNROLL_LIMIT
     )]
     pub unroll_limit: u64,
 
@@ -123,7 +125,7 @@ pub struct Options {
         long = "cranelift-result-register",
         env = "POLYTIME_CRANELIFT_RESULT_REGISTER",
         value_parser = parse_register,
-        default_value = crate::consts::RESULT_REGISTER
+        default_value = crate::consts::polysrc::RESULT_REGISTER
     )]
     pub result_register: Register,
 
@@ -135,7 +137,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-scratch-registers",
         env = "POLYTIME_CRANELIFT_SCRATCH_REGISTERS",
-        default_value_t = crate::consts::SCRATCH_REGISTERS
+        default_value_t = crate::consts::polysrc::SCRATCH_REGISTERS
     )]
     pub scratch_registers: u8,
 
@@ -147,7 +149,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-alias-region",
         env = "POLYTIME_CRANELIFT_ALIAS_REGION",
-        default_value = crate::consts::ALIAS_REGION
+        default_value = crate::consts::polysrc::ALIAS_REGION
     )]
     pub alias_region: String,
 
@@ -155,7 +157,7 @@ pub struct Options {
     #[arg(
         long = "cranelift-notrap-accesses",
         env = "POLYTIME_CRANELIFT_NOTRAP_ACCESSES",
-        default_value_t = crate::consts::NOTRAP_ACCESSES
+        default_value_t = crate::consts::polysrc::NOTRAP_ACCESSES
     )]
     pub notrap_accesses: bool,
 }
@@ -163,6 +165,23 @@ pub struct Options {
 impl Default for Options {
     #[inline]
     fn default() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
+        Self {
+            symbols: Vec::new(),
+            isa: String::from(polysrc::ISA),
+            opt_level: String::from(polysrc::OPT_LEVEL),
+            verifier: polysrc::VERIFIER,
+            probestack: polysrc::PROBESTACK,
+            entry_record: polysrc::ENTRY_RECORD,
+            memory_bytes: polysrc::MEMORY_BYTES,
+            record_alignment: polysrc::RECORD_ALIGNMENT,
+            copy_word_bytes: polysrc::COPY_WORD_BYTES,
+            unroll_limit: polysrc::UNROLL_LIMIT,
+            result_register: parse_register(polysrc::RESULT_REGISTER).expect(
+                "the default result register names a register of the file",
+            ),
+            scratch_registers: polysrc::SCRATCH_REGISTERS,
+            alias_region: String::from(polysrc::ALIAS_REGION),
+            notrap_accesses: polysrc::NOTRAP_ACCESSES,
+        }
     }
 }

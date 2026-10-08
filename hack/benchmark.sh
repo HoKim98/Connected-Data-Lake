@@ -22,30 +22,9 @@ SLEEP_SEC="3"
 
 PID_STORE=''
 
-function create_bucket() {
-    # Parse arguments
-    declare -g args_create=(
-        's3cmd' 'mb' "s3://${BENCHMARK_BUCKET}"
-        '--no-ssl'
-        '--host' "${BENCHMARK_IP}:${BENCHMARK_PORT}"
-        '--host-bucket' "${BENCHMARK_IP}:${BENCHMARK_PORT}"
-        '--access_key' "${AWS_ACCESS_KEY_ID}"
-        '--secret_key' "${AWS_SECRET_ACCESS_KEY}"
-        '--region' "${AWS_REGION}"
-        '--force'
-        '--quiet'
-        '--recursive'
-    )
-
-    # Execute
-    local cmd="${args_create[@]}"
-    echo "\$ ${cmd}"
-    ${cmd} || true
-}
-
+# Removes the benchmark bucket with every object in it.
 function cleanup_bucket() {
-    # Parse arguments
-    declare -g args_cleanup=(
+    local cmd=(
         's3cmd' 'rb' "s3://${BENCHMARK_BUCKET}"
         '--no-ssl'
         '--host' "${BENCHMARK_IP}:${BENCHMARK_PORT}"
@@ -59,9 +38,22 @@ function cleanup_bucket() {
     )
 
     # Execute
-    cmd="${args_cleanup[@]}"
-    echo "\$ ${cmd}"
-    ${cmd} || true
+    echo "\$ ${cmd[*]}"
+    "${cmd[@]}" || true
+}
+
+# Succeeds when the operation kind of the current run carries an object size.
+function sized() {
+    [ "${kind}" == 'get' ] || [ "${kind}" == 'put' ]
+}
+
+# Prints the output path of the current run without its extension.
+function run_stem() {
+    local stem="${base_dir}/${storage}-${kind}-d${duration}-c${concurrent}"
+    if sized; then
+        stem="${stem}-s${size}"
+    fi
+    printf '%s' "${stem}"
 }
 
 function start_object_store() {
@@ -81,7 +73,7 @@ function start_object_store() {
             ;;
         'minio')
             if ! which minio >/dev/null; then
-                echo "* ERROR: 'minio' not found" >&2
+                echo "* ERROR: 'minio' is absent from PATH" >&2
                 exit 1
             fi
             export MINIO_ROOT_USER="${AWS_ACCESS_KEY_ID}"
@@ -98,27 +90,17 @@ function start_object_store() {
     esac
 
     # Parse filename
-    local filename_store="${base_dir}/${storage}-${kind}-d${duration}-c${concurrent}"
-    if [ "${kind}" == 'get' ] || [ "${kind}" == 'put' ]; then
-        local filename_store="${filename_store}-s${size}"
-    fi
-    local filename_store="${filename_store}.log"
+    local stem
+    stem="$(run_stem)"
 
     # Execute
-    local cmd="numactl -N 0 ${args_store[@]}"
-    echo "\$ ${cmd}"
-    ${cmd} >"${filename_store}" 2>&1 &
+    local cmd=('numactl' '-N' '0' "${args_store[@]}")
+    echo "\$ ${cmd[*]}"
+    "${cmd[@]}" >"${stem}.log" 2>&1 &
     PID_STORE="$!"
 
-    # Parse filename
-    local filename_stat="${base_dir}/${storage}-${kind}-d${duration}-c${concurrent}"
-    if [ "${kind}" == 'get' ] || [ "${kind}" == 'put' ]; then
-        local filename_stat="${filename_stat}-s${size}"
-    fi
-    local filename_stat="${filename_stat}.stat"
-
     # Start tracking
-    pidstat -d -H -l -p "${PID_STORE}" -r -u 1 >"${filename_stat}" 2>&1 &
+    pidstat -d -H -l -p "${PID_STORE}" -r -u 1 >"${stem}.stat" 2>&1 &
     PID_STAT="$!"
 
     # Wait
@@ -155,31 +137,30 @@ function reset_object_store() {
     sleep "${SLEEP_SEC}"
 }
 
-trap 'cleanup_bucket; stop_object_store' KILL QUIT
+trap 'cleanup_bucket; stop_object_store' QUIT
 
 ###########################################################
 #   Do benchmark                                          #
 ###########################################################
 
 function benchmark() {
-    local doc="$(cat <&0)"
+    local doc
+    doc="$(cat <&0)"
     echo "${doc}" | jq
 
     # Parse primary arguments
-    local kind="$(echo "${doc}" | jq -r '.kind')"
-    local concurrent="$(echo "${doc}" | jq -r '.concurrent')"
-    local duration="$(echo "${doc}" | jq -r '.duration')"
-    if [ "${kind}" == 'get' ] || [ "${kind}" == 'put' ]; then
-        local size="$(echo "${doc}" | jq -r '.obj.size')"
+    local kind concurrent duration size storage
+    kind="$(echo "${doc}" | jq -r '.kind')"
+    concurrent="$(echo "${doc}" | jq -r '.concurrent')"
+    duration="$(echo "${doc}" | jq -r '.duration')"
+    if sized; then
+        size="$(echo "${doc}" | jq -r '.obj.size')"
     fi
-    local storage="$(echo "${doc}" | jq -r '.storage')"
+    storage="$(echo "${doc}" | jq -r '.storage')"
 
     # Parse filename
-    local filename_bench="${base_dir}/${storage}-${kind}-d${duration}-c${concurrent}"
-    if [ "${kind}" == 'get' ] || [ "${kind}" == 'put' ]; then
-        local filename_bench="${filename_bench}-s${size}"
-    fi
-    local filename_bench="${filename_bench}.json"
+    local filename_bench
+    filename_bench="$(run_stem).json"
 
     # Parse arguments
     declare -g args_bench=(
@@ -201,7 +182,7 @@ function benchmark() {
     if [ "${kind}" == 'get' ] || [ "${kind}" == 'stat' ]; then
         args_bench+=('--objects' "$(echo "${doc}" | jq -r '.obj.count')")
     fi
-    if [ "${kind}" == 'get' ] || [ "${kind}" == 'put' ]; then
+    if sized; then
         args_bench+=('--obj.size' "${size}")
     fi
 
@@ -215,9 +196,11 @@ function benchmark() {
     sync
 
     # Execute
-    local cmd="${BENCHMARK_PREFIX} numactl -N 0 warp ${args_bench[@]}"
-    echo "\$ ${cmd}"
-    ${cmd} >"${filename_bench}"
+    local prefix
+    read -r -a prefix <<<"${BENCHMARK_PREFIX:-}"
+    local cmd=("${prefix[@]}" 'numactl' '-N' '0' 'warp' "${args_bench[@]}")
+    echo "\$ ${cmd[*]}"
+    "${cmd[@]}" >"${filename_bench}"
 
     # Wait
     sleep "${SLEEP_SEC}"
@@ -232,7 +215,8 @@ function benchmark() {
 function pipe() {
     local key="$1"
     local values="$2"
-    local baseline="$(cat)"
+    local baseline
+    baseline="$(cat)"
 
     for value in ${values}; do
         echo "${baseline}" | jq "${key} = ${value}"
@@ -251,18 +235,18 @@ size='4096 16384 65536 262144 1048576 4194304 16777216'
 store='"minio" "cdl"'
 
 declare -g documents=()
-documents+=($(
-    echo $baseline |
-    pipe '.kind' '"get" "put"' |
-    pipe '.concurrent' "${concurrent}" |
-    pipe '.duration' "${duration}" |
-    pipe '.obj.count' "2500" |
-    pipe '.obj.size' "${size}" |
-    pipe '.storage' "${store}" |
-    jq -c
-))
+mapfile -t documents < <(
+    echo "${baseline}" |
+        pipe '.kind' '"get" "put"' |
+        pipe '.concurrent' "${concurrent}" |
+        pipe '.duration' "${duration}" |
+        pipe '.obj.count' "2500" |
+        pipe '.obj.size' "${size}" |
+        pipe '.storage' "${store}" |
+        jq -c
+)
 
-# Stop old servers
+# Stop running servers
 reset_object_store
 
 # Estimate the total time

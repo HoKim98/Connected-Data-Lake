@@ -5,7 +5,7 @@ pub(crate) mod action {
     /// write-one-to-clear.
     pub(crate) const DPC_STATUS_W1C: u16 = 0x0009;
 
-    /// ACS Control bits that an ACS Capability register may grant.
+    /// ACS Control bits that an ACS Capability register grants at most.
     pub(crate) const ACS_BITS: u16 = 0x007f;
 }
 

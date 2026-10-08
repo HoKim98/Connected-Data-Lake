@@ -1,4 +1,4 @@
-//! The envelope a `.poly` file is, decoded without guessing.
+//! The envelope of a `.poly` file, decoded at its exact record boundaries.
 //!
 //! It reads the envelope and the section table, the pair of steps that stands
 //! immediately before [`super::link`], so it lives beside the linker it feeds.
@@ -10,7 +10,7 @@ use alloc::vec::Vec;
 use crate::portable::error::{At, Error, ErrorKind, Result};
 use ::polyasm_format::{Header, Section, decode_container, decode_sections};
 
-/// One verified v6 envelope with an unambiguous section-table boundary.
+/// One decoded v6 envelope with one exact section-table boundary.
 #[derive(Debug)]
 pub struct ExecutableContainer {
     /// What the envelope declares about the image it carries.
@@ -21,24 +21,25 @@ pub struct ExecutableContainer {
 
 /// Why the section-table candidate answered no section table.
 ///
-/// "Never read" and "read and rejected" are two different facts and both were
-/// spelled `None`. A payload whose envelope declares source records cannot
-/// open with a section table, so that layout is not consulted at all; a
-/// payload whose envelope declares none is consulted and may still be
-/// rejected. Folded together, a stop that named "both candidates answered
-/// nothing" counted a layout nothing had touched as a layout that had been
-/// tried and had said no, and the reader looked for a fault in bytes no
-/// reader had read. Absence is an `Option`; neither of these is an absence.
+/// The two variants keep two facts apart: a layout the decoder skipped and a
+/// layout the decoder read and stopped on. A payload whose envelope declares
+/// source records opens with those records, so the decoder skips the
+/// section-table layout; a payload whose envelope declares none goes through
+/// that layout, which answers a table or an error. Each variant names one
+/// fact about one layout, so a reader of the stop looks for a fault in
+/// exactly the bytes a reader read, and `Option` stays the type of an
+/// absence.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum SectionTableCandidate {
-    /// The envelope declares source records, so its payload cannot open with
-    /// a section table and this layout was never read.
+    /// The envelope declares source records, so its payload opens with those
+    /// records and the decoder skips this layout.
     NotConsulted {
         /// How many source records the envelope declares.
         source_count: u32,
     },
 
-    /// This layout was read through the payload and answered an error.
+    /// The decoder reads this layout through the payload and it answers an
+    /// error.
     Consulted {
         /// What the wire-format reader answered.
         error: ::polyasm_format::Error,
@@ -50,7 +51,7 @@ impl fmt::Display for SectionTableCandidate {
         match self {
             Self::NotConsulted { source_count } => write!(
                 f,
-                "the section-table layout was never consulted because the \
+                "the decoder skipped the section-table layout because the \
                  envelope declares {source_count} source records"
             ),
             Self::Consulted { error } => write!(
@@ -73,18 +74,17 @@ pub struct NeitherCandidate {
     /// What the source-domain reader answered.
     pub source_domain: ::polyasm::Error,
 
-    /// What the section-table layout answered, or why it was never read.
+    /// What the section-table layout answered, or why the decoder skipped it.
     pub section_table: SectionTableCandidate,
 }
 
 /// Which of this pass's stops answered, and what it had read.
 ///
-/// The pass stops in four places and every one of them answered the one
-/// category with no sentence, so the value a caller read said which file it
-/// read and nothing of what had been rejected or by which reader. This is
-/// that half, as a closed name per stop rather than a number or a string:
-/// a stop that gains a cause has to be given a variant here, and the
-/// compiler is what asks for it.
+/// The pass stops in four places, and each stop carries one variant here
+/// beside the category: what the decoder rejected and which reader rejected
+/// it. A closed name per stop, rather than a number or a string, means a
+/// stop that gains a cause gains a variant here, and the compiler asks for
+/// it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ContainerReason {
     /// Both candidate layouts answered a section table and the two disagree.
@@ -96,7 +96,7 @@ pub enum ContainerReason {
         section_table_sections: usize,
     },
 
-    /// The envelope itself did not decode.
+    /// The envelope itself failed to decode.
     Envelope {
         /// What the wire-format reader answered.
         error: ::polyasm_format::Error,
@@ -123,7 +123,7 @@ impl fmt::Display for ContainerReason {
                  {section_table_sections}"
             ),
             Self::Envelope { error } => {
-                write!(f, "the envelope did not decode: {error}")
+                write!(f, "the envelope failed to decode: {error}")
             }
             Self::Neither(NeitherCandidate {
                 source_domain,
@@ -145,10 +145,10 @@ impl fmt::Display for ContainerReason {
 /// Decodes both supported v6 payload layouts at their exact record boundary.
 ///
 /// Source-language artifacts encode domain records before their section table.
-/// Transitional Rust-target artifacts may have no domain records and start
-/// directly with the section table. Each candidate must parse through the
-/// exact payload end; conflicting valid candidates are rejected instead of
-/// being guessed.
+/// A Rust-target artifact with zero source records starts directly with the
+/// section table. Each candidate parses through the exact payload end, and two
+/// decoded candidates that disagree stop the decode with
+/// [`ContainerReason::Conflict`].
 #[::wasm_direct_core::tracing::instrument(
     name = "decode_container",
     level = Level::INFO,
@@ -172,8 +172,8 @@ pub fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
 
     // Source and function record lengths determine one exact section-table
     // boundary. The structural decoder consumes all declared records and the
-    // canonical section table through EOF. Runtime linking independently
-    // validates the executable section before any request can be used.
+    // canonical section table through EOF. Runtime linking checks the
+    // executable section again before any request runs.
     let source_domain =
         ::polyasm::decode_structural(bytes).map(|module| module.sections);
     let section_table = match header.source_count {

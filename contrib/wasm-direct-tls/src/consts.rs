@@ -86,11 +86,6 @@ pub(crate) mod handshake {
         b"TLS 1.3, client CertificateVerify";
 }
 
-pub(crate) mod host {
-    /// The bytes one host read moves at most.
-    pub(crate) const CHUNK: u64 = 1 << 16;
-}
-
 pub(crate) mod identity {
     /// The TLS signature scheme for an rsaEncryption certificate.
     pub const RSA_PSS_RSAE_SHA256: u16 = 0x0804;

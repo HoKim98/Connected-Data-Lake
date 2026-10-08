@@ -17,7 +17,7 @@ set -u -o pipefail
 # from build artifacts.
 
 export TMPDIR="${TMPDIR:-/tmp}"
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/../.." || exit
 
 export CARGO_NET_OFFLINE=true
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target/hygiene-lints}"

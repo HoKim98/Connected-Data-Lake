@@ -1,79 +1,226 @@
+//! The batch-stream measurement and the retained-view stream every view
+//! measurement shares.
+
 use std::{
     alloc::{Layout, alloc_zeroed, dealloc},
-    collections::BinaryHeap,
-    env, fs, io,
+    cmp::Reverse,
+    collections::{BTreeMap, BinaryHeap},
+    fs, io,
     mem::MaybeUninit,
-    path::PathBuf,
+    path::Path,
+    str::FromStr,
     time::Instant,
 };
+
 use wasm_direct_core::{
     buf::{Buf, BufDyn},
     epipe::{EPipeBuf, EPipeBufQueue},
 };
-type E = Box<dyn std::error::Error + Send + Sync>;
-fn bad(s: impl ToString) -> io::Error {
-    io::Error::other(s.to_string())
+
+use crate::consts::experiment::{
+    BATCHES, BLOCK, BLOCKS, COPY_RESERVE, FANOUT, PATTERN, POLICIES,
+    QUEUE_SLOTS, REGION_BYTES, SLOT_BYTES, VIEW_WIDTHS,
+};
+
+/// Error of one measurement.
+pub(crate) type E = Box<dyn std::error::Error + Send + Sync>;
+
+/// Wraps a message into an I/O error.
+pub(crate) fn bad(message: impl ToString) -> io::Error {
+    io::Error::other(message.to_string())
 }
-struct Region {
+
+/// The settings the runner writes on standard input, one `name=value` line
+/// each.
+pub(crate) struct Request(BTreeMap<String, String>);
+
+impl Request {
+    /// Reads the request from standard input.
+    fn read() -> Result<Self, E> {
+        let text = io::read_to_string(io::stdin())?;
+        Ok(Self(
+            text.lines()
+                .filter_map(|line| line.split_once('='))
+                .map(|(name, value)| (name.into(), value.into()))
+                .collect(),
+        ))
+    }
+
+    /// The value of the setting `name`.
+    pub(crate) fn get(&self, name: &str) -> Result<&str, E> {
+        match self.0.get(name) {
+            Some(value) => Ok(value),
+            None => {
+                Err(bad(format_args!("the request names no {name}")).into())
+            }
+        }
+    }
+
+    /// The value of the setting `name`, parsed.
+    pub(crate) fn parse<T>(&self, name: &str) -> Result<T, E>
+    where
+        T: FromStr,
+        T::Err: Into<E>,
+    {
+        self.get(name)?.parse().map_err(Into::into)
+    }
+}
+
+/// Runs one measurement into the new directory the request's `output` names
+/// and keeps its failure there as `failure.txt`.
+pub(crate) fn measure(
+    label: &str,
+    execute: fn(&Path, &Request) -> Result<(), E>,
+) -> ::wasm_direct_core::result::Result<()> {
+    let run = || -> Result<(), E> {
+        let request = Request::read()?;
+        let out = Path::new(request.get("output")?);
+        fs::create_dir(out)?;
+        let result = execute(out, &request);
+        if let Err(error) = &result {
+            fs::write(out.join("failure.txt"), error.to_string())?;
+        }
+        result
+    };
+    run().map_err(|error| {
+        ::wasm_direct_core::error::Error::InvalidData(format_args!(
+            "{label}: {error}; the result directory keeps the failure"
+        ))
+    })
+}
+
+/// Byte `n` of the input pattern.
+#[allow(
+    clippy::as_conversions,
+    reason = "a residue below the pattern period fits one byte"
+)]
+pub(crate) const fn pattern(n: usize) -> u8 {
+    (n % PATTERN) as u8
+}
+
+/// The zeroed, slot-aligned source region of one pool.
+pub(crate) struct Region {
+    /// Start of the region.
     ptr: *mut u8,
+    /// Size and alignment of the region.
     layout: Layout,
 }
+
 impl Region {
-    fn new() -> Result<Self, E> {
-        let layout = Layout::from_size_align(2 * 1024 * 1024, 65536)?;
+    /// Allocates the zeroed source region.
+    pub(crate) fn new() -> Result<Self, E> {
+        let layout = Layout::from_size_align(REGION_BYTES, SLOT_BYTES)?;
+        // SAFETY: `layout` has a nonzero size.
         let ptr = unsafe { alloc_zeroed(layout) };
         if ptr.is_null() {
             return Err(bad("region allocation").into());
         }
         Ok(Self { ptr, layout })
     }
+
+    /// Carves the ePipe buffer pool out of the region and answers it with its
+    /// actual slot capacity.
+    ///
+    /// The region outlives the pool and every reference derived from it:
+    /// callers declare the region first, so it drops last.
+    pub(crate) fn pool(&self) -> Result<(EPipeBufQueue, usize), E> {
+        // SAFETY: the region spans `layout.size()` writable bytes and
+        // outlives the pool.
+        let mut pool = unsafe {
+            EPipeBufQueue::create_in(
+                self.ptr.cast::<MaybeUninit<u8>>(),
+                self.layout.size(),
+                SLOT_BYTES,
+                QUEUE_SLOTS,
+            )
+        }
+        .map_err(bad)?;
+        // Observe the allocator's actual capacity, then return every probe
+        // reference.
+        let mut probes = Vec::new();
+        while let Ok(buffer) = pool.try_alloc() {
+            probes.push(buffer);
+        }
+        let capacity = probes.len();
+        drop(probes);
+        Ok((pool, capacity))
+    }
 }
+
 impl Drop for Region {
     fn drop(&mut self) {
+        // SAFETY: `ptr` came from `alloc_zeroed` with this same `layout`.
         unsafe { dealloc(self.ptr, self.layout) }
     }
 }
+
+/// Bytes a retained view reads.
 enum Data {
+    /// A shared reference into a pool slot.
     Shared(EPipeBuf),
+    /// A private copy.
     Owned(Box<[u8]>),
 }
+
+/// One view a consumer sorts.
 struct View {
+    /// Input the view comes from.
     parent: usize,
+    /// Offset of the view inside its input.
     offset: usize,
+    /// Bytes of the view.
     len: usize,
+    /// Bytes the view reads.
     data: Data,
+    /// Checksum the view's bytes carry.
     expected: u64,
+    /// Rank of the view's first byte.
     sort_key: usize,
 }
+
 impl View {
+    /// The bytes of the view.
     fn bytes(&self) -> &[u8] {
         match &self.data {
-            Data::Shared(b) => {
-                &b.as_slice()[self.offset..self.offset + self.len]
+            Data::Shared(buffer) => {
+                &buffer.as_slice()[self.offset..self.offset + self.len]
             }
-            Data::Owned(b) => b,
+            Data::Owned(bytes) => bytes,
         }
     }
 }
-fn checksum(b: &[u8]) -> u64 {
-    b.iter().fold(0xcbf29ce484222325u64, |h, &x| {
-        (h ^ x as u64).wrapping_mul(0x100000001b3)
+
+/// Folds the bytes into their FNV-1a checksum.
+fn checksum(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |sum, &byte| {
+        (sum ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
 }
+
+/// The views of the open batch and the copies they own.
+#[derive(Default)]
 struct Queue {
+    /// Views of the open batch.
     views: Vec<View>,
+    /// Copied bytes the open batch owns.
     owned: usize,
+    /// Most copied bytes any batch owned.
     peak: usize,
+    /// Copied bytes of the whole stream.
     copied: usize,
+    /// Reference groups copied on allocation pressure.
     groups: usize,
-    candidates: BinaryHeap<std::cmp::Reverse<(usize, usize, usize)>>,
+    /// Reference groups by copy cost: cost, first view, end view.
+    candidates: BinaryHeap<Reverse<(usize, usize, usize)>>,
 }
+
 impl Queue {
+    /// Sorts the batch, consumes every view's checksum and releases the batch.
     fn consume(&mut self) -> Result<(), E> {
         let mut expected_order: Vec<_> = self
             .views
             .iter()
-            .map(|v| (v.sort_key, v.len, v.parent))
+            .map(|view| (view.sort_key, view.len, view.parent))
             .collect();
         expected_order.sort_unstable();
         self.views.sort_by(|a, b| {
@@ -81,15 +228,17 @@ impl Queue {
                 .cmp(b.bytes())
                 .then_with(|| a.parent.cmp(&b.parent))
         });
-        for (v, expected) in self.views.iter().zip(expected_order) {
-            if (v.sort_key, v.len, v.parent) != expected {
+        for (view, expected) in self.views.iter().zip(expected_order) {
+            if (view.sort_key, view.len, view.parent) != expected {
                 return Err(bad("batch sort order").into());
             }
         }
-        for v in &self.views {
-            if checksum(v.bytes()) != v.expected {
-                return Err(bad("checksum or lifetime corruption").into());
-            }
+        if self
+            .views
+            .iter()
+            .any(|view| checksum(view.bytes()) != view.expected)
+        {
+            return Err(bad("checksum or lifetime corruption").into());
         }
         self.views.clear();
         self.candidates.clear();
@@ -97,6 +246,7 @@ impl Queue {
         Ok(())
     }
 
+    /// Copies the views at `indices` when the reserve holds their bytes.
     fn move_indices(
         &mut self,
         indices: &[usize],
@@ -119,16 +269,16 @@ impl Queue {
         self.owned += cost;
         self.peak = self.peak.max(self.owned);
         self.copied += cost;
-        for (&i, b) in indices.iter().zip(copies) {
-            self.views[i].data = Data::Owned(b);
+        for (&i, bytes) in indices.iter().zip(copies) {
+            self.views[i].data = Data::Owned(bytes);
             self.views[i].offset = 0;
         }
         Ok(true)
     }
 
+    /// Copies the cheapest reference group when the reserve holds it.
     fn reclaim(&mut self, reserve: usize) -> Result<bool, E> {
-        let Some(std::cmp::Reverse((cost, start, end))) =
-            self.candidates.peek().copied()
+        let Some(Reverse((cost, start, end))) = self.candidates.peek().copied()
         else {
             return Ok(false);
         };
@@ -137,152 +287,137 @@ impl Queue {
         }
         self.candidates.pop();
         let indices: Vec<_> = (start..end).collect();
-        if self.move_indices(&indices, reserve)? {
-            self.groups += 1;
-            Ok(true)
-        } else {
-            Ok(false)
+        let moved = self.move_indices(&indices, reserve)?;
+        self.groups += usize::from(moved);
+        Ok(moved)
+    }
+
+    /// Copies the smallest shared view when the reserve holds it.
+    fn reclaim_smallest(&mut self, reserve: usize) -> Result<bool, E> {
+        let choice = self
+            .views
+            .iter()
+            .enumerate()
+            .filter(|(_, view)| matches!(view.data, Data::Shared(_)))
+            .min_by_key(|(_, view)| view.len)
+            .map(|(i, _)| i);
+        match choice {
+            Some(i) => self.move_indices(&[i], reserve),
+            None => Ok(false),
         }
     }
 }
-pub fn run() -> Result<(), E> {
-    let out = PathBuf::from(env::var("RETENTION_OUTPUT")?);
-    fs::create_dir(&out)?;
-    let result = execute(&out);
-    if let Err(e) = &result {
-        fs::write(out.join("failure.txt"), e.to_string())?
-    }
-    result
+
+/// Counters of one measured stream.
+pub(crate) struct Stream {
+    /// Slots the pool actually holds.
+    pub(crate) capacity: usize,
+    /// Copied bytes of the whole stream.
+    pub(crate) copied: usize,
+    /// Inputs the consumer released.
+    pub(crate) consumed: usize,
+    /// Nanoseconds from the first input to the end state.
+    pub(crate) elapsed: u128,
+    /// Reference groups copied on allocation pressure.
+    pub(crate) groups: usize,
+    /// End state: `complete`, `blocked` or `copy-budget-exhausted`.
+    pub(crate) outcome: &'static str,
+    /// Most copied bytes any batch owned.
+    pub(crate) peak: usize,
+    /// Inputs the producer finished.
+    pub(crate) produced: usize,
+    /// Bytes of the source region.
+    pub(crate) region: usize,
+    /// Allocation failures the producer met.
+    pub(crate) waits: usize,
 }
-fn execute(out: &std::path::Path) -> Result<(), E> {
-    let policy = env::var("RETENTION_POLICY")?;
-    let batch: usize = env::var("RETENTION_BATCH")?.parse()?;
-    let width: usize = env::var("RETENTION_VIEW")?.parse()?;
-    let frames: usize = env::var("RETENTION_FRAMES")
-        .unwrap_or("1024".into())
-        .parse()?;
-    let fanout = 2usize;
-    let reserve = 1024 * 1024usize;
-    if !["zero", "eager", "smallest", "group"].contains(&policy.as_str())
-        || ![8, 16, 32, 64].contains(&batch)
-        || ![1024, 8192].contains(&width)
-        || frames % batch != 0
-    {
-        return Err(bad("protocol input").into());
-    }
+
+/// Streams `frames` inputs through a fresh pool under `policy`.
+///
+/// Input `id` retains a first view of one block and a second view of
+/// `width(id)` bytes, and the consumer sorts every complete batch of `batch`
+/// inputs. Expected checksums and the pool precede the timing.
+pub(crate) fn stream(
+    policy: &str,
+    batch: usize,
+    frames: usize,
+    reserve: usize,
+    width: impl Fn(usize) -> usize,
+) -> Result<Stream, E> {
     let region = Region::new()?;
-    // Region precedes the pool and all derived references in destruction order.
-    let mut pool: EPipeBufQueue = unsafe {
-        EPipeBufQueue::create_in(
-            region.ptr.cast::<MaybeUninit<u8>>(),
-            region.layout.size(),
-            65536,
-            16,
-        )
-    }
-    .map_err(bad)?;
-    // Observe the allocator's actual capacity, then return every probe
-    // reference.
-    let mut probes = Vec::new();
-    while let Ok(b) = pool.try_alloc() {
-        probes.push(b)
-    }
-    let capacity = probes.len();
-    drop(probes);
-    let mut queue = Queue {
-        views: Vec::new(),
-        owned: 0,
-        peak: 0,
-        copied: 0,
-        groups: 0,
-        candidates: BinaryHeap::new(),
-    };
-    let oracle: Vec<Vec<_>> = [1024, width]
-        .into_iter()
-        .enumerate()
-        .map(|(branch, len)| {
-            (0..251usize)
-                .map(|id| {
+    let (mut pool, capacity) = region.pool()?;
+    let oracle = VIEW_WIDTHS.map(|width| {
+        (0..PATTERN)
+            .map(|id| {
+                ::core::array::from_fn::<_, FANOUT, _>(|branch| {
+                    let len = if branch == 0 { BLOCK } else { width };
                     let bytes: Vec<u8> = (0..len)
-                        .map(|j| {
-                            ((id + (branch * width + j) / 1024) % 251) as u8
-                        })
+                        .map(|j| pattern(id + (branch * width + j) / BLOCK))
                         .collect();
                     checksum(&bytes)
                 })
-                .collect()
-        })
-        .collect();
-    let mut produced = 0usize;
-    let mut consumed = 0usize;
-    let mut waits = 0usize;
+            })
+            .collect::<Vec<_>>()
+    });
+    let mut queue = Queue::default();
+    let mut produced = 0;
+    let mut consumed = 0;
+    let mut waits = 0;
     let mut outcome = "complete";
     let start = Instant::now();
     'stream: for id in 0..frames {
+        let width = width(id);
         let mut buffer = loop {
-            match pool.try_alloc() {
-                Ok(b) => break b,
-                Err(_) => {
-                    waits += 1;
-                    if policy == "group" && queue.reclaim(reserve)? {
-                        continue;
-                    }
-                    if policy == "smallest" {
-                        let choice = queue
-                            .views
-                            .iter()
-                            .enumerate()
-                            .filter(|(_, v)| matches!(v.data, Data::Shared(_)))
-                            .min_by_key(|(_, v)| v.len)
-                            .map(|(i, _)| i);
-                        if let Some(i) = choice {
-                            if queue.move_indices(&[i], reserve)? {
-                                continue;
-                            }
-                        }
-                    }
-                    // The only consumer requires a complete batch. No runnable
-                    // actor can release a reference.
-                    outcome = "blocked";
-                    break 'stream;
-                }
+            if let Ok(buffer) = pool.try_alloc() {
+                break buffer;
             }
+            waits += 1;
+            if policy == "group" && queue.reclaim(reserve)?
+                || policy == "smallest" && queue.reclaim_smallest(reserve)?
+            {
+                continue;
+            }
+            // The only consumer requires a complete batch. No runnable actor
+            // can release a reference.
+            outcome = "blocked";
+            break 'stream;
         };
-        for block_index in 0..64 {
-            let block = [((id + block_index) % 251) as u8; 1024];
+        for block_index in 0..BLOCKS {
+            let block = [pattern(id + block_index); BLOCK];
             buffer.extend_from_slice(&block).map_err(bad)?;
         }
         let buffer = buffer.freeze();
-        for branch in 0..fanout {
+        let expected = oracle[usize::from(width != BLOCK)][id % PATTERN];
+        for (branch, expected) in expected.into_iter().enumerate() {
             let shared =
                 buffer.try_clone().ok_or_else(|| bad("reference clone"))?;
             queue.views.push(View {
                 parent: id,
                 offset: branch * width,
-                len: if branch == 0 { 1024 } else { width },
+                len: if branch == 0 { BLOCK } else { width },
                 data: Data::Shared(shared),
-                expected: oracle[branch][id % 251],
-                sort_key: (id + branch * width / 1024) % 251,
+                expected,
+                sort_key: (id + branch * width / BLOCK) % PATTERN,
             });
         }
         drop(buffer);
+        let end = queue.views.len();
         if policy == "group" {
-            let end = queue.views.len();
-            let cost =
-                queue.views[end - fanout..end].iter().map(|v| v.len).sum();
-            queue
-                .candidates
-                .push(std::cmp::Reverse((cost, end - fanout, end)));
+            let cost = queue.views[end - FANOUT..end]
+                .iter()
+                .map(|view| view.len)
+                .sum();
+            queue.candidates.push(Reverse((cost, end - FANOUT, end)));
         }
-        if policy == "eager" {
-            let len = queue.views.len();
-            if !queue.move_indices(
-                &(len - fanout..len).collect::<Vec<_>>(),
+        if (policy == "eager"
+            || policy == "headroom" && id % batch >= capacity - 1)
+            && !queue.move_indices(
+                &(end - FANOUT..end).collect::<Vec<_>>(),
                 reserve,
-            )? {
-                outcome = "copy-budget-exhausted";
-                break;
-            }
+            )?
+        {
+            outcome = "copy-budget-exhausted";
+            break;
         }
         produced += 1;
         if produced % batch == 0 {
@@ -299,16 +434,57 @@ fn execute(out: &std::path::Path) -> Result<(), E> {
     if queue.peak > reserve {
         return Err(bad("copy reserve exceeded").into());
     }
-    let text = format!(
-        "policy,batch,second_view_bytes,fanout,source_slots,source_region_bytes,copy_reserve_bytes,frames_requested,frames_produced,frames_consumed,elapsed_ns,copied_bytes,peak_copy_bytes,reclaimed_groups,allocation_failures,outcome\n{policy},{batch},{width},{fanout},{capacity},{},{reserve},{frames},{produced},{consumed},{elapsed},{},{},{},{waits},{outcome}\n",
-        region.layout.size(),
-        queue.copied,
-        queue.peak,
-        queue.groups
-    );
-    fs::write(out.join("result.csv"), text)?;
-    drop(queue);
-    drop(pool);
-    drop(region);
+    Ok(Stream {
+        capacity,
+        copied: queue.copied,
+        consumed,
+        elapsed,
+        groups: queue.groups,
+        outcome,
+        peak: queue.peak,
+        produced,
+        region: REGION_BYTES,
+        waits,
+    })
+}
+
+/// Measures one batch stream with a uniform second view and writes
+/// `result.csv`.
+pub(crate) fn execute(out: &Path, request: &Request) -> Result<(), E> {
+    let policy = request.get("policy")?;
+    let batch: usize = request.parse("batch")?;
+    let width: usize = request.parse("view")?;
+    let frames: usize = request.parse("frames")?;
+    if !POLICIES.contains(&policy)
+        || !BATCHES.contains(&batch)
+        || !VIEW_WIDTHS.contains(&width)
+        || !frames.is_multiple_of(batch)
+    {
+        return Err(bad("protocol input").into());
+    }
+    let Stream {
+        capacity,
+        copied,
+        consumed,
+        elapsed,
+        groups,
+        outcome,
+        peak,
+        produced,
+        region,
+        waits,
+    } = stream(policy, batch, frames, COPY_RESERVE, |_| width)?;
+    fs::write(
+        out.join("result.csv"),
+        format!(
+            "policy,batch,second_view_bytes,fanout,source_slots,\
+             source_region_bytes,copy_reserve_bytes,frames_requested,\
+             frames_produced,frames_consumed,elapsed_ns,copied_bytes,\
+             peak_copy_bytes,reclaimed_groups,allocation_failures,outcome\n\
+             {policy},{batch},{width},{FANOUT},{capacity},{region},\
+             {COPY_RESERVE},{frames},{produced},{consumed},{elapsed},{copied},\
+             {peak},{groups},{waits},{outcome}\n",
+        ),
+    )?;
     Ok(())
 }

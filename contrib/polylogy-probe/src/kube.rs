@@ -1,30 +1,37 @@
 //! Kubernetes clusters read through their API, strictly read-only.
 //!
 //! For every context the polylogy config names, `kubectl` (spawned through
-//! the core `process` operations) answers `config view --minify` for the API
-//! server URL, `get --raw /version`, `get nodes -o json`, the extended
-//! resources every pod requests (`get pods -A` through a jsonpath) and,
-//! where the API serves `resource.k8s.io`, `get resourceslices -o json` and
-//! `get resourceclaims -A -o json`. Every call is a get or a list. The
-//! cluster becomes a `Cluster` vertex (outside polylogy's control) aliased
-//! by its API URL and the addresses `getent` resolves for it; every node
-//! becomes a `Machine` of origin `kubernetes` with its labels, addresses,
-//! capacity, allocatable resources and ResourceSlice devices, joined to the
-//! cluster by a `member` edge; every unit of an extended resource and every
-//! ResourceSlice device becomes a `KubeDevice` inside its node. A unit a
-//! running or pending pod requests is `Held` by that pod, a device an
-//! allocated ResourceClaim names is `Held` by that claim, and every other
-//! device is `Free`. A context that answers with an error becomes a
-//! `Cluster` vertex whose availability carries the error.
+//! the core `process` operations) prints the flattened kubeconfig view
+//! (`config view --minify --flatten`): the API server URL, its certificate
+//! authority and the client certificate, key or token. The https client of
+//! `wasm-direct-tls` then asks that server for `/version`, the nodes, the
+//! pods with the extended resources they request and, where the API serves
+//! `resource.k8s.io`, the ResourceSlices and ResourceClaims of its preferred
+//! version. Every call is a get or a list. The cluster becomes a `Cluster`
+//! vertex (outside polylogy's control) aliased by its API URL and the
+//! address its host resolves to; every node becomes a `Machine` of origin
+//! `kubernetes` with its labels, addresses, capacity, allocatable resources
+//! and ResourceSlice devices, joined to the cluster by a `member` edge;
+//! every unit of an extended resource and every ResourceSlice device becomes
+//! a `KubeDevice` inside its node. A unit a running or pending pod requests
+//! is `Held` by that pod, a device an allocated ResourceClaim names is `Held`
+//! by that claim, and every other device is `Free`. A context that answers
+//! with an error becomes a `Cluster` vertex whose availability carries the
+//! error.
 
 use alloc::{
+    boxed::Box,
     collections::{BTreeMap, BTreeSet},
     format,
     string::{String, ToString},
+    vec,
     vec::Vec,
 };
-use core::{net::Ipv4Addr, time::Duration};
+use core::{
+    cell::Cell, future::Future, net::Ipv4Addr, pin::Pin, time::Duration,
+};
 
+use base64::{Engine, engine::general_purpose::STANDARD};
 use polylogy_graph::{
     Availability, Edge, EdgeBody, Graph, Holder, Vertex, id,
     vertex::{
@@ -32,10 +39,12 @@ use polylogy_graph::{
     },
 };
 use serde::{Deserialize, Serialize};
+use wasm_direct_core::{builtins, futures::future};
+use wasm_direct_tls::{Credentials, Halt, Request, Response};
 
 use crate::{
-    consts::kube::POD_REQUESTS,
-    tool::{Job, Tools},
+    consts::kube::{NODES, PODS, RESOURCE_GROUP, VERSION},
+    tool::{Exit, Job, Tools, now_ms},
 };
 
 /// One context the config names, by name alone or with its settings.
@@ -66,8 +75,8 @@ pub struct Context {
     pub name: String,
     /// Labels the cluster vertex carries.
     pub labels: BTreeMap<String, String>,
-    /// Whether polylogy may write objects there; `false` keeps every call a
-    /// get, a list or a watch.
+    /// Whether polylogy writes objects there; `false` keeps every call a get,
+    /// a list or a watch.
     pub writable: bool,
 }
 
@@ -79,12 +88,13 @@ pub struct Config {
     /// (`$KUBECONFIG`, then `~/.kube/config`).
     pub kubeconfig: Option<String>,
     pub contexts: Vec<ContextEntry>,
-    /// The tool name or path of kubectl.
+    /// The tool name or path of the kubectl that prints each context's
+    /// kubeconfig view.
     pub kubectl: String,
     /// An extended resource with at most this many allocatable units becomes
     /// one device vertex per unit; a larger one becomes one pooled vertex.
     pub unit_limit: u64,
-    /// The deadline of one kubectl call.
+    /// The deadline of one kubectl run and of one API call.
     pub secs: u64,
 }
 
@@ -101,7 +111,7 @@ impl Default for Config {
 }
 
 /// What one context answers, for the path walk and the report.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Reading {
     pub context: String,
     /// The cluster vertex id.
@@ -266,58 +276,87 @@ struct Usage {
     claims: BTreeMap<String, Vec<Holder>>,
 }
 
-/// The extended-resource units of `|`-separated request objects, folded
-/// per resource.
-fn requests(text: &str, fold: fn(u64, u64) -> u64) -> BTreeMap<String, u64> {
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Resources {
+    requests: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Container {
+    resources: Resources,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct PodSpec {
+    node_name: String,
+    containers: Vec<Container>,
+    init_containers: Vec<Container>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct PodStatus {
+    phase: String,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Pod {
+    metadata: Meta,
+    spec: PodSpec,
+    status: PodStatus,
+}
+
+/// The extended-resource units the containers request, folded per
+/// resource.
+fn requests(
+    containers: &[Container],
+    fold: fn(u64, u64) -> u64,
+) -> BTreeMap<String, u64> {
     let mut out = BTreeMap::new();
-    for object in text.split('|').filter(|object| !object.trim().is_empty()) {
-        let Ok(map) =
-            ::serde_json::from_str::<BTreeMap<String, String>>(object)
-        else {
-            continue;
-        };
-        for (resource, quantity) in map {
-            if let (true, Some(count)) =
-                (resource.contains('/'), quantity_count(&quantity))
-            {
-                let entry = out.entry(resource).or_insert(0);
-                *entry = fold(*entry, count);
-            }
+    for (resource, quantity) in containers
+        .iter()
+        .flat_map(|container| &container.resources.requests)
+    {
+        if let (true, Some(count)) =
+            (resource.contains('/'), quantity_count(quantity))
+        {
+            let entry = out.entry(resource.clone()).or_insert(0);
+            *entry = fold(*entry, count);
         }
     }
     out
 }
 
-/// The pods of [`POD_REQUESTS`] that hold extended resources: bound to a
-/// node and neither succeeded nor failed.
-fn pod_uses(text: &str) -> Vec<PodUse> {
-    text.lines()
-        .filter_map(|line| {
-            let mut fields = line.split('\t');
-            let (namespace, name, node, phase) = (
-                fields.next()?,
-                fields.next()?,
-                fields.next()?,
-                fields.next()?,
-            );
-            if node.is_empty() || matches!(phase, "Succeeded" | "Failed") {
+/// The pods that hold extended resources: bound to a node and neither
+/// succeeded nor failed.
+fn pod_uses(pods: Vec<Pod>) -> Vec<PodUse> {
+    pods.into_iter()
+        .filter_map(|pod| {
+            let Pod {
+                metadata,
+                spec,
+                status,
+            } = pod;
+            if spec.node_name.is_empty()
+                || matches!(status.phase.as_str(), "Succeeded" | "Failed")
+            {
                 return None;
             }
             let mut units =
-                requests(fields.next().unwrap_or_default(), |sum, count| {
-                    sum + count
-                });
-            for (resource, count) in
-                requests(fields.next().unwrap_or_default(), u64::max)
-            {
+                requests(&spec.containers, |sum, count| sum + count);
+            for (resource, count) in requests(&spec.init_containers, u64::max) {
                 let entry = units.entry(resource).or_insert(0);
                 *entry = (*entry).max(count);
             }
             units.retain(|_, count| *count > 0);
-            (!units.is_empty()).then(|| PodUse {
-                namespace: namespace.to_string(),
-                name: name.to_string(),
-                node: node.to_string(),
+            (!units.is_empty()).then_some(PodUse {
+                namespace: metadata.namespace,
+                name: metadata.name,
+                node: spec.node_name,
                 units,
             })
         })
@@ -388,46 +427,383 @@ pub fn url_host(url: &str) -> &str {
     authority.split(':').next().unwrap_or(authority)
 }
 
-fn base_args<'a>(config: &'a Config, context: &'a str) -> Vec<&'a str> {
+/// The arguments of the kubectl run that prints the flattened kubeconfig
+/// view of `context`.
+pub fn view_args<'a>(
+    kubeconfig: Option<&'a str>,
+    context: &'a str,
+) -> Vec<&'a str> {
     let mut args = Vec::new();
-    if let Some(path) = &config.kubeconfig {
-        args.push("--kubeconfig");
-        args.push(path.as_str());
+    if let Some(path) = kubeconfig {
+        args.extend(["--kubeconfig", path]);
     }
-    args.push("--context");
-    args.push(context);
+    args.extend([
+        "--context",
+        context,
+        "config",
+        "view",
+        "--minify",
+        "--flatten",
+        "-o",
+        "json",
+    ]);
     args
 }
 
-fn job(config: &Config, context: &str, rest: &[&str]) -> Job {
-    let mut args = base_args(config, context);
-    args.extend_from_slice(rest);
-    Job::new(&config.kubectl, &args)
+/// The resolution of a host name to its IPv4 address over the resolver of
+/// `/etc/resolv.conf`; an address literal answers itself.
+pub async fn resolve(host: &str) -> Vec<Ipv4Addr> {
+    if let Ok(address) = host.parse() {
+        return vec![address];
+    }
+    ::wasm_direct_tls::resolve(host).await.into_iter().collect()
 }
 
-/// Resolves a host name to its IPv4 addresses with `getent ahostsv4`.
-pub async fn resolve(tools: &Tools, host: &str) -> Vec<Ipv4Addr> {
-    if let Ok(address) = host.parse() {
-        return alloc::vec![address];
-    }
-    let exit = tools
-        .run(
-            Job::new("getent", &["ahostsv4", host]),
-            Duration::from_secs(10),
-        )
-        .await;
-    let mut out = Vec::new();
-    for line in exit.stdout.lines() {
-        if let Some(address) = line
-            .split_whitespace()
-            .next()
-            .and_then(|it| it.parse().ok())
-            && !out.contains(&address)
-        {
-            out.push(address);
+/// The deadline one API call gives way to.
+struct Deadline {
+    /// The wall clock millisecond the call ends at.
+    at: u64,
+    /// Set once a wait for the deadline reaches it.
+    passed: Cell<bool>,
+}
+
+impl Deadline {
+    /// The deadline `span` from now.
+    async fn after(span: Duration) -> Self {
+        let span = u64::try_from(span.as_millis()).unwrap_or(u64::MAX);
+        Self {
+            at: now_ms().await.saturating_add(span),
+            passed: Cell::new(false),
         }
     }
-    out
+}
+
+impl Halt for Deadline {
+    fn halted(&self) -> bool {
+        self.passed.get()
+    }
+
+    fn halting(&self) -> Pin<Box<dyn Future<Output = ()> + '_>> {
+        Box::pin(async move {
+            let rest = self.at.saturating_sub(now_ms().await);
+            if rest > 0 {
+                let _ =
+                    builtins::time::sleep(Duration::from_millis(rest)).await;
+            }
+            self.passed.set(true);
+        })
+    }
+}
+
+/// The cluster entry of a kubeconfig view.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct ViewCluster {
+    server: String,
+    certificate_authority_data: String,
+    proxy_url: Option<String>,
+    tls_server_name: Option<String>,
+}
+
+/// The user entry of a kubeconfig view.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "kebab-case")]
+struct ViewUser {
+    client_certificate_data: String,
+    client_key_data: String,
+    token: String,
+    exec: Option<::serde_json::Value>,
+    auth_provider: Option<::serde_json::Value>,
+    username: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ViewClusterEntry {
+    cluster: ViewCluster,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct ViewUserEntry {
+    user: ViewUser,
+}
+
+/// A flattened, minified kubeconfig view: one cluster and one user.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct View {
+    clusters: Vec<ViewClusterEntry>,
+    users: Vec<ViewUserEntry>,
+}
+
+/// The API status object of an answer outside 2xx.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Status {
+    reason: String,
+    message: String,
+}
+
+/// What one API call answers: the body of a 2xx status, or the reason of
+/// every other end.
+pub type Answer = core::result::Result<String, String>;
+
+/// The API access one kubeconfig context grants: the server, its
+/// certificate authority and the client certificate and key or the bearer
+/// token.
+#[derive(Clone, Debug, Default)]
+pub struct Access {
+    /// The API server URL.
+    pub server: String,
+    ca: Vec<u8>,
+    cert: Vec<u8>,
+    key: Vec<u8>,
+    /// The `Authorization` value of a bearer token.
+    bearer: Option<String>,
+}
+
+/// The PEM text of a base64 `*-data` field.
+fn pem(field: &str, data: &str) -> core::result::Result<Vec<u8>, String> {
+    STANDARD
+        .decode(data.trim())
+        .map_err(|error| format!("{field}: {error}"))
+}
+
+impl Access {
+    /// Reads the access out of the JSON of a flattened, minified kubeconfig
+    /// view.
+    pub fn from_view(view: &str) -> core::result::Result<Self, String> {
+        let view: View = ::serde_json::from_str(view)
+            .map_err(|error| format!("kubeconfig view: {error}"))?;
+        let cluster = view
+            .clusters
+            .into_iter()
+            .next()
+            .map(|entry| entry.cluster)
+            .unwrap_or_default();
+        let user = view
+            .users
+            .into_iter()
+            .next()
+            .map(|entry| entry.user)
+            .unwrap_or_default();
+        let unserved = [
+            ("proxy-url", cluster.proxy_url.is_some()),
+            ("tls-server-name", cluster.tls_server_name.is_some()),
+            ("exec", user.exec.is_some()),
+            ("auth-provider", user.auth_provider.is_some()),
+            ("username", user.username.is_some()),
+        ]
+        .into_iter()
+        .filter_map(|(field, set)| set.then_some(field))
+        .collect::<Vec<_>>();
+        if !unserved.is_empty() {
+            return Err(format!(
+                "kubeconfig view names {}: the API client takes the server, \
+                 its certificate authority and a client certificate, key or \
+                 token",
+                unserved.join(", "),
+            ));
+        }
+        if cluster.server.is_empty() {
+            return Err(String::from("kubeconfig view: the server is empty"));
+        }
+        Ok(Self {
+            server: cluster.server,
+            ca: pem(
+                "certificate-authority-data",
+                &cluster.certificate_authority_data,
+            )?,
+            cert: pem(
+                "client-certificate-data",
+                &user.client_certificate_data,
+            )?,
+            key: pem("client-key-data", &user.client_key_data)?,
+            bearer: (!user.token.is_empty())
+                .then(|| format!("Bearer {}", user.token)),
+        })
+    }
+
+    /// Sends one API request within `span` and answers its status and
+    /// body, or the reason of a call that ends before an answer.
+    pub async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        span: Duration,
+    ) -> core::result::Result<Reply, String> {
+        let url = format!("{}{path}", self.server.trim_end_matches('/'));
+        let mut headers = vec![("Accept", "application/json")];
+        if !body.is_empty() {
+            headers.push(("Content-Type", "application/json"));
+        }
+        if let Some(bearer) = &self.bearer {
+            headers.push(("Authorization", bearer.as_str()));
+        }
+        let credentials = Credentials {
+            ca_pem: &self.ca,
+            client_cert_pem: &self.cert,
+            client_key_pem: &self.key,
+        };
+        let request = Request {
+            method,
+            url: &url,
+            headers: &headers,
+            body,
+        };
+        let deadline = Deadline::after(span).await;
+        match request
+            .halting_with_credentials(&credentials, &deadline)
+            .await
+        {
+            Ok(Some(response)) => Ok(Reply::from(response)),
+            Ok(None) => Err(format!(
+                "Unable to connect to the server: {url} answers past the \
+                 deadline of {} s",
+                span.as_secs(),
+            )),
+            Err(error) => {
+                Err(format!("Unable to connect to the server: {error}"))
+            }
+        }
+    }
+
+    /// Sends one API request within `span` and answers the body of a 2xx
+    /// status, or the reason of every other end in kubectl's wording.
+    pub async fn call(
+        &self,
+        method: &str,
+        path: &str,
+        body: &[u8],
+        span: Duration,
+    ) -> Answer {
+        self.send(method, path, body, span)
+            .await
+            .and_then(Reply::answer)
+    }
+
+    /// Sends one get within `span`.
+    pub async fn get(&self, path: &str, span: Duration) -> Answer {
+        self.call("GET", path, &[], span).await
+    }
+}
+
+/// One API answer: its status and body.
+#[derive(Clone, Debug, Default)]
+pub struct Reply {
+    pub status: u16,
+    pub body: String,
+}
+
+impl From<Response> for Reply {
+    fn from(response: Response) -> Self {
+        Self {
+            status: response.status,
+            body: String::from_utf8_lossy(&response.body).into_owned(),
+        }
+    }
+}
+
+impl Reply {
+    /// The body of a 2xx status, or `Error from server (<reason>):
+    /// <message>`.
+    pub fn answer(self) -> Answer {
+        if (200..300).contains(&self.status) {
+            return Ok(self.body);
+        }
+        match ::serde_json::from_str::<Status>(&self.body) {
+            Ok(status) if !status.message.is_empty() => Err(format!(
+                "Error from server ({}): {}",
+                status.reason, status.message,
+            )),
+            _ => Err(format!(
+                "Error from server: status {} {}",
+                self.status,
+                self.body.trim(),
+            )),
+        }
+    }
+}
+
+/// What the API of one context answers.
+struct Answers {
+    version: Answer,
+    nodes: Answer,
+    slices: Answer,
+    pods: Answer,
+    claims: Answer,
+}
+
+impl Answers {
+    /// Every call answering `reason`.
+    fn every(reason: &str) -> Self {
+        let reason = || Err(reason.to_string());
+        Self {
+            version: reason(),
+            nodes: reason(),
+            slices: reason(),
+            pods: reason(),
+            claims: reason(),
+        }
+    }
+}
+
+/// The preferred version of the `resource.k8s.io` group document.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Group {
+    preferred_version: GroupVersion,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct GroupVersion {
+    version: String,
+}
+
+/// Asks the API of one context's view for everything a read takes: the
+/// version, the nodes and the pods, then the ResourceSlices and the
+/// ResourceClaims of the preferred `resource.k8s.io` version.
+async fn ask(view: &Exit, span: Duration) -> Answers {
+    let access = if view.ok() {
+        Access::from_view(&view.stdout)
+    } else {
+        Err(view.reason())
+    };
+    let access = match access {
+        Ok(access) => access,
+        Err(reason) => return Answers::every(&reason),
+    };
+    let (version, nodes, pods, group) = future::join4(
+        access.get(VERSION, span),
+        access.get(NODES, span),
+        access.get(PODS, span),
+        access.get(RESOURCE_GROUP, span),
+    )
+    .await;
+    let group = group.and_then(|body| {
+        ::serde_json::from_str::<Group>(&body)
+            .map(|group| group.preferred_version.version)
+            .map_err(|error| format!("{RESOURCE_GROUP}: {error}"))
+    });
+    let (slices, claims) = match group {
+        Ok(version) => {
+            let slices = format!("{RESOURCE_GROUP}/{version}/resourceslices");
+            let claims = format!("{RESOURCE_GROUP}/{version}/resourceclaims");
+            future::join(access.get(&slices, span), access.get(&claims, span))
+                .await
+        }
+        Err(reason) => (Err(reason.clone()), Err(reason)),
+    };
+    Answers {
+        version,
+        nodes,
+        slices,
+        pods,
+        claims,
+    }
 }
 
 fn device_attributes(
@@ -479,48 +855,31 @@ fn edge_dotted(graph: &mut Graph, from: &str, to: &str, body: EdgeBody) {
 
 /// Reads every context and answers the fragment with one reading each.
 pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
-    let deadline = Duration::from_secs(config.secs.max(1));
+    let span = Duration::from_secs(config.secs.max(1));
     let contexts: Vec<Context> =
         config.contexts.iter().map(ContextEntry::context).collect();
-    let mut jobs = Vec::new();
-    for context in &contexts {
-        let name = context.name.as_str();
-        jobs.push(job(
-            config,
-            name,
-            &["config", "view", "--minify", "-o", "json"],
-        ));
-        jobs.push(job(config, name, &["get", "--raw", "/version"]));
-        jobs.push(job(config, name, &["get", "nodes", "-o", "json"]));
-        jobs.push(job(
-            config,
-            name,
-            &["get", "resourceslices.resource.k8s.io", "-o", "json"],
-        ));
-        jobs.push(job(
-            config,
-            name,
-            &["get", "pods", "--all-namespaces", "-o", POD_REQUESTS],
-        ));
-        jobs.push(job(
-            config,
-            name,
-            &[
-                "get",
-                "resourceclaims.resource.k8s.io",
-                "--all-namespaces",
-                "-o",
-                "json",
-            ],
-        ));
-    }
-    let exits = tools.run_all(jobs, 16, deadline).await;
+    let jobs = contexts
+        .iter()
+        .map(|context| {
+            Job::new(
+                &config.kubectl,
+                &view_args(config.kubeconfig.as_deref(), &context.name),
+            )
+        })
+        .collect();
+    let views = tools.run_all(jobs, 16, span).await;
+    let answers =
+        future::join_all(views.iter().map(|view| ask(view, span))).await;
     let mut graph = Graph::default();
     let mut readings = Vec::new();
-    for (index, context) in contexts.iter().enumerate() {
-        let at = |offset: usize| &exits[index * 6 + offset];
-        let (view, version, nodes, slices, pods, claims) =
-            (at(0), at(1), at(2), at(3), at(4), at(5));
+    for ((context, view), answers) in contexts.iter().zip(&views).zip(answers) {
+        let Answers {
+            version,
+            nodes,
+            slices,
+            pods,
+            claims,
+        } = answers;
         let cluster_id = id::cluster(&context.name);
         let mut reading = Reading {
             context: context.name.clone(),
@@ -537,15 +896,19 @@ pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
                         .map(ToString::to_string)
                 });
         if let Some(server) = &reading.server {
-            reading.endpoint_addresses = resolve(tools, url_host(server)).await;
+            reading.endpoint_addresses = resolve(url_host(server)).await;
         }
         let mut cluster = Vertex::new(
             cluster_id.clone(),
             Body::Cluster(Cluster {
                 name: context.name.clone(),
                 endpoints: reading.server.iter().cloned().collect(),
-                version: ::serde_json::from_str::<Version>(&version.stdout)
+                version: version
+                    .as_deref()
                     .ok()
+                    .and_then(|body| {
+                        ::serde_json::from_str::<Version>(body).ok()
+                    })
                     .and_then(|version| version.git_version),
                 writable: context.writable,
                 labels: context.labels.clone(),
@@ -557,14 +920,10 @@ pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
         for address in &reading.endpoint_addresses {
             cluster = cluster.alias(id::address_alias(&address.to_string()));
         }
-        let parsed = if nodes.ok() {
-            ::serde_json::from_str::<List<Node>>(&nodes.stdout)
+        let parsed = nodes.and_then(|body| {
+            ::serde_json::from_str::<List<Node>>(&body)
                 .map_err(|error| format!("nodes: {error}"))
-        } else if !view.ok() {
-            Err(view.reason())
-        } else {
-            Err(nodes.reason())
-        };
+        });
         let list = match parsed {
             Ok(list) => list,
             Err(error) => {
@@ -578,41 +937,35 @@ pub async fn read(config: &Config, tools: &Tools) -> (Graph, Vec<Reading>) {
             }
         };
         graph.upsert(cluster);
-        let slices: Vec<Slice> = if slices.ok() {
-            match ::serde_json::from_str::<List<Slice>>(&slices.stdout) {
-                Ok(list) => list.items,
-                Err(error) => {
-                    reading.notes.push(format!("resourceslices: {error}"));
-                    Vec::new()
-                }
+        let slices: Vec<Slice> = match slices.and_then(|body| {
+            ::serde_json::from_str::<List<Slice>>(&body)
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(list) => list.items,
+            Err(reason) => {
+                reading.notes.push(format!("resourceslices: {reason}"));
+                Vec::new()
             }
-        } else {
-            reading
-                .notes
-                .push(format!("resourceslices: {}", slices.reason()));
-            Vec::new()
         };
-        if !version.ok() {
-            reading.notes.push(format!("version: {}", version.reason()));
+        if let Err(reason) = &version {
+            reading.notes.push(format!("version: {reason}"));
         }
         let mut usage = Usage::default();
-        if pods.ok() {
-            usage.pods = Some(pod_uses(&pods.stdout));
-        } else {
-            reading.notes.push(format!("pods: {}", pods.reason()));
+        match pods.and_then(|body| {
+            ::serde_json::from_str::<List<Pod>>(&body)
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(list) => usage.pods = Some(pod_uses(list.items)),
+            Err(reason) => reading.notes.push(format!("pods: {reason}")),
         }
-        if claims.ok() {
-            match ::serde_json::from_str::<List<ResourceClaim>>(&claims.stdout)
-            {
-                Ok(list) => usage.claims = claim_holders(list.items),
-                Err(error) => {
-                    reading.notes.push(format!("resourceclaims: {error}"))
-                }
+        match claims.and_then(|body| {
+            ::serde_json::from_str::<List<ResourceClaim>>(&body)
+                .map_err(|error| error.to_string())
+        }) {
+            Ok(list) => usage.claims = claim_holders(list.items),
+            Err(reason) => {
+                reading.notes.push(format!("resourceclaims: {reason}"))
             }
-        } else {
-            reading
-                .notes
-                .push(format!("resourceclaims: {}", claims.reason()));
         }
         ingest(
             config,
@@ -750,11 +1103,11 @@ fn ingest(
                         })
                         .collect()
                 } else {
-                    alloc::vec![(
+                    vec![(
                         resource.clone(),
                         BTreeMap::from([(
                             String::from("units"),
-                            count.to_string()
+                            count.to_string(),
                         )]),
                     )]
                 };

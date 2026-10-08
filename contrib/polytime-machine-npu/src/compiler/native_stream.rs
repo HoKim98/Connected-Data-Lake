@@ -1315,7 +1315,7 @@ fn norm_phase(a: &mut RngdAssembler, index: Option<u64>) -> Result<(), String> {
     a.dc_civac(10)
 }
 
-const fn max_usize(a: usize, b: usize) -> usize {
+pub(crate) const fn max_usize(a: usize, b: usize) -> usize {
     if a > b { a } else { b }
 }
 

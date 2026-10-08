@@ -12,71 +12,22 @@ use std::collections::{BTreeMap, HashMap};
 
 use ::polyasm_format::{
     Section,
-    executable::{AbiParam, Data, Extension, Purpose, ScalarType},
-    work::{Role, Symbol, Table, Work, compiler_id, encode, verify_functions},
+    executable::Data,
+    work::{
+        Contract, Symbol, Table, Work, closed, compiler_id, lifecycle_role,
+        terminated,
+    },
 };
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
 use crate::{consts, options::LlvmFrontendOptions};
 
-/// Answers the suffix each of the five roles is named by.
-///
-/// The roles and their order are the table's, so they are read from the type
-/// that defines the table rather than restated here, and a role added to the
-/// format cannot be one this quietly stops looking for.
-fn roles() -> [(Role, &'static str); 5] {
-    Work::roles().map(|role| (role, Work::kind(role)))
-}
-
-/// One record's place in the ABI the lifecycle is verified against.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub enum Contract {
-    /// Answers a state pointer for a state size.
-    Alloc,
-    /// Answers a poll outcome for a state pointer.
-    Advance,
-    /// Answers nothing for a state pointer.
-    Release,
-    /// Answers a pointer for a size and an alignment.
-    HeapAlloc,
-    /// Answers nothing for a pointer, a size and an alignment.
-    HeapDealloc,
-}
-
-impl Contract {
-    /// Answers the exact signature the linker checks this record against.
-    pub fn signature(self) -> (Vec<AbiParam>, Vec<AbiParam>) {
-        self.signature_at(::polyasm_format::syscall::PointerWidth::Bits32)
-    }
-
-    /// Builds the lifecycle ABI at the module's declared address width.
-    pub fn signature_at(
-        self,
-        width: ::polyasm_format::syscall::PointerWidth,
-    ) -> (Vec<AbiParam>, Vec<AbiParam>) {
-        let word = width.address();
-        let outcome = AbiParam {
-            extension: Extension::Unsigned,
-            purpose: Purpose::Normal,
-            struct_size: None,
-            ty: ScalarType::I8,
-        };
-        match self {
-            Self::Alloc => (vec![word], vec![word]),
-            Self::Advance => (vec![word], vec![outcome]),
-            Self::Release => (vec![word], Vec::new()),
-            Self::HeapAlloc => (vec![word, word], vec![word]),
-            Self::HeapDealloc => (vec![word, word, word], Vec::new()),
-        }
-    }
-}
-
-/// Answers the contract one record name is held to, when it is held to one.
+/// Answers the signature one record name is held to, when it is held to one.
 ///
 /// A record the lifecycle names is called by the runtime rather than by the
-/// guest, so its signature is the runtime's to decide and not something to be
-/// read off the module. Every other record keeps the signature its own body
+/// guest, so its signature is the runtime's to decide, outside what the
+/// module declares. Every other record keeps the signature its own body
 /// declares.
 pub fn contract(name: &str, options: &LlvmFrontendOptions) -> Option<Contract> {
     if name == options.heap_alloc {
@@ -85,25 +36,20 @@ pub fn contract(name: &str, options: &LlvmFrontendOptions) -> Option<Contract> {
     if name == options.heap_dealloc {
         return Some(Contract::HeapDealloc);
     }
-    let label = name.strip_prefix(options.guest_prefix.as_str())?;
-    let (_, role) = label.rsplit_once("::")?;
-    let (role, _) = roles().into_iter().find(|(_, held)| *held == role)?;
-    match role {
-        Role::Alloc => Some(Contract::Alloc),
-        Role::Start | Role::Poll => Some(Contract::Advance),
-        Role::Drop | Role::Dealloc => Some(Contract::Release),
-    }
+    let (_, role) = lifecycle_role(name, options.guest_prefix.as_str())?;
+    Some(Contract::from(role))
 }
 
 /// Builds the lifecycle section one image's records describe.
 ///
-/// The table names its works in ascending identity, which is the order the
-/// section is verified in and not the order the records are found in.
+/// The table names its works in ascending identity, the order the section is
+/// read in, apart from the order the records are found in; `polyasm-format`'s
+/// [`closed`] writes it.
 ///
 /// The image's data objects are read as well as its records, because a work
 /// declares its manifest as one: the bytes a host reads to describe a work
-/// stand in the image beside the work, and nothing else in the module says
-/// what they are.
+/// stand in the image beside the work, and the data object alone says what
+/// they are.
 ///
 /// Answers `None` when the image names no guest heap or no complete work,
 /// which is what a library of records is, short of a loadable guest.
@@ -121,21 +67,15 @@ pub fn section(
 
     let mut found: BTreeMap<String, [Option<u32>; 5]> = BTreeMap::new();
     for (name, index) in index_of {
-        let Some(label) = name.strip_prefix(options.guest_prefix.as_str())
-        else {
-            continue;
-        };
-        let Some((prefix, role)) = label.rsplit_once("::") else {
-            continue;
-        };
-        let Some(slot) = roles().iter().position(|(_, held)| *held == role)
+        let Some((label, role)) =
+            lifecycle_role(name, options.guest_prefix.as_str())
         else {
             continue;
         };
         let Some(held) = found
-            .entry(prefix.into())
+            .entry(label.into())
             .or_insert([None; 5])
-            .get_mut(slot)
+            .get_mut(usize::from(role.to_byte()))
         else {
             continue;
         };
@@ -187,7 +127,6 @@ pub fn section(
             start: *start,
         });
     }
-    built.sort_by_key(|work| work.id);
     let table = Table {
         heap_alloc,
         heap_dealloc,
@@ -198,15 +137,12 @@ pub fn section(
     let Ok(count) = u32::try_from(count) else {
         bail!(
             OutOfMemory,
-            "an image carries more records than a table can"
+            "an image carries more records than a table counts"
         );
     };
-    if let Err(error) = verify_functions(&table, count) {
-        bail!(InvalidData, "the lifecycle names no such record: {error}");
-    }
-    match encode(&table) {
+    match closed(table, count) {
         Err(error) => {
-            bail!(InvalidData, "the lifecycle does not encode: {error}")
+            bail!(InvalidData, "the lifecycle stops at closing: {error}")
         }
         Ok(section) => Ok(Some(section)),
     }
@@ -219,10 +155,10 @@ pub fn section(
 /// name. The frontend reads them rather than deriving anything, so what a host
 /// reads out of the work table is what the guest wrote; a work that declares
 /// no such object is identified by its own label instead, which is what a work
-/// with nothing to say about itself has always published.
+/// with nothing to say about itself publishes.
 ///
-/// Answers `None` for a manifest carrying a NUL of its own, so a manifest is
-/// never truncated at one.
+/// Answers `None` for a manifest carrying a NUL of its own, so a manifest
+/// keeps its whole length.
 fn manifest(
     label: &str,
     data: &[Data],
@@ -235,24 +171,4 @@ fn manifest(
         None => label.as_bytes().to_vec(),
     };
     terminated(bytes)
-}
-
-/// Answers the wire form of one manifest's bytes.
-///
-/// The wire form is NUL-terminated and carries no NUL of its own, and a
-/// declaration arrives either with its terminator or without it, because a
-/// guest writes the bytes a host reads and a C string is how a host reads
-/// them. One trailing NUL is therefore the terminator and never payload, and
-/// any other NUL is a manifest this cannot carry whole.
-fn terminated(mut bytes: Vec<u8>) -> Option<Vec<u8>> {
-    if bytes.last() == Some(&0) {
-        bytes.pop();
-    }
-    if bytes.contains(&0) {
-        return None;
-    }
-    if !bytes.is_empty() {
-        bytes.push(0);
-    }
-    Some(bytes)
 }

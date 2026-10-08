@@ -9,16 +9,15 @@
 //!
 //! What each submodule owns is separate on purpose. [`steps`] is the form and
 //! the way into it from container bytes; [`ir`] is the way into it from a
-//! program that is already decoded; [`passes`] is every rewrite; [`options`]
-//! is what a caller may turn off; [`metrics`] is what one compilation did;
-//! and [`recording`] is the machine that writes down directives instead of
-//! instructions, so a test can read what a backend asked for without an
-//! instruction set underneath it.
+//! decoded program; [`passes`] is every rewrite; [`options`] is what a caller
+//! turns off; [`metrics`] is what one compilation did; and [`recording`] is the
+//! machine that writes down directives in place of instructions, so a reader
+//! sees what a backend asked for with zero instruction sets underneath it.
 //!
-//! There is no seventh module. A hand-written list of guest bodies stood here
-//! once, and a mirror of the guest is a second truth: two statements of the
-//! same program are free to drift, and the one that is easier to change is
-//! the one that stops being true. What is measured now is the guest itself.
+//! The six modules are the whole of it. What is measured is the guest itself,
+//! because a hand-written mirror of the guest would be a second truth: two
+//! statements of the same program drift, and the one that is easier to change
+//! is the one that stops being true.
 
 pub mod ir;
 pub mod metrics;
@@ -34,15 +33,16 @@ pub use self::{metrics::Metrics, options::ShapeOptions, steps::Bodies};
 
 /// Opens one container's bytes and runs every pass the options ask for.
 ///
-/// The two halves are named apart because only the second is a policy. Opening
-/// is the format's answer and cannot be turned off; what the passes do is the
-/// caller's, and [`ShapeOptions::inert`] is the answer that decides nothing.
+/// The two halves are named apart because the second alone is a policy. Opening
+/// is the format's answer and always runs; what the passes do is the caller's,
+/// and [`ShapeOptions::inert`] is the answer that keeps every body as written.
 /// A caller measuring what the passes are worth runs this twice with two
-/// policies and compares the metrics, which is why they are handed in rather
-/// than kept.
+/// policies and compares the metrics, which is why they are handed in by the
+/// caller.
 ///
-/// `metrics` is filled whether or not a pass changes anything, so a
-/// compilation that saved nothing is told apart from one that never ran.
+/// `metrics` is filled whether a pass changes anything or leaves it as it
+/// stands, so a compilation that saved zero steps is told apart from an absent
+/// one.
 #[::wasm_direct_core::tracing::instrument(
     name = "shape_bodies",
     level = Level::INFO,
@@ -70,9 +70,9 @@ pub fn shape(
 /// name instructions, and going back out to bytes to come in again would be
 /// asking the format to state twice what the trait states once.
 ///
-/// It is a second function and not a parameter because the two differ in what
-/// they can fail at, and nothing after the opening can tell which way it was
-/// entered.
+/// It is a second function in place of a parameter because the two differ in
+/// what they fail at, and the opening is the one point that knows which way it
+/// was entered.
 #[::wasm_direct_core::tracing::instrument(
     name = "shape_bodies_from_ir",
     level = Level::INFO,

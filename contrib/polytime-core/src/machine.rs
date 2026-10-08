@@ -4,23 +4,23 @@
 //! where hardware dependency lives: it holds the file and the memory, it runs
 //! a record, and **it is what emits actual machine code**. A
 //! [`crate::backend::Backend`] walks PolyASM and directs the lowering, one
-//! `emit_*` call per step, and stays hardware-neutral by never spelling any
-//! of them; the machine turns each directive into instructions this silicon
-//! runs.
+//! `emit_*` call per step, and stays hardware-neutral by leaving every
+//! spelling to the machine; the machine turns each directive into
+//! instructions this silicon runs.
 //!
 //! Emission and execution are named apart. A running guest's state (its memory,
 //! its registers, entering a body and reaching the host) is
 //! [`crate::environment::Environment`], and this trait is that trait plus
 //! emission: `Machine: Environment`, in that direction. A backend that
-//! interprets takes the supertrait and is *unable* to emit rather than merely
-//! choosing not to, and a machine is written once rather than twice.
+//! interprets takes the supertrait and so holds no way to emit at all, and a
+//! machine is written once rather than twice.
 //!
 //! `capabilities` is declared on the supertrait alone and inherited here.
 //! Declaring it on both would leave every call site with two candidates and
 //! no rule for choosing.
 //!
-//! This trait names no allocator: a machine can be hardware, and hardware has
-//! no heap. Every answer is written into a caller's slice and its length
+//! This trait names no allocator: a machine is often hardware, and hardware
+//! has no heap. Every answer is written into a caller's slice and its length
 //! returned.
 
 use ::alloc::{boxed::Box, vec};
@@ -54,27 +54,28 @@ pub struct FloatingIndexedLoad {
 
 /// What a machine writes where a guard closed a site.
 ///
-/// One argument and not two numbers. The reason and the counter were both
-/// `u32`, so a call that handed them over in the other order type-checked and
-/// wrote a trap naming the wrong reason at the wrong place; named fields
-/// cannot be swapped that way.
+/// One argument in place of two numbers. The reason and the counter are both
+/// `u32`, so a call that handed them over in the other order would type-check
+/// and write a trap naming the wrong reason at the wrong place; named fields
+/// keep each in its place.
 ///
 /// The reason is a closed name because the code a guest reads was invented at
 /// each site: this tree passed `0`, `1`, `3`, `7` and `9` from different
 /// places and nothing said what any of them meant.
 ///
-/// It is [`Reason`] and not [`::polyasm_format::fault::Fault`]. `Fault` says
-/// what a **row** stops on, and a guard closing a site is stopping where no
-/// row is. A machine that holds a row's fault instead crosses by
-/// [`::polyasm_format::fault::Fault::reason`], so no machine picks a number.
+/// It is [`Reason`] rather than [`::polyasm_format::fault::Fault`]. `Fault`
+/// says what a **row** stops on, and a guard closing a site is stopping where
+/// no row is. A machine that holds a row's fault instead crosses by
+/// [`::polyasm_format::fault::Fault::reason`], so every number comes from the
+/// format.
 ///
-/// The place is a [`Site`] and not a bare counter. A `u32` here is an open
-/// type: every number of that width is one of its values, so the body the
-/// counter belongs to travelled beside it or not at all, and a machine that
-/// wanted to name both had a number and a guess. [`Site`] carries the body and
-/// the instruction together and is what [`crate::plugin::Guard::stop`]
-/// already speaks, so the value a guard decided on is the value the machine
-/// is handed, unchanged and never rebuilt from halves.
+/// The place is a [`Site`] rather than a bare counter. A `u32` here is an open
+/// type: every number of that width is one of its values, so a bare counter
+/// leaves the body it belongs to beside it at best, and a machine that names
+/// both would hold a number and a guess. [`Site`] carries the body and the
+/// instruction together and is what [`crate::plugin::Guard::stopped`] already
+/// speaks, so the value a guard decided on is the value the machine is
+/// handed, unchanged and whole.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Trapped {
     /// Why the guest is stopped, as the guest is shown it.
@@ -86,19 +87,19 @@ pub struct Trapped {
 
 /// What a machine writes where a call leaves it.
 ///
-/// One argument and not two. The record and the placement are unrelated
-/// numbers that travelled side by side, and a machine reading them apart had
-/// nothing holding the pair together: a forwarding implementation that handed
-/// them on in the other order still type-checked wherever the placement was
-/// built inline, and the crates that answer this trait each wrote that
-/// forwarding once. Named fields cannot be handed on in the other order.
+/// One argument in place of two. The record and the placement are unrelated
+/// numbers, and a machine reading them apart would have nothing holding the
+/// pair together: a forwarding implementation that handed them on in the
+/// other order would still type-check wherever the placement is built
+/// inline, and the crates that answer this trait each write that forwarding
+/// once. Named fields keep the order by name.
 ///
 /// The record is the body being entered, in the numbering
 /// [`Emitter::open`] speaks.
 ///
-/// The placement is a [`Placed`] and never a machine index, for the reason
+/// The placement is a [`Placed`] rather than a machine index, for the reason
 /// [`Emitter::emit_call_foreign`] states: "nowhere, stepped by the runtime" is
-/// one of its answers, and no reserved index says that.
+/// one of its answers, and a reserved index would only stand in for it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Called {
     /// The record the call enters.
@@ -118,36 +119,36 @@ pub struct Labeled {
 /// One guest register a record offers a machine to hold, and what the record
 /// does with it.
 ///
-/// # Why a seat and not a bit
+/// # Why a seat rather than a bit
 ///
-/// The offer used to travel as a bit set, and a bit set states membership and
-/// nothing else. Two things were lost in it and a machine paid for both.
+/// A bit set states membership and nothing else. It leaves two things out,
+/// and a machine pays for both.
 ///
-/// The first is worth. A machine with fewer seats than the offer names has to
-/// drop some, and a set gives it no way to drop the cheap ones: reading the
-/// bits in register order seated `0xf8`, touched a hundred and twenty-six
-/// times, in front of `0xf0`, touched nine hundred and fifteen, because
-/// thirty-one comes after thirty. So the offer is a list, worth first, and a
-/// machine that can take three takes the first three.
+/// The first is worth. A machine with fewer seats than the offer names drops
+/// some, and a set leaves it guessing which ones are cheap: reading the bits
+/// in register order seats `0xf8`, touched a hundred and twenty-six times, in
+/// front of `0xf0`, touched nine hundred and fifteen, because thirty-one
+/// comes after thirty. So the offer is a list, worth first, and a machine
+/// that takes three takes the first three.
 ///
-/// Worth is [`Seat::unwritten`] before it is [`Seat::touches`], and that
-/// order is the second lesson and not the first guess. A cell nothing writes
-/// costs one load at the record's opening and nothing else ever; a cell the
-/// record writes owes a write-back at every landing and every call it
-/// crosses, and a body carries far more of those than it carries reads of any
-/// one cell. So a read-only cell touched two hundred and thirty-four times is
-/// worth more than a written one touched three hundred and thirty-eight, and
-/// sorting by the count alone put `Dlmalloc::free`'s two most-written cells
-/// in front of the one cell it never writes.
+/// Worth is [`Seat::unwritten`] before it is [`Seat::touches`]. A cell
+/// nothing writes costs one load at the record's opening and nothing else
+/// ever; a cell the record writes owes a write-back at every landing and every
+/// call it crosses, and a body carries far more of those than it carries
+/// reads of any one cell. So a read-only cell touched two hundred and
+/// thirty-four times is worth more than a written one touched three hundred
+/// and thirty-eight, and sorting by the count alone would put
+/// `Dlmalloc::free`'s two most-written cells in front of the one cell it
+/// leaves unwritten.
 ///
-/// The second is whether the record ever writes the register. A machine
-/// cannot see forward, so a seat whose cell may be written has to be dropped
-/// at every landing and read back at the next reader, which is one load a
-/// landing. A register no step of the record writes owes none of that: it is
-/// read once where the record opens and stands to the end. That is a fact
-/// about the whole record and only a walk over the whole record can state it,
-/// which is why it travels here rather than being guessed at the point of
-/// use.
+/// The second is whether the record ever writes the register. A machine sees
+/// only what is behind it, so a seat whose cell is written at some step is
+/// dropped at every landing and read back at the next reader, which is one
+/// load a landing. A register no step of the record writes owes none of
+/// that: it is read once where the record opens and stands to the end. That
+/// is a fact about the whole record and only a walk over the whole record
+/// states it, which is why it travels here rather than being guessed at the
+/// point of use.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Seat {
     /// The guest register offered.
@@ -159,7 +160,7 @@ pub struct Seat {
     ///
     /// What a machine owes if it takes the seat and holds the register
     /// authoritative: one write-back per write, or one at the record's ending
-    /// where [`Seat::crosses`] says no road can observe the difference.
+    /// where [`Seat::crosses`] says every road observes the same value.
     pub writes: u32,
     /// Whether no step of the record writes it, the opening and the ending
     /// aside.
@@ -168,65 +169,63 @@ pub struct Seat {
     /// every reader of it wants, on every road, to the end: no landing has to
     /// drop the seat and no reader has to read it back.
     ///
-    /// The record's own frame rows are not counted. The one takes the frame
-    /// before anything else runs and the other gives it back after everything
-    /// has, so neither stands on a road between two readers, and a machine
-    /// that seats the register spells both against the register it already
-    /// holds.
+    /// The record's own frame rows stay out of the count. The one takes the
+    /// frame before anything else runs and the other gives it back after
+    /// everything has, so each stands off every road between two readers, and
+    /// a machine that seats the register spells both against the register it
+    /// already holds.
     pub unwritten: bool,
     /// Whether a landing or a call stands after the first write of it.
     ///
     /// Where this is false every write happens after the last point another
-    /// road can arrive at, so the whole debt is one write-back at the
-    /// record's ending. Where it is true a machine that holds the register
+    /// road arrives at, so the whole debt is one write-back at the record's
+    /// ending. Where it is true a machine that holds the register
     /// authoritative owes the cell at each of those points instead.
     pub crosses: bool,
 }
 
 /// What one record offers a machine to hold, worth first.
 ///
-/// A slice and not an array, because how many a record offers is the walk's
-/// answer and how many a machine can take is the machine's, and neither is a
-/// number the other should carry.
+/// A slice rather than an array, because how many a record offers is the
+/// walk's answer and how many a machine takes is the machine's, and each
+/// keeps its own number.
 #[derive(Copy, Clone, Debug)]
 pub struct Residence<'a> {
     /// The registers offered, most touched first.
     pub seats: &'a [Seat],
 }
 
-/// One cell of a record's own frame that a host register may stand for.
+/// One cell of a record's own frame that a host register stands for.
 ///
 /// A frame cell is the one piece of a guest's linear memory whose every
-/// reader and writer a walk can name: the frame is opened by the record that
+/// reader and writer a walk names: the frame is opened by the record that
 /// owns it, and an address formed from the stack pointer and a constant is
 /// the only way into it. Where nothing derived from that pointer leaves the
-/// record, no access outside the ones named here can reach the cell, and a
-/// host register standing for it is read and written where memory would have
-/// been.
+/// record, the accesses named here are the only ones that reach the cell, and
+/// a host register standing for it is read and written where memory would
+/// have been.
 ///
-/// The addresses are carried as the registers that form them and never as a
-/// number, because the machine has no way to compute a guest address while it
-/// emits: it sees a base register and a displacement, and what it needs is to
-/// recognise the pair. `bases` is a bit set over the integer file with bit `n`
-/// naming guest register `n`, and every access to the cell carries one of them
-/// and this displacement.
+/// The addresses are carried as the registers that form them rather than as a
+/// number, because the machine sees a base register and a displacement while
+/// it emits, and what it needs is to recognise the pair. `bases` is a bit set
+/// over the integer file with bit `n` naming guest register `n`, and every
+/// access to the cell carries one of them and this displacement.
 ///
-/// The pair is a cross-check and not the whole answer. A register that
+/// The pair is a cross-check rather than the whole answer. A register that
 /// addresses the cell at one step of a record addresses something else at
 /// another, because a guest re-forms the address of its own local wherever it
 /// reads one and the register it lands in is whichever one is free. Which
-/// points
-/// reach the cell is what [`Emitter::at_cell`] carries, one point at a time,
-/// and this pair is what a machine asks beside it.
+/// points reach the cell is what [`Emitter::at_cell`] carries, one point at a
+/// time, and this pair is what a machine asks beside it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Promoted {
     /// The guest registers that address the cell.
     ///
-    /// A [`RegisterSet`] and no longer a bare word. It travelled as a `u32`
-    /// with "bit `n` names guest register `n`" written in prose beside it, and
-    /// prose is not a type: the same `u32` holds this set, the preserved bank
-    /// below, a displacement, a byte count and a frame width, and every one of
-    /// those type-checks where a set of registers is wanted.
+    /// A [`RegisterSet`] rather than a bare word. A bare `u32` with "bit `n`
+    /// names guest register `n`" written in prose beside it is one type among
+    /// many that share its width: the same `u32` holds this set, the preserved
+    /// bank below, a displacement, a byte count and a frame width, and every
+    /// one of those would type-check where a set of registers is wanted.
     pub bases: RegisterSet,
     /// The displacement every access to the cell carries.
     pub displacement: i64,
@@ -236,23 +235,22 @@ pub struct Promoted {
     pub bytes: u8,
     /// How wide the frame the cell sits in is.
     ///
-    /// Carried beside the offset because the offset alone does not say where
-    /// the cell sits relative to the frame *pointer*, and everything a
-    /// machine writes into a frame of its own accord it writes from that end.
-    /// A machine that saves nothing there has no use for it; one that does
-    /// needs both numbers to tell its own storage from the guest's.
+    /// Carried beside the offset because the offset alone leaves open where
+    /// the cell sits relative to the frame *pointer*, and everything a machine
+    /// writes into a frame of its own accord it writes from that end. A
+    /// machine that saves nothing there leaves it unread; one that saves
+    /// there needs both numbers to tell its own storage from the guest's.
     pub frame: u32,
     /// The callee-saved bank the frame the cell sits in preserves.
     ///
-    /// The same set [`Emitter::emit_frame_open`] is handed, named as one. A
-    /// walk cannot say where those registers land, because where a machine
-    /// puts them is the machine's own layout, so the set travels down and the
-    /// machine answers whether the cell clears it.
+    /// The same set [`Emitter::emit_frame_open`] is handed, named as one.
+    /// Where a machine puts those registers is the machine's own layout,
+    /// outside every walk, so the set travels down and the machine answers
+    /// whether the cell clears it.
     ///
-    /// It stood beside [`Promoted::frame`] as a second `u32`, and the two are
-    /// a set of registers and a byte width. A call that filled one from the
-    /// other compiled at every site that builds this record; named, neither
-    /// can be written where the other belongs.
+    /// It stands beside [`Promoted::frame`], and the two are a set of
+    /// registers and a byte width. Named, each is written only where it
+    /// belongs, and a call that fills one from the other stops at the build.
     pub saved: RegisterSet,
 }
 
@@ -278,11 +276,11 @@ pub struct Promoted {
 /// guest asked for a float, at every step of a body that mixes the banks, and
 /// nothing would stop.
 ///
-/// The machine cannot supply the missing half itself. It knows which cell it
-/// wrote, but what it needs to know is which cell the step directed *next*
-/// reads, and that is the walk's fact and no one else's.
+/// The machine knows which cell it wrote, and what it needs to know is which
+/// cell the step directed *next* reads, which is the walk's fact alone, so
+/// the walk supplies that half.
 ///
-/// # What is not carried
+/// # What stays outside
 ///
 /// No width, and no host register. How wide the value is and which host
 /// register holds it are both the machine's own answers — it chose the
@@ -290,9 +288,9 @@ pub struct Promoted {
 /// would be a number the machine has to agree with rather than one it needs.
 ///
 /// No address either, for the reason [`Promoted`] carries base registers
-/// rather than a number: a machine cannot compute a guest address while it
-/// emits, and the register file is the one region whose cells a walk can name
-/// without one.
+/// rather than a number: a machine sees registers while it emits, and the
+/// register file is the one region whose cells a walk names without an
+/// address.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Forwarded {
     /// Which of the three runs of the file the cell sits in.
@@ -306,29 +304,29 @@ pub struct Forwarded {
 ///
 /// **The lifetime of one window, said as a value.** [`Forwarded`] names
 /// *which* cell a host register already holds; nothing in it says how long
-/// that stays true, and the contract of the directive that carries it said
+/// that stays true, and the terms of the directive that carries it said
 /// only "the step directed last wrote it, the step directed next reads it".
 /// That sentence is a lifetime of exactly one step, and it lived in prose.
 ///
-/// # Why prose was not enough
+/// # Why a type rather than prose
 ///
 /// A machine widening the window and a walk widening the window are two
 /// sides that each hold their own answer. The machine keeps one field; to
 /// let a permission outlive the step it was said at, the machine gains a
-/// second thing beside that field — "and it still stands" — and the walk
+/// second thing beside that field ("and it still stands") and the walk
 /// gains the matching one. Two answers to one question are two `bool`s that
-/// can part, and the parting is silent: the machine reads a host register the
-/// walk had stopped promising, and the guest runs and answers the wrong
-/// number. It is the shape [`Reach`] closed for the row that branches and
-/// writes, and it is closed here the same way.
+/// part in silence: the machine reads a host register the walk has stopped
+/// promising, and the guest runs and answers the wrong number. It is the
+/// shape [`Reach`] closes for the row that branches and writes, and it is
+/// closed here the same way.
 ///
 /// A closed answer says it instead. A machine that matches this names both
-/// arms or the build stops, so a machine that only ever understood adjacency
-/// cannot accept a widened permission by ignoring the half it never heard of.
+/// arms or the build stops, so a machine that understands adjacency alone
+/// meets a widened permission by name and handles both halves.
 ///
 /// # What the walk owes, per arm
 ///
-/// Both arms owe what the directive's own contract lists: the cell was
+/// Both arms owe what the directive's own terms list: the cell was
 /// written by the step directed last, it is read by a step directed after,
 /// nothing between hands the file to somebody else, and no landing stands
 /// between. [`Self::UntilCarrierWritten`] owes all of that over *every* step
@@ -340,9 +338,9 @@ pub enum Standing {
     /// The permission reaches the step directed next and ends there,
     /// whatever that step does.
     ///
-    /// Nothing the machine emits can shorten it, because nothing stands
-    /// between the write and the read, and nothing can lengthen it either.
-    /// This is what the directive has always meant.
+    /// Nothing the machine emits shortens it, because nothing stands between
+    /// the write and the read, and nothing lengthens it either. This is the
+    /// directive's plain meaning.
     ThroughNextStep,
 
     /// The permission reaches every step directed after it and ends at the
@@ -351,8 +349,8 @@ pub enum Standing {
     /// What it rests on is two things and [`Overwritten`] names both: the
     /// host register the machine chose to write the cell out of, and the cell
     /// itself. Both are writes the machine emits, so the machine sees the end
-    /// of the window without being told about it — which is the point, since
-    /// the walk cannot name a step it has not reached yet.
+    /// of the window by itself, which is the point, since the walk names only
+    /// the steps it has reached.
     UntilCarrierWritten,
 
     /// The permission rests on the cell alone, because no step wrote it and
@@ -362,29 +360,28 @@ pub enum Standing {
     /// name a window opened by a *write*: some step computed the value, the
     /// machine chose a host register to write it out of, and the permission
     /// is to read that register instead of the cell. A run of the guest's
-    /// allocator does not look like that. Nine hundred and forty-five cells
-    /// of `malloc` and two hundred and sixty-five of `free` are read without
-    /// any step of their record having written them — they arrive in the file
-    /// and are loaded — and the machine writes several of them back with
-    /// `subq $imm,disp(%rdi)`, straight into memory, choosing no host
-    /// register at all.
+    /// allocator looks different. Nine hundred and forty-five cells of
+    /// `malloc` and two hundred and sixty-five of `free` are read with no
+    /// step of their record writing them first (they arrive in the file and
+    /// are loaded), and the machine writes several of them back with
+    /// `subq $imm,disp(%rdi)`, straight into memory, choosing no host register
+    /// at all.
     ///
-    /// Such a cell has a [`Forwarded`] — it names a bank and a register, and
-    /// neither of those needs a writer — but it has no carrier. So a walk
-    /// holding only the two arms above could name no permission over it, and
-    /// the count of windows closed over those twelve hundred cells was zero.
-    /// Not because the value moved, but because the contract had no sentence
-    /// for a value that was never written.
+    /// Such a cell has a [`Forwarded`] (it names a bank and a register, and
+    /// both stand without a writer), and it has no carrier. So this arm is the
+    /// one that names a permission over it, and it is what closes windows
+    /// over those twelve hundred cells: the value stays in place, and the
+    /// permission has a sentence for a value that arrives unwritten.
     ///
     /// # What this arm buys, and the one place it differs
     ///
-    /// [`Overwritten`] names two writes, and this is the only arm that tells
+    /// [`Overwritten`] names two writes, and this is the one arm that tells
     /// them apart to any effect. Under [`Standing::UntilCarrierWritten`] a
-    /// write of the carrier and a write of the cell both end the window, so
-    /// the parting between them bought nothing a machine could act on. Here
-    /// they part: **there is no carrier, so a carrier write cannot end a
-    /// window that never rested on one**, and only a write of the cell itself
-    /// — or [`Overwritten::Parted`], which is every flow ending — ends it.
+    /// write of the carrier and a write of the cell both end the window, so a
+    /// machine acts the same on either. Here they part: **with no carrier, a
+    /// carrier write leaves the window standing**, and only a write of the
+    /// cell itself, or [`Overwritten::Parted`], which is every flow ending,
+    /// ends it.
     ///
     /// That is also why this arm needs no new word for the register-less
     /// write. A `subq $imm,disp(%rdi)` writes the cell and names no carrier,
@@ -398,9 +395,10 @@ pub enum Standing {
 /// permission it is still holding.
 ///
 /// [`None`] is *nothing ended it*, which is the common step, and every arm
-/// here is an ending. [`Overwritten::Parted`] is the one that is not a write,
-/// and it is here rather than being a second [`Option`] because a machine
-/// holding two absences has to say which of them it means at every site.
+/// here is an ending. [`Overwritten::Parted`] is the one ending that is a
+/// flow rather than a write, and it is here rather than being a second
+/// [`Option`] because a machine holding two absences would say which of them
+/// it means at every site.
 ///
 /// The two writes are apart because they end the window for two different
 /// reasons
@@ -419,24 +417,23 @@ pub enum Overwritten {
 
     /// Neither, and the window ended all the same.
     ///
-    /// **The arm the machine had nowhere to say.** A machine walking the
-    /// bytes it emitted sees endings this contract's two writes do not
-    /// cover: control arriving from somewhere else, control leaving, a call
-    /// that may write anything a callee may, a return, a stop, a body
-    /// boundary, and a spelling the reader cannot read back. Seven of ten
-    /// endings on the host machine are one of those.
+    /// **The arm for every ending other than a write.** A machine walking the
+    /// bytes it emitted sees endings beyond the two writes these terms name:
+    /// control arriving from somewhere else, control leaving, a call that
+    /// writes anything a callee writes, a return, a stop, a body boundary,
+    /// and a spelling the reader fails to read back. Seven of ten endings on
+    /// the host machine are one of those.
     ///
-    /// Before this arm the only thing such a machine could hand over was
-    /// [`None`], and `None` says **nothing was written** — which is true and
-    /// is not what those seven say. `stands` answers [`Worth::Taken`] for a
-    /// `None` at the step directed next, so a machine that handed the
-    /// contract what it had was handed back a permission over a value that
-    /// no longer stands. What kept those seven from being forwarded was a
-    /// stop written at the call site, and a stop written at the call
-    /// site is a second statement of this contract that can part from it.
+    /// [`None`] says **nothing was written**, which is true of those seven and
+    /// leaves out what they say. `stands` answers [`Worth::Taken`] for a
+    /// `None` at the step directed next, so a machine that handed one of those
+    /// endings over as `None` would be handed back a permission over a value
+    /// that has stopped standing. This arm carries them, so the type
+    /// itself states that those seven end a window, and no call site keeps a
+    /// second statement of it.
     ///
     /// Named as the absence of a write rather than by any of the seven,
-    /// because what the contract does with them is one thing and there is no
+    /// because what these terms do with them is one thing and there is no
     /// reading here that would tell them apart. The machine that has the
     /// seven keeps them; this is the word it hands over.
     Parted,
@@ -444,7 +441,7 @@ pub enum Overwritten {
 
 /// How far past the step that wrote a cell the step now asking stands.
 ///
-/// **The distance, said once and inside the contract.** A machine keeping a
+/// **The distance, said once and inside the terms.** A machine keeping a
 /// count of its own beside [`Forwarding::stands`] holds a second rule: the
 /// walk names a pair of *positions* and the machine measures a pair of its
 /// own *emissions*, and the two numberings part the moment a step stands
@@ -452,8 +449,9 @@ pub enum Overwritten {
 /// is paid for at every rotation — the read the walk named is answered out of
 /// memory while the permission it was named for is still standing.
 ///
-/// A closed pair and never a count, because the only distinction the contract
-/// draws is this one: the step directed next, and everything further along.
+/// A closed pair rather than a count, because the one distinction the
+/// terms draw is this: the step directed next, and everything further
+/// along.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Reaching {
     /// The step directed immediately after the one that wrote the cell.
@@ -465,22 +463,22 @@ pub enum Reaching {
 
 /// Why the step being asked about was handed a permission at all.
 ///
-/// **The half the lifetime never said.** [`Standing`] answers *how long a
+/// **The half beside the lifetime.** [`Standing`] answers *how long a
 /// permission stands*. A run of steps that one written cell reaches across is
 /// named at every position of the run, and only the last position of it reads
 /// the cell back; every other position is carried past. A permission taken
 /// where nothing reads the cell buys no memory read at all, and holds the
-/// carrier for a read that is not that step's.
+/// carrier for a read that belongs to another step.
 ///
 /// So *the permission still stands* and *taking it here is a gain* are two
-/// questions, and a contract answering only the first hands a machine one
+/// questions, and terms answering only the first hand a machine one
 /// answer for both. That is how forwarding **more** costs more: a walk that
 /// names a run names every step of it, and a machine holding one answer takes
 /// every one of them.
 ///
 /// This is the statement the two are told apart by, and it is asked of the
-/// same [`Forwarding::stands`] the lifetime is asked of, so a machine cannot
-/// answer one of the two questions and believe it answered both.
+/// same [`Forwarding::stands`] the lifetime is asked of, so a machine answers
+/// both questions in one call or neither.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Serving {
     /// The step reads the cell back. The permission exists for this step, and
@@ -488,31 +486,31 @@ pub enum Serving {
     Reader,
 
     /// The run reaches across this step and this step reads nothing of the
-    /// cell. The permission is carried past it and is not its to take.
+    /// cell. The permission is carried past it and belongs to a later step.
     Crossed,
 }
 
 /// What one step is to do with a permission it was directed.
 ///
-/// A closed pair and never a `bool`, for the reason [`Overwritten`] is two
+/// A closed pair rather than a `bool`, for the reason [`Overwritten`] is two
 /// arms: a site holding a `bool` beside these would be holding the question a
-/// second time, and the two spellings part.
+/// second time, and the two spellings would part.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Worth {
     /// Read the cell out of the host register the permission names.
     Taken,
 
-    /// Read it out of the file. Never wrong — it costs the reload — which is
-    /// what makes a machine answering this correct before it has learned to
-    /// widen anything.
+    /// Read it out of the file. Always right, at the cost of the reload,
+    /// which is what makes a machine answering this correct before it has
+    /// learned to widen anything.
     Declined,
 }
 
 /// Everything one step knows when it asks what to do with a permission.
 ///
-/// Named fields and never a positional list: [`Reaching`] and [`Serving`] are
-/// both closed pairs of two arms, so a call with the two the other way round
-/// is a call the compiler takes and the guest pays for.
+/// Named fields rather than a positional list: [`Reaching`] and [`Serving`]
+/// are both closed pairs of two arms, so a positional call with the two the
+/// other way round would be a call the compiler takes and the guest pays for.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Asked {
     /// How far past the write the step asking stands.
@@ -532,9 +530,9 @@ pub struct Asked {
 /// apart — a cell in the machine's field and a lifetime anywhere else — they
 /// are the two answers [`Standing`] exists to stop from parting.
 ///
-/// [`Forwarded`] stays exactly what it was: a step that writes a cell names a
-/// cell, and how long anybody may read it back is not a fact of that step. So
-/// what computes the cell keeps answering [`Forwarded`], and what gives the
+/// [`Forwarded`] stays exactly as it is: a step that writes a cell names a
+/// cell, and how long anybody reads it back is a fact of later steps. So what
+/// computes the cell keeps answering [`Forwarded`], and what gives the
 /// permission answers this.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Forwarding {
@@ -550,23 +548,23 @@ impl Forwarding {
     /// Answers what the step asking is to do with the permission.
     ///
     /// **The one statement, and the only place any rule about this permission
-    /// lives.** A machine asks this and holds nothing of its own — not the
-    /// lifetime, not the distance, and not whether the taking pays — so a
-    /// machine and a walk cannot believe two of anything: there is one to
+    /// lives.** A machine asks this and holds nothing of its own (the
+    /// lifetime, the distance and whether the taking pays all live here), so
+    /// a machine and a walk believe one of everything: there is one to
     /// believe.
     ///
     /// # What each arm of the answer rests on
     ///
     /// * **A step the run merely crosses declines**, whatever else is true of
-    ///   it. It reads nothing of the cell, so there is no file read for the
-    ///   taking to close, and the only thing taking would buy is a carrier held
-    ///   for somebody else's read. This is the arm [`Serving`] exists for and
-    ///   the arm the lifetime alone never had.
+    ///   it. It reads nothing of the cell, so the taking has no file read to
+    ///   close, and all taking would buy is a carrier held for somebody else's
+    ///   read. This is the arm [`Serving`] exists for and the arm the lifetime
+    ///   alone leaves out.
     /// * **A write of either thing the permission rests on declines it**,
     ///   because [`Overwritten`] names the two and both end the window.
     /// * **The step directed next takes it whatever arm of [`Standing`] it
-    ///   carries.** The directive's own contract has always reached that step,
-    ///   so it is not the widening and does not ask for it.
+    ///   carries.** The directive's own terms always reach that step, so it is
+    ///   the baseline rather than the widening, and it takes it plainly.
     /// * **Further along than that is the widening**, and there the two arms of
     ///   [`Standing`] part: that is the whole of the difference between them
     ///   and the only place it shows.
@@ -611,9 +609,9 @@ impl Forwarding {
     ///
     /// The reading of [`Self::stands`] that holds the lifetime still and asks
     /// only the half [`Serving`] added, so a consumer weighing the taking
-    /// cannot weigh it against a lifetime it never asked about.
+    /// weighs it against the lifetime it asked about.
     ///
-    /// Derived and never stated beside the statement, for the reason
+    /// Derived rather than stated beside the statement, for the reason
     /// [`Reach`]'s readings are derived: two spellings of one rule part
     /// exactly the way two `bool`s do.
     ///
@@ -636,8 +634,8 @@ impl Forwarding {
     /// [`Standing`] answer differently.
     ///
     /// [`Standing::ThroughNextStep`] answers false whatever was written,
-    /// because the window it names is that step and no more. False is never
-    /// wrong — it costs the reload — which is what makes a machine that
+    /// because the window it names is that step and no more. False is always
+    /// right, at the cost of the reload, which is what makes a machine that
     /// answers this correct before it has learned to widen anything.
     #[inline]
     #[must_use]
@@ -656,8 +654,8 @@ impl Forwarding {
     ///
     /// Derived from [`Self::stands_after`] rather than stated beside it, for
     /// the reason [`Reach`]'s two readings are derived from it: a consumer
-    /// with one question asks the reading it has heard of, and two
-    /// statements of one lifetime can part exactly the way two `bool`s do.
+    /// with one question asks the reading it knows, and two statements of one
+    /// lifetime part exactly the way two `bool`s do.
     ///
     /// [`Reach`]: ::polyasm_format::transfer::Reach
     #[inline]
@@ -673,17 +671,17 @@ impl Forwarding {
 /// machine word and a thirty-two-bit value fills half of it. Every emission
 /// in this tree stores such a value with a widening write, so the upper half
 /// stands at zero — and that is a *convention of the emitters*, held in no
-/// contract, checked by nothing, and relied on by every reader of a cell.
+/// type, checked by nothing, and relied on by every reader of a cell.
 ///
 /// A read-modify-write of the low half alone is the same arithmetic in a
-/// third of the bytes, and it is right exactly where the upper half was
-/// already zero. Without a word for that, a machine folding the three
-/// instructions into one is trading a correctness fact it cannot state for a
-/// speed it can measure — which is the shape every silent miscompile in this
-/// tree has had.
+/// third of the bytes, and it is right exactly where the upper half already
+/// holds zero. A word for that is what lets a machine fold the three
+/// instructions into one on a stated correctness fact, rather than trading
+/// an unstated one for a speed it measures, which is the shape a silent
+/// miscompile takes.
 ///
-/// Two arms and never a `bool`, for the reason [`Overwritten`] has three: the
-/// interesting half carries what a reader has to act on, and a `bool` named
+/// Two arms rather than a `bool`, for the reason [`Overwritten`] has three:
+/// the interesting half carries what a reader acts on, and a `bool` named
 /// `zero_extended` answers `false` both for *the bits are the cell's own* and
 /// for *nobody asked*.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -697,18 +695,18 @@ pub enum Seated {
 
 /// One cell, and the two writes a fold would put in each other's place.
 ///
-/// Three readings and not two, because the question is not whether the two
-/// rows agree — they do not, which is the whole point of folding one into
-/// the other — but whether the cell a reader can observe comes out the same.
-/// That needs what stood there **before** the write, and a caller that had
-/// only the two rows would have to guess it.
+/// Three readings, because the question is whether the cell a reader observes
+/// comes out the same, while the two rows themselves disagree (which is the
+/// whole point of folding one into the other). That needs what stood there
+/// **before** the write, and a caller holding only the two rows would guess
+/// it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Seating {
     /// What stood above the value in this cell before the write.
     ///
-    /// The invariant itself, handed over as a value. A machine that cannot
-    /// answer it says [`Seated::Kept`], which is the safe answer and costs
-    /// the fold.
+    /// The invariant itself, handed over as a value. A machine short of the
+    /// answer says [`Seated::Kept`], which is the safe answer and costs the
+    /// fold.
     pub before: Seated,
 
     /// What the row that would replace it leaves above the value.
@@ -718,11 +716,11 @@ pub struct Seating {
     pub standing: Seated,
 }
 
-/// Whether a fold leaves the cell a reader can observe unchanged.
+/// Whether a fold leaves the cell a reader observes unchanged.
 ///
-/// A closed pair and never a `bool`, so a site that reads it says which of
-/// the two it meant and a third answer can be added without every caller
-/// silently taking one of these.
+/// A closed pair rather than a `bool`, so a site that reads it says which of
+/// the two it meant, and a third answer added later reaches every caller by
+/// name.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Kept {
     /// The two writes leave different cells behind.
@@ -743,11 +741,11 @@ pub enum Kept {
 /// wildcard that would have granted a fold.
 ///
 /// The arm that pays: a cell whose upper half already stood at zero, written
-/// today by a row that clears it and tomorrow by a row that keeps it, comes
-/// out holding zeroes either way. Every other disagreement between the two
-/// rows parts the cell, and the same fold over a cell whose upper half held
-/// anything is stopped — which is the difference a byte-for-byte comparison
-/// of the two encodings cannot see and this can.
+/// once by a row that clears it and once by a row that keeps it, comes out
+/// holding zeroes either way. Every other disagreement between the two rows
+/// parts the cell, and the same fold over a cell whose upper half held
+/// anything is stopped, which is the difference a byte-for-byte comparison
+/// of the two encodings misses and this states.
 #[inline]
 #[must_use]
 pub const fn kept(seating: Seating) -> Kept {
@@ -770,25 +768,25 @@ pub const fn kept(seating: Seating) -> Kept {
 ///
 /// Where the value of one guest file cell actually lives.
 ///
-/// **The direction [`Forwarding`] cannot state.** A [`Forwarding`] says the
-/// cell is authoritative and a host register mirrors it: every arm of
-/// [`Standing`] is the lifetime of that mirror, and every ending is a write
-/// that makes the mirror stale. Housing a cell in a register for a whole body
-/// is the *opposite* arrangement — the register is authoritative and the
-/// **cell** is the stale one — and no arm of a lifetime can say that. A
-/// `Standing` arm meaning "for the whole body" would make
+/// **The direction beyond [`Forwarding`].** A [`Forwarding`] says the cell is
+/// authoritative and a host register mirrors it: every arm of [`Standing`] is
+/// the lifetime of that mirror, and every ending is a write that makes the
+/// mirror stale. Housing a cell in a register for a whole body is the
+/// *opposite* arrangement (the register is authoritative and the **cell** is
+/// the stale one), and every arm of a lifetime states the first arrangement
+/// alone. A `Standing` arm meaning "for the whole body" would make
 /// [`Forwarding::stands`] answer [`Worth::Taken`] to a reader while the cell
-/// holds a number nobody wrote back, and nothing below would emit the write.
-/// So this is a value beside [`Forwarding`] and not an arm inside it.
+/// holds a number nobody wrote back, with nothing below emitting the write.
+/// So this is a value beside [`Forwarding`] rather than an arm inside it.
 ///
-/// [`Promoted`] is not this either: it names a cell of guest *memory*, found
-/// by a base register and a displacement. This names a cell of the guest
-/// *register file* — the thing `0xf0(%rdi)` is — where the four hot bodies
-/// read the stack pointer one thousand nine hundred and ninety-nine times
-/// against eight writes, and no value in this contract could say that
+/// [`Promoted`] differs from this as well: it names a cell of guest *memory*,
+/// found by a base register and a displacement. This names a cell of the
+/// guest *register file* (the thing `0xf0(%rdi)` is), where the four hot
+/// bodies read the stack pointer one thousand nine hundred and ninety-nine
+/// times against eight writes, and this value is the one that says that
 /// register should simply live in a register.
 ///
-/// # The third arm, and why it is not an absence
+/// # The third arm, and why it is a presence
 ///
 /// A row that writes the cell without choosing any host register — every
 /// `Xacc*` and `Xand*`, which read-modify-write the cell in place — leaves no
@@ -807,35 +805,35 @@ pub enum Home {
 
     /// The cell is authoritative and a host register mirrors it.
     ///
-    /// The arrangement [`Forwarding`] states the lifetime of. A reader may be
-    /// served from either, and losing the register costs a reload and never
-    /// an answer.
+    /// The arrangement [`Forwarding`] states the lifetime of. A reader is
+    /// served from either, and losing the register costs a reload while the
+    /// answer stays right.
     CellMirrored,
 
     /// A host register is authoritative and the cell is stale.
     ///
-    /// Nothing may read the cell until the register is written back, which is
+    /// The cell stays unread until the register is written back, which is
     /// what [`Settled::EndedOwing`] exists to say.
     Register,
 }
 
 /// What reaches a housed cell and forces the question to be asked again.
 ///
-/// Three and not [`Overwritten`]'s three, because a residence does not end
-/// the way a window does. A window rests on a carrier and on the cell, so a
-/// write to either ends it. A residence has already taken the cell out of
-/// play; what ends it is anything that could **read the cell behind the
+/// Three, and a different three from [`Overwritten`]'s, because a residence
+/// ends differently from a window. A window rests on a carrier and on the
+/// cell, so a write to either ends it. A residence has already taken the cell
+/// out of play; what ends it is anything that reads the cell **behind the
 /// machine's back**.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Leaving {
     /// Control moves to another step of **this same record**.
     ///
-    /// **The arm that was missing, and the one that costs nothing.** A jump,
-    /// a branch or a table arm that lands inside the record it left does not
-    /// take the seat away: the same allocation stands on both paths, so the
-    /// register still holds the cell on the other side and there is no debt
-    /// to pay. This is the only [`Leaving`] arm [`housed`] answers
-    /// [`Settled::Stands`] for.
+    /// **The arm that costs nothing.** A jump, a branch or a table arm that
+    /// lands inside the record it left keeps the seat: the same allocation
+    /// stands on both paths, so the register still holds the cell on the
+    /// other side and there is no debt to pay. This is the only [`Leaving`]
+    /// arm [`housed`] answers [`Settled::Stands`] for, and it keeps the cost
+    /// of seating off every transfer that stays inside the record.
     ///
     /// Without it, sixty-four transfer rows — `Jump`, `BrTable32` and the
     /// sixty-two `BrIf*` — were read as [`Leaving::Flow`] and every one of
@@ -846,24 +844,24 @@ pub enum Leaving {
     /// and hundred and thirty `BrIf`s each wrote back every seat standing at
     /// them.
     ///
-    /// It is a [`Leaving`] arm and not an absence because the question is
-    /// still asked here — a machine must know it reached a transfer — and
+    /// It is a [`Leaving`] arm rather than an absence because the question is
+    /// still asked here (a machine must know it reached a transfer), and
     /// answering [`None`] would say *nothing happened*, which is what a step
-    /// that is not a transfer says.
+    /// other than a transfer says.
     Landing,
 
     /// Control leaves the record: a call, a return, a stop, a landing
     /// arrived at from somewhere else.
     ///
-    /// Distinct from [`Leaving::Landing`] because the seat does not survive
-    /// it: a callee may write any cell the caller's allocation stands on,
-    /// and a landing reached from outside carries an allocation this walk
-    /// never chose. Both were one name once, and the whole cost of seating
-    /// was paid at the transfers that never needed it.
+    /// Distinct from [`Leaving::Landing`] because the seat ends here: a
+    /// callee writes any cell the caller's allocation stands on, and a
+    /// landing reached from outside carries an allocation another walk
+    /// chose. Keeping the two apart keeps the cost of seating at the
+    /// transfers that need it.
     Flow,
 
-    /// The file is reached at a name this walk cannot resolve, so the machine
-    /// cannot prove the housed cell is not the one being named.
+    /// The file is reached at a name this walk leaves unresolved, so the
+    /// machine treats the housed cell as the one being named.
     Indirect,
 
     /// The body ends.
@@ -872,10 +870,10 @@ pub enum Leaving {
 
 /// What one guest cell needs emitted once something reaches it.
 ///
-/// Three arms and never a `bool`, for [`Overwritten`]'s reason: *nothing to
+/// Three arms rather than a `bool`, for [`Overwritten`]'s reason: *nothing to
 /// do* and *the residence ended and the cell is already right* are the same
-/// instruction count and are not the same fact, and a machine holding one
-/// answer for both cannot be asked which it meant.
+/// instruction count and two different facts, and a machine holding one
+/// answer for both would lose which it meant.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Settled {
     /// The value stands where it stood. Nothing is emitted.
@@ -884,27 +882,27 @@ pub enum Settled {
     /// The arrangement ended and the cell already holds the value.
     Ended,
 
-    /// The arrangement ended and the cell does **not** hold the value.
+    /// The arrangement ended and the cell holds a stale value.
     ///
     /// **The arm the whole value exists for.** The machine owes a write of
-    /// the register back into the cell before anything can read it, and a
+    /// the register back into the cell before anything reads it, and a
     /// machine that answered [`Settled::Ended`] here would emit nothing and
     /// let the next reader read a number nobody wrote.
     EndedOwing,
 
-    /// The arrangement ended, the cell does **not** hold the value, and no
-    /// reader the leaving hands the file to can name the cell.
+    /// The arrangement ended, the cell holds a stale value, and every reader
+    /// the leaving hands the file to names other cells.
     ///
     /// Nothing is emitted, which is [`Settled::Ended`]'s instruction count
-    /// and not its fact: there the cell is right and here it is wrong and
-    /// unread. They are two arms for the reason the three above are three —
-    /// a machine holding one answer for both cannot be asked which it meant,
-    /// and the difference is exactly what a later reader of the file, a
-    /// debugger or a handoff to an interpreter, would see.
+    /// with a different fact: there the cell is right and here it is stale
+    /// and unread. They are two arms for the reason the three above are
+    /// three: a machine holding one answer for both would lose which it
+    /// meant, and the difference is exactly what a later reader of the file,
+    /// a debugger or a handoff to an interpreter, would see.
     ///
     /// [`owed`] is the only call that answers this, and it answers it where
-    /// [`housed`] answers [`Settled::EndedOwing`] over a cell the reader
-    /// cannot reach.
+    /// [`housed`] answers [`Settled::EndedOwing`] over a cell outside the
+    /// reader's reach.
     EndedUnread,
 }
 
@@ -949,22 +947,22 @@ pub const fn housed(housing: Housing) -> Settled {
 /// How far into the guest register file the reader one leaving hands the file
 /// to reaches.
 ///
-/// **What [`Leaving`] states about a departure and cannot state about what
+/// **What [`Leaving`] states about a departure, and this states about what
 /// receives it.** [`Leaving::Flow`] is one name over two readers: a call,
 /// where the reader is the callee and reads the registers its own
 /// declaration occupies, and a return, where the reader is the caller and
-/// reads the registers the record's answer occupies. Neither reader names the
-/// whole file, and [`housed`] pays as though both did — one write-back per
-/// housed seat at every one of them.
+/// reads the registers the record's answer occupies. Each reader names part
+/// of the file, while [`housed`] pays as though both named all of it: one
+/// write-back per housed seat at every one of them.
 ///
-/// The format already answers both bounds and neither is guessed here. A
-/// call's is what [`::polyasm_format::answer::declared`] and
+/// The format already answers both bounds, and this reads them. A call's is
+/// what [`::polyasm_format::answer::declared`] and
 /// [`::polyasm_format::answer::occupied`] count over the callee's parameters,
 /// inside the [`INTEGER_ARGUMENT_REGISTERS`] a call places arguments in; a
 /// return's is what [`::polyasm_format::answer::answered`] counts over the
 /// record's returns, which already answers `Some(0)` for a body that returns
 /// nothing and `None` where the declaration is one this format states no
-/// count for. That `None` is [`Reader::Whole`] and not a zero.
+/// count for. That `None` is [`Reader::Whole`], distinct from a zero.
 ///
 /// # The cells this was written for
 ///
@@ -972,17 +970,17 @@ pub const fn housed(housing: Housing) -> Settled {
 /// [`Seat::crosses`]: `0x10`, `0x18`, `0x20`, `0x28`, `0x30`, `0x38` and
 /// `0xe8`. A file cell's displacement is its register's number times
 /// [`::polyasm_format::consts::STACK_SLOT_BYTES`], which the stack pointer
-/// fixes — [`::polyasm_format::consts::STACK_POINTER`] is `R30` and the four
+/// fixes: [`::polyasm_format::consts::STACK_POINTER`] is `R30` and the four
 /// hot bodies read it at `0xf0`. So the six low ones are `R2` through `R7`,
 /// every one of them inside the [`INTEGER_ARGUMENT_REGISTERS`] a call places
 /// arguments in, and the seventh is `R29`, inside the bank
 /// [`::polyasm_format::saved::naming`] carves out of the file's upper half,
 /// where the promise a caller collects is the callee's own frame-save word
-/// and never the caller's write-back.
+/// rather than the caller's write-back.
 ///
 /// A call of two arguments therefore names `R0` and `R1` and no more, and a
-/// seat holding `R5` across it owes a write-back to a reader the format says
-/// does not exist.
+/// seat holding `R5` across it would owe a write-back to a reader the format
+/// says is absent.
 ///
 /// [`INTEGER_ARGUMENT_REGISTERS`]:
 ///     ::polyasm_format::consts::INTEGER_ARGUMENT_REGISTERS
@@ -991,19 +989,19 @@ pub enum Reader {
     /// The reader names no register of the file at all.
     ///
     /// A call that takes no argument and a return that carries no answer. It
-    /// is a presence and not an absence, for [`Home::CellAlone`]'s reason:
-    /// *this reader reads nothing* and *this walk could not say what it
-    /// reads* are different facts and a machine acting on the second as
-    /// though it were the first reads a stale cell.
+    /// is a presence rather than an absence, for [`Home::CellAlone`]'s
+    /// reason: *this reader reads nothing* and *this walk leaves what it
+    /// reads unbounded* are different facts, and a machine acting on the
+    /// second as though it were the first reads a stale cell.
     Nothing,
 
     /// The reader names the file up to and including this register.
     ///
     /// The last register the reader's own declaration occupies. A cell above
-    /// it is one no road out of this leaving can name.
+    /// it is one every road out of this leaving leaves unnamed.
     Upto(Register),
 
-    /// The reader is one this walk cannot bound.
+    /// The reader is one this walk leaves unbounded.
     ///
     /// Every [`Leaving::Indirect`], and every declaration the format states
     /// no register count for. The debt stands whole here, which is what it
@@ -1025,20 +1023,18 @@ pub struct Owed {
 }
 
 /// Answers what a machine owes once something reaches a housed cell, given
-/// what the thing that reached it can read.
+/// what the thing that reached it reads.
 ///
-/// **[`housed`] narrowed by the one fact it is not told.** Every answer but
+/// **[`housed`] narrowed by the one fact it lacks.** Every answer but
 /// [`Settled::EndedOwing`] is [`housed`]'s unchanged: a residence that stands
 /// stands, and a cell that already holds its value already holds it whoever
-/// is reading. The debt is the only answer a bound can take away, and it
-/// takes it away exactly where the reader's own declaration stops below the
-/// cell.
+/// is reading. The debt is the only answer a bound takes away, and it takes
+/// it away exactly where the reader's own declaration stops below the cell.
 ///
-/// It is a call beside [`housed`] and not a wider [`Housing`], because a
-/// machine that cannot name the reader must keep paying: reaching this with
-/// [`Reader::Whole`] answers [`housed`] arm for arm, so adopting it is never
-/// a step that costs something, and a machine adopts it one leaving at a
-/// time.
+/// It is a call beside [`housed`] rather than a wider [`Housing`], because a
+/// machine without a name for the reader keeps paying: reaching this with
+/// [`Reader::Whole`] answers [`housed`] arm for arm, so adopting it costs
+/// nothing, and a machine adopts it one leaving at a time.
 ///
 /// Written as one walk over the closed product of the two, so an arm added to
 /// either [`Settled`] or [`Reader`] is named here by the compiler rather than
@@ -1068,18 +1064,18 @@ pub const fn owed(owed: Owed) -> Settled {
 
 /// Which kind of step opened one forwarding permission.
 ///
-/// **The field that keeps a machine out of a hole it has already fallen
-/// into.** A machine was told once to record a carrier at every load as well
-/// as at every store, and it was measured a loss: `free` gained a hundred and
-/// fourteen file reads, `malloc` four hundred and four, and the object grew
-/// five hundred and forty-eight thousand eight hundred and sixty-four bytes.
-/// The cause was not the idea. It was one slot: a single `Option` held both
-/// permissions, so every load overwrote the store's window that was still
-/// standing and still worth more.
+/// **The field that keeps two permissions over one cell apart.** A machine
+/// that records a carrier at every load as well as at every store, in one
+/// slot, measures a loss: `free` gains a hundred and fourteen file reads,
+/// `malloc` four hundred and four, and the object grows five hundred and
+/// forty-eight thousand eight hundred and sixty-four bytes. The cause is the
+/// slot rather than the idea: a single `Option` holding both permissions lets
+/// every load overwrite the store's window that is still standing and still
+/// worth more.
 ///
 /// [`Standing::UntilCellWritten`] parted the two *lifetimes*. This parts the
 /// two *permissions*, so the requirement that they occupy different slots is
-/// stated by the contract instead of being remembered by whoever writes the
+/// stated by the type instead of being remembered by whoever writes the
 /// machine next.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Opened {
@@ -1091,11 +1087,10 @@ pub enum Opened {
     ByStore,
 }
 
-/// Whether two permissions over one cell may occupy one slot.
+/// Whether two permissions over one cell share one slot.
 ///
-/// A closed pair and never a `bool`, so a machine reads which of the two it
-/// was told and a third answer can be added without every caller silently
-/// taking one of these.
+/// A closed pair rather than a `bool`, so a machine reads which of the two it
+/// was told, and a third answer added later reaches every caller by name.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Sharing {
     /// One slot holds both. The later replaces the earlier and nothing worth
@@ -1106,15 +1101,15 @@ pub enum Sharing {
     Two,
 }
 
-/// Answers whether two permissions over one cell may share one slot.
+/// Answers whether two permissions over one cell share one slot.
 ///
 /// **The rule, said once.** Two permissions opened the same way are one
 /// arrangement observed twice and the later is the better of them, so one
 /// slot is right. Two opened differently are two arrangements: the store's
-/// carrier holds a value no load can reproduce without a read, and the load's
+/// carrier holds a value a load recovers only by a read, and the load's
 /// window reaches cells no store of this body ever wrote. A machine holding
 /// one slot for those keeps whichever arrived last, which is how the
-/// measurement above came out a loss.
+/// measurement above comes out a loss.
 ///
 /// Written as one walk over the closed product of the two.
 #[inline]
@@ -1128,16 +1123,14 @@ pub const fn shares(lhs: Opened, rhs: Opened) -> Sharing {
     }
 }
 
-/// Both halves travel together because the answer needs both and a machine
-/// holding them apart is exactly the defect this closes: the permission says
-/// what may be taken and [`Asked`] says what this step is, and a machine that
-/// had the first without the second answered the lifetime and called it a
-/// permission.
+/// Both halves travel together because the answer needs both, and a machine
+/// holding them apart answers the lifetime and calls it a permission: the
+/// permission says what is taken and [`Asked`] says what this step is.
 ///
-/// The permission is an [`Option`] and not a [`Forwarding`] with a reserved
-/// arm, because *no permission stands here* is the ordinary case at most
-/// steps of every body and it is an absence, not a permission of some third
-/// lifetime.
+/// The permission is an [`Option`] rather than a [`Forwarding`] with a
+/// reserved arm, because *no permission stands here* is the ordinary case at
+/// most steps of every body, and it is an absence rather than a permission of
+/// some third lifetime.
 #[derive(Copy, Clone, Debug)]
 pub struct Taking<'a> {
     /// What this step is, in the four the permission is weighed against.
@@ -1176,8 +1169,8 @@ pub const fn taken(taking: Taking<'_>) -> Worth {
 
 /// One step, and the room the instructions it becomes are selected into.
 ///
-/// Two slots that a positional list could not keep apart by type alone once
-/// either end changed: named fields state which is read and which is written.
+/// Two slots that named fields keep apart by name whatever either end
+/// becomes: the names state which is read and which is written.
 pub struct Selecting<'a, 'code, E> {
     /// The room the selection is written into.
     pub into: &'a mut [E],
@@ -1284,67 +1277,68 @@ macro_rules! operator_fallbacks {
 /// [`Machine`].
 ///
 /// The split is what makes method syntax work. `P` is a parameter of
-/// [`Machine`], so a method that never mentions it gives inference nothing to
-/// solve from, and a machine implementing `Machine<P>` for every `P` (which
-/// every machine here does) leaves `machine.open(0)` ambiguous with no way for
-/// a caller to say which `P` it means. Naming the two that read a program
-/// apart from the rest is the type stating what holds of the rest.
+/// [`Machine`], so a method that leaves it unmentioned gives inference
+/// nothing to solve from, and a machine implementing `Machine<P>` for every
+/// `P` (which every machine here does) would leave `machine.open(0)`
+/// ambiguous, with the caller unable to say which `P` it means. Naming the
+/// two that read a program apart from the rest is the type stating what holds
+/// of the rest.
 ///
 /// [`Self::REGISTERS`] is an associated constant, because the width is a fact
-/// the machine answers and a caller never supplies. That costs object-safety,
+/// the machine answers and a caller leaves alone. That costs object-safety,
 /// which costs nothing here: `dyn` is a means of storage in this crate and
-/// never one of passing, and a set of unlike machines is a tuple whose members
-/// are each monomorphised.
+/// stays off every passing path, and a set of unlike machines is a tuple
+/// whose members are each monomorphised.
 ///
-/// **One registry row is one method, and no method takes an opcode tag.** A
-/// tag turns a family into a single question a machine claims or declines
-/// whole, so a target spelling three rows of four could answer neither three
-/// nor four; a method per row lets each machine answer each row, and lets the
+/// **One registry row is one method, and every method names its row.** A tag
+/// turns a family into a single question a machine claims or declines whole,
+/// so a target spelling three rows of four would answer for all four or
+/// none; a method per row lets each machine answer each row, and lets the
 /// compiler name the machine that answers none. `Fadd32` and `Xadd32` are two
 /// methods, and which register file each writes is the row's own answer,
 /// carried in the method it wrote.
 ///
 /// The methods named after registry rows are written explicitly beside the
-/// exhaustive dispatcher, so every method and every dispatch arm can be
-/// inspected without expanding generated code. The rest are the directives a
-/// backend gives that no row spells: opening a record, marking a landing, and
-/// the permissions a walk hands down.
+/// exhaustive dispatcher, so every method and every dispatch arm reads
+/// without expanding generated code. The rest are the directives a backend
+/// gives that every row leaves unspelled: opening a record, marking a
+/// landing, and the permissions a walk hands down.
 ///
 /// Method names are the registry's own spelling, prefixed with `emit_`,
 /// so `emit_Xadd32` is the row `Xadd32`, and reading it that way round is the
 /// one way to read it.
 ///
-/// No method allocates. A machine can be hardware and hardware has no heap, so
-/// every answer is written into a caller's slice and its length returned.
+/// No method allocates. A machine is often hardware and hardware has no heap,
+/// so every answer is written into a caller's slice and its length returned.
 #[allow(non_snake_case, unused_attributes)]
 pub trait Emitter: Environment {
     /// How many registers this machine's file has.
     ///
-    /// An associated constant and not a parameter of the trait, because the
-    /// width is the machine's own property: a caller that could pass a number
-    /// could pass the wrong one and nothing would check it. It is the single
-    /// statement of the length [`Environment::registers`] answers, and it comes
-    /// from the spec, `polyasm_format`'s register set width, or the count the
-    /// silicon actually has, eleven for eBPF.
+    /// An associated constant rather than a parameter of the trait, because
+    /// the width is the machine's own property: a caller that passed a number
+    /// would pass an unchecked one. It is the single statement of the length
+    /// [`Environment::registers`] answers, and it comes from the spec,
+    /// `polyasm_format`'s register set width, or the count the silicon
+    /// actually has, eleven for eBPF.
     const REGISTERS: usize;
 
     /// One instruction of this machine's own instruction set.
     ///
-    /// The machine answers what it emits into, so nothing above it owns a
-    /// second spelling of any target's encoding. `Copy` because a selection
-    /// writes into a caller's slice and reads back out of it, and `Default`
-    /// because that slice has to exist before anything is selected into it:
-    /// the caller lends [`Self::upper_bound`] of them, and a type with no
-    /// empty value could not be lent.
+    /// The machine answers what it emits into, so every target's encoding has
+    /// one spelling, the machine's own. `Copy` because a selection writes into
+    /// a caller's slice and reads back out of it, and `Default` because that
+    /// slice exists before anything is selected into it: the caller lends
+    /// [`Self::upper_bound`] of them, and only a type with an empty value is
+    /// lendable.
     type Emit: Copy + Default;
 
     /// Selects the instructions one step becomes, and answers how many.
     ///
-    /// `&self`, because selection is a function of the step and the target and
-    /// not of anything the machine accumulated. What a branch reaches is not
-    /// known here (an emit carries the step index it names and [`Self::finish`]
-    /// resolves it once every emit's length is known), which is what lets this
-    /// stay a pure selection.
+    /// `&self`, because selection is a function of the step and the target
+    /// alone, apart from anything the machine accumulated. What a branch
+    /// reaches is open here (an emit carries the step index it names and
+    /// [`Self::finish`] resolves it once every emit's length is known), which
+    /// is what keeps this a pure selection.
     ///
     /// No default stands here. A default stop compiles for a machine
     /// nobody wrote a selection for and reads, at the site, exactly like a
@@ -1370,8 +1364,8 @@ pub trait Emitter: Environment {
     /// A backend walks PolyASM and directs the lowering; each directive below
     /// is one call, and what it becomes on the metal is this machine's to
     /// decide. The backend chooses *which* records are opened and *when* (all
-    /// of them before entry, one on entry, or none at all if it steps them
-    /// instead), and never how they are spelled.
+    /// of them before entry, one on entry, or none at all where it steps them
+    /// instead), and the machine alone chooses how they are spelled.
     fn open(&mut self, record: u32) -> Result<()>;
 
     /// Closes the record being emitted and answers its length in bytes.
@@ -1379,24 +1373,25 @@ pub trait Emitter: Environment {
 
     /// Marks the step something transfers to.
     ///
-    /// Directed immediately before any step named by a jump or a branch.
-    /// Without it a machine holding guest registers in host registers cannot
-    /// know where to write them back, so it either spills at every step or is
-    /// wrong.
+    /// Directed immediately before any step named by a jump or a branch. It
+    /// tells a machine holding guest registers in host registers where to
+    /// write them back, so the machine spills at landings alone and stays
+    /// right.
     fn emit_label(&mut self, labeled: Labeled) -> Result<()>;
 
-    /// Names the guest registers a later step may still read.
+    /// Names the guest registers a later step still reads.
     ///
     /// A machine that holds guest registers in host ones writes them back
-    /// wherever control can leave, and a register nothing reads again is
-    /// written back for no reader. This carries the set that a reader exists
-    /// for, as a bit set over the integer file with bit `n` naming guest
-    /// register `n`, so the write-back can drop the rest.
+    /// wherever control leaves, and a register nothing reads again is written
+    /// back for no reader. This carries the set that a reader exists for, as
+    /// a bit set over the integer file with bit `n` naming guest register `n`,
+    /// so the write-back drops the rest.
     ///
-    /// The default accepts it and does nothing, because the set is an
-    /// permission to write less and never an instruction to write differently:
-    /// a machine that writes every held register back is correct whatever this
-    /// says, so a machine with no register cache owes this nothing.
+    /// The default accepts it and does nothing, because the set is a
+    /// permission to write less rather than an instruction to write
+    /// differently: a machine that writes every held register back is correct
+    /// whatever this says, so a machine with no register cache owes this
+    /// nothing.
     ///
     /// A walk that answers nothing leaves the set at every bit, which is what
     /// a machine reads before the first call.
@@ -1415,15 +1410,15 @@ pub trait Emitter: Environment {
     ///
     /// A machine holding guest registers in host ones runs out of them mid
     /// step and writes one back to take its place, and that is the write-back
-    /// this set narrows. The leaving set cannot narrow it: a step's own
-    /// operands are read after the write-back and are not in it, so an
-    /// eviction that consulted it would drop a value the step is about to
-    /// read and reload it out of a file the drop left behind.
+    /// this set narrows. The leaving set is the wrong narrowing for it: a
+    /// step's own operands are read after the write-back and stay outside
+    /// that set, so an eviction that consulted it would drop a value the step
+    /// is about to read and reload it out of a file the drop left behind.
     ///
     /// The default accepts it and does nothing, for the reason
     /// [`Self::live`]'s does: writing every evicted register back is correct
-    /// whatever this says, so this is a permission to write less and never an
-    /// instruction to write differently. A walk that answers nothing leaves
+    /// whatever this says, so this is a permission to write less rather than
+    /// an instruction to write differently. A walk that answers nothing leaves
     /// the set at every bit, which is what a machine reads before the first
     /// call.
     #[inline]
@@ -1439,7 +1434,7 @@ pub trait Emitter: Environment {
     /// whose contents are already in a register, and the store buffer is what
     /// answers it.
     ///
-    /// It carries a [`Forwarded`] and never a bare register, and the reason
+    /// It carries a [`Forwarded`] rather than a bare register, and the reason
     /// is stated there: a register number alone names one cell per bank, and
     /// a machine holding the cell it wrote last compares this against it. A
     /// comparison that reads only the number answers *equal* across two banks
@@ -1456,28 +1451,28 @@ pub trait Emitter: Environment {
     /// without anything stopping. [`Forwarding::stands_after`] is where the
     /// rule now lives, and a machine holds none of its own.
     ///
-    /// A machine that has not learned to widen anything is still correct: it
-    /// may treat every arrival as [`Standing::ThroughNextStep`], because
-    /// forwarding less is a reload and never a wrong value. What it may not
-    /// do is take a widened permission for the narrow one it understood,
-    /// which is what a bare cell let it do silently.
+    /// A machine that has learned to widen nothing is still correct: it
+    /// treats every arrival as [`Standing::ThroughNextStep`], because
+    /// forwarding less is a reload and the value stays right. What it must
+    /// keep apart is a widened permission and the narrow one it understands,
+    /// which a bare cell would let it confuse silently.
     ///
-    /// Absence is [`None`] and never a cell that means none. Every register
+    /// Absence is [`None`] rather than a cell that means none. Every register
     /// of every bank is a register some step writes, so a reserved name would
-    /// be a name a step could carry, and the point where nothing forwards is
-    /// the common point rather than the odd one.
+    /// be a name a step carries, and the point where nothing forwards is the
+    /// common point rather than the odd one.
     ///
-    /// # Directed before every step, and not only where one forwards
+    /// # Directed before every step, including where nothing forwards
     ///
     /// [`None`] is said as often as a cell is, the way [`Self::at_pc`] names
     /// a counter at every step rather than at the interesting ones. **That is
     /// what makes the permission safe to hold in a field.** A directive said
-    /// only where something forwards leaves the last cell standing over every
-    /// step after it, and a machine reading a field it was never told to
-    /// clear answers a load out of a host register three steps of arithmetic
-    /// have since overwritten. A machine may therefore keep one field, write
-    /// whatever this says into it, and read it back at the next step with no
-    /// clearing of its own.
+    /// only where something forwards would leave the last cell standing over
+    /// every step after it, and a machine reading a field nobody told it to
+    /// clear would answer a load out of a host register three steps of
+    /// arithmetic have since overwritten. A machine therefore keeps one field,
+    /// writes whatever this says into it, and reads it back at the next step
+    /// with no clearing of its own.
     ///
     /// # What the walk owes before it names one
     ///
@@ -1489,69 +1484,68 @@ pub trait Emitter: Environment {
     ///   it reads it.
     /// - Every step the [`Standing`] spans lies on one edge. A landing among
     ///   them is a point another edge arrives at carrying its own file, so
-    ///   [`Self::joined`] and this never stand at the same point.
-    /// - Nothing among them can have written the cell from outside this
-    ///   emission: a call, a computed call, a host operation, a return and a
-    ///   trap all hand the file to somebody else, and a step that is one of
-    ///   those ends the run.
+    ///   [`Self::joined`] and this stand at different points.
+    /// - Nothing among them writes the cell from outside this emission: a call,
+    ///   a computed call, a host operation, a return and a trap all hand the
+    ///   file to somebody else, and a step that is one of those ends the run.
     ///
     /// [`Standing::ThroughNextStep`] asks those of one pair of steps.
     /// [`Standing::UntilCarrierWritten`] asks them of every step it spans,
-    /// which is the whole of what widening the window costs the walk. What
-    /// the walk does *not* owe under the wide arm is the end of the window:
-    /// that end is a write the machine itself emits, and
-    /// [`Forwarding::stands_after`] is what the machine asks about it.
+    /// which is the whole of what widening the window costs the walk. The end
+    /// of the window stays off the walk's bill under the wide arm: that end is
+    /// a write the machine itself emits, and [`Forwarding::stands_after`] is
+    /// what the machine asks about it.
     ///
-    /// A walk that cannot answer all four names nothing, which costs the
-    /// reload and is never wrong.
+    /// A walk short of an answer to all four names nothing, which costs the
+    /// reload and stays right.
     ///
     /// # Where the state goes
     ///
-    /// Not in an `emit_*` body. The body that reads an operand asks for the
-    /// operand and writes one instruction; a body that asked *whether* the
-    /// operand forwards would carry the walk's own answer as a branch of its
-    /// own, which is the shape this trait stops everywhere else. The state
+    /// Outside every `emit_*` body. The body that reads an operand asks for
+    /// the operand and writes one instruction; a body that asked *whether*
+    /// the operand forwards would carry the walk's own answer as a branch of
+    /// its own, which is the shape this trait stops everywhere else. The state
     /// belongs beside [`Self::promote`]'s: a field this directive writes, read
     /// by whatever the machine already calls to turn a guest register into an
     /// operand, so every body stays exactly the instruction it was.
     ///
-    /// # What it does not say
+    /// # What it leaves alone
     ///
-    /// It gives no permission to drop the *write*. The cell is written
-    /// whatever this says, and which writes a later reader exists for is
-    /// [`Self::live`]'s answer and not this one. This closes the load alone.
+    /// It keeps the *write*. The cell is written whatever this says, and
+    /// which writes a later reader exists for is [`Self::live`]'s answer
+    /// alone. This closes the load alone.
     ///
     /// The default accepts it and does nothing, for the reason
     /// [`Self::live`]'s does: a machine that reads every operand out of the
     /// file is correct whatever this says, so this is a permission to read
-    /// less and never an instruction to read differently. A walk that answers
-    /// nothing leaves every machine exactly where it stands.
+    /// less rather than an instruction to read differently. A walk that
+    /// answers nothing leaves every machine exactly where it stands.
     #[inline]
     fn forwarded(&mut self, _forwarding: Option<Forwarding>) {}
 
-    /// Names the guest registers a machine may hold in host ones for the whole
+    /// Names the guest registers a machine holds in host ones for the whole
     /// of this record.
     ///
     /// Directed once, immediately after [`Self::promote`] and before any step
     /// or landing of the record is directed, because what it says holds of the
-    /// record and not of the point it is said at. That is the whole of its
-    /// soundness: a placement that never varies is one every edge into every
-    /// landing agrees about without anything having to compute the agreement,
-    /// so a landing owes the file nothing.
+    /// whole record rather than of the point it is said at. That is the whole
+    /// of its soundness: a placement that stays fixed is one every edge into
+    /// every landing agrees about with nothing computing the agreement, so a
+    /// landing owes the file nothing.
     ///
     /// What the machine still owes is the file itself, wherever somebody else
     /// reads it: a call, a computed call, a host operation, a return and a
     /// trap. A machine that takes this has to write a held register back at
     /// each of those and read it again after the ones it comes back from.
     ///
-    /// It answers `Result` where [`Self::live`] and [`Self::promote`] do not,
-    /// because taking a register is emission: the value has to be read out of
+    /// It answers `Result` where [`Self::live`] and [`Self::promote`] answer
+    /// unit, because taking a register is emission: the value is read out of
     /// the file where the record begins, and a machine with nowhere to put it
     /// says so.
     ///
     /// The default takes nothing and emits nothing. A machine that holds a
     /// guest register only within a step run is correct whatever this says,
-    /// so this is a permission and never an instruction, and a walk that
+    /// so this is a permission rather than an instruction, and a walk that
     /// answers an empty list gives the permission to nothing.
     ///
     /// The list arrives worth first and each entry says whether the record
@@ -1572,9 +1566,9 @@ pub trait Emitter: Environment {
     /// Offers floating-bank registers for a fixed assignment across a record.
     ///
     /// This has the same lifetime as `resident`, but names the floating bank.
-    /// A machine taking a seat must preserve all 64 cell bits, synchronize it
-    /// before external readers, and reload it after calls that can write it.
-    /// The default leaves every floating cell in the register file.
+    /// A machine taking a seat preserves all 64 cell bits, synchronizes it
+    /// before external readers, and reloads it after every call that writes
+    /// it. The default leaves every floating cell in the register file.
     #[inline]
     fn floating_resident(&mut self, _named: Residence<'_>) -> Result<()> {
         Ok(())
@@ -1593,17 +1587,17 @@ pub trait Emitter: Environment {
         Ok(false)
     }
 
-    /// Names the one cell of this record's own frame a host register may
-    /// stand for, for as long as the record lasts.
+    /// Names the one cell of this record's own frame a host register stands
+    /// for, for as long as the record lasts.
     ///
     /// Directed once, immediately after [`Self::open`] and before any step of
     /// the record is directed, because what it says holds of the whole body
-    /// and not of the point it is said at.
+    /// rather than of the point it is said at.
     ///
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine that reads and writes the cell wherever the record
-    /// names it is correct whatever this says, so this is a permission and
-    /// never an instruction. A walk that answers [`None`] gives that
+    /// names it is correct whatever this says, so this is a permission rather
+    /// than an instruction. A walk that answers [`None`] gives that
     /// permission to nothing, which is what a machine reads before the first
     /// call.
     #[inline]
@@ -1612,18 +1606,19 @@ pub trait Emitter: Environment {
     /// Names the step directed next as one that reaches the promoted cell.
     ///
     /// Directed before every step of the record, the way [`Self::live`] is,
-    /// because a base register is not the question. A guest re-forms the
-    /// address of its own local wherever it reads one, and the register it
-    /// lands in is whichever one is free, so the same register addresses the
-    /// cell at one step of a record and something else at another. The walk
-    /// answers which *points* reach the cell, and this carries that answer
-    /// one point at a time.
+    /// because the question is a point rather than a base register. A guest
+    /// re-forms the address of its own local wherever it reads one, and the
+    /// register it lands in is whichever one is free, so the same register
+    /// addresses the cell at one step of a record and something else at
+    /// another. The walk answers which *points* reach the cell, and this
+    /// carries that answer one point at a time.
     ///
-    /// This and [`Self::off_cell`] are two directives and not one carrying a
-    /// flag. A machine handed `reaches: bool` splits its own body on it, which
-    /// is the walk's branch taken apart inside the machine rather than
-    /// answered by which directive arrived; the walk already knows which of
-    /// the two it is naming, and saying so is the whole of what it has to say.
+    /// This and [`Self::off_cell`] are two directives rather than one
+    /// carrying a flag. A machine handed `reaches: bool` splits its own body
+    /// on it, which is the walk's branch taken apart inside the machine
+    /// rather than answered by which directive arrived; the walk already
+    /// knows which of the two it is naming, and saying so is the whole of
+    /// what it has to say.
     ///
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine that reads and writes the cell in the guest's memory
@@ -1631,8 +1626,7 @@ pub trait Emitter: Environment {
     #[inline]
     fn at_cell(&mut self) {}
 
-    /// Names the step directed next as one that does not reach the promoted
-    /// cell.
+    /// Names the step directed next as one that stays off the promoted cell.
     ///
     /// The other of the pair [`Self::at_cell`] opens, directed at the same
     /// points and for the same reason.
@@ -1644,10 +1638,10 @@ pub trait Emitter: Environment {
     ///
     /// Directed before [`Self::open`], because what a machine does with it is
     /// decide how wide a record's own bank is, and a bank is stood up when
-    /// the record opens. A machine whose bank costs the record nothing may
-    /// ignore it; a machine whose widest slots are bought with a save at the
+    /// the record opens. A machine whose bank costs the record nothing leaves
+    /// it unread; a machine whose widest slots are bought with a save at the
     /// opening and a restore at every exit reads it to buy none for a record
-    /// that could not fill them.
+    /// that leaves them empty.
     ///
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine that gives every record its whole bank is correct
@@ -1677,9 +1671,9 @@ pub trait Emitter: Environment {
 
     /// Names the landing directed next as one a single edge reaches.
     ///
-    /// The other of the pair [`Self::joined`] opens. Such a landing has no
-    /// disagreement between edges to settle, so a machine may carry whatever
-    /// arrangement it already held across it.
+    /// The other of the pair [`Self::joined`] opens. Such a landing has every
+    /// edge in agreement, so a machine carries whatever arrangement it already
+    /// held across it.
     #[inline]
     fn entered_once(&mut self) {}
 
@@ -1687,19 +1681,19 @@ pub trait Emitter: Environment {
     /// agrees are counted narrow.
     ///
     /// Directed before [`Self::emit_label`] and read by it, beside
-    /// [`Self::joined`], because a landing is the only point where a machine
-    /// stops knowing what it counted. A machine that keeps a set of registers
-    /// whose upper half it finds zero has to empty that set
-    /// wherever control can arrive from elsewhere, since an edge it did not
-    /// walk carries its own values. This names the part of the set no edge
-    /// disagrees about, so the emptying takes what the edges disagree on and
-    /// leaves the rest.
+    /// [`Self::joined`], because a landing is the one point where a machine
+    /// loses what it counted. A machine that keeps a set of registers whose
+    /// upper half it finds zero empties that set wherever control arrives
+    /// from elsewhere, since an edge it skipped carries its own values. This
+    /// names the part of the set every edge agrees about, so the emptying
+    /// takes what the edges disagree on and leaves the rest.
     ///
     /// Being *agreed* is the whole of the soundness, and it is a property of
-    /// the value and not of where the value sits. A register whose upper half
-    /// is zero is written back to the file with a zero upper half and read out
-    /// of it the same way, so a set the edges agree on survives the write-back
-    /// the landing makes and the placement each edge happened to leave.
+    /// the value rather than of where the value sits. A register whose upper
+    /// half is zero is written back to the file with a zero upper half and
+    /// read out of it the same way, so a set the edges agree on survives the
+    /// write-back the landing makes and the placement each edge happened to
+    /// leave.
     ///
     /// The default accepts it and does nothing, for the reason [`Self::live`]
     /// has one: a machine that counts nothing across a landing is correct
@@ -1712,8 +1706,8 @@ pub trait Emitter: Environment {
     /// carries around its own back edge.
     ///
     /// Directed before every step of the record, the way [`Self::at_cell`] is,
-    /// because what it separates is one step from the one beside it and not
-    /// one record from another. A machine reads it where it holds two
+    /// because what it separates is one step from the one beside it rather
+    /// than one record from another. A machine reads it where it holds two
     /// spellings of the same step whose costs differ in latency rather than in
     /// count: the shorter-latency one belongs wherever a turn of a loop waits
     /// on the answer.
@@ -1753,10 +1747,10 @@ pub trait Emitter: Environment {
     /// as a loss over rows whose base was just read is the same fold; the
     /// difference is entirely this.
     ///
-    /// Which rows those are is not a question a machine can answer one step
-    /// at a time. It is a reading of the row that *last wrote* the base, and
-    /// only a walk that has already passed that row holds it, which is why it
-    /// is directed rather than derived.
+    /// Which rows those are is a question beyond one step at a time. It is a
+    /// reading of the row that *last wrote* the base, and only a walk that
+    /// has already passed that row holds it, which is why it is directed
+    /// rather than derived.
     ///
     /// [`Self::off_loaded_base`] is the step whose base no load wrote, and
     /// the two are two directives for the reason [`Self::at_cell`] and
@@ -1806,57 +1800,58 @@ pub trait Emitter: Environment {
     /// Directs a call of a record that is placed on another machine.
     ///
     /// One image is spread over the devices that are present, so a body this
-    /// machine holds may call one it does not. Nothing about that call is this
-    /// machine's to perform (it cannot enter a kernel program or a synthesised
-    /// design), so what it emits is a handshake with whatever owns both
-    /// machines, carrying the record and where the placement put it.
+    /// machine holds calls bodies other machines hold. Performing that call
+    /// belongs to whatever owns both machines (this one enters neither a
+    /// kernel program nor a synthesised design), so what it emits is a
+    /// handshake with that owner, carrying the record and where the placement
+    /// put it.
     ///
-    /// The placement crosses as a [`Placed`], and never as a machine index,
+    /// The placement crosses as a [`Placed`] rather than as a machine index,
     /// because "nowhere, stepped by the runtime" is one of its answers and a
-    /// reserved index is not a way to say it: a machine that forgot to
-    /// compare would emit a handshake naming a machine that does not exist.
-    /// A machine whose seam is a number spells the interpreted case itself,
-    /// at the point where it writes bytes.
+    /// reserved index only stands in for it: a machine that forgot to compare
+    /// would emit a handshake naming an absent machine. A machine whose seam
+    /// is a number spells the interpreted case itself, at the point where it
+    /// writes bytes.
     ///
-    /// The registers are not marshalled and must not be: PolyASM passes its
-    /// arguments and its answer in the register file, and the file is shared
-    /// state the runtime can read on both sides. Only the two numbers cross.
+    /// The registers stay unmarshalled: PolyASM passes its arguments and its
+    /// answer in the register file, and the file is shared state the runtime
+    /// reads on both sides. Only the two numbers cross.
     ///
-    /// No default stands here, for the reason no row's method has one: a
-    /// machine that has never been placed beside another still has to say so
-    /// itself, and a default would say it on behalf of a machine nobody asked.
+    /// Every machine answers this itself, for the reason every row's method
+    /// is required: a machine placed beside no other still says so itself,
+    /// and a default would say it on behalf of a machine nobody asked.
     ///
-    /// The two numbers cross as one [`Called`] and never as two arguments, for
-    /// the reason [`Trapped`] is one argument.
+    /// The two numbers cross as one [`Called`] rather than as two arguments,
+    /// for the reason [`Trapped`] is one argument.
     fn emit_call_foreign(&mut self, called: Called) -> Result<()>;
 
     /// Directs the stop one guard decided on.
     ///
-    /// A [`crate::plugin::Guard`] decides whether a site needs one; this
-    /// is what the site becomes when it does. Apart from the `Trap` row's own
-    /// method, because a guard's stop is a site the backend decided to
-    /// close and never an instruction the program spelled.
+    /// A [`crate::plugin::Guard`] decides whether a site needs one; this is
+    /// what the site becomes when it does. Apart from the `Trap` row's own
+    /// method, because a guard's stop is a site the backend decided to close,
+    /// while the `Trap` row is an instruction the program spelled.
     ///
-    /// **What this emits does not return to the caller of the record it sits
-    /// in.** A stop stops the guest; it is not an answer a record hands
-    /// back. The distinction is the whole of this method: a machine that
-    /// writes the reason into the place a record's answer is read from, and
-    /// then leaves the record the way a record that answered leaves it, has
-    /// emitted a *value* and not a stop, and the caller reads it as the
-    /// answer it asked for. [`Reason`] names why the guest stopped and no
-    /// caller inside the guest is a reader of it.
+    /// **What this emits stops the guest in place, and the caller of the
+    /// record it sits in stays unreturned to.** A stop stops the guest; a
+    /// record hands back answers alone. The distinction is the whole of this
+    /// method: a machine that writes the reason into the place a record's
+    /// answer is read from, and then leaves the record the way a record that
+    /// answered leaves it, has emitted a *value* in place of a stop, and the
+    /// caller reads it as the answer it asked for. [`Reason`] names why the
+    /// guest stopped, and every caller inside the guest stays outside its
+    /// readers.
     ///
-    /// It cost the regex lane. `polytime-frontend-llvm` stubs a record it
-    /// cannot spell with the `Trap` row, `aho_corasick`'s four
-    /// `SlimPolyasm::<1..4>::new` were four of those stubs, and the host
-    /// machine wrote each stub as the two instructions that load a reason and
-    /// leave. The call site read no reason — it steps straight past the call
-    /// — so the `Option<Searcher>` those records answer was never written,
-    /// the `Arc` inside it was read as a null guest pointer, and the atomic
-    /// that clones it faulted on guest address zero, eight frames away from
-    /// the record that stopped. A stub that stops where it stands names
-    /// itself; a stub that returns is a wrong answer wearing the shape of a
-    /// right one.
+    /// The regex lane shows the cost. `polytime-frontend-llvm` stubs a record
+    /// it fails to spell with the `Trap` row, and `aho_corasick`'s four
+    /// `SlimPolyasm::<1..4>::new` are four of those stubs. A machine that
+    /// writes each stub as the two instructions that load a reason and leave
+    /// hands the call site an unread reason (it steps straight past the
+    /// call), so the `Option<Searcher>` those records answer stays unwritten,
+    /// the `Arc` inside it reads as a null guest pointer, and the atomic that
+    /// clones it faults on guest address zero, eight frames away from the
+    /// record that stopped. A stub that stops where it stands names itself; a
+    /// stub that returns is a wrong answer wearing the shape of a right one.
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()>;
 
     fn emit_Nop(
@@ -2347,16 +2342,16 @@ pub trait Emitter: Environment {
     /// Writes the low bits of a guest register and zeroes what is above them.
     ///
     /// `by` is how many of the low bits survive, read at the row's own width
-    /// the way every other `U6` amount is. Zero is a count and not an absence:
-    /// no bit survives, and the answer is zero.
+    /// the way every other `U6` amount is. Zero is a count rather than an
+    /// absence: zero bits survive, and the answer is zero.
     ///
-    /// **The row exists because the two shifts that spell it cannot be folded
+    /// **The row exists because the two shifts that spell it stay unfolded
     /// after the fact.** A guest register is a slot of the register file, so a
     /// machine writes each step's answer back to memory and the next step
     /// loads it again; a left shift and a right shift by the same amount are
     /// therefore six instructions and two round trips through one slot, where
     /// the operation is one instruction on every target that has it. The
-    /// folding cannot live in the machine, because an `emit_*` body sees one
+    /// folding stays out of the machine, because an `emit_*` body sees one
     /// row and holds nothing from the row before it, and a body that did hold
     /// something would be a lease. So the pair is stated as a row and the
     /// machine writes what a row means.
@@ -2384,10 +2379,10 @@ pub trait Emitter: Environment {
     /// shipped image spells the turn as a load, an add, a store, a compare
     /// against the slot just stored, and the branch. The compare's operand is
     /// the value the store wrote and the add already had in a host register,
-    /// so what the turn waits on is the store forwarding to the load and not
-    /// the arithmetic.
+    /// so what the turn waits on is the store forwarding to the load rather
+    /// than the arithmetic.
     ///
-    /// The folding cannot be done after the fact, for the reason
+    /// The folding stays out of the machine, for the reason
     /// [`Emitter::emit_Xlowbits32U6`] states: an `emit_*` body sees one row
     /// and holding the row before it is a lease. So the pair is a row.
     ///
@@ -2395,11 +2390,10 @@ pub trait Emitter: Environment {
     ///
     /// Every other row of this trait that carries a landing writes nothing,
     /// and a pass that settles "what does this row write" by first asking
-    /// "does this row transfer" answers *nothing* here and is wrong twice: a
+    /// "does this row transfer" answers *nothing* here and errs twice: a
     /// forwarding reads the register's stale slot, and a definition count
     /// comes up one short. `polyasm_format::transfer::steps_and_branches` is
-    /// the reading that says so, and it is asked before the transfer reading
-    /// and not after.
+    /// the reading that says so, and it is asked before the transfer reading.
     fn emit_XaddBrIfXneq32I32(
         &mut self,
         operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
@@ -2418,22 +2412,21 @@ pub trait Emitter: Environment {
     /// Adds an unsigned constant into the low half of one integer cell,
     /// reading and writing that one cell.
     ///
-    /// **The sibling row `Xadd32U32` could not be.** That row names two
-    /// cells, and a machine holding the guest file in memory lowers it as a
-    /// load, an arithmetic step and a store — three instructions and sixteen
-    /// bytes on x86-64. Where the two names are one cell, the same work is
-    /// one read-modify-write of seven bytes, and a machine may not decide
-    /// that inside an emission body: one opcode is one method and a body
-    /// carries no `if`. So the same-cell case is its own row, and a lowering
-    /// that meets `Xadd32U32` with one name twice is meeting a row it should
-    /// have been handed as this one.
+    /// **The same-cell sibling of `Xadd32U32`.** That row names two cells, and
+    /// a machine holding the guest file in memory lowers it as a load, an
+    /// arithmetic step and a store: three instructions and sixteen bytes on
+    /// x86-64. Where the two names are one cell, the same work is one
+    /// read-modify-write of seven bytes, and that choice stays out of an
+    /// emission body: one opcode is one method and a body carries no `if`.
+    /// So the same-cell case is its own row, and a lowering that meets
+    /// `Xadd32U32` with one name twice hands it over as this one.
     ///
-    /// **What this row does not promise.** It writes the low half and says
-    /// nothing about the high half, which is exactly what separates it from
-    /// `Xadd32U32`: that row's `U32` names a widening write of the whole
-    /// cell. Whether the two are interchangeable at a site is
-    /// [`Forwarding`]'s question and not this row's — see [`Seated`] and
-    /// [`seated`], which is where the invariant that decides it is stated.
+    /// **What this row promises, and where it stops.** It writes the low half
+    /// and leaves the high half unstated, which is exactly what separates it
+    /// from `Xadd32U32`: that row's `U32` names a widening write of the whole
+    /// cell. Whether the two interchange at a site is [`Forwarding`]'s
+    /// question rather than this row's; see [`Seated`] and [`seated`], which
+    /// is where the invariant that decides it is stated.
     fn emit_Xacc32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
@@ -2454,13 +2447,13 @@ pub trait Emitter: Environment {
     /// [`Emitter::emit_Xacc32U32`]'s shape at a different operation, and the
     /// largest of the immediate family by a wide margin: three thousand and
     /// sixty-one sites of the shipped image spell it as a load, an `and` of
-    /// an immediate and a store back, where the cell can be masked where it
+    /// an immediate and a store back, where the cell is masked where it
     /// stands.
     ///
-    /// **What this row does not promise.** Like every accumulate, it writes
-    /// the half its width names and states nothing about the half above.
-    /// Whether it may stand where a widening `XBand32` stands is [`kept`]'s
-    /// question and never this row's.
+    /// **What this row promises, and where it stops.** Like every accumulate,
+    /// it writes the half its width names and leaves the half above unstated.
+    /// Whether it stands where a widening `XBand32` stands is [`kept`]'s
+    /// question alone.
     fn emit_Xand32U32(
         &mut self,
         operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
@@ -3171,15 +3164,15 @@ pub trait Emitter: Environment {
     /// [`::polyasm_format::fault::fault`] answers
     /// [`::polyasm_format::fault::Fault::Always`] for it and
     /// [`::polyasm_format::fault::Fault::reason`] crosses that to
-    /// [`Reason::Trap`], so the reason the guest is shown is read and never
+    /// [`Reason::Trap`], so the reason the guest is shown is read rather than
     /// chosen. `Reason::Unsupported` is a different reason and belongs to a
-    /// site a machine could not spell, which this row is not: this row is a
-    /// site the program spelled.
+    /// site a machine fails to spell, while this row is a site the program
+    /// spelled.
     ///
-    /// **What this emits does not return to the caller of the record it sits
-    /// in**, for the reason [`Emitter::emit_trap`] states at length. The two
-    /// methods are one sentence said at the two places a stop is decided:
-    /// there by a guard, here by the program.
+    /// **What this emits stops the guest in place**, for the reason
+    /// [`Emitter::emit_trap`] states at length. The two methods are one
+    /// sentence said at the two places a stop is decided: there by a guard,
+    /// here by the program.
     fn emit_Trap(
         &mut self,
         operands: &::polyasm_format::operands::carried::Trap<'_>,
@@ -5384,18 +5377,18 @@ pub trait Emitter: Environment {
     /// Directs whichever row this instruction is.
     ///
     /// The one call a backend outside an implementation makes. It holds a row
-    /// as a value, hands the value over, and never names a row's own method —
-    /// so it never has a place to write a branch. The branching happens once
-    /// in this default body, and the match is exhaustive.
+    /// as a value, hands the value over, and names a row's own method nowhere,
+    /// so it has no place to write a branch. The branching happens once in
+    /// this default body, and the match is exhaustive.
     ///
-    /// # A default, and no machine may write its own
+    /// # A default, and the one every machine keeps
     ///
-    /// Every method above is required on purpose: a machine that has not
-    /// answered a row must be named by the compiler. This one is the opposite
-    /// and for the same reason — it is not an answer, it is the distribution,
-    /// and there is nothing about it for a machine to decide. An
-    /// implementation that wrote its own would be a second statement of which
-    /// row reaches which method, in a place nothing holds to the first.
+    /// Every method above is required on purpose: the compiler names a machine
+    /// that leaves a row unanswered. This one is the opposite and for the same
+    /// reason: it is the distribution rather than an answer, and a machine has
+    /// nothing about it to decide. An implementation that wrote its own would
+    /// be a second statement of which row reaches which method, in a place
+    /// nothing holds to the first.
     ///
     /// `#[inline]` is what makes the distribution free. A
     /// backend builds `OpCode::Xadd32(..)` and hands it straight over, so the
@@ -6629,22 +6622,31 @@ pub trait Emitter: Environment {
 
 /// One machine, asked about one program.
 ///
-/// Everything a machine can answer without being handed a program is
+/// Everything a machine answers without being handed a program is
 /// [`Emitter`], and this is the rest: the two methods that walk a record.
-/// The split is not a tidying. `P` is a parameter of the trait, so a method
-/// that does not mention it cannot have it inferred from its own call, and a
-/// machine carrying a blanket implementation over every `P` leaves every one of
-/// the directives below ambiguous at method syntax. Naming the two that read a
-/// program apart from the directives that leave one alone is the type saying
-/// what holds.
+/// The split carries meaning. `P` is a parameter of the trait, so a method
+/// that leaves it unmentioned gives its own call nothing to infer it from,
+/// and a machine carrying a blanket implementation over every `P` would
+/// leave every one of the directives below ambiguous at method syntax.
+/// Naming the two that read a program apart from the directives that leave
+/// one alone is the type saying what holds.
 pub trait Machine<P: Program + ?Sized = ()>: Emitter {
+    /// Whether this machine takes a record whole through [`Self::region`].
+    ///
+    /// A machine that writes its bytes as each directive arrives answers
+    /// `false`, and a backend walks every record into it step by step. A
+    /// machine that takes a kernel whole (a GPU, a DPU, a tensor engine)
+    /// answers `true`, and a backend hands each record over as one region
+    /// and keeps the bytes [`Emitter::finish`] writes.
+    const WHOLE: bool = false;
+
     /// Selects the instructions one whole record becomes.
     ///
     /// The default calls [`Self::select`] over the record's steps in turn.
-    /// **Sequentiality is a property of this default and not a requirement of
-    /// the trait**, which is what leaves room for a machine that takes a
-    /// kernel whole: a GPU or a DPU overrides this and never sees a step on
-    /// its own.
+    /// **Sequentiality is a property of this default, and the trait leaves it
+    /// open**, which is what leaves room for a machine that takes a kernel
+    /// whole: a GPU or a DPU overrides this and sees every step in the
+    /// kernel at once.
     fn region(&self, regioning: Regioning<'_, P, Self::Emit>) -> Result<usize> {
         let Regioning {
             into,
@@ -6677,12 +6679,13 @@ pub trait Machine<P: Program + ?Sized = ()>: Emitter {
         Ok(written)
     }
 
-    /// Answers the most emits one record can produce.
+    /// Answers the most emits one record produces.
     ///
     /// The caller lends exactly this many, so the machine says how much room
     /// its own selection needs rather than the caller guessing. It is an upper
-    /// bound and not a count: a selection that comes in under it is ordinary,
-    /// and one that would go over it is a machine that answered wrongly.
+    /// bound rather than a count: a selection that comes in under it is
+    /// ordinary, and one that would go over it is a machine that answered
+    /// wrongly.
     fn upper_bound(&self, bounding: Bounding<'_, P>) -> usize;
 }
 
@@ -11899,24 +11902,24 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
         (**self).open(record)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
     fn close(&mut self) -> Result<usize> {
         (**self).close()
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
     fn emit_label(&mut self, labeled: Labeled) -> Result<()> {
         (**self).emit_label(labeled)
@@ -12037,17 +12040,17 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
         (**self).at_pc(pc)
     }
 
-    /// Forwards to the value held. No default stands on this method, so the
-    /// held implementation always defines one and there is nothing this could
-    /// accidentally inherit.
+    /// Forwards to the value held. This method is required, so the held
+    /// implementation always defines one and the forwarding reaches that
+    /// definition.
     #[inline]
     fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
         (**self).emit_call_foreign(called)
     }
 
     /// Forwards to the value held. The trait requires this method, so the
-    /// held implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// held implementation always defines one and the forwarding reaches that
+    /// definition.
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
         (**self).emit_trap(trapped)
@@ -12056,8 +12059,12 @@ impl<T: Emitter + ?Sized> Emitter for &mut T {
 
 /// A borrow walks the program the borrowed machine walks.
 impl<P: Program + ?Sized, T: Machine<P> + ?Sized> Machine<P> for &mut T {
+    /// The borrowed machine's own answer, so a borrow is taken whole exactly
+    /// when the machine it borrows is.
+    const WHOLE: bool = T::WHOLE;
+
     /// Forwarded rather than inherited, so a borrow of a machine that takes a
-    /// kernel whole does not fall back to the sequential default.
+    /// kernel whole keeps that machine's own walk over the sequential default.
     #[inline]
     fn region(&self, regioning: Regioning<'_, P, Self::Emit>) -> Result<usize> {
         (**self).region(regioning)
@@ -12074,9 +12081,10 @@ impl<P: Program + ?Sized, T: Machine<P> + ?Sized> Machine<P> for &mut T {
 ///
 /// The other half of keeping `dyn` to storage. A machine chosen at run time is
 /// held in a box, and this is what lets one be passed on afterwards without
-/// unwrapping it at every boundary. `dyn Machine` is not among the things a box
-/// may hold ([`Machine::REGISTERS`] is an associated constant), and a
-/// heterogeneous set is a tuple of monomorphised members instead.
+/// unwrapping it at every boundary. A box holds a sized machine alone
+/// ([`Machine::REGISTERS`] is an associated constant, which keeps
+/// `dyn Machine` out), and a heterogeneous set is a tuple of monomorphised
+/// members instead.
 ///
 /// Forwarding is total for the same reason as the borrow above.
 impl<T: Emitter + ?Sized> Emitter for Box<T> {
@@ -17280,24 +17288,24 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
     fn open(&mut self, record: u32) -> Result<()> {
         (**self).open(record)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
     fn close(&mut self) -> Result<usize> {
         (**self).close()
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
     fn emit_label(&mut self, labeled: Labeled) -> Result<()> {
         (**self).emit_label(labeled)
@@ -17418,17 +17426,17 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
         (**self).at_pc(pc)
     }
 
-    /// Forwards to the value held. No default stands on this method, so the
-    /// held implementation always defines one and there is nothing this could
-    /// accidentally inherit.
+    /// Forwards to the value held. This method is required, so the held
+    /// implementation always defines one and the forwarding reaches that
+    /// definition.
     #[inline]
     fn emit_call_foreign(&mut self, called: Called) -> Result<()> {
         (**self).emit_call_foreign(called)
     }
 
     /// Forwards to the value held. The trait requires this method, so the
-    /// held implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// held implementation always defines one and the forwarding reaches that
+    /// definition.
     #[inline]
     fn emit_trap(&mut self, trapped: Trapped) -> Result<()> {
         (**self).emit_trap(trapped)
@@ -17437,8 +17445,13 @@ impl<T: Emitter + ?Sized> Emitter for Box<T> {
 
 /// A box walks the program the machine it holds walks.
 impl<P: Program + ?Sized, T: Machine<P> + ?Sized> Machine<P> for Box<T> {
+    /// The held machine's own answer, so a box is taken whole exactly when
+    /// the machine it holds is.
+    const WHOLE: bool = T::WHOLE;
+
     /// Forwarded rather than inherited, so a box holding a machine that takes
-    /// a kernel whole does not fall back to the sequential default.
+    /// a kernel whole keeps that machine's own walk over the sequential
+    /// default.
     #[inline]
     fn region(&self, regioning: Regioning<'_, P, Self::Emit>) -> Result<usize> {
         (**self).region(regioning)
@@ -17454,11 +17467,11 @@ impl<P: Program + ?Sized, T: Machine<P> + ?Sized> Machine<P> for Box<T> {
 /// A set of unlike machines, held as a tuple.
 ///
 /// A backend drives several machines at once, and the slice that would say so
-/// (`&mut [&mut dyn Machine]`) cannot be written: [`Machine::REGISTERS`] and
-/// [`Machine::Emit`] are associated items, so no machine is object-safe. A
-/// tuple says it instead, and says it better: every member is monomorphised,
-/// which machines a compilation holds is written in its type, and a combination
-/// that does not fit is a compile error, well before run time.
+/// (`&mut [&mut dyn Machine]`) stays unwritable: [`Machine::REGISTERS`] and
+/// [`Machine::Emit`] are associated items, so every machine is outside object
+/// safety. A tuple says it instead, and says it better: every member is
+/// monomorphised, which machines a compilation holds is written in its type,
+/// and a combination that misfits is a compile error, well before run time.
 ///
 /// The members meet at bytes because [`Machine::Emit`] differs from one to
 /// the next. Each member selects with its own emit type and writes its own
@@ -17468,32 +17481,57 @@ pub trait Machines<P: Program + ?Sized> {
     /// How many machines this set holds.
     ///
     /// A `u16` because it indexes [`crate::placement::Placed::Machine`], and an
-    /// associated constant because the count is the tuple's own shape, a caller
-    /// cannot pass a different one and nothing would check it.
+    /// associated constant because the count is the tuple's own shape: a
+    /// caller passing a different one would pass an unchecked one.
     const COUNT: u16;
 
     /// Answers what the machine at one index says of itself, and nothing for
-    /// an index this set does not hold.
+    /// an index outside this set.
     ///
     /// A placement is handed these in index order, so the answer at `index` is
     /// what [`crate::placement::Placed::Machine`] carrying that index means.
     ///
-    /// An [`Option`], because a set of two machines has no third and *no
-    /// machine* is not the same statement as *a machine that spells nothing*.
-    /// The empty capability set is an answer a member may genuinely give — a
-    /// machine that claims no extension says exactly that — so a set answering
-    /// it for an absent index made the two indistinguishable, and a caller
-    /// walking one index past the end read a member that was never there as a
-    /// member that could do nothing.
+    /// An [`Option`], because a set of two machines has no third, and *no
+    /// machine* and *a machine that spells nothing* are two statements. The
+    /// empty capability set is an answer a member genuinely gives (a machine
+    /// that claims no extension says exactly that), so a set answering it for
+    /// an absent index would make the two one, and a caller walking one index
+    /// past the end would read an absent member as a member that does
+    /// nothing.
     fn capabilities(&self, index: u16) -> Option<Capabilities>;
+
+    /// Hands the machine at one index to `member`, monomorphised.
+    ///
+    /// The road a directive takes. A machine that writes its bytes as each
+    /// directive arrives is walked step by step, and a walk names the machine
+    /// it directs by type, so the member is lent to `member` as its own type
+    /// rather than read through a selection it would stop.
+    fn direct<V>(&mut self, index: u16, member: V) -> Result<V::Answer>
+    where
+        V: Member<P>;
 
     /// Writes one record's bytes for the machine at one index.
     ///
-    /// The whole of what a set does. The member is asked how much room its
+    /// The road a record takes whole. The member is asked how much room its
     /// selection needs, is lent exactly that, selects the record into it, and
-    /// writes the bytes; the emit type never leaves the member, which is what
+    /// writes the bytes; the emit type stays inside the member, which is what
     /// lets unlike machines stand in one collection at all.
     fn region(&self, directed: Directed<'_, P>) -> Result<usize>;
+}
+
+/// What is done with one member of a [`Machines`] set, whatever its type.
+///
+/// A set holds unlike machines and no machine is object-safe, so a member is
+/// reached by handing the set this and letting it call back with the member
+/// at its own type. [`Machines::direct`] is that call.
+pub trait Member<P: Program + ?Sized> {
+    /// What doing it answers.
+    type Answer;
+
+    /// Does it with the member the set holds at the index asked for.
+    fn with<M>(self, machine: &mut M) -> Result<Self::Answer>
+    where
+        M: Machine<P>;
 }
 
 /// The set that holds no machine.
@@ -17512,10 +17550,22 @@ impl<P: Program + ?Sized> Machines<P> for () {
         None
     }
 
+    /// Stops, because an empty set has no member to lend.
+    #[inline]
+    fn direct<V>(&mut self, index: u16, _member: V) -> Result<V::Answer>
+    where
+        V: Member<P>,
+    {
+        bail!(
+            InvalidInput,
+            "a record is directed at machine {index} of a set that holds none"
+        )
+    }
+
     /// Stops, because an empty set has no member to direct a record into.
     ///
-    /// A stop and not a zero: a caller that reached here is told by a
-    /// placement to put a record somewhere, and there is nowhere.
+    /// A stop rather than a zero: a caller that reached here is told by a
+    /// placement to put a record somewhere, and the set holds nowhere for it.
     #[inline]
     fn region(&self, directed: Directed<'_, P>) -> Result<usize> {
         let Directed {
@@ -17531,25 +17581,27 @@ impl<P: Program + ?Sized> Machines<P> for () {
     }
 }
 
+/// One record written through one machine, lent what that machine asked for.
+pub struct WrittenThrough<'a, P: ?Sized, M: ?Sized> {
+    /// The bytes the record is written into.
+    pub into: &'a mut [u8],
+    /// The machine that selects and writes.
+    pub machine: &'a M,
+    /// The program the record belongs to.
+    pub program: &'a P,
+    /// Which record of it is written.
+    pub record: u32,
+}
+
 /// Writes one record's bytes through one machine, lending it what it asked
 /// for.
 ///
-/// The one place the lending contract is spelled: the machine answers
+/// The one place the lending terms are spelled: the machine answers
 /// [`Machine::upper_bound`], is lent exactly that many emits, selects into
 /// them and writes the bytes. Every member of every tuple below goes through
-/// here, so a set cannot lend one member differently from another.
-struct WrittenThrough<'a, P: ?Sized, M: ?Sized> {
-    /// The bytes the record is written into.
-    into: &'a mut [u8],
-    /// The machine that selects and writes.
-    machine: &'a M,
-    /// The program the record belongs to.
-    program: &'a P,
-    /// Which record of it is written.
-    record: u32,
-}
-
-fn written_through<P, M>(written: WrittenThrough<'_, P, M>) -> Result<usize>
+/// here, and so does a backend handing a record whole to a machine that
+/// takes one, so nothing lends one machine differently from another.
+pub fn written_through<P, M>(written: WrittenThrough<'_, P, M>) -> Result<usize>
 where
     P: Program + ?Sized,
     M: Machine<P> + ?Sized,
@@ -17602,6 +17654,23 @@ macro_rules! machines {
                         Environment::capabilities(&self.$index)
                     ),)+
                     _ => None,
+                }
+            }
+
+            /// Lends the member at `index` at its own type.
+            #[inline]
+            fn direct<V>(&mut self, index: u16, member: V) -> Result<V::Answer>
+            where
+                V: Member<P>,
+            {
+                match index {
+                    $($index => member.with(&mut self.$index),)+
+                    _ => bail!(
+                        InvalidInput,
+                        "a record is directed at machine {index} of a set \
+                         that holds {}",
+                        <Self as Machines<P>>::COUNT
+                    ),
                 }
             }
 

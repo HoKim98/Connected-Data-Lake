@@ -433,7 +433,7 @@ pub fn field_path(path: &str) -> Vec<String> {
 }
 
 /// How a strategic merge treats one list field.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ListRule {
     /// Elements merge by the value of one key.
     Key(&'static str),

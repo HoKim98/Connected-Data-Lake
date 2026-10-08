@@ -39,14 +39,13 @@ polyasm = { workspace = true, optional = true }
 polytime = { workspace = true, optional = true, features = [
     "runtime-portable",
 ] }
-tracing = { workspace = true }
-tracing-subscriber = { workspace = true, features = ["fmt", "std"] }
 wasm-direct-core = { workspace = true, features = [
     "tracing",
     "builtins-fs",
     "builtins-socket",
     "clap",
     "edma-io-uring",
+    "opentelemetry",
 ] }
 wasm-direct-dylib-polytime = { workspace = true, optional = true }
 wasm-direct-example-base = { workspace = true }

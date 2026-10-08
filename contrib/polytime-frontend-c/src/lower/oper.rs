@@ -1,21 +1,21 @@
 //! C's operators, and the one call spelling.
 //!
-//! # Pointer arithmetic is scaling, and scaling is the only difference
+//! # Pointer arithmetic is scaling, and scaling is the one difference
 //!
 //! C says `p + n` moves `n` objects and `i + n` moves `n`, and the whole of
 //! that difference here is one shift or one multiply inserted before the add.
 //! Everything after it (the add itself, the width the answer is brought back
 //! to, where it is stored) is the same lowering, which is why there is one
-//! arithmetic path and not two.
+//! arithmetic path rather than two.
 //!
-//! # A call spills, because a call may write anything
+//! # A call spills, because a call writes anything
 //!
-//! PolyASM's frame-save spellings can preserve the saved bank and nothing
-//! else, so every temporary held when a call is reached would be lost. This
-//! module asks the register file which temporaries are held, writes exactly
-//! those into the frame's spill area, makes the call, and reads them back.
-//! A record whose calls are statements rather than sub-expressions holds
-//! nothing at the call and so spills nothing, which is the ordinary case.
+//! PolyASM's frame-save spellings preserve the saved bank and nothing else, so
+//! every temporary held when a call is reached would be lost. This module asks
+//! the register file which temporaries are held, writes exactly those into the
+//! frame's spill area, makes the call, and reads them back. A record whose
+//! calls are statements rather than sub-expressions holds nothing at the call
+//! and so spills nothing, which is the ordinary case.
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
@@ -41,17 +41,17 @@ use crate::{
 };
 
 impl Body<'_, '_> {
-    /// Answers a value the caller may write over, given where it came from.
+    /// Answers a value the caller writes over, given where it came from.
     ///
     /// A register-resident local is its own working register: an operator
     /// applied to one writes the answer straight back into it, and the store
     /// that follows is then a move of a register onto itself and emits
     /// nothing. Anything else is copied into a temporary first, because
-    /// writing over it would change an object the C did not name.
+    /// writing over it would change an object the C left unnamed.
     ///
     /// # Errors
     ///
-    /// Answers `Err` where no temporary is free.
+    /// Answers `Err` where every temporary is taken.
     pub fn working(&mut self, place: Place, value: Value) -> Result<Value> {
         if matches!(place, Place::Register { .. }) {
             return Ok(Value {
@@ -102,10 +102,10 @@ impl Body<'_, '_> {
 
     /// Lowers one unary operator.
     ///
-    /// The result type is shaped before any arm runs. No arm needs the shape
-    /// itself, so the call is kept for the refusal alone: an operator whose
-    /// result PolyASM has no shape for is turned away before an arm has spent
-    /// a register on it.
+    /// The result type is shaped before any arm runs. The arms leave the shape
+    /// aside, so the call is kept for the stop alone: an operator whose result
+    /// PolyASM has no shape for stops before an arm has spent a register on
+    /// it.
     ///
     /// # Errors
     ///
@@ -422,10 +422,10 @@ impl Body<'_, '_> {
     /// # Errors
     ///
     /// Answers `Err` where the aggregate is wider than
-    /// [`crate::Options::inline_copy_bytes`], which is refused rather than
-    /// turned into a loop: a loop the frontend wrote would put instructions
-    /// in a record that the C never spelled and that no cost model could
-    /// attribute.
+    /// [`crate::Options::inline_copy_bytes`], which stops the translation
+    /// rather than becoming a loop: a loop the frontend wrote would put
+    /// instructions in a record beyond what the C spelled, outside what any
+    /// cost model attributes.
     pub fn copy(
         &mut self,
         into: Place,
@@ -456,11 +456,11 @@ impl Body<'_, '_> {
         else {
             bail!(Other, "an aggregate copy between registers")
         };
-        let width = if align >= 8 && bytes % 8 == 0 {
+        let width = if align >= 8 && bytes.is_multiple_of(8) {
             8
-        } else if align >= 4 && bytes % 4 == 0 {
+        } else if align >= 4 && bytes.is_multiple_of(4) {
             4
-        } else if align >= 2 && bytes % 2 == 0 {
+        } else if align >= 2 && bytes.is_multiple_of(2) {
             2
         } else {
             1
@@ -498,15 +498,15 @@ impl Body<'_, '_> {
 
     /// Lowers `&&` and `||`, evaluating the right operand only when it matters.
     ///
-    /// The two differ only in which way the early branch tests, which is the
+    /// The two differ in which way the early branch tests alone, which is the
     /// `conjunction` flag. That the right side is emitted *after* that branch
-    /// is the whole semantics: C requires the second operand not to be
-    /// evaluated when the first decides, and an operand with a side effect
-    /// makes the difference observable.
+    /// is the whole semantics: C leaves the second operand unevaluated when the
+    /// first decides, and an operand with a side effect makes the difference
+    /// observable.
     ///
     /// The answer is normalised to zero or one with a comparison rather than
     /// left as the operand's own value, because C says these yield `int` 0
-    /// or 1 and not the operand.
+    /// or 1 rather than the operand.
     fn short_circuit(
         &mut self,
         left: Cursor,
@@ -593,9 +593,9 @@ impl Body<'_, '_> {
     ///
     /// Whether either side addresses is decided before anything is emitted,
     /// because pointer arithmetic scales by the pointee's stride and integer
-    /// arithmetic does not, and the two are the same operator in the source. An
-    /// array counts as addressing here for the same reason it does in a
-    /// subscript: it decays.
+    /// arithmetic stays unscaled, and the two are the same operator in the
+    /// source. An array counts as addressing here for the same reason it does
+    /// in a subscript: it decays.
     fn arithmetic(
         &mut self,
         cursor: Cursor,
@@ -741,8 +741,8 @@ impl Body<'_, '_> {
     /// Applies one operator to two evaluated operands.
     ///
     /// `operand` is the type the comparison or the arithmetic is done in,
-    /// which is not the type of the answer: a comparison of two `unsigned`
-    /// answers an `int` and is still an unsigned comparison.
+    /// which differs from the type of the answer: a comparison of two
+    /// `unsigned` answers an `int` and is still an unsigned comparison.
     ///
     /// # Errors
     ///
@@ -994,8 +994,7 @@ impl Body<'_, '_> {
                 self.value(receiver)?
             } else {
                 let place = self.place(receiver)?;
-                let address = self.address(place)?;
-                address
+                self.address(place)?
             };
             evaluated.push(value);
         }
@@ -1388,13 +1387,12 @@ impl Body<'_, '_> {
 
     /// Moves evaluated arguments into the registers the call convention names.
     ///
-    /// Two paths, and the fast one is a real case:
-    /// when no argument sits in a register another argument is destined
-    /// for, the moves cannot clobber each other and each is a single
-    /// transfer.
+    /// Two paths, and the fast one is a real case: when no argument sits in a
+    /// register another argument is destined for, the moves leave each other
+    /// intact and each is a single transfer.
     ///
     /// Otherwise the arguments are spilled and reloaded. That is heavier than a
-    /// cycle-breaking shuffle, but it is correct for every permutation
+    /// cycle-breaking shuffle, and it is correct for every permutation
     /// including the cyclic ones, and a call site with that much register
     /// pressure pays for the frame.
     fn place_arguments(&mut self, evaluated: &[Value]) -> Result<()> {

@@ -1,13 +1,13 @@
 mod fixture;
 use std::{
-    fmt,
+    fmt, fs, io,
     mem::align_of,
+    path::{Path, PathBuf},
+    process::Command,
     ptr,
     str::FromStr,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
-#[cfg(feature = "polyasm")]
-use std::{fs, path::Path};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
@@ -100,6 +100,19 @@ struct Args {
     /// Print guest and runtime diagnostics.
     #[arg(long)]
     verbose: bool,
+
+    /// Cargo program that builds the guest when `--module` is absent.
+    #[arg(long, env = "CARGO", default_value = "cargo")]
+    cargo: PathBuf,
+
+    /// Cargo target directory; `<repository>/target` when unset, and a
+    /// relative path resolves against the repository.
+    #[arg(long, env = "CARGO_TARGET_DIR")]
+    target_dir: Option<PathBuf>,
+
+    /// Root of the generated example inputs; `<target>/examples` when unset.
+    #[arg(long, env = "EXAMPLE_DATA_ROOT")]
+    data_root: Option<PathBuf>,
 
     #[command(flatten)]
     runtime: ::wasm_direct_core::RuntimeBuilder,
@@ -357,6 +370,54 @@ fn report(result: i64, warmup: u32, mut samples: Vec<Duration>) {
     );
 }
 
+/// Answers the absolute Cargo target directory.
+fn target(target_dir: Option<PathBuf>) -> PathBuf {
+    let repository = wasm_direct_example_base::repository();
+    match target_dir {
+        Some(path) if path.is_absolute() => path,
+        Some(path) => repository.join(path),
+        None => repository.join("target"),
+    }
+}
+
+/// Builds the Q6 guest for `wasm32-unknown-unknown` into `target` and answers
+/// its module path.
+fn wasm(cargo: &Path, target: &Path) -> io::Result<PathBuf> {
+    let status = Command::new(cargo)
+        .current_dir(wasm_direct_example_base::repository())
+        .args(["build", "--release", "--manifest-path"])
+        .arg("examples/lakehouse-q6/guest/Cargo.toml")
+        .arg("--target-dir")
+        .arg(target)
+        .args(["--target", "wasm32-unknown-unknown"])
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other("example prerequisite build failed"));
+    }
+    Ok(target.join(
+        "wasm32-unknown-unknown/release/wasm_direct_example_lakehouse_q6_guest.wasm",
+    ))
+}
+
+/// Creates a fresh directory under `root` for the generated Q6 inputs.
+fn work_dir(root: &Path) -> io::Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    for index in 0..1000 {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_nanos();
+        let path =
+            root.join(format!("q6-{}-{stamp}-{index}", ::std::process::id()));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(io::Error::other("could not allocate example directory"))
+}
+
 fn main() -> Result<()> {
     let Args {
         kind,
@@ -367,27 +428,25 @@ fn main() -> Result<()> {
         samples,
         expected_result,
         verbose,
-        runtime,
+        cargo,
+        target_dir,
+        data_root,
+        mut runtime,
     } = Args::parse();
     if verbose {
-        tracing_subscriber::fmt()
-            .with_max_level(tracing::Level::TRACE)
-            .init();
+        runtime.edma.openark.log_level =
+            ::wasm_direct_core::tracing::Level::TRACE;
     }
+    let target = target(target_dir);
     let module = match module {
         Some(path) => path,
-        None => wasm_direct_example_base::wasm(
-            "lakehouse-q6",
-            "wasm_direct_example_lakehouse_q6_guest",
-        )?
-        .to_string_lossy()
-        .into_owned(),
+        None => wasm(&cargo, &target)?.to_string_lossy().into_owned(),
     };
     let path = match path {
         Some(path) => path,
         None => {
-            let path = wasm_direct_example_base::work_dir("q6")?
-                .join("lineitem.parquet");
+            let root = data_root.unwrap_or_else(|| target.join("examples"));
+            let path = work_dir(&root)?.join("lineitem.parquet");
             fixture::write(&path);
             path.to_string_lossy().into_owned()
         }

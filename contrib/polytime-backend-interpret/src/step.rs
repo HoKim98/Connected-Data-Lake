@@ -1,34 +1,31 @@
-//! One record, stepped rather than compiled.
+//! One record, stepped in place of compiled.
 //!
 //! This is the whole of the interpreter, and the whole of the claim it makes.
-//! It takes an [`Environment`] and not a
+//! It takes an [`Environment`], apart from a
 //! [`::polytime_core::machine::Machine`]: the memory a guest addresses, the
 //! registers it holds, and the host it reaches are all it needs, and the
-//! `emit_*` family is not in scope here at all. An interpreter that needed a
-//! machine would have to be handed one; this one cannot be, and the signature
-//! is where that is stated.
+//! `emit_*` family stays out of scope here. The signature is where that is
+//! stated: a run is handed an environment and reaches it alone.
 //!
 //! # Which file a step's operand comes from
 //!
 //! PolyASM names three register files and
 //! [`::polyasm_format::executable::Opcode::banks`] declares, slot by slot,
-//! which one each operand names. That declaration is the only thing consulted
-//! here: [`read_slot`] and [`write_slot`] ask it for every operand, so
-//! `Fadd64` reaches [`Environment::floats`] and `Feq64` writes the integer
-//! file, and neither is settled by how the opcode is spelled.
+//! which one each operand names. That declaration is the one thing consulted
+//! here: [`read_slot`] and [`write_slot`] ask it for every operand, so `Fadd64`
+//! reaches [`Environment::floats`] and `Feq64` writes the integer file, each
+//! settled by the declaration, apart from how the opcode is spelled.
 //!
-//! The access path reaches the same two, which is what a float load needs. It
-//! read and wrote the integer file directly once, and every `Fload` then put
-//! a whole word into the integer register numbered the same as the floating
-//! one the guest named. A decode round trip cannot tell that apart, and
-//! neither can a run whose fixture never loads a float.
+//! The access path reaches the same two, which is what a float load needs:
+//! every `Fload` writes the floating register the guest named, in its own file.
+//! A decode round trip leaves the two files indistinguishable, so performing
+//! the load is what tells them apart.
 //!
-//! The vector file is reached through [`crate::vector`] and never through
+//! The vector file is reached through [`crate::vector`], apart from
 //! [`read_slot`], because a vector register is wider than the word that
 //! answers. A slot the registry names [`::polyasm_format::bank::Bank::Vector`]
-//! is still stopped by name here, and that stop is now the one a step
-//! outside the settled thirty-six meets rather than the one every vector step
-//! met.
+//! is stopped by name here, and that stop is the one a step outside the settled
+//! thirty-six meets.
 
 extern crate alloc;
 
@@ -58,6 +55,7 @@ use ::polytime_backend_jit::analysis::{
 use ::polytime_core::{
     Result,
     environment::{Calling, Environment, Ranged},
+    placement::Placed,
     plugin::{Guard, Stop, Stopped},
     portable::site::Site,
 };
@@ -92,7 +90,7 @@ struct Frame {
     slots: BTreeMap<Slot, Stored>,
 }
 
-/// A slot preserves the value and its proof without a guest address.
+/// A slot preserves the value and its packet bound without a guest address.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Stored {
     bits: u64,
@@ -106,31 +104,100 @@ pub struct Ran {
     pub steps: u64,
     /// How deep the calls went.
     pub depth: u32,
+    /// How many times a record is entered and stepped, the first entry
+    /// included.
+    pub entered: u64,
+}
+
+/// Where each record's body and each program counter's record sit in one
+/// shaped program.
+///
+/// Read once per shape, because every run over the shape asks both questions at
+/// every call and the answers stay the same across runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Index {
+    /// The body each record ordinal is stepped from.
+    records: BTreeMap<u32, usize>,
+    /// The record each program counter enters.
+    counters: BTreeMap<u32, u32>,
+}
+
+impl Index {
+    /// Reads both maps out of one shaped program.
+    pub fn new(bodies: &Bodies) -> Self {
+        let mut index = Self::default();
+        for (at, body) in bodies.bodies().iter().enumerate() {
+            index.records.entry(body.record).or_insert(at);
+            index.counters.entry(body.pc).or_insert(body.record);
+        }
+        index
+    }
+}
+
+/// Everything [`run`] is handed.
+pub struct Running<'a, E: ?Sized, G: ?Sized> {
+    /// The shaped program every step is read out of.
+    pub bodies: &'a Bodies,
+    /// Where each record's body and each counter's record sit.
+    pub index: &'a Index,
+    /// Where every record of the program was placed, empty where nothing was
+    /// settled.
+    ///
+    /// A record placed on another machine belongs to that machine to run and
+    /// stays outside every interpreter, so entering one stops the run as a
+    /// record the plugin stops does.
+    pub placed: &'a [Placed],
+    /// The record the run is entered at.
+    pub record: u32,
+    /// The guest state the run steps over.
+    pub environment: &'a mut E,
+    /// The policy the run steps with.
+    pub options: &'a InterpretOptions,
+    /// The composed plugin, asked at every entry and every step.
+    pub plugin: &'a G,
+}
+
+/// Answers whether one record is stepped here.
+///
+/// An empty placement steps every record. A settled one steps a record placed
+/// on the default machine or left to the interpreter, and leaves one placed on
+/// any other machine to that machine.
+#[inline]
+fn stepped_here(placed: &[Placed], record: u32) -> bool {
+    match placed.get(record.to_usize()).and_then(Placed::machine) {
+        Some(machine) => {
+            machine == ::polytime_core::consts::DEFAULT_MACHINE.to_usize()
+        }
+        None => true,
+    }
 }
 
 /// Steps one program from `record` until it returns out of it.
 ///
-/// The environment is a generic parameter and not a trait object, so the
-/// whole of a step's work monomorphises into the caller's environment.
-/// Naming the bound `?Sized` costs nothing and lets a caller that does hold
-/// its environment behind a pointer pass exactly that.
+/// The environment is a generic parameter, apart from a trait object, so the
+/// whole of a step's work monomorphises into the caller's environment. Naming
+/// the bound `?Sized` costs zero and lets a caller that holds its environment
+/// behind a pointer pass exactly that.
 #[::wasm_direct_core::tracing::instrument(
     name = "interpret_run",
     level = Level::INFO,
-    fields(record = ?record),
+    fields(record = ?running.record),
     err(Display),
 )]
-pub fn run<E, G>(
-    bodies: &Bodies,
-    record: u32,
-    environment: &mut E,
-    options: &InterpretOptions,
-    plugin: &G,
-) -> Result<Ran>
+pub fn run<E, G>(running: Running<'_, E, G>) -> Result<Ran>
 where
     E: Environment + ?Sized,
     G: Guard + ?Sized,
 {
+    let Running {
+        bodies,
+        index: Index { records, counters },
+        placed,
+        record,
+        environment,
+        options,
+        plugin,
+    } = running;
     let windows = environment.capabilities().windows;
     let pointer = stack_pointer()?;
     write(
@@ -142,13 +209,7 @@ where
     let mut packets = packet::provenance::State::default();
     let mut slots = BTreeMap::new();
     let mut answer = Ran::default();
-    let mut records = BTreeMap::new();
-    let mut counters = BTreeMap::new();
-    for (index, body) in bodies.bodies().iter().enumerate() {
-        records.entry(body.record).or_insert(index);
-        counters.entry(body.pc).or_insert(body.record);
-    }
-    if !plugin.admits_record(record) {
+    if !plugin.admits_record(record) || !stepped_here(placed, record) {
         plugin.stopped(Stopped {
             stop: Stop::Record,
             site: Site {
@@ -158,8 +219,9 @@ where
         })?;
         bail!(Interrupted, "a run entered a stopped record")
     }
-    let mut here = entered(&records, record)?;
+    let mut here = entered(records, record)?;
     let mut index = 0_u32;
+    answer.entered = 1;
     environment.entered(record);
     loop {
         let Some(body) = bodies.bodies().get(here) else {
@@ -198,7 +260,7 @@ where
         }
         match taken(Taking {
             bodies,
-            counters: &counters,
+            counters,
             body,
             step,
             environment,
@@ -213,7 +275,9 @@ where
             Next::Onward => index += 1,
             Next::At(target) => index = landing(bodies, body, target)?,
             Next::Enter(record) => {
-                if !plugin.admits_record(record) {
+                if !plugin.admits_record(record)
+                    || !stepped_here(placed, record)
+                {
                     plugin.stopped(Stopped {
                         stop: Stop::Record,
                         site: Site {
@@ -250,8 +314,9 @@ where
                 if reached > answer.depth {
                     answer.depth = reached;
                 }
-                here = entered(&records, record)?;
+                here = entered(records, record)?;
                 index = 0;
+                answer.entered = answer.entered.saturating_add(1);
                 environment.entered(record);
             }
             Next::Leave => {
@@ -296,8 +361,8 @@ fn entered(records: &BTreeMap<u32, usize>, record: u32) -> Result<usize> {
 
 /// Answers the target one transferring step names, or stops.
 ///
-/// A step whose opcode transfers but whose target never resolved is a broken
-/// program. It is stopped here, and never read as a step that falls
+/// A step whose opcode transfers while its target stays unresolved is a broken
+/// program. It is stopped here, apart from being read as a step that falls
 /// through at index zero.
 fn transfer(step: &Step) -> Result<u32> {
     let Some(target) = step.target else {
@@ -515,7 +580,7 @@ where
         }
         Opcode::EpipeRunHost => bail!(
             Unsupported,
-            "`EpipeRunHost` at {} requires the ePipe host contract, which an \
+            "`EpipeRunHost` at {} requires the ePipe host interface, which an \
              interpreter environment does not carry",
             step.pc
         ),
@@ -563,7 +628,7 @@ where
                     "PacketDataLoad8Abs received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.data_start.bytes.checked_add_signed(offset)
             else {
@@ -617,7 +682,7 @@ where
                     "PacketDataLoad8Ind received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.data_start.bytes.checked_add_signed(offset)
             else {
@@ -677,7 +742,7 @@ where
                     "PacketDataLoad16BeAbs received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.data_start.bytes.checked_add_signed(offset)
             else {
@@ -735,7 +800,7 @@ where
                     "PacketDataLoad16BeInd received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.data_start.bytes.checked_add_signed(offset)
             else {
@@ -799,7 +864,7 @@ where
                     "PacketDataLoad32BeAbs received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.data_start.bytes.checked_add_signed(offset)
             else {
@@ -857,7 +922,7 @@ where
                     "PacketDataLoad32BeInd received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.data_start.bytes.checked_add_signed(offset)
             else {
@@ -921,7 +986,7 @@ where
                     "PacketMacLoad8Abs received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(origin) = packet.mac_start else {
                 return Ok(Next::PacketRejected);
             };
@@ -976,7 +1041,7 @@ where
                     "PacketMacLoad8Ind received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(origin) = packet.mac_start else {
                 return Ok(Next::PacketRejected);
             };
@@ -1037,7 +1102,7 @@ where
                     "PacketMacLoad16BeAbs received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(origin) = packet.mac_start else {
                 return Ok(Next::PacketRejected);
             };
@@ -1096,7 +1161,7 @@ where
                     "PacketMacLoad16BeInd received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(origin) = packet.mac_start else {
                 return Ok(Next::PacketRejected);
             };
@@ -1161,7 +1226,7 @@ where
                     "PacketMacLoad32BeAbs received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(origin) = packet.mac_start else {
                 return Ok(Next::PacketRejected);
             };
@@ -1220,7 +1285,7 @@ where
                     "PacketMacLoad32BeInd received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(origin) = packet.mac_start else {
                 return Ok(Next::PacketRejected);
             };
@@ -1285,7 +1350,7 @@ where
                     "PacketNetworkLoad8Abs received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.network_start.bytes.checked_add_signed(offset)
             else {
@@ -1339,7 +1404,7 @@ where
                     "PacketNetworkLoad8Ind received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.network_start.bytes.checked_add_signed(offset)
             else {
@@ -1399,7 +1464,7 @@ where
                     "PacketNetworkLoad16BeAbs received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.network_start.bytes.checked_add_signed(offset)
             else {
@@ -1457,7 +1522,7 @@ where
                     "PacketNetworkLoad16BeInd received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.network_start.bytes.checked_add_signed(offset)
             else {
@@ -1521,7 +1586,7 @@ where
                     "PacketNetworkLoad32BeAbs received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.network_start.bytes.checked_add_signed(offset)
             else {
@@ -1579,7 +1644,7 @@ where
                     "PacketNetworkLoad32BeInd received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let Some(start) =
                 packet.network_start.bytes.checked_add_signed(offset)
             else {
@@ -1636,7 +1701,7 @@ where
                     "PacketDataStart received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let window = packet::provenance::Window::from_context(packet)?;
             let offset = packet.data_start.bytes;
             let Some(boundary) =
@@ -1678,7 +1743,7 @@ where
                     "PacketDataEnd received a different packet context"
                 )
             }
-            packet::validate(packet)?;
+            packet::admit(packet)?;
             let window = packet::provenance::Window::from_context(packet)?;
             let offset =
                 u64::try_from(packet.storage.bytes.len()).map_err(|_| {
@@ -1928,10 +1993,10 @@ where
 /// none and moves nothing, which is what a caller holding them in place
 /// writes.
 ///
-/// Every source is read before any destination is written, and that is not a
-/// tidiness: the destinations are the first registers of the file, so a
-/// source may *be* a destination of an earlier argument. `call2 x24, x0`
-/// means the second argument is the value `x0` holds now, and writing
+/// Every source is read before any destination is written, and that order
+/// carries meaning: the destinations are the first registers of the file, so a
+/// source is at times a destination of an earlier argument. `call2 x24, x0`
+/// means the second argument is the value `x0` holds at the call, and writing
 /// `x0 = x24` first would pass that value twice.
 ///
 /// How many registers one of these names is the registry's answer, read off
@@ -2048,23 +2113,20 @@ fn record_of(bodies: &Bodies, step: &Step) -> Result<u32> {
 
 /// Answers the record one computed call's register names.
 ///
-/// What the register holds is a program counter of the guest's own image and
-/// never a record ordinal. That is what the linker writes into an `Xpcadd`
-/// and into every vtable slot of the read-only data, and it is what
+/// What the register holds is a program counter of the guest's own image, apart
+/// from a record ordinal. That is what the linker writes into an `Xpcadd` and
+/// into every vtable slot of the read-only data, and it is what
 /// [`::polytime_machine_host`] hands its indirect dispatcher: the shim there
 /// exists precisely to turn the counter into the body, and a lane reading the
-/// number as an ordinal enters a record chosen by where the callee happened
-/// to be placed.
+/// number as an ordinal enters a record chosen by where the callee happened to
+/// be placed. Read as ordinals, such counters name records far past the image,
+/// such as record 6671497 of 5711, so the counter is read as a counter.
 ///
-/// This lane read it as an ordinal, and the numbers it entered were counters:
-/// one image asked for record 6671497 of 5711 and another for 2086767, both
-/// of them addresses. So the stop was real, it was the same stop on
-/// both images, and neither of them was the frontend's.
-///
-/// A counter no body begins at is stopped and never passed over. The compiled
-/// lane answers such a call with the trapped status for the same reason: a
-/// computed call whose counter names no body is a call to nowhere, and the
-/// one thing it must not do is enter whatever body stands nearest.
+/// A counter at which zero bodies begin is stopped, apart from being passed
+/// over. The compiled lane answers such a call with the trapped status for the
+/// same reason: a computed call whose counter names zero bodies is a call to
+/// nowhere, and the one thing it avoids is entering whatever body stands
+/// nearest.
 fn counted(counters: &BTreeMap<u32, u32>, address: u64) -> Result<u32> {
     let counter = low(address);
     let Some(&record) = counters.get(&counter) else {
@@ -2079,13 +2141,12 @@ fn counted(counters: &BTreeMap<u32, u32>, address: u64) -> Result<u32> {
 
 /// Answers whether one row's operand schema is the atomic family's.
 ///
-/// A `matches!` said this, and a `matches!` is a match with a `_` arm nobody
-/// wrote: a schema the format grows answers "not atomic" without anyone
-/// having decided that it should. The atomic path is the one place in this
-/// lane that reads a row's access off the registry rather than off
+/// Every schema names itself here, because a `matches!` is a match with an
+/// unwritten `_` arm: a schema the format grows would answer `false` with zero
+/// decisions behind it. The atomic path is the one place in this lane that
+/// reads a row's access off the registry, apart from
 /// [`::polytime_backend_jit::analysis::passes::access`], so a schema that
-/// reached it and was waved past would be performed as plain arithmetic. Every
-/// schema names itself here.
+/// reached it and was waved past would be performed as plain arithmetic.
 const fn atomic(layout: OperandLayout) -> bool {
     match layout {
         OperandLayout::AtomicLoad
@@ -2156,14 +2217,14 @@ const fn atomic(layout: OperandLayout) -> bool {
     }
 }
 
-/// Answers where a branch goes, or `None` where this step is not one.
+/// Answers where a branch goes, or `None` where this step is some other row.
 ///
 /// Where the operand compared against lives is the row's operand schema, and
-/// every schema the format names is named below rather than gathered under a
-/// `_`. A wildcard here answered "this row compares against nothing" for
-/// every schema nobody had listed, so a branch shape the format grew would
-/// have been stopped as a malformed row instead of read. Named, a schema
-/// added to the format stops this build and names this line.
+/// every schema the format names is named below, apart from a `_`. A
+/// wildcard here would answer "this row compares against nothing" for every
+/// unlisted schema, so a branch shape the format grows would stop as a
+/// malformed row. Named, a schema added to the format stops this build and
+/// names this line.
 fn branched<E>(step: &Step, environment: &mut E) -> Result<Option<Next>>
 where
     E: Environment + ?Sized,
@@ -2328,19 +2389,15 @@ enum Family {
 
 /// Answers which comparison one branch row performs, or nothing.
 ///
-/// Sixty rows and nothing else, and **only the comparison**. The width
-/// each row reads its operands at stood here too, in a second half that
-/// doubled every arm, because `polyasm_format::width::width` answered nothing
-/// for any of these rows. It answers all sixty now, so the width is asked
-/// of the registry at the one place that needs it and the halves that said
-/// `32` and `64` in this table are gone. What is left is the one thing the
-/// registry still does not state: which of ten comparisons a row is.
+/// Sixty rows, and **the comparison alone**. `polyasm_format::width::width`
+/// answers the width of all sixty, so the width is asked of the registry at the
+/// one place that needs it. What this table states is the one thing the
+/// registry leaves to it: which of ten comparisons a row is.
 ///
 /// The `_` arm is the one wildcard this table has, and it is the answer for
-/// every row that is not a comparing branch rather than a family this lane
-/// forgot: the caller reaches here only for a step whose own
-/// `Step::branches` said so, and a branch this does not name is stopped by
-/// name rather than compared some other way.
+/// every row apart from a comparing branch: the caller reaches here for a step
+/// whose own `Step::branches` said so, and a branch this leaves unnamed is
+/// stopped by name, apart from being compared some other way.
 const fn comparison(opcode: Opcode) -> Option<Family> {
     Some(match opcode {
         Opcode::BrIfXeq32
@@ -2409,28 +2466,22 @@ const fn comparison(opcode: Opcode) -> Option<Family> {
 
 /// Answers the constant one branch or arithmetic step carries.
 ///
-/// The two branch shapes are answered here and nowhere else, because a branch
-/// is the one thing that carries two numbers: the decoder puts the value
-/// compared against in the auxiliary word and the step it reaches in the
-/// immediate, so a reader that took the immediate would compare against the
-/// destination.
-/// The opcode's immediate column decides whether the auxiliary field is
-/// sign extended or zero extended; its byte width alone cannot decide that.
+/// The two branch shapes are answered here and here alone, because a branch is
+/// the one thing that carries two numbers: the decoder puts the value compared
+/// against in the auxiliary word and the step it reaches in the immediate, so a
+/// reader that took the immediate would compare against the destination. The
+/// opcode's immediate column decides whether the auxiliary field is sign
+/// extended or zero extended, which its byte width leaves open.
 ///
 /// Every other shape is [`::polytime_backend_jit::walk::immediate_of`]'s
-/// answer and never a second reading of the same layouts. A copy of that
-/// table stood here and disagreed with it at exactly the two shapes nothing
-/// in this tree had ever run: a `U8` and an `I8` arithmetic step keep their
-/// operand in the immediate and this looked in the auxiliary word, which no
-/// decode ever writes for them, so `Xsub64U8` subtracted nothing and the
-/// register it wrote never moved. A decode round trip cannot tell that apart,
-/// because both fields survive it; only performing the step can.
+/// answer, apart from a second reading of the same layouts. A `U8` and an `I8`
+/// arithmetic step keep their operand in the immediate, so `Xsub64U8` subtracts
+/// the immediate the walk reads, and a decode round trip keeps both fields
+/// alike, so performing the step is what tells the two readings apart.
 ///
-/// The delegation is written out schema by schema and not left to a `_`,
-/// because a `_` is what makes a delegation silent: a schema the format grows
-/// would be handed to the walk's reading without anyone deciding that it
-/// should be, which is the same silence that let a `U8` shape read the wrong
-/// field for as long as it did.
+/// The delegation is written out schema by schema, apart from a `_`, because a
+/// `_` is what makes a delegation silent: a schema the format grows would be
+/// handed to the walk's reading with zero decisions behind it.
 fn immediate(step: &Step) -> i64 {
     match step.opcode.operand_layout() {
         OperandLayout::RegisterImmediate8Target => {
@@ -2524,16 +2575,11 @@ fn immediate(step: &Step) -> i64 {
 /// read whichever register the amount happened to number, so it is taken as
 /// the amount it is.
 ///
-/// **A schema that names no third slot is stopped and never read.** A `_`
-/// stood where the stop is, and it read the third register slot of every
-/// schema nobody had listed — of `Register`, of `Target`, of `Byte`, of
-/// schemas that carry no third register at all. What that slot holds for such
-/// a step is whatever the decoder left in an array it never wrote, so the
-/// number handed to [`paired`] was neither the guest's nor anyone's. It was
-/// harmless only because [`paired`] stops those rows for a different
-/// reason, which is a second statement holding up the first. Each schema now
-/// says whether it has a second operand, and one that does not is stopped
-/// where that is known rather than further down.
+/// **A schema that names zero third slots is stopped, apart from being read.**
+/// What that slot holds for such a step is whatever the decoder left in an
+/// array it leaves unwritten, so the number would belong to neither the guest
+/// nor anyone else. Each schema says whether it has a second operand, and one
+/// that lacks it is stopped where that is known, ahead of [`paired`].
 fn performed<E>(opcode: Opcode, step: &Step, environment: &mut E) -> Result<()>
 where
     E: Environment + ?Sized,
@@ -2680,23 +2726,22 @@ fn placed(opcode: Opcode, step: &Step) -> Option<u64> {
 
 /// Answers the step one jump table's arms reach for the index in hand.
 ///
-/// The arms are laid out the way every lane that performs this reads them:
-/// the last one is where an index no arm names goes, and the ones before it
-/// are named by the index itself, counting from zero. That is not a choice
-/// made here — it is what [`::polytime_backend_jit::walk`] emits for the
-/// same step, a comparison against each arm but the last and an
-/// unconditional transfer to that last one, so a run that read the table any
-/// other way would answer a different arm than the machine performing the
-/// same record.
+/// The arms are laid out the way every lane that performs this reads them: the
+/// last one is where an index outside every other arm goes, and the ones before
+/// it are named by the index itself, counting from zero. That is the layout
+/// [`::polytime_backend_jit::walk`] emits for the same step, a comparison
+/// against each arm but the last and an unconditional transfer to that last
+/// one, so a run that read the table any other way would answer a different arm
+/// than the machine performing the same record.
 ///
 /// The index is the low half of the register, because the row is the
 /// thirty-two bit table and a register carrying rubbish in its high half is
 /// a register the table still indexes with what it names.
 ///
-/// An arm that reaches no step is stopped rather than passed over. A table
-/// whose arms nothing survived is a switch whose cases were dropped by a
-/// pass, and reaching the default in its place is an answer nobody can tell
-/// from the switch having been written that way.
+/// An arm that reaches an absent step is stopped, apart from being passed over.
+/// A table whose arms a pass dropped is a switch whose cases are gone, and
+/// reaching the default in its place would be indistinguishable from a switch
+/// written that way.
 ///
 /// Arms are stored as record-local indexes. The transfer loop expects a
 /// program-wide index, so the selected arm is rebased through its owner's
@@ -2864,10 +2909,10 @@ where
 
 /// Answers one value wider than a register from its low and its high half.
 ///
-/// The bytes are taken rather than shifted, for the reason [`halves`] takes
-/// them: the amount that moves a high half into place is the one amount the
-/// narrower type cannot name, and arithmetic written to avoid it is
-/// arithmetic a reader has to check.
+/// The bytes are taken in place of shifted, for the reason [`halves`] takes
+/// them: the amount that moves a high half into place is the one amount outside
+/// the narrower type's shift range, and taking bytes keeps the arithmetic plain
+/// to read.
 fn joined(low: u64, high: u64) -> u128 {
     let [a, b, c, d, e, f, g, h] = low.to_le_bytes();
     let [i, j, k, l, m, n, o, p] = high.to_le_bytes();
@@ -2876,9 +2921,9 @@ fn joined(low: u64, high: u64) -> u128 {
 
 /// Answers one wide product as its low and its high half.
 ///
-/// The bytes are taken rather than shifted, because a shift of sixty-four is
-/// the one amount a sixty-four bit shift cannot name and the arithmetic that
-/// avoids it is arithmetic a reader has to check.
+/// The bytes are taken in place of shifted, because a shift of sixty-four is
+/// the one amount outside a sixty-four bit shift's range, and taking bytes
+/// keeps the arithmetic plain to read.
 fn halves(product: i128) -> [u64; 2] {
     let bytes = product.to_le_bytes();
     let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = bytes;
@@ -2891,18 +2936,17 @@ fn halves(product: i128) -> [u64; 2] {
 /// Performs one floating step, and says whether it is one.
 ///
 /// The operands come through [`read_slot`] and the answer goes back through
-/// [`write_slot`], so which file each one belongs to is the registry's answer
-/// and never this function's: `Feq64` reads two floats and writes an integer,
-/// and nothing here has to say so twice.
+/// [`write_slot`], so which file each one belongs to is the registry's answer,
+/// stated once: `Feq64` reads two floats and writes an integer.
 ///
 /// A narrow step is performed at thirty-two bits and widened back, because a
 /// register is sixty-four bits wide and an `f32` occupies its low half; doing
 /// it at sixty-four would answer a number no `f32` holds.
 ///
-/// The comparisons answer `false` on a NaN operand and never a stop, which
-/// is what the ordered comparisons mean. PolyASM spells the four ordered ones
-/// and leaves the unordered ones to be built out of them, so a lowering that
-/// wants `UNO` writes the negation itself.
+/// The comparisons answer `false` on a NaN operand, apart from a stop, which is
+/// what the ordered comparisons mean. PolyASM spells the four ordered ones and
+/// leaves the unordered ones to be built out of them, so a lowering that wants
+/// `UNO` writes the negation itself.
 fn floated<E>(opcode: Opcode, step: &Step, environment: &mut E) -> Result<bool>
 where
     E: Environment + ?Sized,
@@ -3063,17 +3107,16 @@ const fn bitcast_precision(opcode: Opcode) -> Option<Precision> {
     }
 }
 
-/// Whether a value the destination cannot hold is clamped or trapped.
+/// Whether a value outside the destination's range is clamped or trapped.
 ///
 /// PolyASM spells both, and the pair is WebAssembly's: `X32FromF64S` is
 /// `i32.trunc_f64_s`, which traps, and `X32FromF64SSat` is
 /// `i32.trunc_sat_f64_s`, which answers the nearest end. The two are read off
-/// the opcode and never guessed, because a guest that relies on the trap and
-/// one that relies on the clamp are both correct programs.
+/// the opcode, because a guest that relies on the trap and one that relies on
+/// the clamp are both correct programs.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Saturation {
-    /// The nearest end of the destination, and zero for a value that is not a
-    /// number.
+    /// The nearest end of the destination, and zero for a NaN.
     Clamps,
     /// A trap, which is what the trapping spelling answers.
     Traps,
@@ -3095,7 +3138,7 @@ struct Narrowing {
     destination: Precision,
     /// How that integer reads.
     signedness: Signedness,
-    /// What happens to a value it cannot hold.
+    /// What happens to a value outside the destination's range.
     saturating: Saturation,
 }
 
@@ -3127,14 +3170,14 @@ impl Narrowing {
 /// What one float truncates to, toward zero, before any range is applied.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Truncated {
-    /// The value is not a number, which every destination answers zero for
-    /// where it saturates and stops where it does not.
+    /// The value is a NaN, which every destination answers zero for where it
+    /// saturates and stops for where it traps.
     NotANumber,
     /// The value is below everything any destination holds.
     BelowEvery,
     /// The value is above everything any destination holds.
     AboveEvery,
-    /// The value truncates to this, which a destination may still not hold.
+    /// The value truncates to this, which a destination holds where it fits.
     Whole(i128),
 }
 
@@ -3304,8 +3347,7 @@ fn truncated(held: f64) -> Truncated {
 
 /// Answers the nearest whole number the destination holds.
 ///
-/// A value that is not a number answers zero, which is what
-/// `i32.trunc_sat_f32_s` answers and not a choice made here.
+/// A NaN answers zero, which is what `i32.trunc_sat_f32_s` answers.
 fn saturated(held: Truncated, low_end: i128, high_end: i128) -> i128 {
     match held {
         Truncated::NotANumber => i128::from(u8::MIN),
@@ -3315,8 +3357,8 @@ fn saturated(held: Truncated, low_end: i128, high_end: i128) -> i128 {
     }
 }
 
-/// Answers the whole number where the destination holds it, and nothing
-/// where it does not.
+/// Answers the whole number where the destination holds it, and `None` where it
+/// falls outside.
 fn exact(held: Truncated, low_end: i128, high_end: i128) -> Option<i128> {
     match held {
         Truncated::NotANumber
@@ -3382,14 +3424,11 @@ fn magnitude(held: u64, source: Width, signed: bool) -> (u64, bool) {
 /// Answers the float of the stated significand nearest one whole number,
 /// with the even one where two are equally near.
 ///
-/// Assembled out of the number's own bits and never out of a conversion this
-/// crate is written against, because there is none: `core` carries no
-/// rounding for a float and the one cast that would reach a host's is the
-/// cast this tree does not write. So the answer is built the way
-/// [`truncated`] takes one apart — a significand, an exponent and a sign —
-/// and the place it is cut at is
-/// [`::polyasm_format::convert::Conversion::significand_bits`]'s and not a
-/// number held here.
+/// Assembled out of the number's own bits, because `core` carries zero
+/// roundings for a float and this tree writes zero casts that would reach a
+/// host's. So the answer is built the way [`truncated`] takes one apart (a
+/// significand, an exponent and a sign), and the place it is cut at is
+/// [`::polyasm_format::convert::Conversion::significand_bits`]'s.
 ///
 /// The three fields of the encoding are derived from that one count and the
 /// destination's width. How many bits the exponent occupies is what is left
@@ -3397,13 +3436,12 @@ fn magnitude(held: u64, source: Width, signed: bool) -> (u64, bool) {
 /// midpoint of what that many bits name, so a precision this is asked about
 /// carries no table of its own here.
 ///
-/// # Why the tie is decided on the kept bit and not on the discarded ones
+/// # Why the tie is decided on the kept bit
 ///
-/// A value exactly halfway between two floats has to go to the one whose
-/// significand is even, which is a question about the bit that stays and not
-/// about the bits that go. Rounding such a value up unconditionally is the
-/// rounding a machine reaches for when it adds a half and truncates, and it
-/// answers a neighbour of the right answer at every tie.
+/// A value exactly halfway between two floats goes to the one whose significand
+/// is even, which is a question about the bit that stays. Rounding such a value
+/// up unconditionally is the rounding a machine reaches for when it adds a half
+/// and truncates, and it answers a neighbour of the right answer at every tie.
 fn rounded(
     magnitude: u64,
     negative: bool,
@@ -3492,10 +3530,10 @@ fn rounded(
 /// where two are equally near.
 ///
 /// The narrowing direction is the one that loses bits, so it is the one that
-/// has to round, and it rounds here by hand for the reason [`rounded`] gives:
-/// `core` carries no rounding for a float, and the one cast that would reach
-/// the host's is the cast this tree does not write. The widening direction
-/// needs none of this and is not here: every `f32` is an `f64` exactly.
+/// rounds, and it rounds here by hand for the reason [`rounded`] gives: `core`
+/// carries zero roundings for a float, and this tree writes zero casts that
+/// would reach the host's. The widening direction stays exact and lives
+/// elsewhere: every `f32` is an `f64` exactly.
 ///
 /// Every field is derived from what the two precisions state about
 /// themselves. `MANTISSA_DIGITS` counts the implicit bit, the exponent field
@@ -3505,13 +3543,12 @@ fn rounded(
 /// reading it.
 ///
 /// The three exceptional shapes are answered as the format states them. An
-/// infinity is answered as the destination's own infinity. A NaN keeps the
-/// top of its payload and is answered quiet: a payload cut down to nothing
-/// would be spelled exactly as an infinity, and a signalling NaN that arrived
-/// quiet at the destination is what every machine answers for a narrowing it
-/// did not signal. Every double whose exponent sits below the smallest single
-/// subnormal answers a signed zero, and every double subnormal is one of
-/// those.
+/// infinity is answered as the destination's own infinity. A NaN keeps the top
+/// of its payload and is answered quiet: a payload cut down to zero bits would
+/// be spelled exactly as an infinity, and a signalling NaN that arrives quiet
+/// at the destination is what every machine answers for a narrowing that stays
+/// silent. Every double whose exponent sits below the smallest single subnormal
+/// answers a signed zero, and every double subnormal is one of those.
 ///
 /// A carry out of the rounding is followed rather than masked away: a
 /// significand that rounds up to the next power of two moves the exponent,
@@ -3688,11 +3725,10 @@ fn demoted(held: u64) -> Result<u32> {
 /// where the step changes none.
 ///
 /// The pair PolyASM spells for moving one value between the two floating
-/// widths. They are not bitcasts and not conversions to or from the integer
-/// file: both ends are floats and only the precision differs, which is why
-/// neither [`bitcast_precision`] nor
-/// [`::polyasm_format::convert::converted`] answers for them, and why a walk
-/// that asked only those two read them as steps it does not perform.
+/// widths. They are conversions between floats: both ends are floats and the
+/// precision alone differs, which is why [`bitcast_precision`] and
+/// [`::polyasm_format::convert::converted`] each leave them out, and why this
+/// pair is named on its own.
 const fn precision_change(opcode: Opcode) -> Option<Precision> {
     match opcode {
         Opcode::F32FromF64 => Some(Precision::Narrow),
@@ -3713,11 +3749,11 @@ enum Precision {
 /// What one single-operand floating step makes of its operand.
 ///
 /// The rounding family is absent, and its absence is the point: `sqrt`,
-/// `floor`, `ceil`, `trunc` and `nearest` are not operations `core` carries,
-/// and this crate is `no_std`. Answering them from arithmetic written here
-/// would be this tree deciding what a rounding means, which is the one thing
-/// a judge may not do. They stay stopped by name until something that owns
-/// the answer is reachable.
+/// `floor`, `ceil`, `trunc` and `nearest` lie outside what `core` carries, and
+/// this crate is `no_std`. Answering them from arithmetic written here would be
+/// this tree deciding what a rounding means, which is the one thing a judge
+/// leaves to the owner of the answer. They stay stopped by name until something
+/// that owns the answer is reachable.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum UnaryFloat {
     /// The operand with its sign flipped.
@@ -3977,31 +4013,27 @@ fn performed_binary_float(
 /// Answers which of one choice step's two values it names, or nothing where
 /// the step is no choice.
 ///
-/// PolyASM spells a choice `select into, condition, when_true, when_false`.
-/// The condition is the first source and not the last, which is what
+/// PolyASM spells a choice `select into, condition, when_true, when_false`. The
+/// condition is the first source, which is what
 /// [`::polyasm_format::executable::Opcode::banks`] states by declaring
 /// `FSelect32` as an integer sitting between three floats, and what every
 /// machine in this tree reads. A reader that took the last slot as the
-/// condition still runs and still answers a number, and the number is one of
-/// the two values wherever the condition happens to be zero or one, which is
-/// most arguments; so the order is read from the same declaration the
-/// machines read rather than from the shape of a call.
+/// condition would still answer a number, one of the two values wherever the
+/// condition happens to be zero or one, which is most arguments; so the order
+/// is read from the same declaration the machines read.
 ///
-/// A narrow choice answers the low half alone, the way every other
-/// thirty-two bit step here answers one, so that a value carried with
-/// anything above it cannot reach a register through a choice.
+/// A narrow choice answers the low half alone, the way every other thirty-two
+/// bit step here answers one, so a value carried with anything above it reaches
+/// a register through a choice as its low half alone.
 ///
 /// **The condition is read at the width the format states for it**, which is
-/// [`::polyasm_format::width::condition`] and this once did not read at all:
-/// the whole register was compared against zero whatever the row, so a
-/// thirty-two-bit choice handed a condition empty in its low word and set
-/// above it took the arm the format says it does not. A judge running this
-/// interpreter and `polytime-machine-host` against one record answered six
-/// places where the two machines parted, and this was three of them.
+/// [`::polyasm_format::width::condition`]: a thirty-two-bit choice handed a
+/// condition empty in its low word and set above it takes the arm the format
+/// states, the same arm `polytime-machine-host` takes for the same record.
 ///
 /// The condition's width is asked apart from the row's, even where the two
-/// answer alike here. They are two questions, and `FSelect32` is the proof:
-/// it carries no row width at all and still tests a condition, so a body that
+/// answer alike here. They are two questions, and `FSelect32` shows it:
+/// it carries no row width at all and still reads a condition, so a body that
 /// read one answer for both had nothing to read.
 ///
 /// The floating choices are absent for the reason this whole module states:
@@ -4073,14 +4105,12 @@ fn single(opcode: Opcode, value: u64) -> Option<u64> {
 
 /// Answers the divisor one division names, or stops.
 ///
-/// [`::polyasm_format::width::Width::divisor`] is the format's statement that
-/// a division by zero has no answer in PolyASM, and it narrows to the width
-/// the row reads at first, so a divisor of `0x1_0000_0000` divides a
-/// sixty-four-bit row and is zero to a thirty-two-bit one. Each of the eight
-/// division rows once writes that comparison out again, at the width its own
-/// name carries, and answers absence for it, which this function's caller
-/// reads as a row the interpreter does not perform. It performs all eight, so
-/// the stop is the thing to correct and the arithmetic stands.
+/// [`::polyasm_format::width::Width::divisor`] is the format's statement that a
+/// division by zero has no answer in PolyASM, and it narrows to the width the
+/// row reads at first, so a divisor of `0x1_0000_0000` divides a sixty-four-bit
+/// row and is zero to a thirty-two-bit one. Each of the eight division rows
+/// asks it at the width its own name carries, and the interpreter performs all
+/// eight.
 fn divided(opcode: Opcode, named: u64) -> Result<u64> {
     let Some(carried) = width(opcode) else {
         bail!(
@@ -4098,9 +4128,9 @@ fn divided(opcode: Opcode, named: u64) -> Result<u64> {
 
 /// Answers what one two-operand step makes of its operands.
 ///
-/// Three answers and not two. `Ok(None)` is a row this interpreter does not
-/// perform; `Err` is a row it performs and whose operands have no answer,
-/// which is every division by zero; and a number is a number.
+/// Three answers. `Ok(None)` is a row this interpreter leaves to another lane;
+/// `Err` is a row it performs whose operands have no answer, which is every
+/// division by zero; and a number is a number.
 fn paired(opcode: Opcode, left: u64, right: u64) -> Result<Option<u64>> {
     let narrow = low(left);
     let other = low(right);
@@ -4258,14 +4288,14 @@ fn paired(opcode: Opcode, left: u64, right: u64) -> Result<Option<u64>> {
 /// Hands one host call the registers the calling convention passes in.
 ///
 /// How many registers those are is [`::polyasm_format::syscall::arity`]'s
-/// answer and never a width chosen here. The host reads that same table on
-/// the far side and stops a call whose argument count is not the one the
+/// answer, apart from a width chosen here. The host reads that same table on
+/// the far side and stops a call whose argument count differs from the one the
 /// operation declares, so a fixed width would stop every operation narrower
-/// than it — which is every operation the standing guest reaches, the two
-/// `ePipe` ends among them, and the stop would be spelled as an invalid
-/// argument and never as the marshalling that made it one.
-/// The host machine asks that same function before it emits a host call, so a
-/// compiled body and a stepped one hand the host the same registers.
+/// than it (every operation the standing guest reaches, the two `ePipe` ends
+/// among them), and the stop would be spelled as an invalid argument, hiding
+/// the marshalling that made it one. The host machine asks that same function
+/// before it emits a host call, so a compiled body and a stepped one hand the
+/// host the same registers.
 ///
 /// The declared width stays a ceiling and stops being the count: it says how
 /// wide a call this run will marshal at all, and an operation reading past it,
@@ -4330,15 +4360,15 @@ where
 /// Answers which register of the integer file the guest stack pointer is.
 ///
 /// The number is the format's, because which register the stack lives in is
-/// part of the PolyASM calling contract and no one machine's choice. It is
-/// asked for rather than narrowed: a register number an operand byte cannot
-/// carry names a file this interpreter cannot address, and that is a stop
-/// and not a value to truncate.
+/// part of the PolyASM calling convention, shared by every machine. It is asked
+/// for in place of narrowed: a register number wider than an operand byte names
+/// a file outside this interpreter's reach, and that is a stop, apart from a
+/// value to truncate.
 ///
 /// Nothing here keeps a stack pointer of its own beside the file. A body that
 /// takes the address of one of its locals is lowered as this register plus an
 /// offset, so an interpreter holding the pointer anywhere but the slot the
-/// contract names would hand such a body whatever the slot happened to carry
+/// convention names would hand such a body whatever the slot happened to carry
 /// while the run it was reading looked well.
 #[inline]
 /// Moves the frame one frame directive names, and preserves the bank it
@@ -4347,10 +4377,8 @@ where
 /// One arm for all six frame rows, because which way a row moves the frame is
 /// [`::polyasm_format::frame::frame`]'s answer and how far and what it
 /// preserves is [`::polytime_backend_jit::walk::framed`]'s, which is the same
-/// reading the compiler's own direction walks. Two of the six were stopped
-/// here before that reading was shared, and stopped with a message about
-/// register files: a body whose frontend promised a caller anything at all
-/// could not be stepped.
+/// reading the compiler's own direction walks. So every body steps whatever its
+/// frontend promised a caller, under the one shared reading.
 ///
 /// The frame base is the stack pointer as it stood before a reservation and
 /// as it stands after a release, which is the one address a save and the
@@ -4404,10 +4432,10 @@ where
 
 /// Closes one frame.
 ///
-/// The mirror of [`reserved_frame`] and not a second reading of it: the
+/// The mirror of [`reserved_frame`], apart from a second reading of it: the
 /// pointer rises by the extent first, and the bank is read back out of the
-/// slots that then stand at it. Both are stated as the role each is, so
-/// neither carries a flag saying which way it is going.
+/// slots that then stand at it. Both are stated as the role each is, so each
+/// carries its own direction by name.
 fn released_frame<E>(
     environment: &mut E,
     pointer: Option<Register>,
@@ -4432,16 +4460,13 @@ where
 /// save one lowering writes is answered by the restore another emits and a
 /// layout of this crate's own would lose every register the first slot holds.
 ///
-/// A bit the bank does not reach is stopped rather than skipped. Skipping it
-/// would leave the ordinals of every register after it one slot off, so a
-/// restore would read each of them out of its neighbour's word.
+/// A bit outside the bank's reach is stopped, apart from being skipped.
+/// Skipping it would leave the ordinals of every register after it one slot
+/// off, so a restore would read each of them out of its neighbour's word.
 ///
-/// **`each` is a body and not a flag.** A `storing: bool` rode this walk and
-/// the walk branched on it at the one line where the two roles differ, which
-/// is one function performing two roles and choosing between them from an
-/// argument. The layout is still stated once, because that is the thing two
-/// readings of it would drift on; what arrives per role is the role's own
-/// body, so neither of them can reach the other's.
+/// **`each` is a body, apart from a flag.** The layout is stated once, because
+/// that is the thing two readings of it would drift on; what arrives per role
+/// is the role's own body, so each role reaches its own work alone.
 fn walked_bank<E>(
     environment: &mut E,
     base: u64,
@@ -4558,12 +4583,12 @@ where
 /// Reads one operand out of the file the opcode declares for its slot.
 ///
 /// PolyASM names two register files, and which one a slot belongs to is
-/// [`::polyasm_format::executable::Opcode::banks`]'s answer and never
-/// something read off the opcode's spelling: `Feq32` writes an integer and
-/// `FSelect32` takes an integer condition between three floats. So the bank
-/// is asked per slot, here, and a step that names a floating slot in an
-/// environment carrying no floating file is stopped by name rather than
-/// served the integer register at the same number.
+/// [`::polyasm_format::executable::Opcode::banks`]'s answer, apart from the
+/// opcode's spelling: `Feq32` writes an integer and `FSelect32` takes an
+/// integer condition between three floats. So the bank is asked per slot, here,
+/// and a step that names a floating slot in an environment carrying zero
+/// floating files is stopped by name, apart from being served the integer
+/// register at the same number.
 pub(crate) fn read_slot<E>(
     environment: &mut E,
     step: &Step,
@@ -4736,22 +4761,20 @@ where
 
 /// Writes `width` bytes of linear memory, little end first.
 ///
-/// The stop is one of three, and which one is asked rather than guessed.
-/// [`Environment::write_at`] answers an absence, and an environment stops a
-/// write for either of two reasons: the span is past the memory it lent, or it
-/// is inside a span the image marked non-writable. A message that named both
-/// stated as fact the half that may be false, and a caller reading it looked
-/// for a lost base where the base was right and the span was read-only.
+/// The stop is one of three, and which one is asked. [`Environment::write_at`]
+/// answers an absence, and an environment stops a write for either of two
+/// reasons: the span is past the memory it lent, or it is inside a span the
+/// image marked read-only. A message names the one that holds, so a caller
+/// looks for the right cause.
 ///
-/// So the reading half is asked, and only where the write was already
-/// stopped: a span an environment lends for reading and not for writing is
-/// the one the image forbids, and a span it lends for neither is outside what
-/// it lent. The question costs nothing on the path that succeeds, which is
-/// every store a running guest takes, and it is the environment's own answer
-/// both times rather than a second opinion formed here. It is answered as
+/// So the reading half is asked, and only where the write is stopped: a span an
+/// environment lends for reading alone is the one the image forbids writing,
+/// and a span it lends for neither is outside what it lent. The question costs
+/// zero on the path that succeeds, which is every store a running guest takes,
+/// and it is the environment's own answer both times. It is answered as
 /// `PermissionDenied`, which is what
-/// [`::polytime_core::portable::error::ErrorKind::MemoryReadOnly`] already
-/// answers as, so one stop does not have two names.
+/// [`::polytime_core::portable::error::ErrorKind::MemoryReadOnly`] answers as,
+/// so one stop has one name.
 ///
 /// [`load`] names one fact because a read is stopped for one reason.
 fn store<E>(environment: &mut E, at: u64, span: Span, value: u64) -> Result<()>
@@ -4780,31 +4803,28 @@ where
     )
 }
 
-/// Copies a counted run of guest memory the row promises does not overlap.
+/// Copies a counted run of guest memory the row promises stays disjoint from
+/// its source.
 ///
-/// One of the four rows whose length arrives in a register, and each of them
-/// is walked by a body of its own here for the reason every machine answers
-/// one method per row: what a register of the row *is* is the row's own
-/// operand schema and nothing a shared walk can read back off a tag. The
-/// schema is named by destructuring it, so the destination, the source and
-/// the count are named where they are read and no slot number stands
-/// anywhere.
+/// One of the four rows whose length arrives in a register, and each of them is
+/// walked by a body of its own here for the reason every machine answers one
+/// method per row: what a register of the row *is* is the row's own operand
+/// schema, apart from anything a shared walk reads back off a tag. The schema
+/// is named by destructuring it, so the destination, the source and the count
+/// are named where they are read and every slot carries a name.
 ///
-/// Every byte crosses through [`load`] and [`store`], the two calls every
-/// other access in this lane goes through, so a span an environment lends for
-/// reading and not for writing stops exactly as it stops a store, and a
-/// run reaching past the memory lent stops at the byte that reaches past it
-/// rather than after the run is half done. A machine spells the same row in
-/// one instruction and this walks it a byte at a time; what the two share is
-/// the row, and how far each step of the run reaches is each reader's own
-/// answer and no part of the instruction set.
+/// Every byte crosses through [`load`] and [`store`], the two calls every other
+/// access in this lane goes through, so a span an environment lends for reading
+/// alone stops exactly as it stops a store, and a run reaching past the memory
+/// lent stops at the byte that reaches past it, ahead of the rest of the run. A
+/// machine spells the same row in one instruction and this walks it a byte at a
+/// time; what the two share is the row, and how far each step of the run
+/// reaches is each reader's own answer, outside the instruction set.
 ///
-/// **This row asks no direction, and that is the promise spelled.** It shared
-/// a walk with [`performed_memory_move`] and handed it `false`, which made
-/// the promise an argument to somebody else's body: two rows in one loop, and
-/// which one it was serving decided by a flag it carried in. The run the
-/// guest promised does not overlap has no direction to get wrong, so this
-/// walks forwards and holds no direction at all.
+/// **This row asks zero directions, and that is the promise spelled.** The run
+/// the guest promised stays disjoint from its source and so has one direction
+/// to take, so this walks forwards and holds its own body, apart from
+/// [`performed_memory_move`]'s.
 fn performed_memory_copy<E>(step: &Step, environment: &mut E) -> Result<()>
 where
     E: Environment + ?Sized,
@@ -4821,18 +4841,19 @@ where
     Ok(())
 }
 
-/// Copies a counted run of guest memory that may overlap the run it reads.
+/// Copies a counted run of guest memory that overlaps the run it reads at
+/// times.
 ///
 /// The one row whose answer depends on the direction the walk takes, and the
 /// whole of what separates it from [`performed_memory_copy`]: the two spell
 /// the same operands at the same schema. It is walked away from its own
 /// overlap, which is backwards exactly where the destination stands above the
-/// source, so no byte is read after it has been written over.
+/// source, so every byte is read before it is written over.
 ///
-/// The direction is asked here because this is the row that has to ask it.
-/// The row beside it does not ask, and the two therefore share no walk: a
-/// loop serving both would be a body one of them borrows, and the borrower
-/// would be the one carrying the promise as a flag.
+/// The direction is asked here because this is the row that asks it. The row
+/// beside it leaves it unasked, and the two therefore share zero walks: a loop
+/// serving both would be a body one of them borrows, and the borrower would
+/// carry the promise as a flag.
 fn performed_memory_move<E>(step: &Step, environment: &mut E) -> Result<()>
 where
     E: Environment + ?Sized,
@@ -4857,9 +4878,9 @@ where
 
 /// Fills a counted run of guest memory with one byte.
 ///
-/// The second register is the byte and not an address, which is the whole
-/// difference between this row and the two copies above it at the same
-/// schema. Only the row says so, which is why it says so here.
+/// The second register is the byte, apart from an address, which is the whole
+/// difference between this row and the two copies above it at the same schema.
+/// The row says so, which is why it is said here.
 fn performed_memory_set<E>(step: &Step, environment: &mut E) -> Result<()>
 where
     E: Environment + ?Sized,
@@ -4903,32 +4924,28 @@ where
     write(environment, answer, ordered(ordering))
 }
 
-/// Orders the accesses around it, which one stepping thread has already done.
+/// Orders the accesses around it, which one stepping thread does by itself.
 ///
-/// The one row of the atomic family that carries no address, and — since the
-/// registry stopped spelling it `Atomic` and gave it the schema of a row with
-/// no operands at all — **the one that no longer reaches
-/// [`performed_atomic`] through the family gate.** It was reached through it,
-/// and answered by a tag re-read at the top of that function; the gate is now
-/// the schema and the schema says this row carries nothing, so the fence
-/// arrived at the arithmetic path and was stopped. A fixture caught it.
+/// The one row of the atomic family that carries zero addresses, and its schema
+/// is the schema of a row with zero operands, so it reaches here by its own
+/// row, apart from [`performed_atomic`].
 ///
-/// What it does here is nothing, and that is the whole answer rather than an
-/// omission: this backend steps one program and shares no memory with another
-/// stepping thread, so every access this run makes is already ordered against
-/// every other one it makes. A machine emits a real barrier because its
-/// silicon may reorder; a walk that takes one step after another cannot.
+/// What it does here is empty, and that is the whole answer: this backend steps
+/// one program and shares its memory with zero other stepping threads, so every
+/// access this run makes is ordered against every other one it makes. A machine
+/// emits a real barrier because its silicon reorders; a walk that takes one
+/// step after another keeps every step in order.
 #[inline]
 const fn performed_fence() {}
 
 /// Answers what a comparison of two runs writes into the register its row
 /// names.
 ///
-/// One of three values and never the difference of the two bytes that
-/// separated the runs. The format states the sign and states nothing about
-/// the magnitude, so a lane answering a difference would answer a number the
-/// machine lane never produces, and a guest that carried the value rather
-/// than its sign would then run differently on the two.
+/// One of three values, apart from the difference of the two bytes that
+/// separated the runs. The format states the sign and leaves the magnitude
+/// unstated, so a lane answering a difference would answer a number the machine
+/// lane leaves unproduced, and a guest that carried the value in place of its
+/// sign would then run differently on the two.
 #[inline]
 const fn ordered(ordering: Ordering) -> u64 {
     match ordering {
@@ -4940,31 +4957,31 @@ const fn ordered(ordering: Ordering) -> u64 {
 
 /// Performs one step of the atomic family.
 ///
-/// [`::polytime_backend_jit::analysis::passes::access`] answers nothing for any
-/// of them, and on purpose: the pass reading it forwards a value from one
-/// access to the next, and an access another thread may be racing is exactly
-/// the one it must not fold. So the shape is asked of the registry here
-/// instead, which is the same reading [`::polytime_backend_jit::walk`] makes
-/// before it hands one of these to a machine.
+/// [`::polytime_backend_jit::analysis::passes::access`] answers `None` for
+/// every one of them, on purpose: the pass reading it forwards a value from one
+/// access to the next, and an access another thread races is exactly the one it
+/// keeps unfolded. So the shape is asked of the registry here, which is the
+/// same reading [`::polytime_backend_jit::walk`] makes before it hands one of
+/// these to a machine.
 ///
-/// The slots are the registry's and not this walk's: slot zero is the
-/// destination where the operation names one, [`ADDRESS_SLOT`] the base of
-/// the address, and [`ATOMIC_SOURCE_SLOT`] the source where the operation
-/// names one. A compare-and-swap reads its expected value out of the
-/// destination and answers the value it observed into that same register,
-/// which is the only meaning three slots leave for an operation naming four
-/// things, and is what `polytime-machine-host` spells with `cmpxchg`.
+/// The slots are the registry's: slot zero is the destination where the
+/// operation names one, [`ADDRESS_SLOT`] the base of the address, and
+/// [`ATOMIC_SOURCE_SLOT`] the source where the operation names one. A
+/// compare-and-swap reads its expected value out of the destination and answers
+/// the value it observed into that same register, which is the one meaning
+/// three slots leave for an operation naming four things, and is what
+/// `polytime-machine-host` spells with `cmpxchg`.
 ///
 /// The byte order is the opcode's, so a big-endian spelling is performed as
 /// the big-endian one it is rather than answered as its little-endian twin,
 /// which is a value nothing at run time would tell apart.
 ///
-/// What indivisibility means here is what one stepping thread can state: no
-/// other step of this run falls between the read and the write. This backend
-/// steps one program and does not share the registers it holds, so an atomic
-/// it walks is as indivisible as every other step it takes; a run whose
-/// memory another thread is writing needs a machine, and the machine lane is
-/// where that guarantee is spelled in the instruction itself.
+/// What indivisibility means here is what one stepping thread states: every
+/// other step of this run falls outside the span between the read and the
+/// write. This backend steps one program and keeps the registers it holds to
+/// itself, so an atomic it walks is as indivisible as every other step it
+/// takes; a run whose memory another thread writes takes a machine, and the
+/// machine lane is where that guarantee is spelled in the instruction itself.
 struct AtomicPerforming<'a, E: ?Sized> {
     step: &'a Step,
     environment: &'a mut E,
@@ -5048,26 +5065,25 @@ where
 
 /// Answers the value one read-modify-write leaves in memory.
 ///
-/// Every arm is the one `polytime-machine-host`'s portable engine folds for
-/// the same operation, at the width the opcode names and never at the width a
+/// Every arm is the one `polytime-machine-host`'s portable engine folds for the
+/// same operation, at the width the opcode names, apart from the width a
 /// register holds: an `AtomicUnsignedMaxI32Little` handed a register carrying
-/// something in its high half must not order that half against four bytes of
-/// memory. So the two operands are narrowed on the way in, here, and the
-/// answer is not narrowed on the way out: [`store`] writes the bytes the
-/// access names and no more, so an `AtomicAddI32Little` whose sum carries out
-/// of thirty-two bits leaves the carry behind without this restating it. A
-/// narrowing spelled in both places is one nothing can tell from a narrowing
-/// spelled in neither.
+/// something in its high half orders four bytes of memory against the low half
+/// alone. So the two operands are narrowed on the way in, here, and the answer
+/// is left wide on the way out: [`store`] writes the bytes the access names and
+/// those alone, so an `AtomicAddI32Little` whose sum carries out of thirty-two
+/// bits leaves the carry behind with zero restating here. One narrowing, stated
+/// in one place.
 ///
 /// A compare-and-swap that observes something other than what it expected
 /// leaves the value it observed, so the two outcomes differ in memory only
 /// where the exchange took. The observed value is what the destination is
 /// answered either way, and that is the caller's to write.
 ///
-/// A plain load and a plain store are not folds and are answered before
-/// reaching here. The arms for them stop rather than invent a third
-/// meaning, because a value would say this walk read a plain access as a
-/// read-modify-write and nothing downstream could tell.
+/// A plain load and a plain store are answered before reaching here, apart from
+/// the folds. The arms for them stop in place of inventing a third meaning,
+/// because a value would say this walk read a plain access as a
+/// read-modify-write and every reader downstream would believe it.
 fn folded_atomic(
     operation: AtomicOperation,
     span: Span,
@@ -5114,18 +5130,15 @@ fn folded_atomic(
 
 /// Keeps the low bytes of one span and clears the rest.
 ///
-/// The companion of [`sign_extended`], for every access whose value is not
-/// widened by its sign. It is spelled through the same narrowings that
-/// walk names, so which bytes are kept is written down rather than
-/// implied by a mask.
+/// The companion of [`sign_extended`], for every access whose value is widened
+/// with zeros. It is spelled through the same narrowings that walk names, so
+/// which bytes are kept is written down, apart from implied by a mask.
 ///
-/// **Total, because the span is a closed name.** It took a `u32` and stopped
-/// every number outside one, two, four and eight — a stop no judge could
-/// reach, because no addressing this format carries forms a three-byte
-/// access. [`Span`] deleted the question. The three spans above the register
-/// keep every bit of it, which is the same answer eight gives: there is
-/// nothing above a register to cut, and a value of one of those spans is a
-/// vector's, which reaches [`crate::vector`] and not this.
+/// **Total, because the span is a closed name.** [`Span`] names one, two, four
+/// and eight bytes and the spans above the register, so every span answers. The
+/// three spans above the register keep every bit of it, which is the same
+/// answer eight gives: a register holds zero bits above itself to cut, and a
+/// value of one of those spans is a vector's, which reaches [`crate::vector`].
 fn narrowed(value: u64, span: Span) -> u64 {
     match span {
         Span::One => u64::from(lowest_byte(value)),
@@ -5140,22 +5153,21 @@ fn narrowed(value: u64, span: Span) -> u64 {
 /// Turns the bytes of one big-endian access between memory and a register.
 ///
 /// [`load`] and [`store`] move the little end first, which is what every
-/// little-endian spelling means and what a big-endian one does not. The
-/// reversal is within the access's own width and never the register's: a
-/// two-byte big-endian access swaps two bytes, and swapping eight would put
-/// the value it names in the high half of the register the guest reads.
+/// little-endian spelling means and what a big-endian one reverses. The
+/// reversal is within the access's own width, apart from the register's: a
+/// two-byte big-endian access swaps two bytes, and swapping eight would put the
+/// value it names in the high half of the register the guest reads.
 ///
 /// A one-byte access names no order at all, which is why
 /// [`::polyasm_format::access::Access::order`] answers an `Option` and why
 /// the little-endian arm here carries it.
 ///
-/// **The one of the three that a closed span could not make total.** Its
-/// siblings answer for a span above the register because there is nothing
-/// above a register to cut or to widen; a reversal has no such answer, since
-/// the bytes a sixteen-byte reversal moves are not all in the value handed
-/// over. Those spans are the vector's and reach [`crate::vector`], so this
-/// stop is the one place in the three where the absence is real rather
-/// than arithmetic.
+/// **The one of the three that a closed span leaves partial.** Its siblings
+/// answer for a span above the register because a register holds zero bits
+/// above itself to cut or to widen; a reversal of sixteen bytes moves bytes
+/// outside the value handed over. Those spans are the vector's and reach
+/// [`crate::vector`], so this stop is the one place in the three where the
+/// absence is real, apart from arithmetic.
 fn reordered(value: u64, span: Span, order: Option<ByteOrder>) -> Result<u64> {
     if !matches!(order, Some(ByteOrder::Big)) {
         return Ok(value);
@@ -5203,9 +5215,9 @@ fn held_by(holds: bool) -> u64 {
 
 /// The lowest byte of a register.
 ///
-/// The narrowing is spelled through the bytes the value holds, and never
-/// through a truncating conversion, so what is kept and what is dropped is
-/// written down instead of implied.
+/// The narrowing is spelled through the bytes the value holds, apart from a
+/// truncating conversion, so what is kept and what is dropped is written down,
+/// apart from implied.
 #[inline]
 const fn lowest_byte(value: u64) -> u8 {
     let [first, ..] = value.to_le_bytes();
@@ -5261,26 +5273,23 @@ fn unsigned(value: i64) -> u64 {
 
 /// A 32-bit answer placed back into a register, its high half cleared.
 ///
-/// PolyASM's 32-bit steps define the high half of their result as zero, so
-/// the widening is part of the step's meaning and not a convenience.
+/// PolyASM's 32-bit steps define the high half of their result as zero, so the
+/// widening is part of the step's meaning.
 #[inline]
 fn wide(value: u32) -> u64 {
     value.to_u64()
 }
 
-/// Stops a step naming an integer register the file does not carry.
+/// Stops a step naming an integer register outside the file.
 ///
-/// Only the slots [`::polyasm_format::bank::Banks`] declares to name the
-/// integer file are checked, and for two separate reasons. The slots it
-/// declares to be no register at all are not register numbers: a `PackedU6`
-/// shift carries its amount in the third slot as a number, and reading it as
-/// a register stopped every sixty-four-bit shift by thirty-two or more, which
-/// is a legal amount. The slots it declares to name the floating or vector
-/// file are register numbers, but numbers in *those* files, and the width of
-/// each is that file's own; holding a vector register number against the
-/// integer file's length stops a legal register whenever the two files
-/// differ in width, and admits one whenever the integer file is the wider.
-/// Each file stops its own out-of-range register against its own length.
+/// The slots [`::polyasm_format::bank::Banks`] declares to name the integer
+/// file are the ones checked, and for two separate reasons. The slots it
+/// declares to hold a number in place of a register are numbers: a `PackedU6`
+/// shift carries its amount in the third slot as a number, so a sixty-four-bit
+/// shift by thirty-two or more, which is a legal amount, passes. The slots it
+/// declares to name the floating or vector file are register numbers, but
+/// numbers in *those* files, and the width of each is that file's own; so each
+/// file stops its own out-of-range register against its own length.
 fn held(step: &Step, registers: usize) -> Result<()> {
     if step.regs.iter().zip(step.opcode.banks().slots()).any(
         |(register, bank)| {

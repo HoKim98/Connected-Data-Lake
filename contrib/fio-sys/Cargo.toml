@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -22,9 +21,9 @@ workspace = true
 [features]
 default = []
 ioengine = []
-# `std` gates no item: `src/lib.rs` is `#![no_std]`, `build.rs` generates the
+# `std` stays empty: `src/lib.rs` is `#![no_std]`, `build.rs` generates the
 # bindings with `use_core()` so every generated path reads `::core::`, and the
-# hand-written half reads `::core::mem` only.  Nothing here forwards a suite.
+# hand-written half reads `::core::mem` alone.
 std = []
 
 [build-dependencies]

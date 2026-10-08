@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -24,9 +23,19 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["std"]
-debug-counter = ["wasm-direct-core/debug-counter"]
-std = ["serde/std", "wasm-direct-core/std"]
-tracing = ["wasm-direct-core/tracing"]
+std = [
+    "serde/std",
+    "wasm-direct-core/std",
+    "wasm-direct-scenario-log-filter-pipe/std",
+]
+debug-counter = [
+    "wasm-direct-core/debug-counter",
+    "wasm-direct-scenario-log-filter-pipe/debug-counter",
+]
+tracing = [
+    "wasm-direct-core/tracing",
+    "wasm-direct-scenario-log-filter-pipe/tracing",
+]
 tracing-debug = ["wasm-direct-core/tracing-debug"]
 unwind = ["wasm-direct-core/unwind"]
 
@@ -38,4 +47,8 @@ wasm-direct-core = { workspace = true, features = [
     "macros",
 ] }
 
+# Pipes
+wasm-direct-scenario-log-filter-pipe = { workspace = true }
+
+# Serde
 serde = { workspace = true, features = ["alloc", "derive"] }

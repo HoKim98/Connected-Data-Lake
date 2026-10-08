@@ -1,8 +1,10 @@
 //! Hugging Face Qwen3 tensor-name mapping with bounded local name storage.
 
-use crate::{consts::*, layer::Layer, payload::Payload, source::Source};
 use core::fmt::{self, Write};
+
 use wasm_direct_core::math::consts::*;
+
+use crate::{consts::*, layer::Layer, payload::Payload, source::Source};
 
 /// Published Qwen3-0.6B geometry, retaining a generic checkpoint encoding.
 pub type SmallLayer<'a, E> = Layer<
@@ -38,10 +40,12 @@ pub fn layer<
     )
 }
 
+/// A source that prefixes every name with one Qwen3 layer's path.
 struct LayerSource<'s, S, const BYTES: usize> {
     source: &'s mut S,
     index: usize,
 }
+
 impl<'a, S: Source<'a>, const BYTES: usize> Source<'a>
     for LayerSource<'_, S, BYTES>
 {
@@ -61,10 +65,12 @@ impl<'a, S: Source<'a>, const BYTES: usize> Source<'a>
     }
 }
 
+/// A bounded name buffer that formatting writes into.
 struct Name<const BYTES: usize> {
     bytes: [u8; BYTES],
     len: usize,
 }
+
 impl<const BYTES: usize> Write for Name<BYTES> {
     fn write_str(&mut self, value: &str) -> fmt::Result {
         let end = self.len.checked_add(value.len()).ok_or(fmt::Error)?;

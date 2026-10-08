@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use wasm_direct_core::{error::ErrorKind, fs, path::PathBuf, result::Result};
 
 /// The fields this crate reads from the configuration file.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
     /// The polylogy state directory; the store lives in `<state>/kube`.
@@ -30,7 +30,7 @@ impl Default for Settings {
 }
 
 /// The control-plane timings.
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Kube {
     /// Seconds a node stays Ready after its last heartbeat.

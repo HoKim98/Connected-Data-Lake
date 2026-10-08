@@ -1,4 +1,4 @@
-//! Sum every byte of one buffer, including an empty buffer.
+//! A byte checksum summing every byte of one buffer, an empty one included.
 
 #![no_std]
 
@@ -12,7 +12,7 @@ pub fn checksum(bytes: &[u8]) -> u64 {
         .fold(0_u64, |sum, byte| sum.wrapping_add(u64::from(*byte)))
 }
 
-/// Publish the byte loop as this module's PolyASM entry point.
+/// Publishes the byte loop as this crate's PolyASM entry point.
 #[cfg(target_abi = "polyasm")]
 pub fn polyasm_entry(bytes: &[u8]) -> u64 {
     checksum(bytes)

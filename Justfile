@@ -20,17 +20,16 @@ export APACHE_KAFKA_TAG := env('APACHE_KAFKA_TAG', '4.1.0')
 
 ## AWS S3
 export AWS_ACCESS_KEY_ID := env('AWS_ACCESS_KEY_ID', '')
-export AWS_SECRET_ACCESS_KEY := env('AWS_SECRET_ACCESS_KEY', '')
 export AWS_REGION := env('AWS_REGION', 'us-east-1')
+export AWS_SECRET_ACCESS_KEY := env('AWS_SECRET_ACCESS_KEY', '')
 
 ## Benchmark
 export BENCHMARK_BUCKET := env('BENCHMARK_BUCKET', 'warp-benchmark-bucket')
 export BENCHMARK_PREFIX := env('BENCHMARK_PREFIX', '')
+export BENCHMARK_TARGET_DIR := env('BENCHMARK_TARGET_DIR', './target/experiments')
 
 ## Containers
 export CONTAINER_RUNTIME := env('CONTAINER_RUNTIME', 'podman')
-export IMAGE_NAME := env('IMAGE_NAME', 'wasm-direct')
-export IMAGE_TAG := env('IMAGE_TAG', 'latest')
 
 ## GStreamer
 export BLAS_INCLUDE_DIRS := env('BLAS_INCLUDE_DIRS', '')
@@ -62,15 +61,15 @@ export CARGO_HOME := env('CARGO_HOME', x"${HOME}/.cargo")
 
 _ai-inference-model:
     @mkdir -p "$AI_INFERENCE_MODEL_DIR"
-    @set -eu; for name in config.json generation_config.json merges.txt tokenizer.json tokenizer_config.json vocab.json model.safetensors; do \
-        if ! test -s "$AI_INFERENCE_MODEL_DIR/$name"; then \
+    @set -eu; for name in merges.txt vocab.json model.safetensors; do \
+        if ! [ -s "$AI_INFERENCE_MODEL_DIR/$name" ]; then \
             curl --fail --location --show-error --retry 3 \
                 "https://huggingface.co/Qwen/Qwen3-0.6B/resolve/c1899de289a04d12100db370d81485cdf75e47ca/$name" \
                 --output "$AI_INFERENCE_MODEL_DIR/$name.part"; \
             mv "$AI_INFERENCE_MODEL_DIR/$name.part" "$AI_INFERENCE_MODEL_DIR/$name"; \
         fi; \
     done
-    @set -eu; if ! test -s "$AI_INFERENCE_MODEL_DIR/DerivedGeneralCategory.txt"; then \
+    @set -eu; if ! [ -s "$AI_INFERENCE_MODEL_DIR/DerivedGeneralCategory.txt" ]; then \
         curl --fail --location --show-error --retry 3 \
             "https://www.unicode.org/Public/16.0.0/ucd/extracted/DerivedGeneralCategory.txt" \
             --output "$AI_INFERENCE_MODEL_DIR/DerivedGeneralCategory.txt.part"; \
@@ -78,11 +77,8 @@ _ai-inference-model:
             "$AI_INFERENCE_MODEL_DIR/DerivedGeneralCategory.txt"; \
     fi
 
-_cargo COMMAND *ARGS:
-    @cargo {{ COMMAND }} {{ ARGS }}
-
-_cargo_run COMMAND *ARGS:
-    @just _cargo {{ COMMAND }} {{ ARGS }}
+_cargo_build_artifact DIR *ARGS:
+    @cargo build --release -Zunstable-options --artifact-dir "{{ DIR }}" {{ ARGS }}
 
 _service_jaeger *ARGS:
     @"{{ CONTAINER_RUNTIME }}" ps | \
@@ -111,7 +107,7 @@ _service_minio_local *ARGS:
 # Core Functions
 
 bench-module *ARGS: install-dev
-    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --profile 'bench'" -- bench \
+    @numactl -N 0 cargo run --package 'wasm-direct' --profile 'bench' -- bench \
         --features 'std' \
         --target 'x86_64-unknown-linux-gnu' --target 'wasm32-unknown-unknown' \
         {{ ARGS }}
@@ -119,23 +115,45 @@ bench-module *ARGS: install-dev
 bench-s3:
     @./hack/benchmark.sh
 
+# Benchmark one epipe scenario of `wasm-direct-scenario-hello-epipe` (`bench-epipe`, `bench-native`, `bench-epipe-with-nop`, ...).
+bench-scenario-epipe NAME *ARGS:
+    @just bench-module --package 'wasm-direct-scenario-hello-epipe' --namespace 'scenario' --name '{{ NAME }}' {{ ARGS }}
+
+# Benchmark the NVMe read commands of `wasm-direct-scenario-hello-nvme` on the controller `hack/nvme/setup.sh` binds.
+bench-scenario-nvme *ARGS:
+    @just bench-module --package 'wasm-direct-scenario-hello-nvme' --namespace 'scenario' --name 'bench-epipe-with-nvme-cmd' {{ ARGS }}
+
+# Build every `services/ai-inference/<model>` crate, GPT-OSS-120B among them, as a PolyASM HTTP guest for `AI_INFERENCE_TARGET`.
+build-ai-inference-guests:
+    rustup run "$AI_INFERENCE_TOOLCHAIN" cargo build \
+        -p wasm-direct-service-ai-inference-gpt-oss-120b \
+        --target "$AI_INFERENCE_TARGET" --target-dir "$AI_INFERENCE_TARGET_DIR/guest" \
+        --profile nostd --no-default-features --features 'wasm-direct-service-ai-inference-gpt-oss-120b/export' \
+        -Zbuild-std=core,alloc
+
+# Build the scenario binaries and modules into `BENCHMARK_TARGET_DIR`.
+build-benchmark-artifacts-scenarios:
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-scenario-get-http-server' --features 'std'
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-scenario-get-http-server' --features 'std' --target 'wasm32-unknown-unknown'
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-scenario-log-filter-http-server' --features 'std'
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-scenario-log-filter-http-server' --features 'std' --target 'wasm32-unknown-unknown'
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct'
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-scenario-log-filter-local'
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}" --package 'wasm-direct-example-dynstat'
+
 build-s3-services *ARGS: install-dev
     @find ./services/s3/ -name Cargo.toml -type f -exec \
-        just _cargo_run build --features 'std' --manifest-path '{}' {{ ARGS }} \;
+        cargo build --features 'std' --manifest-path '{}' {{ ARGS }} \;
 
 check:
     @./hack/check.sh
 
 dev *ARGS: install-dev
     @just build-s3-services --target 'wasm32-unknown-unknown'
-    @numactl -N 0 just _cargo_run "run --package 'wasm-direct'" {{ ARGS }}
+    @numactl -N 0 cargo run --package 'wasm-direct' {{ ARGS }}
 
-dev-ai-inference: _ai-inference-model
-    rustup run "$AI_INFERENCE_TOOLCHAIN" cargo build \
-        -p wasm-direct-service-ai-inference-chat \
-        -p wasm-direct-service-ai-inference-models \
-        --target "$AI_INFERENCE_TARGET" --target-dir "$AI_INFERENCE_TARGET_DIR/guest" \
-        --profile nostd --no-default-features -Zbuild-std=core,alloc
+# Serve every `services/ai-inference/<model>` guest through a Polytime gateway at `AI_INFERENCE_ADDR`.
+dev-ai-inference: build-ai-inference-guests
     cargo build -p wasm-direct --no-default-features --features dylib-polytime,runtime-jit,runtime-interpreter \
         --target-dir "$AI_INFERENCE_TARGET_DIR/host"
     "$AI_INFERENCE_TARGET_DIR/host/debug/wasm-direct" gateway \
@@ -145,31 +163,42 @@ dev-ai-inference: _ai-inference-model
 
 dev-bench *ARGS: install-dev
     @clear
-    @just _cargo_run "build --package 'wasm-direct-example-hello-world-guest'"
-    @just _cargo_run "build --package 'wasm-direct-example-hello-world-guest' --target '$(uname -m)-unknown-$(uname -s | tr '[:upper:]' '[:lower:]')-musl'"
-    @just _cargo_run "build --package 'wasm-direct-example-hello-world-guest' --target 'wasm32-unknown-unknown'"
+    @cargo build --package 'wasm-direct-example-hello-world-guest'
+    @cargo build --package 'wasm-direct-example-hello-world-guest' --target "$(uname -m)-unknown-$(uname -s | tr '[:upper:]' '[:lower:]')-musl"
+    @cargo build --package 'wasm-direct-example-hello-world-guest' --target 'wasm32-unknown-unknown'
 
 dev-clippy: install-dev
     @./hack/hygiene/lints.sh
-    just _cargo_run "clippy --package 'wasm-direct'"
+    cargo clippy --package 'wasm-direct'
+
+# Serve `GET /` of `wasm-direct-service-example-hello-world` through a gateway.
+dev-example-hello-world *ARGS: install-dev
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}/example-hello-world" --package 'wasm-direct-service-example-hello-world' --target 'wasm32-unknown-unknown'
+    @numactl -N 0 cargo run --package 'wasm-direct' --release -- gateway --watcher-dir "${BENCHMARK_TARGET_DIR}/example-hello-world" {{ ARGS }}
 
 dev-opt *ARGS: install-dev
     @just build-s3-services --release --target 'wasm32-unknown-unknown'
-    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --release" {{ ARGS }}
+    @numactl -N 0 cargo run --package 'wasm-direct' --release {{ ARGS }}
 
 dev-opt-full *ARGS: install-dev
     @just build-s3-services --profile production --target 'wasm32-unknown-unknown'
-    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --profile 'production'" {{ ARGS }}
+    @numactl -N 0 cargo run --package 'wasm-direct' --profile 'production' {{ ARGS }}
 
 dev-pipe *ARGS: install-dev
-    @numactl -N 0 just _cargo_run "run --package 'wasm-direct'" -- pipeline {{ ARGS }}
+    @numactl -N 0 cargo run --package 'wasm-direct' -- pipeline {{ ARGS }}
 
 dev-pipe-opt *ARGS: install-dev
-    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --release" -- pipeline {{ ARGS }}
+    @numactl -N 0 cargo run --package 'wasm-direct' --release -- pipeline {{ ARGS }}
 
 dev-pipe-opt-full *ARGS: install-dev
-    @just _cargo_run "build --package 'wasm-direct' --profile 'production'"
+    @cargo build --package 'wasm-direct' --profile 'production'
     @numactl -N 0 ./target/production/wasm-direct -- pipeline {{ ARGS }}
+
+# Serve `/scenario/hello/ws/native` and `/scenario/hello/ws/wasm`, the WebSocket echo of `wasm-direct-scenario-hello-ws`, through a gateway.
+dev-scenario-ws *ARGS: install-dev
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}/hello-ws" --package 'wasm-direct-scenario-hello-ws' --features 'std'
+    @just _cargo_build_artifact "${BENCHMARK_TARGET_DIR}/hello-ws" --package 'wasm-direct-scenario-hello-ws' --features 'std' --target 'wasm32-unknown-unknown'
+    @numactl -N 0 cargo run --package 'wasm-direct' --release -- gateway --watcher-dir "${BENCHMARK_TARGET_DIR}/hello-ws" {{ ARGS }}
 
 # Development Environment Functions
 
@@ -196,10 +225,16 @@ with-env +ARGS:
 
 # Examples
 
-# Run an example runner in release mode, forwarding all remaining arguments.
+# Run an example runner in release mode (a `guest/main.py` example on the Python runner), forwarding all remaining arguments.
 [positional-arguments]
 example NAME *ARGS:
-    @name="$1"; shift; cargo run --release --manifest-path "examples/$name/runner/Cargo.toml" -- "$@"
+    @name="$1"; shift; \
+    if [ -f "examples/$name/runner/Cargo.toml" ]; then \
+        cargo run --release --manifest-path "examples/$name/runner/Cargo.toml" -- "$@"; \
+    else \
+        cargo run --release --manifest-path examples/python/runner/Cargo.toml -- \
+            --script "examples/$name/guest/main.py" "$@"; \
+    fi
 
 # Run a web example runner in release mode, forwarding all remaining arguments.
 [positional-arguments]

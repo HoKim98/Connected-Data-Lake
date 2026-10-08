@@ -30,6 +30,8 @@ pub fn execute(
     }
     let op = bytes[5];
     let count = u32::from_le_bytes(bytes[12..16].try_into().unwrap());
+    let blocks = usize::try_from(count).map_err(io::Error::other)?;
+    let block = u64::try_from(BLOCK).map_err(io::Error::other)?;
     let lba = u64::from_le_bytes(bytes[16..24].try_into().unwrap());
     let mut reply = bytes[..HEADER].to_vec();
     let valid = bytes[6..8] == [0, 0]
@@ -42,8 +44,7 @@ pub fn execute(
                         .checked_add(u64::from(count))
                         .is_some_and(|end| end <= capacity)
                     && bytes.len()
-                        == HEADER
-                            + if op == 2 { count as usize * BLOCK } else { 0 }
+                        == HEADER + if op == 2 { blocks * BLOCK } else { 0 }
             }
             _ => false,
         };
@@ -56,12 +57,12 @@ pub fn execute(
             0 => reply.extend_from_slice(&capacity.to_le_bytes()),
             3 => disk.flush_blocks()?,
             1 => {
-                disk.seek(SeekFrom::Start(lba * BLOCK as u64))?;
-                reply.resize(HEADER + count as usize * BLOCK, 0);
+                disk.seek(SeekFrom::Start(lba * block))?;
+                reply.resize(HEADER + blocks * BLOCK, 0);
                 disk.read_exact(&mut reply[HEADER..])?;
             }
             2 => {
-                disk.seek(SeekFrom::Start(lba * BLOCK as u64))?;
+                disk.seek(SeekFrom::Start(lba * block))?;
                 disk.write_all(&bytes[HEADER..])?;
             }
             _ => unreachable!(),

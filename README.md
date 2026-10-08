@@ -10,15 +10,15 @@ and `bench`. Compiler-derived `Always` traits state the target conditions on
 actual functions and closures. Machine implementations share the opcode,
 Emitter, Plugin, and Guard interfaces the language defines.
 
-Start with the [short examples](examples/README.md). Each new example has one
-`lib.rs` and one purpose. The [PolyASM guide](contrib/polyasm/README.md) describes
+Start with the [short examples](examples/README.md). Each example guest holds
+one `lib.rs` and one purpose. The [PolyASM guide](contrib/polyasm/README.md) describes
 the compiler and command-line workflow.
 
 With the repository's linked PolyASM toolchain, compile a GPU function and
 present it through Polyverse:
 
 ```sh
-cargo run -p wasm-direct-example-polyasm-examples --features std -- gradient \
+cargo run -p wasm-direct-example-polyasm-examples -- gradient \
   --toolchain polyasm-stage1 --backend cranelift
 cargo run -p wasm-direct -- run --gui \
   target/polyasm-examples/wasm_direct_example_polyverse_gradient_guest.poly
@@ -70,7 +70,7 @@ just install-dev
 
 ### Container images
 
-Pull the latest prebuilt container image:
+Pull the prebuilt container image:
 
 ```bash
 docker pull harbor.mobilex.kr/ulagbulag/wasm-direct:latest
@@ -226,7 +226,7 @@ docker run \
 
 ##### Automatic Speech Recognition (ASR) + Denoise
 
-Install `gst-plugin-rsaudiofx` first.
+This pipeline takes `gst-plugin-rsaudiofx`.
 
 ```bash
 # Download the whisper model into this directory.
@@ -279,5 +279,5 @@ The [LICENSE](/LICENSE) file holds the license terms.
 Every kind of contribution is welcome as a pull request.
 
 Every contribution intentionally submitted for inclusion, as defined in the
-GPL-3.0 license, carries the license above and its terms alone, unless its
-author explicitly states other terms.
+GPL-3.0 license, carries the license above and its terms, or the terms its
+author explicitly states.

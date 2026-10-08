@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -42,8 +41,10 @@ test = false
 default = ["works"]
 # A host build linked into a runtime binary: a dropped `Claim` releases on a
 # thread of its own over a runtime with the default eDMA (io-uring). Every
-# other build runs `polylogy-claim --return` inside `drop`.
+# other build runs `polylogy-claim --return` inside `drop`. `clap` parses the
+# command line of `polylogy-claim`.
 runtime = [
+    "dep:clap",
     "std",
     "wasm-direct-core/edma-io-uring",
     "wasm-direct-core/runtime",
@@ -74,6 +75,13 @@ works = []
 
 [dependencies]
 base64 = { workspace = true, features = ["alloc"] }
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "error-context",
+    "help",
+    "std",
+    "usage",
+] }
 polylogy-control = { workspace = true }
 polylogy-graph = { workspace = true }
 polylogy-kube = { workspace = true }

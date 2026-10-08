@@ -141,7 +141,6 @@ macro_rules! polyasm_for_each_fpga_board {
     };
 }
 
-
 /// Resolves one public architecture diagnostic item to its board ABI.
 #[inline]
 pub fn from_diagnostic_item(name: &str) -> Option<&'static FpgaBoard> {

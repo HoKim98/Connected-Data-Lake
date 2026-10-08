@@ -24,8 +24,8 @@ pub fn run(
 ) -> ApiResult<()> {
     let mut uids: BTreeMap<String, String> = BTreeMap::new();
     let mut dependents: BTreeMap<String, Vec<(String, bool)>> = BTreeMap::new();
-    for key in store.keys().cloned().collect::<Vec<_>>() {
-        let Some(object) = store.get(&key) else {
+    for key in store.keys() {
+        let Some(object) = store.get(key) else {
             continue;
         };
         uids.insert(json::uid(object).into(), key.clone());

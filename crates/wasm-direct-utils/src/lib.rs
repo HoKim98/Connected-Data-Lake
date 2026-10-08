@@ -4,6 +4,11 @@
 #![no_std]
 
 #[cfg(feature = "std")]
+extern crate std;
+
+#[cfg(feature = "std")]
 pub mod bench;
+#[cfg(feature = "std")]
+mod consts;
 #[cfg(feature = "std")]
 pub mod sleep;

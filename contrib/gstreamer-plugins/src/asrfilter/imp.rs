@@ -1,3 +1,5 @@
+//! The element's GObject implementation.
+
 use std::{
     io, slice,
     sync::{LazyLock, Mutex},
@@ -25,11 +27,13 @@ use gst_base::subclass::{
 };
 use wasm_direct_gstreamer_derive::Parser;
 use wasm_direct_transcriber_rt::asr::{
-    AutomaticSpeechRecognition, AutomaticSpeechRecognitionOptions,
+    AutomaticSpeechRecognition, AutomaticSpeechRecognitionBuilder,
+    AutomaticSpeechRecognitionOptions,
 };
 
 use crate::parser::{Parser, Store};
 
+/// The element's properties.
 #[derive(Clone, Debug, Parser)]
 struct Args {
     #[arg(default_value_t = AutomaticSpeechRecognitionOptions::default_buf_size())]
@@ -50,19 +54,18 @@ struct Args {
     #[arg(default_value_t = AutomaticSpeechRecognitionOptions::default_translate())]
     translate: bool,
 
-    #[arg(default_value = "./ggml-large-v3.bin")]
+    #[arg(default_value_t = AutomaticSpeechRecognitionBuilder::default_whisper_model_path())]
     whisper_model_path: String,
 }
 
+/// The element: its properties and the recognizer `start` builds.
 #[derive(Default)]
 pub(super) struct Plugin {
     store: <Args as Parser>::Store,
     svc: Mutex<Option<AutomaticSpeechRecognition>>,
 }
 
-/// This trait registers our type with the GObject object system and
-/// provides the entry points for creating a new instance and setting
-/// up the class data
+/// Registers the element type with the GObject type system.
 #[glib::object_subclass]
 impl ObjectSubclass for Plugin {
     type ParentType = ::gst_base::BaseTransform;
@@ -71,7 +74,7 @@ impl ObjectSubclass for Plugin {
     const NAME: &'static str = super::metadata::CLASS_NAME;
 }
 
-/// Implementation of glib::Object virtual methods
+/// The element's properties as GObject properties.
 impl ObjectImpl for Plugin {
     #[inline]
     fn properties() -> &'static [glib::ParamSpec] {
@@ -178,16 +181,12 @@ impl BaseTransformImpl for Plugin {
             whisper_model_path,
         } = (*guard).clone();
 
-        // Validate the properties
+        // Read the device
         let device = device.parse().map_err(|_| {
             let kind = LibraryError::Init;
             error_msg!(kind, ("invalid device: {device:?}"))
         })?;
-        let language = if language.is_empty() {
-            None
-        } else {
-            Some(language.clone())
-        };
+        let language = (!language.is_empty()).then_some(language);
 
         // Load and instantiate a context and model
         let svc = AutomaticSpeechRecognition::builder()
@@ -277,6 +276,7 @@ impl BaseTransformImpl for Plugin {
     ) -> Result<FlowSuccess, FlowError> {
         debug!(&*super::CAT, imp = self, "transform: invoked");
 
+        /// Reads a mapped buffer as a slice of samples.
         fn convert_buffer_reader<'a, M, T>(
             reader: BufferMap<'a, M>,
         ) -> &'a [T] {
@@ -302,7 +302,9 @@ impl BaseTransformImpl for Plugin {
         // Execute the service
         let output = {
             let mut state = self.svc.lock().unwrap();
-            let state = state.as_mut().expect("uninitialized");
+            let state = state
+                .as_mut()
+                .expect("`start` builds the recognizer before `transform`");
             state.forward(samples).map_err(|_| FlowError::Error)?
         };
         debug!(&*super::CAT, imp = self, "transform: executed");
@@ -316,6 +318,7 @@ impl BaseTransformImpl for Plugin {
             }
         };
 
+        /// Writes into an output buffer and sizes it to what it took.
         struct BufferWriter<'a> {
             buf: &'a mut BufferRef,
             filled: usize,
@@ -374,11 +377,8 @@ impl BaseTransformImpl for Plugin {
             let mut writer = BufferWriter::new(outbuf);
             ::serde_json::to_writer(&mut writer, &output)
                 .map_err(|_| FlowError::Error)?;
-            // The record separator belongs to the record: a JSON object with
-            // no newline after it runs into the next one, so a dropped write
-            // here corrupts the stream in silence. `write_all` answers for a
-            // short write too, which `write` reports as an `Ok` carrying a
-            // count below the length.
+            // A newline closes each record, and `write_all` answers a short
+            // write as an error.
             ::std::io::Write::write_all(&mut writer, b"\n")
                 .map_err(|_| FlowError::Error)?;
         }

@@ -522,6 +522,7 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod device_pairwise {
+        use super::device_vector;
 
         pub const PACKET_SPAN: u64 =
             device_vector::PHYSICAL_SLICES * device_vector::PACKET_BYTES;
@@ -712,6 +713,10 @@ pub(crate) mod compiler {
             }
 
             pub(crate) mod dma {
+                use crate::compiler::lower::rngd::{
+                    dma::{elements, program},
+                    rows,
+                };
 
                 /// The widest fragment one descriptor axis 0 moves.
                 pub const MAX_FRAGMENT: u64 = 8192;
@@ -781,6 +786,13 @@ pub(crate) mod compiler {
             }
 
             pub(crate) mod dpe {
+                use crate::compiler::lower::rngd::{
+                    dpe::{
+                        attend_program, convolve_program, gemm_program,
+                        grouped_program,
+                    },
+                    rows,
+                };
 
                 /// The unit programs of this module, for
                 /// [`super::rows::programs`]: the `Gemm` and
@@ -830,6 +842,10 @@ pub(crate) mod compiler {
             }
 
             pub(crate) mod reduce {
+                use crate::compiler::lower::rngd::reduce::{
+                    normalize_program, reduce_program, rotate_program,
+                    scan_program, softmax_program, top_k_program,
+                };
                 use crate::compiler::lower::rngd::rows::{
                     Address, Cell, Dma, EMPTY_DMA, Form, Program, Unit, View,
                 };
@@ -1020,6 +1036,7 @@ pub(crate) mod compiler {
             }
 
             pub(crate) mod rows {
+                use crate::compiler::lower::rngd::rows::Program;
                 use crate::compiler::{
                     native_stream::{self, Stream},
                     native_vector,
@@ -1132,6 +1149,7 @@ pub(crate) mod compiler {
             }
 
             pub(crate) mod vector {
+                use crate::compiler::lower::rngd::vector::{Scalar, program};
                 use crate::compiler::lower::rngd::rows::{
                     Address, BlockId, Cell, Dma, Form, Program,
                     Unit as Schedule,
@@ -1267,6 +1285,7 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod matrix_idiom {
+        use crate::compiler::matrix_idiom::{Capture, Label, Pattern, p};
         use polyasm_format::{
             executable::{Opcode, OperandLayout, ScalarType},
             ir::Site,
@@ -1513,6 +1532,7 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_core {
+        use crate::compiler::native_core::ExpRegisters;
 
         pub(crate) use crate::consts::compiler::isa::{DC_CVAC, DC_IVAC};
 
@@ -2001,17 +2021,6 @@ pub(crate) mod compiler {
         pub(crate) const PASS_SLICE_STRIDE: u64 = 0x40_0000;
 
         pub(crate) mod cross_slice {
-            use crate::compiler::native_matmul::stationary::{
-                self, Shape, clear_descriptor, destination_stride, fragment,
-                fused, limit, slots, source_stride, tagged_slots,
-            };
-            use crate::compiler::native_matmul::{
-                CacheOperation, OUTPUTS, REGION, ROWS, SCALAR_BYTES,
-                SLICE_WINDOW, W_BASE, W_STRIDE, X_BASE, X_STRIDE, Y_BASE,
-                cache_lines, globalize, phase_start, phase_stop, preamble,
-                publish_span, publish_span_register, region_address, submit,
-                submit_posted,
-            };
 
             /// Columns per 256-byte K unit.
             pub(crate) const UNIT: u64 = 128;
@@ -2235,11 +2244,6 @@ pub(crate) mod compiler {
         }
 
         pub(crate) mod row_copies {
-            use crate::compiler::native_matmul::stationary::{
-                B_MAIN, B_SCALARS, B_TRF, clear_descriptor, destination_stride,
-                fragment, fused, limit, run_fragment, slots, source_stride,
-                tagged_slots,
-            };
 
             /// Slice SRAM offsets of the stationary block's images.
             pub(crate) const WEIGHTS: u64 = 0x0_0000;
@@ -2719,17 +2723,7 @@ pub(crate) mod compiler {
         }
 
         pub(crate) mod streamed {
-            use crate::compiler::native_matmul::stationary::{
-                clear_descriptor, destination_stride, fragment, limit,
-                run_fragment, source_stride,
-            };
-            use crate::compiler::native_matmul::{
-                CacheOperation, FOLD_BYTES, OUT_ELEMENT, OUT_K, OUT_KIND,
-                OUTPUTS, REGION, REGION_BYTES, ROWS, SCALAR_BYTES,
-                SLICE_WINDOW, W_BASE, W_STRIDE, WINDOW, X_BASE, Y_BASE,
-                cache_lines, globalize, phase_start, phase_stop,
-                publish_span_register, region_address,
-            };
+            use super::{FOLD_BYTES, REGION_BYTES};
 
             /// Slice SRAM: the input row, the committed sums and the weight
             /// rows.
@@ -2855,6 +2849,7 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_matrix {
+        use super::native_binary;
 
         /// Callee-saved registers and tile locals shared with native stack
         /// planning.
@@ -4277,6 +4272,7 @@ pub(crate) mod compiler {
     }
 
     pub(crate) mod native_stream {
+        use crate::compiler::native_stream::{Stream, max_usize};
 
         pub(crate) use crate::consts::compiler::isa::{
             DC_CIVAC, DC_CVAC, DC_IVAC,
@@ -4942,6 +4938,7 @@ pub(crate) mod lift {
     }
 
     pub(crate) mod format {
+        use crate::lift::format::{Block, Format, NanForm, float, integer};
 
         /// Every format the lift reads.
         pub const FORMATS: &[Format] = &[

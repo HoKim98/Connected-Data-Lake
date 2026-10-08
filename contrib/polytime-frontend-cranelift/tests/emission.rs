@@ -6,11 +6,13 @@
 
 use ::polyasm_format::ir::Program;
 use ::polytime_core::frontend::Frontend;
-use ::polytime_frontend_cranelift::{CraneliftFrontend, Options, Shape, shape};
+use ::polytime_frontend_cranelift::{
+    CraneliftFrontend, Options, Shape, scenario::SCENARIOS, shape,
+};
 
 mod fixtures;
 
-use self::fixtures::{REDUNDANT_LOAD, SCENARIOS, expect, find};
+use self::fixtures::{REDUNDANT_LOAD, expect, find};
 
 /// The fixture the container and language tests reach for.
 ///

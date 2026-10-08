@@ -3,29 +3,30 @@
 //! A guest is placed inside one reservation of its whole address space: the
 //! linear extent at offset zero, the private stack in its own window above it,
 //! and an unreadable page at the very top so that no address the guest forms
-//! leaves the width it names addresses in. Where those two windows meet is not
-//! a property of this build. Two runs of one binary on one kernel are lent
-//! different stacks, because the limit is inherited from whoever started the
-//! process, and a heap is aligned to whatever page the host it runs on has.
-//! So every figure here is a call: a `const` would fix one run's answer into
-//! the tree and hand it to every other run.
+//! leaves the width it names addresses in. Where those two windows meet is a
+//! property of the run rather than of this build. Two runs of one binary on
+//! one kernel are lent different stacks, because the limit is inherited from
+//! whoever started the process, and a heap is aligned to whatever page the
+//! host it runs on has. So every figure here is a call: a `const` would fix
+//! one run's answer into the tree and hand it to every other run.
 //!
 //! The chain runs one way and each step is the one above it minus what the
 //! host answered:
 //!
-//! - [`guest_address_bytes`] is how much a guest can name at all.
+//! - [`guest_address_bytes`] is how much a guest addresses at all.
 //! - [`guest_page_bytes`] is the granularity every window is cut at.
 //! - [`stack_bytes`] is what this host lends, and the only figure asked.
 //! - [`max_memory_pages`] is what is left below the stack and the top page.
 //! - [`stack_base`] is where those pages end, which is where the stack begins.
 //! - [`stack_top`] is where the stack ends, one page below the ceiling.
 //!
-//! Nothing is answered where the host states no stack. That is one answer and
-//! not a failure: a host that lends without limit states no length for the
-//! window a guest's stack pointer starts at the top of, and a figure invented
-//! for it would be a bound nothing enforces. A caller turns the absence into
-//! its own stop, because "this host places no guest" is a thing a caller
-//! reports and never a thing this module decides by picking a number.
+//! Nothing is answered where the host states no stack. That is one answer
+//! rather than a failure: a host that lends without limit states no length
+//! for the window a guest's stack pointer starts at the top of, and a figure
+//! invented for it would be a bound nothing enforces. A caller turns the
+//! absence into its own stop, because "this host places no guest" is a thing
+//! a caller reports, and this module leaves it there rather than picking a
+//! number.
 
 use ::polyasm_format::syscall::PointerWidth;
 use ::wasm_direct_core::{
@@ -39,10 +40,10 @@ use crate::global::{remember_stack_bytes, remembered_stack_bytes};
 ///
 /// The host's own page, because every window here is admitted and stopped by
 /// the kernel a page at a time: a stack window committed at a finer grain
-/// would be rounded up by `mprotect` into bytes the guest never asked for, and
-/// a read-only extent cut at a finer grain could not be made unwritable at
-/// all. `wasm-direct-core` already answers what that page is and nothing is
-/// stood up beside it here.
+/// would be rounded up by `mprotect` into bytes beyond what the guest asked
+/// for, and a read-only extent cut at a finer grain would stay writable.
+/// `wasm-direct-core` already answers what that page is and nothing is stood
+/// up beside it here.
 ///
 /// It says nothing about the wire format, which declares a memory in bytes
 /// and carries no page at all. The page is how this host cuts what the image
@@ -53,7 +54,7 @@ pub fn guest_page_bytes() -> usize {
     PAGE_SIZE
 }
 
-/// How many bytes a guest can name.
+/// How many bytes a guest addresses.
 ///
 /// A portable guest forms every address in a `u32` and nothing widens it, so
 /// the space it addresses is exactly what that width spans. It is spelled
@@ -86,12 +87,12 @@ pub const fn guest_address_bytes_for(width: PointerWidth) -> u64 {
 ///
 /// What the host lends a thread, cut down to whole guest pages, because the
 /// window is committed a page at a time and a tail the kernel would round up
-/// is stack the guest was never promised. The host is asked once: the answer
-/// cannot change while the process stands, and every stepped guest access
-/// resolves its address against this window.
+/// is stack beyond what the guest was promised. The host is asked once: the
+/// answer holds for as long as the process stands, and every stepped guest
+/// access resolves its address against this window.
 ///
 /// Nothing where the host states no limit, and nothing where what it lends
-/// does not reach one page.
+/// falls short of one page.
 #[inline]
 pub fn stack_bytes() -> Option<usize> {
     if let Some(bytes) = remembered_stack_bytes() {
@@ -106,9 +107,9 @@ pub fn stack_bytes() -> Option<usize> {
     Some(held)
 }
 
-/// How many guest pages the linear extent may hold.
+/// How many guest pages the linear extent holds at most.
 ///
-/// Everything the guest can name, less the page at the ceiling and less the
+/// Everything the guest addresses, less the page at the ceiling and less the
 /// stack window, counted in pages. This is the figure that keeps the two
 /// windows disjoint: a linear extent of exactly this many pages ends where
 /// the stack begins, and one page more would overlap the first stack address.
@@ -150,7 +151,7 @@ pub fn stack_base_for(width: PointerWidth) -> Option<u64> {
 /// The guest address one past the last byte of the private stack.
 ///
 /// Where a guest's stack pointer starts, because PolyASM pushes downward. It
-/// lands one page below what a guest can name, so the address is still one a
+/// lands one page below what a guest addresses, so the address is still one a
 /// guest forms and the page above it is mapped by nothing.
 #[inline]
 pub fn stack_top() -> Option<u64> {

@@ -174,6 +174,23 @@ struct Args {
     /// D-sync-query path. Required for that path and unused otherwise.
     #[arg(long)]
     sync_dir: Option<PathBuf>,
+
+    /// Measurement phase this process runs: `warmup` or `timed`. The evidence
+    /// runner passes it on every invocation outside oracle mode.
+    #[arg(long, env = "LAKEHOUSE_PHASE")]
+    phase: Option<String>,
+
+    /// Node this client runs on, from the Kubernetes downward API.
+    #[arg(long, env = "NODE_NAME")]
+    node_name: Option<String>,
+
+    /// Host name of the pod this client runs in.
+    #[arg(long, env = "HOSTNAME")]
+    hostname: Option<String>,
+
+    /// UID of the pod this client runs in, from the Kubernetes downward API.
+    #[arg(long, env = "POD_UID")]
+    pod_uid: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, Serialize, Deserialize)]
@@ -1151,7 +1168,7 @@ fn proc_address(value: &str) -> Result<SocketAddr> {
     let port =
         u16::from_str_radix(port, 16).context("invalid proc socket port")?;
     let mut bytes = Vec::with_capacity(address.len() / 2);
-    for pair in address.as_bytes().chunks_exact(2) {
+    for pair in address.as_bytes().as_chunks::<2>().0 {
         let pair = ::std::str::from_utf8(pair)?;
         bytes.push(
             u8::from_str_radix(pair, 16)
@@ -1164,7 +1181,7 @@ fn proc_address(value: &str) -> Result<SocketAddr> {
             IpAddr::from(<[u8; 4]>::try_from(bytes.as_slice())?)
         }
         16 => {
-            for word in bytes.chunks_exact_mut(4) {
+            for word in bytes.as_chunks_mut::<4>().0 {
                 word.reverse();
             }
             IpAddr::from(<[u8; 16]>::try_from(bytes.as_slice())?)
@@ -1828,6 +1845,7 @@ fn start_flow_guard(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 fn finish_flow_guard(
     record_id: String,
     phase: String,
@@ -2869,11 +2887,17 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
             "oracle identity, execution controls, or storage mapping is invalid"
         );
     }
-    let client_node = wasm_direct_example_base::setting("NODE_NAME")
+    let client_node = args
+        .node_name
+        .clone()
         .context("NODE_NAME is required in oracle mode")?;
-    let client_pod_name = wasm_direct_example_base::setting("HOSTNAME")
+    let client_pod_name = args
+        .hostname
+        .clone()
         .context("HOSTNAME is required in oracle mode")?;
-    let client_pod_uid = wasm_direct_example_base::setting("POD_UID")
+    let client_pod_uid = args
+        .pod_uid
+        .clone()
         .context("POD_UID is required in oracle mode")?;
     if client_node.trim().is_empty()
         || client_pod_name.trim().is_empty()
@@ -3063,8 +3087,7 @@ async fn execute(args: Args) -> Result<Record> {
         )
     };
     let counter_ifindex = read_ifindex(&args.interface)?;
-    let phase =
-        wasm_direct_example_base::setting("LAKEHOUSE_PHASE").context("LAKEHOUSE_PHASE is unset")?;
+    let phase = args.phase.clone().context("LAKEHOUSE_PHASE is unset")?;
     if !matches!(phase.as_str(), "warmup" | "timed") {
         bail!("LAKEHOUSE_PHASE must be warmup or timed");
     }
@@ -3396,10 +3419,12 @@ mod tests {
     }
 
     fn classify(packet: &[u8]) -> FlowGuardState {
-        let mut state = FlowGuardState::default();
-        state.captured_packets = 1;
-        state.processed_packets = 1;
-        state.packet_statistics_snapshots = 3;
+        let mut state = FlowGuardState {
+            captured_packets: 1,
+            processed_packets: 1,
+            packet_statistics_snapshots: 3,
+            ..Default::default()
+        };
         let disposition = classify_packet(
             packet,
             "10.0.0.1".parse().unwrap(),

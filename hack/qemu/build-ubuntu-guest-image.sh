@@ -59,17 +59,17 @@ echo
 #   Detect and Check Host OS                              #
 ###########################################################
 
-if ! cat /etc/os-release | grep -Posq '^ID_LIKE=debian$' ||
+if ! grep -Posq '^ID_LIKE=debian$' /etc/os-release ||
     ! which 'apt' >/dev/null 2>/dev/null ||
     ! which 'dpkg' >/dev/null 2>/dev/null; then
-    echo "* ERROR: Unsupported host OS; an amd64 Debian/Ubuntu host is required." >&2
+    echo "* ERROR: The image build runs on an amd64 Debian/Ubuntu host with apt and dpkg." >&2
     exit 1
 fi
 
-# This builder bootstraps and chroots into a root filesystem, so it must run as
-# root (it does NOT require KVM; only booting the result does).
+# This builder bootstraps and chroots into a root filesystem, so it runs as
+# root; KVM serves the boot of the result alone.
 if [ "x$(id -u)" != 'x0' ]; then
-    echo "* ERROR: This script must be run as root (e.g. sudo bash $0)." >&2
+    echo "* ERROR: The image build runs as root: sudo bash $0" >&2
     exit 1
 fi
 
@@ -87,7 +87,7 @@ sudo apt-get install -y debootstrap e2fsprogs qemu-utils
 
 # Discover
 if [ ! -d "${LINUX_KERNEL_DEBS_PATH}" ]; then
-    echo "* ERROR: No such kernel package directory: ${LINUX_KERNEL_DEBS_PATH}" >&2
+    echo "* ERROR: the kernel package directory ${LINUX_KERNEL_DEBS_PATH} is absent" >&2
     echo "* NOTE: Build the kernel first:  bash $(dirname "$0")/build-ubuntu-kernel.sh" >&2
     exit 1
 fi
@@ -100,7 +100,7 @@ if [ "x${LINUX_KERNEL_VERSION}" == 'x' ]; then
     )"
 fi
 if [ "x${LINUX_KERNEL_VERSION}" == 'x' ]; then
-    echo "* ERROR: No linux-image-unsigned-*-generic_*.deb in ${LINUX_KERNEL_DEBS_PATH}" >&2
+    echo "* ERROR: ${LINUX_KERNEL_DEBS_PATH} lacks a linux-image-unsigned-*-generic_*.deb" >&2
     echo "* NOTE: Build the kernel first:  bash $(dirname "$0")/build-ubuntu-kernel.sh" >&2
     exit 1
 fi
@@ -161,16 +161,16 @@ mkdir -p "${ROOTFS}/tmp/debs"
 cp "${LINUX_KERNEL_DEBS_PATH}"/linux-image-unsigned-"${LINUX_KERNEL_VERSION}"_*.deb "${ROOTFS}/tmp/debs/"
 cp "${LINUX_KERNEL_DEBS_PATH}"/linux-modules-"${LINUX_KERNEL_VERSION}"_*.deb "${ROOTFS}/tmp/debs/"
 cp "${LINUX_KERNEL_DEBS_PATH}"/linux-modules-extra-"${LINUX_KERNEL_VERSION}"_*.deb "${ROOTFS}/tmp/debs/" 2>/dev/null ||
-    echo "* NOTE: no linux-modules-extra-${LINUX_KERNEL_VERSION} deb (CXL/DAX modules may live in the base modules package)"
+    echo "* NOTE: Zero linux-modules-extra-${LINUX_KERNEL_VERSION} debs; the base modules package carries the CXL/DAX modules"
 
 # Bake the wasm-direct guest runner + guest module into the image, when present.
-# (They can also be delivered at run time via a read-only 9p share.)
-if [ -x "${GUEST_IMAGE_APP_PATH}/cxl-guest-runner" ] && [ -e "${GUEST_IMAGE_APP_PATH}/libdemo_cxl_guest.so" ]; then
+# A read-only 9p share delivers them at run time otherwise.
+if [ -x "${GUEST_IMAGE_APP_PATH}/cxl-guest-runner" ] && [ -e "${GUEST_IMAGE_APP_PATH}/libwasm_direct_example_cxl_guest.so" ]; then
     install -D -m 0755 "${GUEST_IMAGE_APP_PATH}/cxl-guest-runner" "${ROOTFS}/usr/local/bin/cxl-guest-runner"
-    install -D -m 0644 "${GUEST_IMAGE_APP_PATH}/libdemo_cxl_guest.so" "${ROOTFS}/usr/local/lib/libdemo_cxl_guest.so"
+    install -D -m 0644 "${GUEST_IMAGE_APP_PATH}/libwasm_direct_example_cxl_guest.so" "${ROOTFS}/usr/local/lib/libwasm_direct_example_cxl_guest.so"
     echo "* Baked demo app into /usr/local (runner + guest module)."
 else
-    echo "* NOTE: demo app not found under ${GUEST_IMAGE_APP_PATH}; the image will rely on the 9p share."
+    echo "* NOTE: ${GUEST_IMAGE_APP_PATH} lacks the demo app; the image reads it from the 9p share."
 fi
 
 # Bake a self-contained DAX provisioning helper that turns the emulated CXL
@@ -186,17 +186,17 @@ for m in cxl_acpi cxl_core cxl_port cxl_mem cxl_pci dax dax_cxl device_dax kmem;
     modprobe "$m" 2>/dev/null || true
 done
 if ! cxl list -M 2>/dev/null | grep -q '"memdev"'; then
-    echo "ERROR: no CXL memdev; guest kernel lacks CXL support." >&2
+    echo "ERROR: zero CXL memdevs; the guest kernel lacks CXL support." >&2
     exit 1
 fi
 MEMDEV="$(cxl list -M | awk -F'"' '/"memdev"/{print $4; exit}')"
 DECODER="$(cxl list -D -d root 2>/dev/null | awk -F'"' '/"decoder"/{print $4; exit}')"
-[ -n "${DECODER:-}" ] || { echo "ERROR: no root decoder." >&2; exit 1; }
+[ -n "${DECODER:-}" ] || { echo "ERROR: zero root decoders." >&2; exit 1; }
 cxl create-region -m -t ram -d "$DECODER" -w 1 -g 4096 "$MEMDEV" >/dev/null 2>&1 ||
-    echo "NOTE: region may already exist; continuing." >&2
+    echo "NOTE: the region exists; continuing." >&2
 daxctl reconfigure-device --mode=devdax --force all >/dev/null 2>&1 || true
 DAXDEV="$(daxctl list | awk -F'"' '/"chardev"/{print $4; exit}')"
-[ -n "${DAXDEV:-}" ] || { echo "ERROR: no /dev/dax created." >&2; daxctl list >&2; exit 1; }
+[ -n "${DAXDEV:-}" ] || { echo "ERROR: zero /dev/dax devices." >&2; daxctl list >&2; exit 1; }
 # The eDMA buffer pools (DMABuf::anonymous) are mmap'd with MAP_HUGETLB | mlock |
 # MAP_POPULATE for real-DMA semantics (physically contiguous, pinned, prefaulted),
 # so reserve a handful of 2 MiB huge pages for them to succeed.
@@ -331,9 +331,9 @@ rm -f "${RAW}"
 
 # Consumed by the launcher (direct-kernel boot: -kernel/-initrd root=/dev/vda).
 cat >"${DST_DIR}/bundle.env" <<ENV
-# sourced by lib-launch.sh — built guest image bundle.
-# Paths are file names resolved against the bundle directory (IMAGE_DIR) by the
-# launcher, so the whole image/ folder can be moved or copied anywhere.
+# The guest image bundle run-cxl-qemu.sh sources.
+# Paths are file names the launcher resolves against the bundle directory
+# (GUEST_IMAGE_PATH), so the whole image/ folder moves and copies anywhere.
 # Root filesystem is whole-disk ext4 on /dev/vda; QEMU direct-kernel boot
 # starts it, so the kernel + initrd sit alongside.
 GUEST_KERNEL="vmlinuz"
@@ -344,7 +344,7 @@ ROOT_DEV="/dev/vda"
 GUEST_LOGIN="root / ${GUEST_IMAGE_PASSWORD}  (also user / ${GUEST_IMAGE_PASSWORD})"
 ENV
 
-# Remove the now-imaged rootfs (the temporary build dir is cleaned on EXIT too).
+# Remove the imaged rootfs; the EXIT trap removes the temporary build dir.
 rm -rf "${ROOTFS}"
 
 echo '* Build completed!'

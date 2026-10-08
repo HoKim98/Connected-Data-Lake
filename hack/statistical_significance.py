@@ -8,7 +8,7 @@ from scipy.stats import ttest_ind_from_stats
 def main():
     # Define argument parser
     parser = argparse.ArgumentParser(
-        description="Compares two scenarios with Welch's t-test per group",
+        description="Compares two scenarios with Welch's t statistic",
     )
     parser.add_argument(
         '-i', '--input',
@@ -52,20 +52,20 @@ def main():
     df_scenario2 = df[df['scenario'] == scenario2]
 
     # Group
+    groups = args.groups.split(',')
+    cases = args.cases.split(',')
     merged_df = pd.merge(df_scenario1, df_scenario2,
-                         on=args.groups.split(','),
+                         on=groups,
                          suffixes=(f'_{scenario1}', f'_{scenario2}'))
 
-    # Execute Welch's t-test
+    # Welch's t statistic per group
     results = []
-    for index, row in merged_df.iterrows():
+    for _, row in merged_df.iterrows():
         # Append group info
-        result = {}
-        for group_name in args.groups.split(','):
-            result[group_name] = row[group_name]
+        result = {group_name: row[group_name] for group_name in groups}
 
-        for case in args.cases.split(','):
-            # Statistical significance: {{ case }}
+        for case in cases:
+            # Statistical significance of the case
             t_stat, p_value = ttest_ind_from_stats(
                 mean1=row[f'{case}_mean_{scenario1}'],
                 std1=row[f'{case}_stddev_{scenario1}'],
@@ -73,11 +73,11 @@ def main():
                 mean2=row[f'{case}_mean_{scenario2}'],
                 std2=row[f'{case}_stddev_{scenario2}'],
                 nobs2=row[f'{case}_count_{scenario2}'],
-                equal_var=False,  # Welch's t-test
+                equal_var=False,  # Welch's unequal variances
             )
 
             # Commit
-            result[f'{case}_ttest_stat'] = t_stat
+            result[f'{case}_t_stat'] = t_stat
             result[f'{case}_p_value'] = p_value
             result[f'{case}_significant95'] = p_value < 0.05
 

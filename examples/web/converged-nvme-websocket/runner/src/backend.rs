@@ -13,7 +13,10 @@ use std::{
     },
     path::Path,
 };
-use wasm_direct_core::sys::device::nvme::squeue::{Entry, NvmeCommandOpcode};
+use wasm_direct_core::{
+    primitive::{Primitive, SplitPrimitive, U64Primitive},
+    sys::device::nvme::squeue::{Entry, NvmeCommandOpcode},
+};
 use wasm_direct_example_web_converged_nvme_websocket::protocol::*;
 
 use crate::consts::backend::{
@@ -152,7 +155,7 @@ impl Backend {
             file,
             capacity,
             block_size,
-            nsid: nsid as u32,
+            nsid: nsid.cast_unsigned(),
             readonly: true,
         })
     }
@@ -184,16 +187,17 @@ impl Backend {
                     let sqe = Entry {
                         opcode: NvmeCommandOpcode::Read,
                         nsid: self.nsid,
-                        cdw10: r.lba as u32,
-                        cdw11: (r.lba >> 32) as u32,
+                        cdw10: r.lba.low_half(),
+                        cdw11: r.lba.high_half(),
                         cdw12: r.blocks - 1,
                         ..Default::default()
                     };
                     let mut cmd = NvmePassthru {
                         opcode: sqe.opcode.bits(),
                         nsid: sqe.nsid,
-                        addr: result.as_mut_ptr() as u64,
-                        data_len: count as u32,
+                        addr: result.as_mut_ptr().expose_provenance().to_u64(),
+                        data_len: u32::try_from(count)
+                            .map_err(io::Error::other)?,
                         cdw10: sqe.cdw10,
                         cdw11: sqe.cdw11,
                         cdw12: sqe.cdw12,
@@ -324,14 +328,16 @@ impl Backend {
                 0 => return Ok(()),
                 _ => socket.read_exact(&mut size[1..])?,
             }
-            let size = u32::from_le_bytes(size) as usize;
+            let size = u32::from_le_bytes(size).to_usize_or_max();
             if !(HEADER..=MAX_MESSAGE).contains(&size) {
                 return Err(io::Error::other("invalid bridge request length"));
             }
             let mut data = vec![0; size];
             socket.read_exact(&mut data)?;
             let response = self.handle(&data, conn, &mut last_id)?;
-            socket.write_all(&(response.len() as u32).to_le_bytes())?;
+            let length =
+                u32::try_from(response.len()).map_err(io::Error::other)?;
+            socket.write_all(&length.to_le_bytes())?;
             socket.write_all(&response)?;
         }
     }

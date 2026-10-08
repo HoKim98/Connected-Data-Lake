@@ -1,21 +1,37 @@
-extern crate std;
-
 use core::{
     fmt,
     hint::{black_box, spin_loop},
     ops,
-    time::Duration,
-};
-use std::{
     pin::pin,
     task::{Context, Waker},
-    time::Instant,
+    time::Duration,
+};
+use std::time::Instant;
+
+use crate::consts::{
+    DEFAULT_ITERATIONS,
+    bench::{CLOCK_UNITS, DURATION_UNITS, MIN_CYCLE},
 };
 
-pub(super) const DEFAULT_ITERATIONS: u32 = 1_000_000;
-
-const MAX_CLOCKS: f64 = 20.0e9; // 20 GHz
-const MIN_CYCLE: f64 = 1.0 / MAX_CLOCKS;
+/// Writes `value` in the first of `units` whose least decimal exponent it
+/// reaches, scaled into that unit; a reading under [`MIN_CYCLE`] comes from a
+/// void routine such as `|| {}` and prints as `0`.
+fn write_scaled(
+    f: &mut fmt::Formatter<'_>,
+    value: f64,
+    units: &[(f64, f64, &str)],
+) -> fmt::Result {
+    if value < MIN_CYCLE {
+        return f.write_str("0");
+    }
+    let log10 = value.log10();
+    for &(exponent, scale, unit) in units {
+        if log10 >= exponent {
+            return write!(f, "{:.02}{unit}", value * scale);
+        }
+    }
+    write!(f, "{value:.02}")
+}
 
 /// A precise benchmark's estimated CPU clocks.
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
@@ -25,37 +41,15 @@ pub struct BenchmarkClocks(BenchmarkDuration);
 
 impl fmt::Debug for BenchmarkClocks {
     #[inline]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
 }
 
 impl fmt::Display for BenchmarkClocks {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let cycles_sec = 1.0 / self.0.elapsed_sec;
-        if cycles_sec < MIN_CYCLE {
-            // The function should be void
-            // i.e. `f = || {};`
-            return write!(f, "0");
-        }
-        let log10 = cycles_sec.log10();
-
-        let value;
-        let unit;
-        if log10 >= 9.0 {
-            value = cycles_sec / 1e09;
-            unit = "GHz";
-        } else if log10 >= 6.0 {
-            value = cycles_sec / 1e06;
-            unit = "MHz";
-        } else if log10 >= 3.0 {
-            value = cycles_sec / 1e03;
-            unit = "KHz";
-        } else {
-            value = cycles_sec / 1e00;
-            unit = "Hz";
-        }
-        write!(f, "{value:.02}{unit}")
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_scaled(f, 1.0 / self.0.elapsed_sec, &CLOCK_UNITS)
     }
 }
 
@@ -108,40 +102,15 @@ impl BenchmarkDuration {
 
 impl fmt::Debug for BenchmarkDuration {
     #[inline]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
 }
 
 impl fmt::Display for BenchmarkDuration {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let Self { elapsed_sec } = *self;
-        if elapsed_sec < MIN_CYCLE {
-            // The function should be void
-            // i.e. `f = || {};`
-            return write!(f, "0");
-        }
-        let log10 = elapsed_sec.log10();
-
-        let value;
-        let unit;
-        if log10 < -9.0 {
-            value = elapsed_sec * 1e12;
-            unit = "ps";
-        } else if log10 < -6.0 {
-            value = elapsed_sec * 1e09;
-            unit = "ns";
-        } else if log10 < -3.0 {
-            value = elapsed_sec * 1e06;
-            unit = "us";
-        } else if log10 < -0.0 {
-            value = elapsed_sec * 1e03;
-            unit = "ms";
-        } else {
-            value = elapsed_sec;
-            unit = "s";
-        }
-        write!(f, "{value:.02}{unit}")
+    #[inline]
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_scaled(f, self.elapsed_sec, &DURATION_UNITS)
     }
 }
 
@@ -161,14 +130,14 @@ impl BenchmarkCycles {
 
 impl fmt::Debug for BenchmarkCycles {
     #[inline]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self, f)
     }
 }
 
 impl fmt::Display for BenchmarkCycles {
     #[inline]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{:.0}", self.as_f64().round())
     }
 }
@@ -176,7 +145,8 @@ impl fmt::Display for BenchmarkCycles {
 /// A precise benchmark statistics.
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 #[derive(Copy, Clone)]
-#[must_use = "Benchmark results should be used unless it is a warmup"]
+#[must_use = "a benchmark reports its statistics; a warmup discards them \
+              with `let _`"]
 pub struct BenchmarkStat {
     elapsed: Duration,
     overhead_call_sec: f64,
@@ -210,7 +180,7 @@ impl BenchmarkStat {
             unit_cycle: _,
         } = self;
 
-        // The `iterations` should be positive
+        // Every benchmark runs one or more iterations
         debug_assert!(iterations > 0);
         debug_assert!(iterations_batch > 0);
 
@@ -232,7 +202,7 @@ impl BenchmarkStat {
 
 impl fmt::Debug for BenchmarkStat {
     #[inline]
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("BenchmarkStat")
             .field("clocks", &self.clocks())
             .field("cycles", &self.cycles())
@@ -264,16 +234,18 @@ impl Default for Benchmarker {
 }
 
 impl Benchmarker {
-    /// Creates a new [Benchmarker] with given `iterations`.
-    /// Preliminarily measure the overhead incurred during the benchmark phase
-    /// for a given number of `iterations`.
+    /// Creates a [`Benchmarker`] that measures the overhead a benchmark of
+    /// `iterations` calls carries, ahead of any benchmark.
     ///
     /// # Panics
     ///
     /// Panics if the `iterations` is zero.
     #[cold]
     pub fn with_iterations(iterations: u32) -> Self {
-        debug_assert!(iterations > 0, "Cannot iterate with zero");
+        debug_assert!(
+            iterations > 0,
+            "a benchmark runs one or more iterations"
+        );
         let iterations_float = f64::from(iterations);
 
         // Warm-up `elapsed`
@@ -338,13 +310,11 @@ impl Benchmarker {
         }
     }
 
-    /// Collect statistics by repeatedly calling a given `routine` for a
-    /// `timeout` period. The time required for each `iteration` is
-    /// measured.
+    /// Collects statistics by calling `routine` in batches of `iterations`
+    /// calls until `timeout` passes, measuring the time each iteration takes.
     ///
-    /// Even if `timeout` is set to [Duration::ZERO], the operation will occur
-    /// at least once. If you only want to call the routine for the number
-    /// of iterations, set it to [Duration::ZERO].
+    /// The routine runs at least one batch, so a `timeout` of
+    /// [`Duration::ZERO`] runs exactly one batch of `iterations` calls.
     ///
     /// # Panics
     ///
@@ -359,7 +329,10 @@ impl Benchmarker {
     where
         F: FnMut(),
     {
-        debug_assert!(iterations > 0, "Cannot benchmark with zero iterations");
+        debug_assert!(
+            iterations > 0,
+            "a benchmark runs one or more iterations"
+        );
 
         // Warm-up `elapsed`
         let mut instant = Instant::now();
@@ -403,6 +376,8 @@ impl Benchmarker {
         }
     }
 
+    /// Collects statistics as [`Self::benchmark`] does, busy-polling each
+    /// future `routine` answers to completion inside the measured call.
     #[inline]
     pub async fn benchmark_async<F>(
         &self,
@@ -416,7 +391,7 @@ impl Benchmarker {
         let waker = Waker::noop();
         let mut cx = Context::from_waker(waker);
 
-        // busy-poll
+        // Busy-poll
         let routine = move || {
             let future = routine();
             let mut pinned = pin!(future);
@@ -438,7 +413,8 @@ impl Benchmarker {
         Duration::from_secs_f64(self.overhead_instant_sec)
     }
 
-    /// Preheat the CPU to ensure stable clock speeds.
+    /// Preheats the CPU for `duration` so its clock speed settles, then
+    /// measures the overhead again.
     pub fn warmup(&mut self, duration: Duration) {
         // Define `add` intrinsic
         let mut x: i32 = 0;

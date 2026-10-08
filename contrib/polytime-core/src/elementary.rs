@@ -85,7 +85,7 @@ fn narrowed(value: f32) -> u64 {
 }
 
 /// Answers one single-operand elementary row on one operand word, and
-/// nothing for a row that is not one.
+/// nothing for every other row.
 #[must_use]
 #[allow(
     clippy::as_conversions,
@@ -123,7 +123,7 @@ pub fn unary(opcode: Opcode, word: u64) -> Option<u64> {
 }
 
 /// Answers one two-operand elementary row on its operand words, and nothing
-/// for a row that is not one.
+/// for every other row.
 #[must_use]
 pub fn binary(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
     Some(match opcode {

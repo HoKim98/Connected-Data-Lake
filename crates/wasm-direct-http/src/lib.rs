@@ -18,7 +18,6 @@
 #![feature(int_from_ascii)]
 #![feature(proc_macro_hygiene)]
 #![feature(stmt_expr_attributes)]
-#![feature(unsafe_cell_access)]
 #![no_std]
 
 extern crate alloc;

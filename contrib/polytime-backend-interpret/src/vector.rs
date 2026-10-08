@@ -1,67 +1,63 @@
 //! The steps that name the third register file.
 //!
 //! PolyASM names three register files. This is the third one's steps, and a
-//! stop by name stands in place of every one of them wherever it is
-//! absent: a judge that never reaches an operation is green about it whatever
-//! it does, which is the shape four wrong answers in this crate hid behind.
+//! stop by name stands in place of every one of them wherever it is absent,
+//! because a judge that leaves an operation unreached reports nothing about it,
+//! which is the shape four wrong answers hid behind.
 //!
 //! # Which steps stand here
 //!
 //! Fifty-four, and the registry says which. A vector row whose operand schema
-//! the registry leaves unsettled carries no statement of its operands at all,
-//! and a decoder stops one before a walk sees it, so those are outside this
-//! module. Thirty-six of the rest are twelve operations at each of three
-//! widths; thirteen are the vector file's own move and the twelve rows that
-//! carry one lane between a vector register and a scalar file; five are
-//! declared at the narrowest width alone — the four byte-lane order
-//! comparisons and the whole-vector exclusive or — and [`named`] is the whole
-//! list.
+//! the registry leaves unsettled carries zero statements of its operands, and a
+//! decoder stops one before a walk sees it, so those stand outside this module.
+//! Thirty-six of the rest are twelve operations at each of three widths;
+//! thirteen are the vector file's own move and the twelve rows that carry one
+//! lane between a vector register and a scalar file; five are declared at the
+//! narrowest width alone (the four byte-lane order comparisons and the
+//! whole-vector exclusive or), and [`named`] is the whole list.
 //!
-//! Those five were declared rows this walk answered absent for, which is a
-//! decoder stop by another road: the registry carried their operands, their
-//! banks and their schema, three machines wrote them, and asking this
-//! interpreter what one computes stopped the run. The census in
-//! `tests/vector.rs` is what said so — no fixture could, because a fixture is
-//! written for a row somebody thought of.
+//! Each of those five is a declared row this walk answers: the registry carries
+//! their operands, their banks and their schema, three machines write them, and
+//! this interpreter computes each one in turn. A census over the whole registry
+//! is what names them, because a census reaches every row the registry
+//! declares.
 //!
-//! # What the thirteen cost while nothing walked them
+//! # What the thirteen cost when a walk leaves them out
 //!
-//! A lane read or written through the frame window instead of through its own
-//! row is a store of the whole register, a scalar access, and a load of the
-//! whole register back. Teddy's sixteen-lane swizzle reaches its answer that
-//! way, which is on the order of a hundred and twenty-eight memory steps
-//! where an extraction and an insertion are one step each. The rows carried
-//! an operand schema and a bank list the whole time; what was missing was a
-//! walk, and a walk that stops is green about every answer it never gave.
+//! A lane read or written through the frame window in place of its own row is a
+//! store of the whole register, a scalar access, and a load of the whole
+//! register back. Teddy's sixteen-lane swizzle reaches its answer that way,
+//! which is on the order of a hundred and twenty-eight memory steps where an
+//! extraction and an insertion are one step each. The rows carry an operand
+//! schema and a bank list, and this walk is what turns them into one step each.
 //!
 //! # Where each answer comes from
 //!
-//! Not from the opcode's spelling. Every one of the twelve is written down by
-//! a machine in this tree that emits it, and this reads that machine rather
-//! than inventing a reading: the comparison is a byte-wise equality answering
-//! a whole lane or none of it, the bitmask gathers each lane's high bit with
-//! the lowest lane in the lowest bit, the swizzle answers zero for a lane
-//! whose order byte carries its high bit, and the shuffle counts its lanes
-//! across the two sources it names and zeroes an index reaching past both.
+//! From the machine that emits it. Every one of the twelve is written down by a
+//! machine in this tree that emits it, and this reads that machine's reading:
+//! the comparison is a byte-wise equality answering a whole lane or zero of it,
+//! the bitmask gathers each lane's high bit with the lowest lane in the lowest
+//! bit, the swizzle answers zero for a lane whose order byte carries its high
+//! bit, and the shuffle counts its lanes across the two sources it names and
+//! zeroes an index reaching past both.
 //!
 //! The two that a wider register would change are stopped at the wider two
 //! widths. A shuffle's lane order is a hundred and twenty-eight bits whatever
 //! the register is, so above that width it names a fraction of the lanes and
-//! nothing says what the rest hold; a swizzle over a wider register is one
-//! function on silicon that reads the whole register and a different one on
-//! silicon that reads each half. Answering either would be this interpreter
-//! deciding a question the format has not settled.
+//! leaves the rest unstated; a swizzle over a wider register is one function on
+//! silicon that reads the whole register and a different one on silicon that
+//! reads each half. Answering either would be this interpreter deciding a
+//! question the format leaves open.
 //!
 //! # How wide a register is
 //!
-//! Twice over, and the two have to agree. The step's width is the registry's,
-//! read off the access its own family's load declares, and the file's width
-//! is the environment's, carried beside its bytes by
-//! [`::polytime_core::environment::Vectors`]. A step
-//! naming a register wider than the file carries is stopped rather than
-//! served the low half of one, because a machine that answered half a
-//! register and called it whole would pass every test that never looked at
-//! the high half.
+//! Twice over, and the two agree. The step's width is the registry's, read off
+//! the access its own family's load declares, and the file's width is the
+//! environment's, carried beside its bytes by
+//! [`::polytime_core::environment::Vectors`]. A step naming a register wider
+//! than the file carries is stopped, apart from being served the low half of
+//! one, because a machine that answered half a register and called it whole
+//! would hide every error in the high half.
 
 extern crate alloc;
 
@@ -87,9 +83,9 @@ use crate::{
 
 /// What one settled vector step does to the registers it names.
 ///
-/// A closed set of twelve and not a tag read off the opcode, because three
-/// opcodes share each row and the width is carried apart. Naming the
-/// operations here is what lets [`performed`] answer each one once instead of
+/// A closed set of twelve, apart from any tag read off the opcode, because
+/// three opcodes share each row and the width is carried apart. Naming the
+/// operations here is what lets [`performed`] answer each one once in place of
 /// thirty-six times.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Operation {
@@ -166,11 +162,12 @@ pub struct Shape {
 
     /// How many bytes the register it names carries, where the registry says.
     ///
-    /// Absent at the vector file's own move, which is the one settled row
-    /// that names no width at all: `Vmov` copies whatever a register holds,
-    /// its spelling carries no width and it declares no lane, so there is no
-    /// number here to read. A width written in anyway would be this walk
-    /// deciding that a file of another width may not move its own registers.
+    /// Absent at the vector file's own move, which is the one settled row that
+    /// names zero widths: `Vmov` copies whatever a register holds, its
+    /// spelling carries zero widths and it declares zero lanes, so this
+    /// field stays empty. A width written in anyway would be this walk
+    /// deciding that a file of another width keeps its own registers
+    /// still.
     bytes: Option<usize>,
 }
 
@@ -191,12 +188,12 @@ impl Shape {
 
 /// Answers the vector step one opcode names, or nothing where it names none.
 ///
-/// The width comes from the access the family's own load declares, so the
-/// three numbers this walk works in are the registry's and are never written
-/// again here. An opcode outside the settled thirty-six answers nothing, and
-/// nothing is the statement "this opcode names no vector step" and never a
-/// stop: a vector row with an unsettled operand schema meets the decoder's
-/// stop first and reaches no walk at all.
+/// The width comes from the access the family's own load declares, so the three
+/// numbers this walk works in are the registry's and are written once, there.
+/// An opcode outside the settled thirty-six answers `None`, and `None` is the
+/// statement "this opcode names a step outside the vector file", apart from a
+/// stop: a vector row with an unsettled operand schema meets the decoder's stop
+/// first and stays outside every walk.
 pub fn named(opcode: Opcode) -> Option<Shape> {
     if let Some(operation) = lanewise(opcode) {
         return Some(Shape {
@@ -308,12 +305,12 @@ pub fn named(opcode: Opcode) -> Option<Shape> {
 
 /// Answers the step one row that names a lane or the whole file performs.
 ///
-/// The thirteen rows whose answer is a register's own bytes rather than an
+/// The thirteen rows whose answer is a register's own bytes, apart from any
 /// arithmetic over them: the vector file's move, the six that read one lane
 /// into a scalar file and the six that write one scalar into one lane. Which
-/// scalar file each of those reaches is never decided here — the registry's
-/// bank list says, slot by slot, and [`crate::step::read_slot`] and
-/// [`crate::step::write_slot`] are what ask it.
+/// scalar file each of those reaches is the registry's bank list to say, slot
+/// by slot, and [`crate::step::read_slot`] and [`crate::step::write_slot`] are
+/// what ask it.
 fn lanewise(opcode: Opcode) -> Option<Operation> {
     Some(match opcode {
         Opcode::Vmov => Operation::Move,
@@ -347,21 +344,21 @@ fn crossed(opcode: Opcode) -> Option<usize> {
 
 /// Answers the lane one step's immediate indexes.
 ///
-/// Which field of a decoded step carries it is the schema's answer and not
+/// Which field of a decoded step carries it is the schema's answer, apart from
 /// the opcode's: an extraction spells `TwoRegistersU8` and its byte lands in
 /// the signed immediate, an insertion spells `ThreeRegistersU8` and its byte
-/// lands in the unsigned one. A reader that took one field for both would
-/// write lane zero for half of them.
+/// lands in the unsigned one. A reader that took one field for both would write
+/// lane zero for half of them.
 ///
-/// # Why the count is asked here and not left to the slice
+/// # Why the count is asked here, ahead of the slice
 ///
-/// An index past the count runs off the register, so the borrow that reads
-/// the lane's bytes would answer nothing for it anyway, and the two stops
-/// look interchangeable. They are not, and a judge that could not tell them
-/// apart was green for a bound that had been widened: the image naming a lane
-/// its own row does not have is `InvalidData`, and a register the state lent
-/// too few bytes of is `InvalidInput`. Two facts, two kinds, and the one that
-/// answers is the one that is true.
+/// An index past the count runs off the register, so the borrow that reads the
+/// lane's bytes would answer `None` for it anyway, and the two stops look
+/// interchangeable. They differ, and a judge that read them as one would stay
+/// quiet about a widened bound: the image naming a lane its own
+/// row lacks is `InvalidData`, and a register the state lent too few bytes of
+/// is `InvalidInput`. Two facts, two kinds, and the one that answers is the one
+/// that is true.
 fn lane_of(step: &Step) -> Result<usize> {
     let named = match step.opcode.operand_layout() {
         OperandLayout::TwoRegistersU8 => step.immediate.to_unsigned(),
@@ -491,10 +488,10 @@ fn lane_span(step: &Step, lane: usize) -> Result<::core::ops::Range<usize>> {
 
 /// Answers one lane's bytes widened into the word a scalar register holds.
 ///
-/// The widening is the registry's answer and never the lane's width: a lane
-/// as wide as the register it lands in widens nothing and declares no sign,
-/// and the two narrow extractions declare theirs. A reader that chose the
-/// unsigned reading for all of them would answer two hundred and fifty-five
+/// The widening is the registry's answer, apart from the lane's width: a lane
+/// as wide as the register it lands in widens zero bits and declares zero
+/// signs, and the two narrow extractions declare theirs. A reader that chose
+/// the unsigned reading for all of them would answer two hundred and fifty-five
 /// where the row said minus one.
 fn widened(lane: &[u8], signed: Option<bool>) -> Option<u64> {
     let mut whole = [u8::ZERO; size_of::<u64>()];
@@ -518,10 +515,10 @@ fn widened(lane: &[u8], signed: Option<bool>) -> Option<u64> {
 /// How many lanes one lane order carries, whatever the register is.
 ///
 /// A shuffle spells its order as a `ThreeRegistersU128` immediate, which is
-/// sixteen bytes of one lane index each, so this is what the order can name
-/// and never what the register holds. The two agree at one width and part at
-/// the other two, where the order leaves most lanes unnamed and the step is
-/// stopped by name for exactly that.
+/// sixteen bytes of one lane index each, so this is what the order names, apart
+/// from what the register holds. The two agree at one width and part at the
+/// other two, where the order leaves most lanes unnamed and the step is stopped
+/// by name for exactly that.
 fn ordered_lanes() -> usize {
     size_of::<u128>()
 }
@@ -798,11 +795,11 @@ where
 
 /// Stops a lane order naming fewer lanes than the register holds.
 ///
-/// The swizzle and the shuffle are the two steps whose answer a wider
-/// register changes, and nothing in this tree writes down what either means
-/// above a hundred and twenty-eight bits. A reading chosen here would be this
-/// interpreter settling a question the format has left open, which is the one
-/// thing a judge may never do.
+/// The swizzle and the shuffle are the two steps whose answer a wider register
+/// changes, and this tree writes down what each means up to a hundred and
+/// twenty-eight bits alone. A reading chosen here would be this interpreter
+/// settling a question the format leaves open, and a judge settles a question
+/// once the format does.
 fn settled(shape: Shape, opcode: Opcode) -> Result<()> {
     if shape.bytes == Some(ordered_lanes()) {
         return Ok(());
@@ -1017,13 +1014,10 @@ fn banked(opcode: Opcode, slot: usize) -> Option<Bank> {
 /// Answers what one lane-wise combination makes of two registers, or nothing
 /// where the operation combines no lanes.
 ///
-/// The absence is the point. This answered a disjunction for every operation
-/// but two — a conjunction and an equality were named and the rest of the
-/// enum fell through one arm — so the day a second bitwise row was declared,
-/// this walk would have answered `or` for an exclusive or and every fixture
-/// beside it would have agreed, because no fixture drove the new row. The
-/// match below names all of them, and an operation that is not a lane-wise
-/// combination answers absent rather than the last arm's answer.
+/// The absence is the point. Every operation is named in the match below, so a
+/// second bitwise row declared later reaches its own arm and answers its own
+/// combination, and an operation that is apart from a lane-wise combination
+/// answers absent, apart from the last arm's answer.
 fn combined(
     operation: Operation,
     left: &[u8],
@@ -1142,19 +1136,16 @@ fn shuffled(left: &[u8], right: &[u8], order: u128) -> Vec<u8> {
 /// Answers what one shift makes of one lane, or nothing where the operation
 /// shifts nothing.
 ///
-/// The count rides whole in an integer register and is never narrowed to fit:
-/// a count at or above the bits one lane carries leaves none of that lane's
-/// own bits behind it, so the unsigned directions answer a cleared lane and
-/// the signed one answers the lane's sign throughout. That is the arithmetic
-/// the direction's own statement makes and not a rule chosen here.
+/// The count rides whole in an integer register at its full width: a count at
+/// or above the bits one lane carries leaves zero of that lane's own bits
+/// behind it, so the unsigned directions answer a cleared lane and the signed
+/// one answers the lane's sign throughout. That is the arithmetic the
+/// direction's own statement makes.
 ///
 /// The absence is the point, and it is the same absence [`combined`] exists
-/// for. This answered an *arithmetic* shift right for every operation but two
-/// — the two shifting directions were named and the other eighteen fell
-/// through one arm — so a row that reached here without being a shift would
-/// have had its lanes shifted signed, and no fixture would have disagreed
-/// because none drives it. Every operation is named below and one that shifts
-/// nothing answers absent rather than the last arm's answer.
+/// for. Every operation is named below, so a row that reaches here as something
+/// other than a shift answers absent, apart from the last arm's answer, and its
+/// lanes stay as they are.
 fn lane_shifted(lane: u8, count: u64, operation: Operation) -> Option<u8> {
     let amount = u32::try_from(count).ok();
     let answer = match operation {

@@ -1,29 +1,27 @@
 //! The step form on both sides of [`Program`].
 //!
-//! [`Bodies`] is what every pass in this crate reads, and this file is the
-//! only place it meets the trait the pipeline is written against. It answers
-//! the trait, so anything downstream may take an opened program as an
-//! `&dyn Program`; and it is built from the trait, so a backend can walk a
-//! program a frontend never encoded.
+//! [`Bodies`] is what every pass in this crate reads, and this file is the one
+//! place it meets the trait the pipeline is written against. It answers the
+//! trait, so everything downstream takes an opened program as an `&dyn
+//! Program`; and it is built from the trait, so a backend walks a program a
+//! frontend kept as an IR.
 //!
 //! # Why the second direction is the one that matters
 //!
-//! A backend that takes `&[u8]` is not a backend that takes PolyASM. It is a
-//! backend that takes a `.poly` file, and a frontend that holds its own
-//! representation has to serialise into one before anything downstream will
-//! look at it, which is exactly the round trip [`Program::encoded`] exists to
-//! let a pipeline skip. [`Bodies::from_ir`] is the other end of that: an
-//! implementor answers steps and this reads them, so `.rs -> IR -> backend` and
-//! `.poly -> IR -> backend` are one path with two beginnings rather than two
-//! paths.
+//! A backend that takes `&[u8]` takes a `.poly` file, and a frontend that holds
+//! its own representation serialises into one before anything downstream looks
+//! at it, which is exactly the round trip [`Program::encoded`] exists to let a
+//! pipeline skip. [`Bodies::from_ir`] is the other end of that: an implementor
+//! answers steps and this reads them, so `.rs -> IR -> backend` and `.poly ->
+//! IR -> backend` are one path with two beginnings.
 //!
-//! # What is lost and what is not
+//! # What a step keeps
 //!
-//! Nothing a pass reads is lost. A [`Step`] here carries what a
+//! Everything a pass reads is kept. A [`Step`] here carries what a
 //! [`::polyasm_format::ir::Step`] carries, plus three fields the passes own
 //! (whether the step survived, whether anything lands on it, and where its jump
-//! table sits), and all three are derived rather than read, because they are
-//! decisions this crate makes and not facts the program stated.
+//! table sits), and all three are derived, because they are decisions this
+//! crate makes, apart from facts the program stated.
 
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
@@ -47,9 +45,9 @@ impl Bodies {
     /// Reads one program out of whatever implements the trait.
     ///
     /// Ordinals are `0..records()`, which is what the trait's own
-    /// [`Program::record`] is indexed by. An ordinal that names no record is
-    /// skipped rather than stopped: a program with a gap in its numbering is
-    /// one this crate can still shape.
+    /// [`Program::record`] is indexed by. An ordinal that names an absent
+    /// record is skipped: a program with a gap in its numbering is one this
+    /// crate still shapes.
     ///
     /// # A step begins blank and its own row fills it
     ///
@@ -62,33 +60,30 @@ impl Bodies {
     /// both sides, which is what makes the two answer one form.
     ///
     /// The three arena indices are the exception and are written straight
-    /// after, out of what the row carried beside itself — a wide immediate
-    /// and a jump table go to arenas rather than into the step, and where
-    /// they went is not known until they are in.
+    /// after, out of what the row carried beside itself: a wide immediate and a
+    /// jump table go to arenas, and where they went is known once they are in.
     ///
-    /// A row whose schema names no landing keeps none, and the one row that
-    /// makes that a statement rather than a formality is `Xpcadd`: it reads
-    /// `(target)` and the number is a relocated address, so a door that took
-    /// it for a landing would open every such step as a transfer to the first
-    /// step of its own record. [`crate::schema::Schema::names_a_landing`] is
-    /// the crate's one answer to that and is asked here and in
-    /// [`Program::at`] both, so the two doors cannot part over it.
+    /// A row whose schema names zero landings keeps none, and the one row that
+    /// makes that a statement in its own right is `Xpcadd`: it reads `(target)`
+    /// and the number is a relocated address, so a door that took it for a
+    /// landing would open every such step as a transfer to the first step of
+    /// its own record. [`crate::schema::Schema::names_a_landing`] is the
+    /// crate's one answer to that and is asked here and in [`Program::at`]
+    /// both, so the two doors agree on it.
     ///
-    /// # The counter is the one thing this door cannot read
+    /// # The counter this door reads from the row alone
     ///
-    /// One row of five hundred and twenty-eight states its own counter:
-    /// `Trap`, whose schema names `(pc)` because a stop has to name the
-    /// place it is written. The other five hundred and twenty-seven do not,
-    /// and no method of [`Program`] answers a per-step counter — [`Record`]
-    /// carries the counter a record *begins* at and how far the whole of it
-    /// advances, and nothing between. So a step opened through this door
-    /// carries the counter its row states and no other, and a machine reading
-    /// [`Step::pc`] off it is reading what the trait said rather than what
-    /// the image did.
+    /// One row of five hundred and twenty-eight states its own counter: `Trap`,
+    /// whose schema names `(pc)` because a stop names the place it is written.
+    /// The other five hundred and twenty-seven leave it unstated, and
+    /// [`Program`] answers counters per record alone: [`Record`] carries the
+    /// counter a record *begins* at and how far the whole of it advances. So a
+    /// step opened through this door carries the counter its row states, and a
+    /// machine reading [`Step::pc`] off it reads what the trait said.
     ///
-    /// That is a question about the trait and not about this crate, and it is
-    /// the one thing that separates the two doors on a program that came from
-    /// an image. It stands with `polyasm-format`.
+    /// That is a question about the trait, apart from this crate, and it is the
+    /// one thing that separates the two doors on a program that came from an
+    /// image. It stands with `polyasm-format`.
     #[::wasm_direct_core::tracing::instrument(
         name = "open_bodies_from_ir",
         level = Level::INFO,
@@ -224,40 +219,39 @@ impl Bodies {
 
     /// Answers the body standing at one position of this program.
     ///
-    /// A position and not a name. [`Program::records`] answers how many
-    /// bodies there are and every method of that trait taking an ordinal is
-    /// indexed by `0..records()`, so this is the lookup those methods use.
+    /// A position. [`Program::records`] answers how many bodies there are and
+    /// every method of that trait taking an ordinal is indexed by
+    /// `0..records()`, so this is the lookup those methods use.
     ///
-    /// One function served both questions once, and it searched by name while
-    /// being called with a position. The two agree only while an image
-    /// numbers its records densely from zero, and a real guest does not: the
-    /// same image opened from bytes carried five thousand five hundred and
-    /// eighty-two bodies and opened again through this trait carried five
-    /// thousand five hundred and seventy-six. Six records were not lost by a
-    /// pass. They were never looked up, because a walk over positions asked
-    /// for names.
+    /// Positions and names are two lookups, because the two agree only while an
+    /// image numbers its records densely from zero, and a real guest numbers
+    /// them sparsely: the same image carries five thousand five hundred and
+    /// eighty-two bodies opened from bytes, and a lookup that searched by name
+    /// while called with a position reached five thousand five hundred and
+    /// seventy-six of them through this trait. So a walk over positions asks
+    /// this lookup, and a call naming a record asks [`Bodies::body_named`].
     fn body_at(&self, position: u32) -> Option<&Body> {
         self.bodies().get(position.to_usize())
     }
 
     /// Answers the body one record *name* belongs to.
     ///
-    /// The name the image gave a record, which is what a call carries and
-    /// what [`Body::record`] holds. It is a search and not an index because
-    /// nothing says an image numbers its records in the order it writes them,
-    /// and the one time that was assumed is the paragraph above.
+    /// The name the image gave a record, which is what a call carries and what
+    /// [`Body::record`] holds. It is a search, because an image numbers its
+    /// records in whatever order it chooses, and the paragraph above is what
+    /// reading names as positions costs.
     fn body_named(&self, record: u32) -> Option<&Body> {
         self.bodies().iter().find(|body| body.record == record)
     }
 
     /// Answers how many steps of one body are still standing.
     ///
-    /// **What this door states a record's length as.** A pass marks a step
-    /// dead and leaves it in the arena, because every index a pass holds and
-    /// every target in the program is an index into one flat array. That is
-    /// this crate's own arrangement and no part of what the trait says: a
-    /// consumer reading a record reads the rows the record has, and a row
-    /// that was removed is not one of them.
+    /// **What this door states a record's length as.** A pass marks a step dead
+    /// and leaves it in the arena, because every index a pass holds and every
+    /// target in the program is an index into one flat array. That is this
+    /// crate's own arrangement, apart from what the trait says: a consumer
+    /// reading a record reads the rows the record has, and a removed row is
+    /// outside them.
     ///
     /// Stating the arena count instead is what made one image opened, shaped
     /// and reopened come back with every removed row alive again — and the
@@ -271,8 +265,7 @@ impl Bodies {
     ///
     /// The one place this door turns a site into an arena index, so the
     /// numbering [`Bodies::living`] states and the numbering every accessor
-    /// reads cannot part. Three accessors kept the arithmetic themselves and
-    /// a fourth would have made four statements of one numbering.
+    /// reads stay one numbering, stated once for every accessor.
     fn standing(&self, body: &Body, index: u32) -> Option<usize> {
         let range = Bodies::range(body);
         let offset = self
@@ -288,10 +281,10 @@ impl Bodies {
 
     /// Answers which standing step of one body an arena index names.
     ///
-    /// The inverse of [`Bodies::standing`], and the reading a landing is
-    /// stated in. A target that names a step a pass removed answers the
-    /// ordinal of the first standing step at or after it, which is where the
-    /// transfer arrives once the removed rows are not written.
+    /// The inverse of [`Bodies::standing`], and the reading a landing is stated
+    /// in. A target that names a step a pass removed answers the ordinal of the
+    /// first standing step at or after it, which is where the transfer arrives
+    /// once the removed rows are left out.
     fn ordinal(&self, body: &Body, at: u32) -> Option<u32> {
         let range = Bodies::range(body);
         let at = usize::try_from(at).ok()?;
@@ -329,11 +322,10 @@ impl Bodies {
 /// readers of a callee ask through this, so the guard is stated once as well.
 ///
 /// The record is the **name** the image gave it, which is what a call carries
-/// and what [`Body::record`] holds — never the position it sits at.
-/// [`Bodies::from_ir`] resolves it back through [`Bodies::body_named`] for
-/// that reason: the two are the same number only while an image numbers its
-/// records densely from zero, and one function answering both questions is
-/// the whole of the defect that pair of lookups was split over.
+/// and what [`Body::record`] holds, apart from the position it sits at.
+/// [`Bodies::from_ir`] resolves it back through [`Bodies::body_named`] for that
+/// reason: the two are the same number only while an image numbers its records
+/// densely from zero, so each question has its own lookup.
 fn called(named: &Calling<'_>) -> Option<u32> {
     let &Calling { bodies, step } = named;
     if !::polyasm_format::transfer::calls_direct(step.opcode) {
@@ -342,12 +334,12 @@ fn called(named: &Calling<'_>) -> Option<u32> {
     bodies.entered(step).ok()
 }
 
-/// One step, held against the program whose records it may enter.
+/// One step, held against the program whose records it enters.
 #[derive(Copy, Clone, Debug)]
 struct Calling<'a> {
     /// Every body of the program, and the arenas they name.
     bodies: &'a Bodies,
-    /// The step that may be a direct call.
+    /// The step that is a direct call where its row says so.
     step: &'a Step,
 }
 
@@ -361,7 +353,7 @@ impl Program for Bodies {
     fn records(&self) -> u32 {
         // SAFETY: `Bodies::push_body` is the only way a body enters this
         // arena and it stops once the count would leave the `u32`
-        // numbering, so the length is proven to fit here by construction.
+        // numbering, so the length fits here by construction.
         unsafe { u32::from_usize_unchecked(self.bodies().len()) }
     }
 
@@ -400,42 +392,41 @@ impl Program for Bodies {
     /// One landing field serves both a transfer's target and a call's record,
     /// because [`Fields`] carries one number for the two sources.
     /// [`Bodies::entered`] answers the record and is asked first, so a
-    /// self-recursive call — whose target sits inside its own body and would
-    /// rebase into a perfectly plausible step ordinal — is read as the call
-    /// it is. Which of the two a row wants is the row's own schema's answer
-    /// and is never asked here.
+    /// self-recursive call, whose target sits inside its own body and would
+    /// rebase into a perfectly plausible step ordinal, is read as the call it
+    /// is. Which of the two a row wants is the row's own schema's answer, read
+    /// where the row is written.
     ///
-    /// **A row that names a landing this arena cannot resolve is stopped.**
-    /// Fifty-two rows read it and four hundred and seventy-six do not; what
-    /// one of the latter is handed is never looked at, for the same reason
-    /// [`Step::mask`] holds an arena length for a row that carries no wide
-    /// immediate. [`Fields::landing`] now carries the absence itself, so the
-    /// stop here and the stop the format makes on the read are the same
-    /// statement made twice rather than a number invented once.
+    /// **A row that names a landing this arena leaves unresolved is stopped.**
+    /// Fifty-two rows read it and four hundred and seventy-six leave it unread;
+    /// what one of the latter is handed stays unread, for the same reason
+    /// [`Step::mask`] holds an arena length for a row that carries zero wide
+    /// immediates. [`Fields::landing`] carries the absence itself, so the stop
+    /// here and the stop the format makes on the read are the same statement
+    /// made twice, with zero invented numbers.
     ///
-    /// **A row that names a wide constant this arena cannot resolve is
+    /// **A row that names a wide constant this arena leaves unresolved is
     /// stopped the same way.** [`Bodies::mask_of`] answers `Option<u128>`
-    /// because zero is a shuffle's own lawful constant and cannot also mean
-    /// there is none, and the stop above is what keeps an unresolved one
-    /// from reaching the format as a number. What a row naming no wide
-    /// constant is handed here is never read — the row's schema says so —
-    /// and it is a placed value only because [`Fields::mask`] is a bare
-    /// `u128`. When that field carries its own absence, as
-    /// [`Fields::landing`] already does, this stop and this placement both
-    /// go away.
+    /// because zero is a shuffle's own lawful constant, distinct from the
+    /// absent one, and the stop above is what keeps an unresolved one from
+    /// reaching the format as a number. What a row naming zero wide constants
+    /// is handed here stays unread (the row's schema says so), and it is a
+    /// placed value because [`Fields::mask`] is a bare `u128`. When that field
+    /// carries its own absence, as [`Fields::landing`] does, this stop and this
+    /// placement both go away.
     ///
-    /// **The relocated address is its own field and no longer the landing.**
+    /// **The relocated address is its own field, apart from the landing.**
     /// [`Step::address`] is handed over as it stands, the way an immediate is,
-    /// because nothing here resolves it: both doors read it out of the bytes a
-    /// linker wrote. It needs no stop for the same reason — a decoder that
-    /// walked a row always has the number, and a row that names none never
-    /// looks.
+    /// because both doors read it out of the bytes a linker wrote, with zero
+    /// resolution here. It takes zero stops for the same reason: a decoder that
+    /// walked a row always holds the number, and a row that names none leaves
+    /// it unread.
     ///
-    /// `None` where the site names no step, and also where the registry
-    /// stops before assembling the row — an operand the arena holds that does
-    /// not fit the width its row declares for it. The trait answers one
-    /// `Option` for both, so a caller sees a step it cannot have rather
-    /// than a wrong one.
+    /// `None` where the site names an absent step, and also where the registry
+    /// stops before assembling the row: an operand the arena holds that is
+    /// wider than the width its row declares for it. The trait answers one
+    /// `Option` for both, so a caller sees an absent step in place of a wrong
+    /// one.
     fn at(&self, site: Site) -> Option<OpCode<'_>> {
         let body = self.body_at(site.record)?;
         let at = self.standing(body, site.index)?;
@@ -487,17 +478,18 @@ impl Program for Bodies {
 
     /// Answers the counter the image gave one step.
     ///
-    /// [`Step::pc`] straight, and no sum over the rows before it. This arena
-    /// reads its counters out of the encoded frames and keeps them on the
+    /// [`Step::pc`] straight, with zero sums over the rows before it. This
+    /// arena reads its counters out of the encoded frames and keeps them on the
     /// steps, so the number a body's fifth step answers here is the number the
-    /// guest was written against — not [`Record::pc`] plus anything, which is
-    /// a figure no walk over rows can reach because how far one step advances
-    /// the counter is a field of the frame and not a property of the opcode.
+    /// guest was written against, apart from [`Record::pc`] plus anything: how
+    /// far one step advances the counter is a field of the frame, apart from a
+    /// property of the opcode, so a walk over rows alone leaves that figure out
+    /// of reach.
     ///
-    /// The passes do not move it. Dropping every step around one leaves this
-    /// answering where the guest put it, which is what a stop has to name,
-    /// and it is why the field is read here rather than derived from a
-    /// position in the arena that every pass changes.
+    /// The passes leave it in place. Dropping every step around one leaves this
+    /// answering where the guest put it, which is what a stop names, and it is
+    /// why the field is read here, apart from a position in the arena that
+    /// every pass changes.
     fn counter(&self, site: Site) -> Option<u32> {
         let body = self.body_at(site.record)?;
         let at = self.standing(body, site.index)?;
@@ -513,8 +505,8 @@ impl Program for Bodies {
 
     /// Writes one step back over the one at that index.
     ///
-    /// What a pass owns is not written back: liveness, landings and the jump
-    /// table stay as this crate left them, because a plugin that could clear a
+    /// What a pass owns stays as the pass left it: liveness, landings and the
+    /// jump table stay as this crate left them, because a plugin that cleared a
     /// step's liveness by writing a step over it would be undoing a pass
     /// through a door meant for rewriting one instruction.
     ///
@@ -522,14 +514,13 @@ impl Program for Bodies {
     /// record and the one held is an index into the flat array.
     ///
     /// Which field of a step each operand lands in is read off the row's own
-    /// **sources**, one arm per source and none per row, so a row added to
-    /// the registry is written back without a word here. Three sources have
-    /// no field to land in and every one of them stops rather than being
-    /// dropped: a wide constant and a table's landings live in arenas this
-    /// door does not reach, and a record is what a call enters rather than
-    /// something a step holds — a replacement that turned some other step
-    /// into a call would inherit a branch's destination and reach the wrong
-    /// body.
+    /// **sources**, one arm per source, so a row added to the registry is
+    /// written back with this file unchanged. Three sources lack a field to
+    /// land in and every one of them stops, apart from being dropped: a wide
+    /// constant and a table's landings live in arenas outside this door's
+    /// reach, and a record is what a call enters, apart from something a step
+    /// holds; a replacement that turned some other step into a call would
+    /// inherit a branch's destination and reach the wrong body.
     fn replace(&mut self, site: Site, opcode: &OpCode<'_>) -> FormatResult<()> {
         let Some(body) = self.body_at(site.record) else {
             return Err(Error::module(ErrorKind::InvalidSection));
@@ -586,9 +577,10 @@ impl Program for Bodies {
     /// This form exists to be rewritten in place: every index a pass holds and
     /// every `target` in the program is an index into one flat array, so a step
     /// inserted anywhere moves every index after it. That repair belongs to
-    /// whatever owns the array, and this crate deliberately does not do it, a
+    /// whatever owns the array, and this crate leaves it there by design: a
     /// pass that means to add work writes it over a `Nop` the frontend left,
-    /// and a plugin that cannot is told so here rather than being half-applied.
+    /// and a plugin that finds none is told so here in place of being
+    /// half-applied.
     fn stage(&mut self, _site: Site, _opcode: &OpCode<'_>) -> FormatResult<()> {
         Err(Error::module(ErrorKind::InvalidSection))
     }
@@ -607,15 +599,14 @@ impl Program for Bodies {
 /// What one row hands over that a [`Step`] has no field for.
 ///
 /// Three sources, and every one of them lands in an arena or in a second
-/// resolution rather than in the step itself: a wide immediate, a jump
-/// table's arms, and the record a direct call enters. Named fields and not a
-/// tuple, because two of the three are numbers and the third is a slice, and
-/// the wide immediate and the callee would otherwise be told apart by
-/// position alone.
+/// resolution, apart from the step itself: a wide immediate, a jump table's
+/// arms, and the record a direct call enters. Named fields, because two of the
+/// three are numbers and the third is a slice, so the wide immediate and the
+/// callee each carry a name.
 struct Carried<'a> {
     /// The hundred-and-twenty-eight-bit immediate the row names.
     ///
-    /// What a row that names none leaves here is never stored:
+    /// What a row that names zero wide constants leaves here stays unstored:
     /// [`Bodies::push_mask`] asks the registry before it pushes, exactly as
     /// [`Bodies::mask_of`] asks it before it indexes.
     mask: u128,
@@ -629,19 +620,18 @@ struct Carried<'a> {
 
     /// The record a direct call enters, absent where the row is no call.
     ///
-    /// An ordinal and not a step, so it cannot be resolved until every body
-    /// is in: a call names a record and the record's first step is not known
-    /// while the record is still being read.
+    /// An ordinal, apart from a step, so it is resolved once every body is in:
+    /// a call names a record and the record's first step is known once the
+    /// record is read.
     callee: Option<u32>,
 }
 
 /// One instruction being read into a fresh step and what stands beside it.
 ///
-/// A struct and not four arguments. `held` and `window` are the two the order
-/// mattered most for: the call site's own name for the record window is
-/// `held`, so an argument list put one binding called `held` in the slot
-/// meant for the other, and both slots would still have type-checked on the
-/// day either type became the other's.
+/// A struct in place of four arguments. `held` and `window` are the two whose
+/// order matters most: the call site's own name for the record window is
+/// `held`, so each binding is handed over by its field name and the two stay
+/// apart whatever their types become.
 struct Reading<'a, 'reader> {
     /// The arenas and second resolutions the row hands over.
     carried: &'reader mut Carried<'a>,
@@ -673,11 +663,11 @@ struct Writing<'a, 'writer> {
 /// One rule per source and none per row, so a row joining the registry is
 /// read without a word here.
 ///
-/// Every source lands somewhere and none is dropped. That is what separates
-/// this from [`written_operand`], which stops three of them: a plugin
-/// rewriting one instruction in place may not reach the arenas or turn a step
-/// into a call, and a door reading a whole program has to carry all three or
-/// it is reading a different program from the one it was handed.
+/// Every source lands somewhere and every one is kept. That is what separates
+/// this from [`written_operand`], which stops three of them: a plugin rewriting
+/// one instruction in place stays out of the arenas and keeps every step's
+/// kind, and a door reading a whole program carries all three to read the
+/// program it was handed.
 ///
 /// `(address)` and `(target)` land in the same field of a step and are read
 /// two different ways, which is the whole reason the format split them. A
@@ -798,22 +788,20 @@ macro_rules! reading {
 /// a held step it is written back to, so a row joining the registry is
 /// written back without a word here.
 ///
-/// Three sources stop rather than being dropped. A wide constant and a
-/// table's landings live in arenas this door does not reach, and a record is
-/// what a call *enters* rather than something a step holds: a replacement
-/// that turned some other step into a call would inherit a branch's
-/// destination and reach the wrong body. Dropping any of the three would let
-/// a plugin believe it had rewritten a shuffle's mask while the mask stood.
+/// Three sources stop, apart from being dropped. A wide constant and a table's
+/// landings live in arenas outside this door's reach, and a record is what a
+/// call *enters*, apart from something a step holds: a replacement that turned
+/// some other step into a call would inherit a branch's destination and reach
+/// the wrong body. Dropping any of the three would let a plugin believe it had
+/// rewritten a shuffle's mask while the mask stood.
 ///
-/// Every arm **answers** a [`FormatResult`] rather than returning out of the
-/// row that expanded it. The stopping three used to expand to `return`, which
-/// made the row's own trailing `Ok(())` dead code in exactly the eleven
-/// registry rows that carry one of the three — `Call`, `Call1` through
+/// Every arm **answers** a [`FormatResult`] in place of returning out of the
+/// row that expanded it, so the row's own trailing `Ok(())` stays live in the
+/// eleven registry rows that carry one of the three (`Call`, `Call1` through
 /// `Call4`, `BrTable32`, `Vconst128`, `VShuffle`, and `VectorShuffle8X128`,
-/// `X256` and `X512` — and those eleven expansions were the eleven
-/// `unreachable expression` warnings this file carried. In all eleven the
-/// stopping source is the row's **last** operand, so answering instead of
-/// returning writes back exactly what returning wrote back and stops on
+/// `X256` and `X512`). In all eleven the stopping source is the row's
+/// **last** operand, so answering writes back exactly what an early return
+/// would write back and stops on
 /// exactly the same rows.
 macro_rules! written_operand {
     ($held:ident $window:ident $c:ident $p:ident (spill_slot)) => {{
@@ -878,12 +866,11 @@ macro_rules! written_operand {
 
 /// Writes one row's operands, read off that row's own signature.
 ///
-/// The row's answer is the first stop any of its operands answered, held
-/// by [`Result::and`], which takes the earlier `Err` and otherwise takes the
-/// later answer. `and` is not lazy, so every operand of the row is written
-/// whether or not one before it stopped — which is what the `return` this
-/// replaced already did, since the opcode itself is written over the step
-/// before any operand is read.
+/// The row's answer is the first stop any of its operands answered, held by
+/// [`Result::and`], which takes the earlier `Err` and otherwise takes the later
+/// answer. `and` evaluates both sides, so every operand of the row is written
+/// whatever the one before it answered, and the opcode itself is written over
+/// the step before any operand is read.
 macro_rules! written_row {
     ([$held:ident $window:ident $c:ident] $name:ident [$($banks:tt)*]
         [$($attribute:tt)*]

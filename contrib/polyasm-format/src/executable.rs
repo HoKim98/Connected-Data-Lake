@@ -20,7 +20,7 @@ use crate::{
     Section, SectionKind,
     consts::{
         ABI_PARAM_BYTES, DATA_HEADER_BYTES, FRAME_HEADER_BYTES,
-        FUNCTION_HEADER_BYTES, HEADER_BYTES, PXE2_MAGIC,
+        FRAME_REQUEST_OFFSET, FUNCTION_HEADER_BYTES, HEADER_BYTES, PXE2_MAGIC,
         RELOCATION_HEADER_BYTES,
     },
     error::{Error, ErrorKind},
@@ -495,15 +495,45 @@ impl<'a> Iterator for Instructions<'a> {
     type Item = Instruction<'a>;
 
     fn next(&mut self) -> Option<Self::Item> {
-        if self.position == self.bytes.len() {
-            return None;
-        }
-        let start = self.position;
-        let operands_start = start.checked_add(FRAME_HEADER_BYTES)?;
-        let header: [u8; FRAME_HEADER_BYTES] =
-            self.bytes.get(start..operands_start).and_then(|header| {
-                <[u8; FRAME_HEADER_BYTES]>::try_from(header).ok()
-            })?;
+        let header = FrameHeader::read(self.bytes, self.position)?;
+        let operands_start = self.position + FRAME_HEADER_BYTES;
+        let end = operands_start.checked_add(header.operands_len)?;
+        let instruction = Instruction {
+            advance: header.advance,
+            opcode: Opcode::from_tag(header.tag)?,
+            operand_offset: header.operand_offset,
+            operands: self.bytes.get(operands_start..end)?,
+            requested: Request::from_requested_bytes(header.requested)?,
+        };
+        self.position = end;
+        Some(instruction)
+    }
+}
+
+/// One instruction frame's header, read field by field off the wire.
+#[derive(Copy, Clone, Debug)]
+struct FrameHeader {
+    /// How many virtual bytes the frame advances the program counter by.
+    advance: u16,
+
+    /// How far into the frame the operands begin.
+    operand_offset: u16,
+
+    /// How many operand bytes follow the header.
+    operands_len: usize,
+
+    /// The placement request: its property byte, then its architecture byte.
+    requested: [u8; 2],
+
+    /// The opcode tag.
+    tag: u16,
+}
+
+impl FrameHeader {
+    /// Reads the frame header standing at `start`, and answers nothing where
+    /// the bytes end inside it.
+    fn read(bytes: &[u8], start: usize) -> Option<Self> {
+        let header = bytes.get(start..start.checked_add(FRAME_HEADER_BYTES)?)?;
         let [
             tag_low,
             tag_high,
@@ -515,25 +545,16 @@ impl<'a> Iterator for Instructions<'a> {
             offset_high,
             request_property,
             request_architecture,
-        ] = header;
-        let opcode = Opcode::from_tag(u16::from_le_bytes([tag_low, tag_high]))?;
-        let operands_len =
-            usize::from(u16::from_le_bytes([length_low, length_high]));
-        let advance = u16::from_le_bytes([advance_low, advance_high]);
-        let operand_offset = u16::from_le_bytes([offset_low, offset_high]);
-        let end = operands_start.checked_add(operands_len)?;
-        let operands = self.bytes.get(operands_start..end)?;
-        let requested = Request::from_requested_bytes([
-            request_property,
-            request_architecture,
-        ])?;
-        self.position = end;
-        Some(Instruction {
-            advance,
-            opcode,
-            operand_offset,
-            operands,
-            requested,
+        ] = <[u8; FRAME_HEADER_BYTES]>::try_from(header).ok()?;
+        Some(Self {
+            advance: u16::from_le_bytes([advance_low, advance_high]),
+            operand_offset: u16::from_le_bytes([offset_low, offset_high]),
+            operands_len: usize::from(u16::from_le_bytes([
+                length_low,
+                length_high,
+            ])),
+            requested: [request_property, request_architecture],
+            tag: u16::from_le_bytes([tag_low, tag_high]),
         })
     }
 }
@@ -622,41 +643,29 @@ impl Function {
         pc: u32,
         requested: impl Into<Request>,
     ) -> bool {
+        let requested = requested.into();
         let mut frame = 0_usize;
         let mut current_pc = 0_u32;
-        while frame < self.code.len() {
-            let Some(header) = self.code.get(frame..frame + FRAME_HEADER_BYTES)
-            else {
-                return false;
-            };
-            let opcode =
-                Opcode::from_tag(u16::from_le_bytes([header[0], header[1]]));
-            let size = usize::from(u16::from_le_bytes([header[2], header[3]]));
-            let advance = u32::from(u16::from_le_bytes([header[4], header[5]]));
+        while let Some(header) = FrameHeader::read(&self.code, frame) {
             if current_pc == pc {
-                if !opcode.is_some_and(direct_call_opcode) {
+                if !Opcode::from_tag(header.tag)
+                    .is_some_and(crate::transfer::calls_direct)
+                    || Request::from_requested_bytes(header.requested)
+                        .is_none_or(|existing| {
+                            !existing.is_none() && existing != requested
+                        })
+                {
                     return false;
                 }
-                let requested = requested.into();
-                let existing = Request::from_requested_bytes([
-                    self.code[frame + 8],
-                    self.code[frame + 9],
-                ]);
-                if existing.is_none_or(|existing| {
-                    !existing.is_none() && existing != requested
-                }) {
-                    return false;
-                }
-                let [property, architecture] = requested.to_requested_bytes();
-                self.code[frame + 8] = property;
-                self.code[frame + 9] = architecture;
+                self.code
+                    [frame + FRAME_REQUEST_OFFSET..frame + FRAME_HEADER_BYTES]
+                    .copy_from_slice(&requested.to_requested_bytes());
                 return true;
             }
-            let Some(next_frame) = frame.checked_add(FRAME_HEADER_BYTES + size)
-            else {
-                return false;
-            };
-            let Some(next_pc) = current_pc.checked_add(advance) else {
+            let (Some(next_frame), Some(next_pc)) = (
+                frame.checked_add(FRAME_HEADER_BYTES + header.operands_len),
+                current_pc.checked_add(u32::from(header.advance)),
+            ) else {
                 return false;
             };
             frame = next_frame;
@@ -1529,74 +1538,36 @@ fn verify(image: &Image) -> Result<()> {
     Ok(())
 }
 
-#[inline]
-fn direct_call_opcode(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::Call
-            | Opcode::Call1
-            | Opcode::Call2
-            | Opcode::Call3
-            | Opcode::Call4
-            | crate::operator_rows!()
-    )
-}
-
 fn verify_frames(bytes: &[u8], code_size: u32) -> Result<()> {
     let mut position = 0;
     let mut virtual_size = 0_u32;
     while position < bytes.len() {
-        let operands_start = position
-            .checked_add(FRAME_HEADER_BYTES)
+        let header = FrameHeader::read(bytes, position)
             .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
-        let header: [u8; FRAME_HEADER_BYTES] = bytes
-            .get(position..operands_start)
-            .and_then(|header| {
-                <[u8; FRAME_HEADER_BYTES]>::try_from(header).ok()
-            })
-            .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
-        let [
-            tag_low,
-            tag_high,
-            length_low,
-            length_high,
-            advance_low,
-            advance_high,
-            offset_low,
-            offset_high,
-            request_property,
-            request_architecture,
-        ] = header;
-        let opcode = Opcode::from_tag(u16::from_le_bytes([tag_low, tag_high]))
+        let opcode = Opcode::from_tag(header.tag)
             .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
-        let operands_len =
-            usize::from(u16::from_le_bytes([length_low, length_high]));
-        let advance = u16::from_le_bytes([advance_low, advance_high]);
-        let operand_offset = u16::from_le_bytes([offset_low, offset_high]);
-        let requested = Request::from_requested_bytes([
-            request_property,
-            request_architecture,
-        ])
-        .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
-        if !requested.is_none() && !direct_call_opcode(opcode) {
+        let requested = Request::from_requested_bytes(header.requested)
+            .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
+        if !requested.is_none() && !crate::transfer::calls_direct(opcode) {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
+        let operands_start = position + FRAME_HEADER_BYTES;
         let end = operands_start
-            .checked_add(operands_len)
-            .filter(|end| *end <= bytes.len())
+            .checked_add(header.operands_len)
             .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
         let operands = bytes
             .get(operands_start..end)
             .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
-        if operand_len(opcode, operands)? != operands_len
-            || advance == 0
-            || usize::from(operand_offset).checked_add(operands_len)
-                != Some(usize::from(advance))
+        if operand_len(opcode, operands)? != header.operands_len
+            || header.advance == 0
+            || usize::from(header.operand_offset)
+                .checked_add(header.operands_len)
+                != Some(usize::from(header.advance))
         {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         virtual_size = virtual_size
-            .checked_add(u32::from(advance))
+            .checked_add(u32::from(header.advance))
             .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
         position = end;
     }

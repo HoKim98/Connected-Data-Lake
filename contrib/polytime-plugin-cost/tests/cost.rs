@@ -1,17 +1,16 @@
 //! What the price of a body is asserted to be.
 //!
-//! These read the crate the way a compilation would: through the
-//! [`Guard`] trait and through the options a caller names, never through
-//! anything private. They price bodies; they never time one.
+//! These read the crate the way a compilation does: through the [`Guard`]
+//! trait and through the options a caller names, the public surface alone.
+//! They price bodies and time none.
 
-use ::clap::Parser;
 use ::polyasm_format::{
     access::Span, executable::Opcode, limits::MAX_EXECUTABLE_FUNCTIONS,
 };
 use ::polytime_core::portable::site::Site;
 use ::polytime_plugin_cost::{
-    ChainPlugin, CostClass, CostOptions, CostPlugin, CostRefusal, Guard,
-    Refusal, Refused, Stretch, Touched,
+    ChainPlugin, CostCause, CostClass, CostOptions, CostPlugin, Guard, Stop,
+    Stopped, Stretch, Touched,
     options::{
         DEFAULT_ATOMIC_PRICE, DEFAULT_CALL_PRICE, DEFAULT_CONTROL_PRICE,
         DEFAULT_DIVISION_PRICE, DEFAULT_ENTRY_PRICE, DEFAULT_FLOAT_PRICE,
@@ -40,7 +39,7 @@ fn every_class_is_priced_by_its_own_option() {
     assert_eq!(
         options.budget, None,
         "assembling this plugin prices a body and states no ceiling for it, \
-         which is not the same claim as a ceiling nothing reaches",
+         a claim apart from a ceiling nothing reaches",
     );
     assert_eq!(options.unmetered, DEFAULT_UNMETERED);
 }
@@ -116,7 +115,7 @@ fn a_vector_memory_touch_is_priced_as_memory() {
 }
 
 #[test]
-fn a_tag_the_spec_does_not_name_has_no_price() {
+fn a_tag_outside_the_spec_has_no_price() {
     assert_eq!(CostClass::of_tag(0), None);
     assert_eq!(CostClass::of_tag(u32::MAX), None);
     assert_eq!(
@@ -140,7 +139,7 @@ fn entering_a_record_charges_the_entry_price_and_clears_the_ledger() {
 }
 
 #[test]
-fn a_record_the_spec_cannot_name_is_refused_rather_than_priced() {
+fn a_record_outside_the_spec_is_stopped_rather_than_priced() {
     let plugin = CostPlugin::default();
     let record = u32::try_from_usize(MAX_EXECUTABLE_FUNCTIONS)
         .expect("the spec's record ceiling has to be nameable as an ordinal");
@@ -148,22 +147,22 @@ fn a_record_the_spec_cannot_name_is_refused_rather_than_priced() {
     assert!(!plugin.admits_record(record));
     assert_eq!(plugin.spent(), 0);
     assert!(plugin.within_budget());
-    assert_eq!(plugin.refusal(), Some(CostRefusal::Record(record)));
+    assert_eq!(plugin.cause(), Some(CostCause::Record(record)));
     assert!(
         plugin
-            .refuse(Refused {
+            .stopped(Stopped {
                 site: Site {
                     function: record,
                     pc: 0,
                 },
-                refusal: Refusal::Record,
+                stop: Stop::Record,
             })
             .is_err()
     );
 }
 
 #[test]
-fn a_body_is_refused_once_it_has_spent_its_budget() {
+fn a_body_is_stopped_once_it_has_spent_its_budget() {
     let options = CostOptions {
         budget: Some(DEFAULT_ENTRY_PRICE + DEFAULT_CALL_PRICE),
         ..Default::default()
@@ -173,12 +172,12 @@ fn a_body_is_refused_once_it_has_spent_its_budget() {
     assert!(plugin.admits_record(7));
     assert!(plugin.admits_opcode(Opcode::Call));
     assert!(plugin.within_budget());
-    assert_eq!(plugin.refusal(), None);
+    assert_eq!(plugin.cause(), None);
     assert!(
         plugin
-            .refuse(Refused {
+            .stopped(Stopped {
                 site: Site { function: 7, pc: 0 },
-                refusal: Refusal::Opcode,
+                stop: Stop::Opcode,
             })
             .is_ok()
     );
@@ -186,16 +185,16 @@ fn a_body_is_refused_once_it_has_spent_its_budget() {
     assert!(!plugin.admits_opcode(Opcode::Nop));
     assert!(!plugin.within_budget());
     assert_eq!(
-        plugin.refusal(),
-        Some(CostRefusal::Budget(
+        plugin.cause(),
+        Some(CostCause::Budget(
             DEFAULT_ENTRY_PRICE + DEFAULT_CALL_PRICE + DEFAULT_SCALAR_PRICE,
         )),
     );
     assert!(
         plugin
-            .refuse(Refused {
+            .stopped(Stopped {
                 site: Site { function: 7, pc: 4 },
-                refusal: Refusal::Opcode,
+                stop: Stop::Opcode,
             })
             .is_err()
     );
@@ -223,7 +222,7 @@ fn an_access_is_priced_by_the_bytes_it_names() {
     assert_eq!(
         plugin.spent(),
         options.access_byte_price * 8,
-        "where a body reads is not what it pays for",
+        "a body pays for how much it reads, wherever it reads",
     );
 
     plugin.reset();
@@ -268,8 +267,8 @@ fn a_division_is_charged_whether_it_is_read_as_an_opcode_or_a_check() {
 
 #[test]
 fn an_unmetered_turn_is_admitted_only_where_the_options_say_so() {
-    let refusing = CostPlugin::default();
-    assert!(!refusing.admits_unmetered(0));
+    let metering = CostPlugin::default();
+    assert!(!metering.admits_unmetered(0));
 
     let admitting = CostPlugin::new(CostOptions {
         unmetered: true,
@@ -326,7 +325,7 @@ fn a_body_naming_an_unpriced_opcode_is_an_error() {
     let mut charges = [0; 2];
 
     assert!(plugin.price_body(&tags, &mut charges).is_err());
-    assert_eq!(plugin.refusal(), Some(CostRefusal::Opcode(0)));
+    assert_eq!(plugin.cause(), Some(CostCause::Opcode(0)));
     assert_eq!(plugin.spent(), DEFAULT_SCALAR_PRICE);
 }
 
@@ -345,12 +344,12 @@ fn a_price_saturates_rather_than_wrapping_back_under_budget() {
     }));
     assert_eq!(plugin.spent(), u64::MAX);
     assert!(!plugin.within_budget());
-    assert_eq!(plugin.refusal(), Some(CostRefusal::Budget(u64::MAX)));
+    assert_eq!(plugin.cause(), Some(CostCause::Budget(u64::MAX)));
     assert!(
         plugin
-            .refuse(Refused {
+            .stopped(Stopped {
                 site: Site { function: 0, pc: 0 },
-                refusal: Refusal::Access,
+                stop: Stop::Access,
             })
             .is_err()
     );
@@ -372,64 +371,12 @@ fn chaining_with_the_core_no_op_decides_what_the_price_alone_decides() {
     assert!(!chain.admits_opcode(Opcode::Nop));
     assert!(
         chain
-            .refuse(Refused {
+            .stopped(Stopped {
                 site: Site { function: 0, pc: 0 },
-                refusal: Refusal::Opcode,
+                stop: Stop::Opcode,
             })
             .is_err()
     );
-}
-
-#[test]
-fn every_price_is_named_by_a_long_flag() {
-    let options = CostOptions::try_parse_from([
-        "cost",
-        "--cost-entry=1",
-        "--cost-scalar=2",
-        "--cost-memory=3",
-        "--cost-float=4",
-        "--cost-division=5",
-        "--cost-atomic=6",
-        "--cost-vector=7",
-        "--cost-call=8",
-        "--cost-control=9",
-        "--cost-access-byte=10",
-        "--cost-write=11",
-        "--cost-depth=12",
-        "--cost-budget=13",
-        "--cost-unmetered=true",
-    ])
-    .expect("every price parses from its own flag");
-
-    assert_eq!(options.entry_price, 1);
-    assert_eq!(options.scalar_price, 2);
-    assert_eq!(options.memory_price, 3);
-    assert_eq!(options.float_price, 4);
-    assert_eq!(options.division_price, 5);
-    assert_eq!(options.atomic_price, 6);
-    assert_eq!(options.vector_price, 7);
-    assert_eq!(options.call_price, 8);
-    assert_eq!(options.control_price, 9);
-    assert_eq!(options.access_byte_price, 10);
-    assert_eq!(options.write_price, 11);
-    assert_eq!(options.depth_price, 12);
-    assert_eq!(options.budget, Some(13));
-    assert!(options.unmetered);
-}
-
-#[test]
-fn a_price_is_named_by_the_environment_or_falls_back_to_its_default() {
-    let variable = "POLYTIME_COST_BUDGET";
-
-    unsafe { ::std::env::set_var(variable, "77") };
-    let named = CostOptions::try_parse_from(["cost"])
-        .expect("a price the environment names parses");
-    assert_eq!(named.budget, Some(77));
-
-    unsafe { ::std::env::remove_var(variable) };
-    let unnamed = CostOptions::try_parse_from(["cost"])
-        .expect("a price nothing names falls back to its default");
-    assert_eq!(unnamed, CostOptions::default());
 }
 
 #[test]
@@ -455,5 +402,5 @@ fn packet_and_private_operations_enforce_the_configured_budget() {
     assert_eq!(plugin.spent(), 34);
     assert!(!plugin.admits_opcode(Opcode::PacketDataEnd));
     assert_eq!(plugin.spent(), 41);
-    assert_eq!(plugin.refusal(), Some(CostRefusal::Budget(41)));
+    assert_eq!(plugin.cause(), Some(CostCause::Budget(41)));
 }

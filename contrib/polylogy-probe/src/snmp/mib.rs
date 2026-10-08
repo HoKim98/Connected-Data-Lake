@@ -24,7 +24,7 @@ use crate::consts::snmp::mib::{
 };
 
 /// SNMPv2-MIB `system`.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct System {
     pub descr: Option<String>,
     pub object_id: Option<String>,
@@ -36,7 +36,7 @@ pub struct System {
 }
 
 /// One IF-MIB row joined with its ifX row.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Interface {
     pub index: u32,
     pub descr: Option<String>,
@@ -52,7 +52,7 @@ pub struct Interface {
 }
 
 /// One LLDP local port.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LldpLocalPort {
     pub number: u32,
     pub id_subtype: Option<i64>,
@@ -61,7 +61,7 @@ pub struct LldpLocalPort {
 }
 
 /// The LLDP identity the agent advertises.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LldpLocal {
     pub chassis_subtype: Option<i64>,
     pub chassis_id: Option<String>,
@@ -70,7 +70,7 @@ pub struct LldpLocal {
 }
 
 /// One LLDP neighbour seen on a local port.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LldpRemote {
     pub local_port: u32,
     pub index: u32,
@@ -86,7 +86,7 @@ pub struct LldpRemote {
 }
 
 /// One forwarding database entry.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FdbEntry {
     /// The filtering database (VLAN) of a Q-BRIDGE entry.
     pub fdb: Option<u32>,
@@ -99,7 +99,7 @@ pub struct FdbEntry {
 }
 
 /// One ENTITY-MIB physical entity.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Entity {
     pub index: u32,
     pub descr: Option<String>,
@@ -115,7 +115,7 @@ pub struct Entity {
 }
 
 /// One IPv4 address the agent holds.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Address {
     pub address: Ipv4Addr,
     pub if_index: Option<u32>,
@@ -123,7 +123,7 @@ pub struct Address {
 }
 
 /// One IPv4 neighbour the agent resolved.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Neighbour {
     pub if_index: u32,
     pub address: Ipv4Addr,
@@ -131,7 +131,7 @@ pub struct Neighbour {
 }
 
 /// One IPv4 route with a next hop.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Route {
     pub destination: Ipv4Addr,
     pub prefix: u8,
@@ -140,7 +140,7 @@ pub struct Route {
 }
 
 /// Timing of one walk.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WalkTime {
     pub mib: String,
     pub rows: u64,
@@ -148,7 +148,7 @@ pub struct WalkTime {
 }
 
 /// Everything one agent answers.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Agent {
     pub address: Ipv4Addr,
     pub community: String,
@@ -201,8 +201,8 @@ pub fn mac(bytes: &[u8]) -> String {
     out
 }
 
-/// Text for an identifier that may be printable or binary: printable octets
-/// stay text and everything else becomes colon hex.
+/// Text for a printable or binary identifier: printable octets stay text and
+/// everything else becomes colon hex.
 pub fn id_text(value: &Value) -> Option<String> {
     let bytes = value.as_bytes()?;
     if !bytes.is_empty()
@@ -701,7 +701,7 @@ impl Agent {
         }
     }
 
-    /// Every IPv4 address the walk shows this device can be reached at.
+    /// Every IPv4 address the walk reaches this device at.
     pub fn reachable(&self) -> Vec<Ipv4Addr> {
         let mut out = Vec::new();
         for address in self

@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -28,10 +27,12 @@ default = []
 # SNMPv2c over the core's UDP socket operations.
 snmp = ["wasm-direct-core/builtins-socket"]
 std = [
+    "base64/std",
     "polylogy-graph/std",
     "serde/std",
     "serde-json/std",
     "wasm-direct-core/std",
+    "wasm-direct-tls/std",
 ]
 # The works (`discover`, `status`, `network`) read one optional JSON request
 # from standard input and answer on standard output; a cdylib build of the
@@ -39,6 +40,7 @@ std = [
 works = ["wasm-direct-core/builtins-pipe", "wasm-direct-core/macros"]
 
 [dependencies]
+base64 = { workspace = true, features = ["alloc"] }
 polylogy-graph = { workspace = true }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }
@@ -49,3 +51,5 @@ wasm-direct-core = { workspace = true, features = [
     "builtins-time",
     "serde-json",
 ] }
+# The https client of the Kubernetes API reads.
+wasm-direct-tls = { workspace = true }

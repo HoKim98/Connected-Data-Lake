@@ -1,10 +1,17 @@
+WITH
+  RawData AS (
+    SELECT *,
+      -- Classify
+      UNNEST(REGEXP_EXTRACT(
+        __filepath,
+        '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(?:-s([0-9]+))?.json$',
+        ['scenario', 'kind', 'duration', 'concurrency', 'object_size']
+      ))
+    FROM read_csv_auto('benchmark/table/outputs-results-20260404.csv')
+  )
 SELECT
   -- Classify
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.json$', 1) AS scenario,
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.json$', 2) AS kind,
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.json$', 3) AS duration,
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.json$', 4) AS concurrency,
-  REGEXP_EXTRACT(__filepath, '/([a-z]+)-([a-z]+)-d([0-9]+)-c([0-9]+)(-s([0-9]+))?.json$', 6) AS object_size,
+  scenario, kind, duration, concurrency, object_size,
   -- Throughput (Bytes)
     -- Basic Statistics
     COUNT(operations_throughput_bytes) AS throughput_bytes_count,
@@ -65,6 +72,6 @@ SELECT
     -- Expr: mean +/- (1.96 * (stddev / sqrt(count)))
     AVG(operations_single_sized_requests_dur_99_millis) - (1.96 * (STDDEV_SAMP(operations_single_sized_requests_dur_99_millis) / SQRT(COUNT(operations_single_sized_requests_dur_99_millis)))) AS latency_p99_ci95_lower,
     AVG(operations_single_sized_requests_dur_99_millis) + (1.96 * (STDDEV_SAMP(operations_single_sized_requests_dur_99_millis) / SQRT(COUNT(operations_single_sized_requests_dur_99_millis)))) AS latency_p99_ci95_upper
-FROM read_csv_auto('benchmark/table/outputs-results-20260404.csv')
+FROM RawData
 GROUP BY scenario, kind, duration, concurrency, object_size
 ORDER BY scenario, kind, duration, concurrency, object_size

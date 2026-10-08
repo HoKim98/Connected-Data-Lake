@@ -1,22 +1,22 @@
 //! One C or C++ function, lowered into one record.
 //!
 //! This module is the spelling layer and the frame: every PolyASM
-//! instruction this frontend can emit is emitted from exactly one method
-//! here, so the operand order of a schema is written down once and a reader
+//! instruction this frontend emits is emitted from exactly one method here,
+//! so the operand order of a schema is written down once and a reader
 //! checking it against the specification has one place to look.
-//! [`super::stmt`] and [`super::expr`] decide *what* to emit and never *how*.
+//! [`super::stmt`] and [`super::expr`] decide *what* to emit and leave *how*
+//! to this module.
 //!
-//! # The prologue is staged, not predicted
+//! # The prologue is staged rather than predicted
 //!
-//! A record's frame is not known until its last local is seen, and its
-//! saved-register mask is not known until its last local is given a
-//! home, but both belong at the top of the record. Rather than emit
-//! placeholders and hope the count is right, the body is lowered first and
-//! the prologue is handed to
+//! A record's frame is known once its last local is seen, and its
+//! saved-register mask once its last local is given a home, yet both belong
+//! at the top of the record. Rather than emit placeholders and hope the count
+//! is right, the body is lowered first and the prologue is handed to
 //! [`::polyasm_format::ir::Program::stage`] at index zero once it is known.
-//! Nothing moves until [`::polyasm_format::ir::Program::commit`], which the
-//! unit calls once when every record is finished, and which repairs every
-//! step index and every [`Step::target`] the insertions displaced.
+//! Everything stays in place until [`::polyasm_format::ir::Program::commit`],
+//! which the unit calls once when every record is finished, and which repairs
+//! every step index and every [`Step::target`] the insertions displaced.
 //!
 //! This is the trait's own staged-insertion machinery used for the thing it
 //! is designed for, and it is why a record that needs no frame carries no
@@ -195,11 +195,11 @@ impl<'a, 'u> Body<'a, 'u> {
 
     /// Collects every declaration whose address this body takes.
     ///
-    /// A C object whose address is never taken can live in a register for
-    /// the whole of a record; one whose address is taken has to be
-    /// addressable, and no amount of later analysis can undo that. Reading
-    /// it in one pass before anything is emitted is what lets the decision
-    /// be made once, at the declaration, rather than revisited at every use.
+    /// A C object whose address stays untaken lives in a register for the
+    /// whole of a record; one whose address is taken stays addressable, and
+    /// later analysis leaves that as it is. Reading it in one pass before
+    /// anything is emitted is what lets the decision be made once, at the
+    /// declaration, rather than revisited at every use.
     fn mark_escaping(&mut self, cursor: Cursor) {
         if self.lowering.unit.kind(cursor) == CursorKind::UnaryOperator
             && self.lowering.unit.unary_operator(cursor)
@@ -225,10 +225,10 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Answers whether one sub-tree reaches a call.
     ///
     /// Asked before anything is emitted, because whether a record calls
-    /// decides where its locals live: a record that calls has to keep them
-    /// in the bank PolyASM's frame-save spellings can preserve, and a record
-    /// that does not may keep them in the cheaper caller-saved registers and
-    /// pay for no save at all.
+    /// decides where its locals live: a record that calls keeps them in the
+    /// bank PolyASM's frame-save spellings preserve, and a call-free record
+    /// keeps them in the cheaper caller-saved registers and pays for no save
+    /// at all.
     #[must_use]
     pub fn reaches_call(&self, cursor: Cursor) -> bool {
         if self.lowering.unit.kind(cursor) == CursorKind::CallExpr {
@@ -265,11 +265,12 @@ impl<'a, 'u> Body<'a, 'u> {
 
     /// Answers one expression with every transparent wrapper removed.
     ///
-    /// A parenthesis and an implicit conversion clang did not name are both
-    /// one child deep and change nothing about which object is named, so a
+    /// A parenthesis and an implicit conversion clang left unnamed are both one
+    /// child deep and change nothing about which object is named, so a
     /// question about *what* is named looks through them; a question about
-    /// what *type* is answered does not, and that is why this is a separate
-    /// method rather than something the expression lowering does everywhere.
+    /// what *type* is answered stops at them, and that is why this is a
+    /// separate method rather than something the expression lowering does
+    /// everywhere.
     #[must_use]
     pub fn strip(&self, cursor: Cursor) -> Cursor {
         let mut carried = cursor;
@@ -291,9 +292,9 @@ impl<'a, 'u> Body<'a, 'u> {
 
     /// Answers whether this record needs a frame at all.
     ///
-    /// One that neither places an object nor calls does not: it has nothing
-    /// to spill and no return address to keep, so it allocates nothing and
-    /// pushes nothing.
+    /// One that places zero objects and makes zero calls goes without: it has
+    /// nothing to spill and no return address to keep, so it allocates nothing
+    /// and pushes nothing.
     #[inline]
     #[must_use]
     pub const fn framed(&self) -> bool {
@@ -302,11 +303,10 @@ impl<'a, 'u> Body<'a, 'u> {
 
     /// Emits the single exit every `return` in the body branches to.
     ///
-    /// One landing for every `return`, so the frame teardown
-    /// and the register restore are written once however many returns the
-    /// body has. That is also why the returns are collected during lowering
-    /// and retargeted here: their destination does not exist until the body
-    /// is finished.
+    /// One landing for every `return`, so the frame teardown and the register
+    /// restore are written once however many returns the body has. That is
+    /// also why the returns are collected during lowering and retargeted here:
+    /// their destination exists once the body is finished.
     ///
     /// The frame is emitted only when one is actually taken, so a body whose
     /// locals all stayed in registers pays no prologue and no epilogue.
@@ -350,8 +350,8 @@ impl<'a, 'u> Body<'a, 'u> {
         let framed = self.framed();
         let mask = self.registers.saved_mask();
         let frame = self.frame.bytes();
-        if framed {
-            if Program::stage(
+        if framed
+            && Program::stage(
                 &mut self.lowering.ir,
                 IrSite {
                     record: ordinal,
@@ -360,12 +360,11 @@ impl<'a, 'u> Body<'a, 'u> {
                 &OpCode::PushFrame(carried::PushFrame {}),
             )
             .is_err()
-            {
-                bail!(Other, "a frame entry could not be staged")
-            }
+        {
+            bail!(Other, "a frame entry stops at staging")
         }
-        if self.registers.saves() {
-            if Program::stage(
+        if self.registers.saves()
+            && Program::stage(
                 &mut self.lowering.ir,
                 IrSite {
                     record: ordinal,
@@ -377,12 +376,11 @@ impl<'a, 'u> Body<'a, 'u> {
                 }),
             )
             .is_err()
-            {
-                bail!(Other, "a saved-register entry could not be staged")
-            }
+        {
+            bail!(Other, "a saved-register entry stops at staging")
         }
-        if framed {
-            if Program::stage(
+        if framed
+            && Program::stage(
                 &mut self.lowering.ir,
                 IrSite {
                     record: ordinal,
@@ -391,20 +389,19 @@ impl<'a, 'u> Body<'a, 'u> {
                 &OpCode::StackAlloc32(carried::StackAlloc32 { word: frame }),
             )
             .is_err()
-            {
-                bail!(Other, "a stack allocation could not be staged")
-            }
+        {
+            bail!(Other, "a stack allocation stops at staging")
         }
         Ok(())
     }
 
     /// Resolves every forward `goto` once the whole body is walked.
     ///
-    /// Deferred because a `goto` may name a label that appears later, so the
-    /// target is unknown when the branch is emitted. A label the body never
-    /// declares is refused here rather than left as a branch to nowhere,
-    /// and the site is carried alongside so the diagnostic names the `goto`
-    /// and not the end of the function.
+    /// Deferred because a `goto` names a label that appears later at times, so
+    /// the target is unknown when the branch is emitted. A label the body
+    /// leaves undeclared stops the translation here rather than becoming a
+    /// branch to nowhere, and the site is carried alongside so the diagnostic
+    /// names the `goto` rather than the end of the function.
     fn settle_gotos(&mut self) -> Result<()> {
         for (name, index, site) in ::core::mem::take(&mut self.gotos) {
             let Some(target) = self.labels.get(&name).copied() else {
@@ -422,11 +419,11 @@ impl<'a, 'u> Body<'a, 'u> {
 
     /// Turns every transfer that reaches the step after it into a `Nop`.
     ///
-    /// Emission runs forward and cannot know that the step a branch is aimed at
-    /// will turn out to be the one after it, the `return` that closes a body
-    /// reaches the epilogue, and the epilogue is what follows it. This is the
-    /// one peephole that removes them, and it rewrites rather than deletes
-    /// because deleting would move every index and every target in the record.
+    /// Emission runs forward and learns late that the step a branch is aimed
+    /// at is the one after it: the `return` that closes a body reaches the
+    /// epilogue, and the epilogue is what follows it. This is the one peephole
+    /// that removes them, and it rewrites rather than deletes because deleting
+    /// would move every index and every target in the record.
     fn settle_transfers(&mut self) -> Result<()> {
         let ordinal = self.lowering.ir.records().saturating_sub(1);
         let steps = self.lowering.ir.length(ordinal);
@@ -502,13 +499,13 @@ impl<'a, 'u> Body<'a, 'u> {
 
     /// Moves one argument from the register it arrived in to its local's home.
     ///
-    /// The move is emitted even when the two are the same register, because the
-    /// argument registers are reused as temporaries later in the body: leaving
-    /// a parameter in its arrival register would let the first expression
-    /// that needs a temporary overwrite it.
+    /// The move is emitted even when the two are the same register, because
+    /// the argument registers are reused as temporaries later in the body:
+    /// leaving a parameter in its arrival register would let the first
+    /// expression that needs a temporary overwrite it.
     ///
-    /// The bank is chosen from the local's own scalar type, not from the
-    /// argument position, since the two banks number their argument
+    /// The bank is chosen from the local's own scalar type rather than from
+    /// the argument position, since the two banks number their argument
     /// registers separately.
     fn settle_parameter(
         &mut self,
@@ -655,9 +652,9 @@ impl<'a, 'u> Body<'a, 'u> {
     ///
     /// This is how a forward branch gets its destination: the step is emitted
     /// with a placeholder and rewritten once the target is known. It goes
-    /// through `replace_step`, which cannot change the step count, so every
-    /// index handed out stays valid, staging an insertion here would
-    /// invalidate the very indices being repaired.
+    /// through `replace_step`, which keeps the step count, so every index
+    /// handed out stays valid; staging an insertion here would invalidate the
+    /// very indices being repaired.
     fn rewrite_nop(&mut self, index: u32) -> Result<()> {
         let ordinal = self.lowering.ir.records().saturating_sub(1);
         if Program::replace(
@@ -733,8 +730,8 @@ impl<'a, 'u> Body<'a, 'u> {
     /// Materialises one integer constant into a register.
     ///
     /// The narrowest spelling that carries the value, because the width of
-    /// the spelling is what the operand costs and nothing downstream can
-    /// narrow it afterwards without knowing the value again.
+    /// the spelling is what the operand costs and a later stage narrows it
+    /// only by knowing the value again.
     ///
     /// # Errors
     ///

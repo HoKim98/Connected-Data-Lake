@@ -80,16 +80,16 @@ The value keeps the `ErrorKind`, and the words of the failure go to the log
 of `wasm-direct-core`: `tracing` when that feature is on, `stderr` on a `std`
 build.
 
-| Kind                | Failure                                                                                                                                        |
-| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| `InvalidInput`      | A `DISPLAY` outside `HOST:N` / `:N`, a screen number past the server's screens, a short frame, an X11 error reply                              |
-| `NotFound`          | A display host outside loopback, dotted quads and `/etc/hosts`                                                                                 |
-| `ConnectionRefused` | A failed connect (with the `ssh -Y -C` and `-listen tcp` hint), and every setup failure of `Session::open` (with the `Display::describe` line) |
-| `PermissionDenied`  | `Conn::setup` on a server that asks for further authentication                                                                                 |
-| `ConnectionAborted` | The X server closed the connection                                                                                                             |
-| `UnexpectedEof`     | A short X11 packet                                                                                                                             |
-| `WriteZero`         | A send that delivered part of the output buffer                                                                                                |
-| `Unsupported`       | A server whose visuals and pixmap formats lie outside TrueColor at 16, 24 or 32 bits                                                           |
+| Kind                | Failure                                                                                                                                     |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `InvalidInput`      | A `DISPLAY` outside `HOST:N` / `:N`, a screen number past the server's screens, a short frame, an X11 error reply                           |
+| `NotFound`          | A display host outside loopback, dotted quads and `/etc/hosts`                                                                              |
+| `NotConnected`      | A failed connect (with the `ssh -Y -C` or unix-socket hint), and every setup failure of `Session::open` (with the `Display::describe` line) |
+| `PermissionDenied`  | `Conn::setup` on a server that asks for further authentication                                                                              |
+| `ConnectionAborted` | The X server closed the connection, or answered the setup with `Failed`                                                                     |
+| `UnexpectedEof`     | A short X11 packet                                                                                                                          |
+| `WriteZero`         | A send that delivered part of the output buffer                                                                                             |
+| `Unsupported`       | A server whose visuals and pixmap formats lie outside TrueColor at 16, 24 or 32 bits                                                        |
 
 ## Frame transport
 

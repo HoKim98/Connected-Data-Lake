@@ -375,10 +375,6 @@ pub struct NativeWork {
     vtable: NativeWorkVTable,
     /// The loaded object this work's guest runs in, kept standing until it
     /// is dropped.
-    #[expect(
-        dead_code,
-        reason = "the field is held for its `Drop` and no code reads it"
-    )]
     module: NativeWorkModule,
     /// What this work's guest runs against, kept standing until it is dropped.
     ///

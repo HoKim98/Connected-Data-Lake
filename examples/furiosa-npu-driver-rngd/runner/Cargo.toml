@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -21,6 +20,7 @@ workspace = true
 clap = { workspace = true, features = [
     "color",
     "derive",
+    "env",
     "error-context",
     "help",
     "std",

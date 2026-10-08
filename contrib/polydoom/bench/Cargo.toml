@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -23,6 +22,13 @@ workspace = true
 default = []
 
 [dependencies]
+clap = { workspace = true, features = [
+    "derive",
+    "error-context",
+    "help",
+    "std",
+    "usage",
+] }
 polydoom-engine = { workspace = true }
 polydoom-pure = { workspace = true }
 # `std` owns `panic_impl` and the global allocator of this executable.

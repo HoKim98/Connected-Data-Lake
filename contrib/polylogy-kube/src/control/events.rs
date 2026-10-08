@@ -1,7 +1,7 @@
 //! `v1` Events the controllers write, folded by object, reason and message,
 //! and kept for one hour after their last occurrence.
 
-use alloc::{format, string::ToString, vec::Vec};
+use alloc::{format, vec::Vec};
 
 use serde_json::{Value, json};
 
@@ -73,7 +73,7 @@ pub async fn record(
         "lastTimestamp": stamp,
         "count": 1,
     });
-    store.put(&store::key("events", namespace, &name.to_string()), event);
+    store.put(&store::key("events", namespace, &name), event);
     Ok(())
 }
 

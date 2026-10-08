@@ -28,7 +28,7 @@ PASSES=(
     printf '\n' >&2
     printf 'Every argument names a crate directory holding a `src`, which\n' >&2
     printf '`check.sh` reads. The other passes name their own scope and take\n' >&2
-    printf 'no argument.\n' >&2
+    printf 'zero arguments.\n' >&2
     printf '\n' >&2
     printf 'Examples:\n' >&2
     printf '  %s crates/wasm-direct crates/cdl\n' "$0" >&2

@@ -34,7 +34,7 @@ class OpenAIError(Exception):
 
 
 class APIError(OpenAIError):
-    """A request that ended without an answer."""
+    """A request that ended in an error."""
 
     def __init__(self, message, request=None, *, body=None):
         super().__init__(message)
@@ -44,7 +44,7 @@ class APIError(OpenAIError):
 
 
 class APIConnectionError(APIError):
-    """A request that reached no server."""
+    """A request whose connection failed."""
 
     def __init__(self, *, message="Connection error.", request=None):
         super().__init__(message, request)

@@ -1,7 +1,13 @@
 //! Closed numeric eDMA/ePipe and wasm-direct syscall namespace.
 
-pub use crate::consts::syscall::DESCRIPTORS;
-use crate::executable::{AbiParam, ScalarType};
+pub use crate::consts::{
+    runtime::{
+        EPIPE_RUN_HOST_SYMBOL, WORK_ABORT_SYMBOL, WORK_READ_SYMBOL,
+        WORK_WAKE_CURRENT_SYMBOL, WORK_WAKE_SYMBOL,
+    },
+    syscall::DESCRIPTORS,
+};
+use crate::executable::{AbiParam, Opcode, ScalarType};
 
 crate::stable_enum! {
     /// A stable host operation embedded directly in PolyASM/native
@@ -218,7 +224,6 @@ impl Descriptor {
     }
 }
 
-
 /// Returns a descriptor by execution-authoritative numeric ID.
 #[inline]
 pub fn by_id(id: u8) -> Option<&'static Descriptor> {
@@ -312,4 +317,22 @@ pub fn compiler_by_name(name: &str) -> Option<&'static Descriptor> {
     DESCRIPTORS
         .iter()
         .find(|descriptor| descriptor.name == name)
+}
+
+/// Returns the dedicated instruction one imported runtime builtin selects.
+///
+/// These builtins carry no syscall descriptor and leave no imported record:
+/// a frontend selects the typed opcode at the call, so the executable holds
+/// the operation and its named registers and no raw syscall byte beside it.
+/// Every frontend reads this one table, so the five names stand once.
+#[inline]
+pub fn dedicated_by_name(name: &str) -> Option<Opcode> {
+    match name {
+        EPIPE_RUN_HOST_SYMBOL => Some(Opcode::EpipeRunHost),
+        WORK_ABORT_SYMBOL => Some(Opcode::RuntimeWorkAbort),
+        WORK_READ_SYMBOL => Some(Opcode::RuntimeWorkRead),
+        WORK_WAKE_CURRENT_SYMBOL => Some(Opcode::RuntimeWorkWakeCurrent),
+        WORK_WAKE_SYMBOL => Some(Opcode::RuntimeWorkWake),
+        _ => None,
+    }
 }

@@ -28,7 +28,7 @@ mod x509;
 
 pub use self::{
     client::{
-        Credentials, Request, Response, request, request_public,
+        Credentials, Halt, Request, Response, request, request_public,
         request_with_credentials, websocket_with_credentials,
     },
     dns::resolve,

@@ -10,7 +10,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
-    ffi::{CString, OsStr},
+    ffi::{CString, OsStr, OsString},
     fmt::Write as _,
     fs::{self, File, OpenOptions},
     io::{self, BufReader, BufWriter, Read, Write},
@@ -26,59 +26,45 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        atomic::{AtomicBool, AtomicI32, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicI32, Ordering},
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-const EXPERIMENT_NAME: &str = "V24 Rust guest capability fail-closed campaign";
-const RESULT_CSV: &str = "epipe_capability_campaign.csv";
-const PROVENANCE: &str = "epipe_capability_campaign.provenance.txt";
-const SOURCE_MANIFEST: &str = "epipe_capability_campaign.sources.sha256";
-const SOURCE_MANIFEST_FINISHED: &str =
-    "epipe_capability_campaign.sources.finished.sha256";
-const SOURCE_SNAPSHOT: &str = "epipe_capability_campaign.sources.snapshot";
-const LOCAL_PATH_CLOSURE: &str =
-    "epipe_capability_campaign.local-path-closure.csv";
-const LOCAL_PATH_CLOSURE_FINISHED: &str =
-    "epipe_capability_campaign.local-path-closure.finished.csv";
-const LOG_DIRECTORY: &str = "epipe_capability_campaign.logs";
-const ARTIFACT_DIRECTORY: &str = "epipe_capability_campaign.artifacts";
-const EVENTS_LOG: &str = "epipe_capability_campaign.events.log";
-const SELF_SOURCE_RELATIVE: &str =
-    "examples/cxl-experiments/runner/src/bin/epipe_capability_campaign.rs";
-const REQUIRED_RUNNER_PACKAGE: &str = "demo-cxl-guest-runner";
-const REQUIRED_RUNNER_ARTIFACT: &str = "cxl-guest-runner";
-const REQUIRED_GUEST_PACKAGE: &str = "demo-epipe-guest";
-const REQUIRED_GUEST_ARTIFACT: &str = "demo_epipe_guest.wasm";
-const REQUIRED_GUEST_MANIFEST: &str = "contrib/demo-epipe-guest/Cargo.toml";
-const REQUIRED_GUEST_SOURCE: &str = "contrib/demo-epipe-guest/src/lib.rs";
-const LEGACY_GUEST_ROOT: &str = "contrib/demo-cxl-guest";
-const MAX_SINGLE_TIMEOUT_MS: u64 = 29 * 60 * 1_000;
-const MAX_CLEANUP_INTERVAL_MS: u64 = 60 * 1_000;
-const MAX_PROGRESS_INTERVAL_MS: u64 = 30 * 60 * 1_000;
-const POSITIVE_PAIR_CLEANUP_PHASES: u64 = 5;
-const SINGLE_GROUP_CLEANUP_PHASES: u64 = 3;
-const EMBEDDED_SELF_SOURCE: &[u8] =
-    include_bytes!("epipe_capability_campaign.rs");
+use clap::Parser;
+use wasm_direct_core::primitive::U64Primitive;
+use wasm_direct_example_cxl_experiments::{
+    Fold, build_variable_names,
+    consts::capability::{
+        ACTIVE_GROUP_SLOTS, ARTIFACT_DIRECTORY, BUILD_OVERRIDE_VARIABLES,
+        DROP_CLEANUP_GRACE, DROP_CLEANUP_POLL, EVENTS_LOG, EXPERIMENT_NAME,
+        LEGACY_GUEST_ROOT, LOCAL_PATH_CLOSURE, LOCAL_PATH_CLOSURE_FINISHED,
+        LOG_DIRECTORY, MAX_CLEANUP_INTERVAL_MS, MAX_PROGRESS_INTERVAL_MS,
+        MAX_SINGLE_TIMEOUT_MS, NATIVE_TOOL_STEMS, POSITIVE_PAIR_CLEANUP_PHASES,
+        PROVENANCE, REJECTION_MARKER, REQUIRED_GUEST_ARTIFACT,
+        REQUIRED_GUEST_MANIFEST, REQUIRED_GUEST_PACKAGE, REQUIRED_GUEST_SOURCE,
+        REQUIRED_RUNNER_ARTIFACT, REQUIRED_RUNNER_PACKAGE, RESULT_CSV,
+        SELF_SOURCE_RELATIVE, SINGLE_GROUP_CLEANUP_PHASES, SOURCE_MANIFEST,
+        SOURCE_MANIFEST_FINISHED, SOURCE_SNAPSHOT, TERMINAL_MARKER,
+    },
+    sha256_hex, sha256_read,
+};
 
 type AnyResult<T> = Result<T, Box<dyn ::std::error::Error + Send + Sync>>;
 
 fn main() {
     if let Err(error) = real_main() {
-        eprintln!("epipe-capability-campaign: {error}");
+        ::wasm_direct_core::tracing::warn!(
+            "epipe-capability-campaign: {error}"
+        );
         ::std::process::exit(2);
     }
 }
 
 fn real_main() -> AnyResult<()> {
-    let args = Args::parse(wasm_direct_example_base::arguments_os().skip(1))?;
-    if args.help {
-        print_help();
-        return Ok(());
-    }
+    let args = Args::parse();
     enable_child_subreaper()?;
     install_cleanup_signal_handlers()?;
     let config = Config::resolve(args)?;
@@ -91,7 +77,7 @@ fn real_main() -> AnyResult<()> {
         );
     }
     if failed == 0 {
-        println!(
+        ::wasm_direct_core::tracing::info!(
             "V24 {} PASS: positive stream completed and all 13 isolated negatives returned their expected typed errors.",
             campaign.config.evidence_class.as_str(),
         );
@@ -105,190 +91,230 @@ fn real_main() -> AnyResult<()> {
     }
 }
 
-fn print_help() {
-    println!(
-        r#"Usage: epipe-capability-campaign --output PATH [OPTIONS]
-
-Artifact and build paths:
-  --repo PATH                 Repository root (default: current directory)
-  --output PATH               New, non-existing result directory (required)
-  --work-dir PATH             Transient backing-file directory (default: OUTPUT/work)
-  --target-dir PATH           New Cargo target directory (default: OUTPUT/fresh-build-target)
-  --runner PATH               Legacy prebuilt path (rejected by the final campaign)
-  --wasm-guest PATH           Legacy prebuilt path (rejected by the final campaign)
-  --wasm-aot PATH             Legacy prebuilt path (rejected by the final campaign)
-  --build                     Required: build runner and guest from the captured source
-  --cargo PATH                Cargo executable (default: cargo)
-  --runner-package NAME       Exact runner package (required: demo-cxl-guest-runner)
-  --guest-package NAME        Exact scalar guest package (required: demo-epipe-guest)
-  --runner-artifact NAME      Exact runner artifact (required: cxl-guest-runner)
-  --guest-artifact NAME       Exact scalar guest artifact (required: demo_epipe_guest.wasm)
-  --source-path PATH          Source file/tree to snapshot; repeatable
-  --evidence-class CLASS      Required: smoke or final; smoke is never final evidence
-
-Experimental configuration:
-  --stream-bytes SIZE         Deterministic input length (default: 16MiB)
-  --payload-seed INTEGER      SplitMix64 seed, decimal or 0x-prefixed
-  --region-bytes SIZE         Size normalized to power of two and host-page minimum
-  --chunk-bytes SIZE          Power-of-two chunk size (default: 64KiB)
-  --capacity INTEGER          Ring/window/application credit capacity
-  --pool-min-chunks INTEGER   Minimum pool chunks (default: 8)
-  --capability INTEGER        Granted capability id (default: 24)
-  --fold fnv|crc32c           Payload fold (default: crc32c)
-  --case-timeout-ms INTEGER   Per-case wall timeout, at most 1740000 (default: 60000)
-  --peer-timeout-ms INTEGER   Protocol wait budget, at most 1740000 (default: 10000)
-  --kill-grace-ms INTEGER     TERM/KILL grace, at most 60000 (default: 5000)
-  --poll-ms INTEGER           Child poll interval, at most 60000 (default: 5)
-  --build-timeout-ms INTEGER  Per build/AOT timeout, at most 1740000 (default: 1740000)
-  --cpu-set LIST              Child affinity, e.g. 10,11 or 0-3; 'none' inherits
-
-SIZE accepts an integer optionally followed by B, KiB, MiB, GiB, TiB, or their
-single-letter IEC forms. Payload and region sizes have no compiled experimental
-ceiling. Individual case, peer, and build waits are capped at 1740 seconds so
-every command yields before the campaign's 30-minute progress check; configured
-TERM/KILL cleanup phases are included in the total supervised wall budget.
-"#
-    );
-}
-
-#[derive(Debug, Default)]
+/// Command line of the capability campaign.
+#[derive(Debug, Parser)]
+#[command(
+    name = "epipe-capability-campaign",
+    about = "Fail-closed capability campaign for the WebAssembly ePipe path",
+    after_help = "SIZE accepts an integer optionally followed by B, KiB, MiB, GiB, TiB, or their \
+single-letter IEC forms. Payload and region sizes take any runtime value. \
+Individual case, peer, and build waits are capped at 1740 seconds so \
+every command yields before the campaign's 30-minute progress check; configured \
+TERM/KILL cleanup phases are included in the total supervised wall budget."
+)]
 struct Args {
-    help: bool,
+    /// Required: build runner and guest from the captured source.
+    #[arg(long, help_heading = "Artifact and build paths")]
     build: bool,
+    /// Repository root (default: current directory).
+    #[arg(long, help_heading = "Artifact and build paths")]
     repo: Option<PathBuf>,
+    /// New, non-existing result directory (required).
+    #[arg(long, help_heading = "Artifact and build paths")]
     output: Option<PathBuf>,
+    /// Transient backing-file directory (default: OUTPUT/work).
+    #[arg(long, help_heading = "Artifact and build paths")]
     work_dir: Option<PathBuf>,
+    /// New Cargo target directory (default: OUTPUT/fresh-build-target).
+    #[arg(long, help_heading = "Artifact and build paths")]
     target_dir: Option<PathBuf>,
+    /// Legacy prebuilt path (rejected by the final campaign).
+    #[arg(long, help_heading = "Artifact and build paths")]
     runner: Option<PathBuf>,
+    /// Legacy prebuilt path (rejected by the final campaign).
+    #[arg(long, help_heading = "Artifact and build paths")]
     wasm_guest: Option<PathBuf>,
+    /// Legacy prebuilt path (rejected by the final campaign).
+    #[arg(long, help_heading = "Artifact and build paths")]
     wasm_aot: Option<PathBuf>,
+    /// Cargo executable (default: the HOME Cargo proxy).
+    #[arg(long, help_heading = "Artifact and build paths")]
     cargo: Option<PathBuf>,
+    /// Exact runner package (required: demo-cxl-guest-runner).
+    #[arg(
+        long,
+        help_heading = "Artifact and build paths",
+        value_parser = |value: &str| nonempty("--runner-package", value.to_owned())
+    )]
     runner_package: Option<String>,
+    /// Exact scalar guest package (required: demo-epipe-guest).
+    #[arg(
+        long,
+        help_heading = "Artifact and build paths",
+        value_parser = |value: &str| nonempty("--guest-package", value.to_owned())
+    )]
     guest_package: Option<String>,
+    /// Exact runner artifact (required: cxl-guest-runner).
+    #[arg(
+        long,
+        help_heading = "Artifact and build paths",
+        value_parser = |value: &str| filename("--runner-artifact", value.to_owned())
+    )]
     runner_artifact: Option<String>,
+    /// Exact scalar guest artifact (required: demo_epipe_guest.wasm).
+    #[arg(
+        long,
+        help_heading = "Artifact and build paths",
+        value_parser = |value: &str| filename("--guest-artifact", value.to_owned())
+    )]
     guest_artifact: Option<String>,
+    /// Source file/tree to snapshot; repeatable.
+    #[arg(
+        long = "source-path",
+        value_name = "SOURCE_PATH",
+        help_heading = "Artifact and build paths"
+    )]
     source_paths: Vec<PathBuf>,
+    /// Required: smoke or final; final alone counts as final evidence.
+    #[arg(long, help_heading = "Artifact and build paths")]
     evidence_class: Option<String>,
+    /// Deterministic input length in SIZE (default: 16MiB).
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_size("--stream-bytes", value)
+    )]
     stream_bytes: Option<usize>,
+    /// SplitMix64 seed, decimal or 0x-prefixed.
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_u64("--payload-seed", value)
+    )]
     payload_seed: Option<u64>,
+    /// SIZE normalized to power of two and host-page minimum.
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_size("--region-bytes", value)
+    )]
     region_bytes: Option<usize>,
+    /// Power-of-two chunk SIZE (default: 64KiB).
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_size("--chunk-bytes", value)
+    )]
     chunk_bytes: Option<usize>,
+    /// Ring/window/application credit capacity.
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_usize("--capacity", value)
+    )]
     capacity: Option<usize>,
+    /// Minimum pool chunks (default: 8).
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_usize("--pool-min-chunks", value)
+    )]
     pool_min_chunks: Option<usize>,
+    /// Granted capability id (default: 24).
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_u64("--capability", value)
+    )]
     capability: Option<u64>,
+    /// Payload fold, fnv or crc32c (default: crc32c).
+    #[arg(long, help_heading = "Experimental configuration")]
     fold: Option<String>,
+    /// Per-case wall timeout, at most 1740000 (default: 60000).
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_u64("--case-timeout-ms", value)
+    )]
     case_timeout_ms: Option<u64>,
+    /// Protocol wait budget, at most 1740000 (default: 10000).
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_u64("--peer-timeout-ms", value)
+    )]
     peer_timeout_ms: Option<u64>,
+    /// TERM/KILL grace, at most 60000 (default: 5000).
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_u64("--kill-grace-ms", value)
+    )]
     kill_grace_ms: Option<u64>,
+    /// Child poll interval, at most 60000 (default: 5).
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_u64("--poll-ms", value)
+    )]
     poll_ms: Option<u64>,
+    /// Per build/AOT timeout, at most 1740000 (default: 1740000).
+    #[arg(
+        long,
+        help_heading = "Experimental configuration",
+        value_parser = |value: &str| parse_u64("--build-timeout-ms", value)
+    )]
     build_timeout_ms: Option<u64>,
+    /// Child affinity, e.g. 10,11 or 0-3; 'none' inherits.
+    #[arg(long, help_heading = "Experimental configuration")]
     cpu_set: Option<String>,
+    /// Home directory holding the default Cargo proxy and configuration.
+    #[arg(long, env = "HOME", hide_env_values = true)]
+    home: Option<OsString>,
+    #[command(flatten)]
+    build_variables: BuildVariables,
 }
 
-impl Args {
-    fn parse<I>(arguments: I) -> AnyResult<Self>
-    where
-        I: IntoIterator,
-        I::Item: Into<::std::ffi::OsString>,
-    {
-        let mut args = Self::default();
-        let mut iter = arguments.into_iter().map(Into::into).peekable();
-        while let Some(raw) = iter.next() {
-            let text = raw
-                .to_str()
-                .ok_or("command-line options must be valid UTF-8")?;
-            if text == "--help" || text == "-h" {
-                args.help = true;
-                continue;
-            }
-            if text == "--build" {
-                if args.build {
-                    return Err("duplicate --build".into());
-                }
-                args.build = true;
-                continue;
-            }
-            let (key, inline) = match text.split_once('=') {
-                Some((key, value)) => (key, Some(value.to_owned())),
-                None => (text, None),
-            };
-            let value = match inline {
-                Some(value) => value,
-                None => iter
-                    .next()
-                    .ok_or_else(|| format!("{key} requires a value"))?
-                    .into_string()
-                    .map_err(|_| format!("{key} value must be valid UTF-8"))?,
-            };
-            macro_rules! set_once {
-                ($field:ident, $parsed:expr) => {{
-                    if args.$field.is_some() {
-                        return Err(format!("duplicate {key}").into());
-                    }
-                    args.$field = Some($parsed);
-                }};
-            }
-            match key {
-                "--repo" => set_once!(repo, PathBuf::from(value)),
-                "--output" => set_once!(output, PathBuf::from(value)),
-                "--work-dir" => set_once!(work_dir, PathBuf::from(value)),
-                "--target-dir" => set_once!(target_dir, PathBuf::from(value)),
-                "--runner" => set_once!(runner, PathBuf::from(value)),
-                "--wasm-guest" => set_once!(wasm_guest, PathBuf::from(value)),
-                "--wasm-aot" => set_once!(wasm_aot, PathBuf::from(value)),
-                "--cargo" => set_once!(cargo, PathBuf::from(value)),
-                "--runner-package" => {
-                    set_once!(runner_package, nonempty(key, value)?)
-                }
-                "--guest-package" => {
-                    set_once!(guest_package, nonempty(key, value)?)
-                }
-                "--runner-artifact" => {
-                    set_once!(runner_artifact, filename(key, value)?)
-                }
-                "--guest-artifact" => {
-                    set_once!(guest_artifact, filename(key, value)?)
-                }
-                "--source-path" => args.source_paths.push(PathBuf::from(value)),
-                "--evidence-class" => set_once!(evidence_class, value),
-                "--stream-bytes" => {
-                    set_once!(stream_bytes, parse_size(key, &value)?)
-                }
-                "--payload-seed" => {
-                    set_once!(payload_seed, parse_u64(key, &value)?)
-                }
-                "--region-bytes" => {
-                    set_once!(region_bytes, parse_size(key, &value)?)
-                }
-                "--chunk-bytes" => {
-                    set_once!(chunk_bytes, parse_size(key, &value)?)
-                }
-                "--capacity" => set_once!(capacity, parse_usize(key, &value)?),
-                "--pool-min-chunks" => {
-                    set_once!(pool_min_chunks, parse_usize(key, &value)?)
-                }
-                "--capability" => {
-                    set_once!(capability, parse_u64(key, &value)?)
-                }
-                "--fold" => set_once!(fold, value),
-                "--case-timeout-ms" => {
-                    set_once!(case_timeout_ms, parse_u64(key, &value)?)
-                }
-                "--peer-timeout-ms" => {
-                    set_once!(peer_timeout_ms, parse_u64(key, &value)?)
-                }
-                "--kill-grace-ms" => {
-                    set_once!(kill_grace_ms, parse_u64(key, &value)?)
-                }
-                "--poll-ms" => set_once!(poll_ms, parse_u64(key, &value)?),
-                "--build-timeout-ms" => {
-                    set_once!(build_timeout_ms, parse_u64(key, &value)?)
-                }
-                "--cpu-set" => set_once!(cpu_set, value),
-                _ => return Err(format!("unknown option {key}").into()),
-            }
-        }
-        Ok(args)
+/// Build variables the audit reads that are set, each one a hidden option
+/// with its `env` name.
+#[derive(Clone, Debug, Default)]
+struct BuildVariables(Vec<(OsString, OsString)>);
+
+impl BuildVariables {
+    /// Answers the names of the set build variables.
+    fn names(&self) -> Vec<OsString> {
+        self.0.iter().map(|(name, _value)| name.clone()).collect()
+    }
+}
+
+impl ::clap::FromArgMatches for BuildVariables {
+    fn from_arg_matches(
+        matches: &::clap::ArgMatches,
+    ) -> Result<Self, ::clap::Error> {
+        Ok(Self(
+            build_variable_names()
+                .into_iter()
+                .filter_map(|name| {
+                    let value = matches.get_one::<OsString>(&name)?.clone();
+                    Some((OsString::from(name), value))
+                })
+                .collect(),
+        ))
+    }
+
+    fn update_from_arg_matches(
+        &mut self,
+        matches: &::clap::ArgMatches,
+    ) -> Result<(), ::clap::Error> {
+        *self = Self::from_arg_matches(matches)?;
+        Ok(())
+    }
+}
+
+impl ::clap::Args for BuildVariables {
+    fn augment_args(command: ::clap::Command) -> ::clap::Command {
+        command.args(build_variable_names().into_iter().map(|name| {
+            ::clap::Arg::new(name.clone())
+                .long(name.clone())
+                .env(name)
+                .hide(true)
+                .hide_env_values(true)
+                .value_parser(::clap::value_parser!(OsString))
+        }))
+    }
+
+    fn augment_args_for_update(command: ::clap::Command) -> ::clap::Command {
+        Self::augment_args(command)
     }
 }
 
@@ -406,8 +432,9 @@ struct Config {
     cpu_set: Vec<usize>,
     host_page_bytes: usize,
     inotify_watch_count_initial: usize,
-    embedded_self_source_sha256: String,
+    self_source_sha256: String,
     external_cargo_config_candidates: Vec<PathBuf>,
+    build_variable_names: Vec<OsString>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -443,12 +470,6 @@ struct ResolvedCargo {
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-enum Fold {
-    Fnv,
-    Crc32c,
-}
-
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum EvidenceClass {
     Smoke,
     Final,
@@ -479,59 +500,7 @@ impl EvidenceClass {
     }
 }
 
-impl Fold {
-    fn parse(value: &str) -> AnyResult<Self> {
-        match value {
-            "fnv" => Ok(Self::Fnv),
-            "crc32c" => Ok(Self::Crc32c),
-            _ => {
-                Err(format!("--fold must be fnv or crc32c, got {value:?}")
-                    .into())
-            }
-        }
-    }
-
-    fn as_str(self) -> &'static str {
-        match self {
-            Self::Fnv => "fnv",
-            Self::Crc32c => "crc32c",
-        }
-    }
-
-    fn seed(self) -> u64 {
-        match self {
-            Self::Fnv => 0xcbf2_9ce4_8422_2325,
-            Self::Crc32c => 0xffff_ffff,
-        }
-    }
-
-    fn update(self, mut value: u64, bytes: &[u8]) -> u64 {
-        match self {
-            Self::Fnv => {
-                for &byte in bytes {
-                    value ^= u64::from(byte);
-                    value = value.wrapping_mul(0x0000_0100_0000_01b3);
-                }
-                value
-            }
-            Self::Crc32c => {
-                let mut crc = value as u32;
-                for &byte in bytes {
-                    crc ^= u32::from(byte);
-                    for _ in 0..8 {
-                        let mask = (crc & 1).wrapping_neg();
-                        crc = (crc >> 1) ^ (0x82f6_3b78 & mask);
-                    }
-                }
-                u64::from(crc)
-            }
-        }
-    }
-}
-
-fn default_cargo_invocation_path(
-    home: Option<::std::ffi::OsString>,
-) -> AnyResult<PathBuf> {
+fn default_cargo_invocation_path(home: Option<OsString>) -> AnyResult<PathBuf> {
     let home = home.ok_or(
         "HOME is required to resolve the final Cargo proxy without PATH",
     )?;
@@ -632,11 +601,10 @@ fn checked_command_stdout(
 fn resolve_cargo_tool(
     repo: &Path,
     requested: Option<PathBuf>,
+    home: Option<OsString>,
 ) -> AnyResult<ResolvedCargo> {
     let using_default = requested.is_none();
-    let default_cargo = default_cargo_invocation_path(
-        wasm_direct_example_base::setting_os("HOME"),
-    )?;
+    let default_cargo = default_cargo_invocation_path(home)?;
     let invocation_path = match requested {
         Some(path) => make_absolute(repo, path),
         None => default_cargo.clone(),
@@ -928,14 +896,15 @@ fn validate_cargo_tool_identity(config: &Config) -> AnyResult<CargoIdentity> {
 /// [`fmt::Write`](std::fmt::Write) for [`String`] answers a `Result` whose
 /// error arm a growable buffer leaves empty, so a discarded value at every
 /// line carries no fact about the record. The one failure that reaches a sink
-/// is a [`Display`](std::fmt::Display) implementation refusing to format, and
-/// that refusal belongs in the record where whoever audits it sees it, because
-/// the bytes it would have produced are missing from the line either way.
+/// is a [`Display`](std::fmt::Display) implementation that answers an error,
+/// and that failed formatting belongs in the record where its reader sees it,
+/// because the bytes it would have produced are missing from the line either
+/// way.
 struct Dump(String);
 
 impl Dump {
-    /// Appends formatted text and closes the line, spelling a formatting
-    /// refusal in place of the bytes it costs.
+    /// Appends formatted text and closes the line, spelling a failed
+    /// formatting in place of the bytes it costs.
     fn line(&mut self, args: ::std::fmt::Arguments<'_>) {
         match self.0.write_fmt(args) {
             Ok(()) => (),
@@ -1044,16 +1013,14 @@ impl Config {
                     .into(),
             );
         }
-        validate_current_build_environment()?;
+        let build_variable_names = args.build_variables.names();
+        validate_clean_build_environment(&build_variable_names)?;
         let external_cargo_config_candidates =
-            external_cargo_config_candidates(
-                &repo,
-                wasm_direct_example_base::setting_os("HOME"),
-            )?;
+            external_cargo_config_candidates(&repo, args.home.clone())?;
         validate_absent_external_cargo_configs(
             &external_cargo_config_candidates,
         )?;
-        let resolved_cargo = resolve_cargo_tool(&repo, args.cargo)?;
+        let resolved_cargo = resolve_cargo_tool(&repo, args.cargo, args.home)?;
         if args.runner.is_some()
             || args.wasm_guest.is_some()
             || args.wasm_aot.is_some()
@@ -1183,15 +1150,7 @@ impl Config {
         validate_deadline(kill_grace, "--kill-grace-ms")?;
         validate_deadline(build_timeout, "--build-timeout-ms")?;
 
-        let embedded_self_source_sha256 = sha256_hex(EMBEDDED_SELF_SOURCE);
-        let live_self_source_sha256 =
-            hash_file(&repo.join(SELF_SOURCE_RELATIVE))?;
-        if embedded_self_source_sha256 != live_self_source_sha256 {
-            return Err(format!(
-                "campaign executable is stale: embedded source digest {embedded_self_source_sha256} != live source digest {live_self_source_sha256}; rebuild this binary"
-            )
-            .into());
-        }
+        let self_source_sha256 = hash_file(&repo.join(SELF_SOURCE_RELATIVE))?;
 
         let mut source_paths = vec![
             "Cargo.toml".into(),
@@ -1254,7 +1213,7 @@ impl Config {
             pool_min_chunks,
             capability,
             unknown_capability,
-            fold: Fold::parse(args.fold.as_deref().unwrap_or("crc32c"))?,
+            fold: args.fold.as_deref().unwrap_or("crc32c").parse()?,
             case_timeout,
             peer_timeout_ms,
             excess_wait_ms,
@@ -1264,8 +1223,9 @@ impl Config {
             cpu_set,
             host_page_bytes,
             inotify_watch_count_initial,
-            embedded_self_source_sha256,
+            self_source_sha256,
             external_cargo_config_candidates,
+            build_variable_names,
         })
     }
 }
@@ -1309,12 +1269,6 @@ where
     }
 }
 
-fn validate_current_build_environment() -> AnyResult<()> {
-    validate_clean_build_environment(
-        wasm_direct_example_base::environment().map(|(name, _value)| name),
-    )
-}
-
 fn forbidden_build_environment_names<I>(names: I) -> Vec<String>
 where
     I: IntoIterator,
@@ -1335,36 +1289,7 @@ where
 
 fn forbidden_build_environment_name(name: &OsStr) -> bool {
     let name = name.as_bytes();
-    const EXACT: &[&[u8]] = &[
-        b"RUSTFLAGS",
-        b"CARGO_ENCODED_RUSTFLAGS",
-        b"RUSTDOC",
-        b"RUSTDOCFLAGS",
-        b"CARGO_ENCODED_RUSTDOCFLAGS",
-        b"RUSTC",
-        b"RUSTC_BOOTSTRAP",
-        b"RUSTC_WRAPPER",
-        b"RUSTC_WORKSPACE_WRAPPER",
-        b"RUSTUP_HOME",
-        b"RUSTUP_TOOLCHAIN",
-        b"CARGO_INCREMENTAL",
-        b"CARGO_HOME",
-        b"CARGO_TARGET_DIR",
-        b"CARGO_BUILD_INCREMENTAL",
-        b"CARGO_BUILD_RUSTC",
-        b"CARGO_BUILD_RUSTC_WRAPPER",
-        b"CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-        b"CARGO_BUILD_RUSTDOC",
-        b"CARGO_BUILD_RUSTFLAGS",
-        b"CARGO_BUILD_RUSTDOCFLAGS",
-        b"CARGO_BUILD_TARGET",
-        b"CARGO_BUILD_TARGET_DIR",
-        b"CARGO_BUILD_BUILD_DIR",
-        b"CARGO_BUILD_DEP_INFO_BASEDIR",
-        b"CRATE_CC_NO_DEFAULTS",
-        b"CROSS_COMPILE",
-    ];
-    EXACT.contains(&name)
+    BUILD_OVERRIDE_VARIABLES.contains(&name)
         || name.starts_with(b"CARGO_PROFILE_")
         || (name.starts_with(b"CARGO_TARGET_")
             && (name.ends_with(b"_RUSTFLAGS") || name.ends_with(b"_LINKER")))
@@ -1372,27 +1297,7 @@ fn forbidden_build_environment_name(name: &OsStr) -> bool {
 }
 
 fn native_tool_override_name(name: &[u8]) -> bool {
-    const STEMS: &[&[u8]] = &[
-        b"CC",
-        b"CXX",
-        b"CPP",
-        b"AR",
-        b"RANLIB",
-        b"NM",
-        b"OBJCOPY",
-        b"OBJDUMP",
-        b"STRIP",
-        b"CFLAGS",
-        b"CXXFLAGS",
-        b"CPPFLAGS",
-        b"LDFLAGS",
-        b"ARFLAGS",
-        b"RANLIBFLAGS",
-        b"CXXSTDLIB",
-        b"NVCC",
-        b"NVFLAGS",
-    ];
-    STEMS.iter().any(|stem| {
+    NATIVE_TOOL_STEMS.iter().any(|stem| {
         name == *stem
             || name
                 .strip_prefix(*stem)
@@ -1405,7 +1310,7 @@ fn native_tool_override_name(name: &[u8]) -> bool {
 
 fn external_cargo_config_candidates(
     repo: &Path,
-    home: Option<::std::ffi::OsString>,
+    home: Option<OsString>,
 ) -> AnyResult<Vec<PathBuf>> {
     if !repo.is_absolute() {
         return Err(
@@ -1751,7 +1656,7 @@ fn validate_cpu_set(cpus: &[usize]) -> AnyResult<()> {
         ::libc::sched_getaffinity(
             0,
             mem::size_of::<::libc::cpu_set_t>(),
-            &mut allowed as *mut ::libc::cpu_set_t,
+            &raw mut allowed,
         )
     };
     if rc != 0 {
@@ -2213,9 +2118,10 @@ impl<'a> JsonParser<'a> {
             value = value
                 .checked_mul(16)
                 .and_then(|value| {
-                    (byte as char)
+                    char::from(byte)
                         .to_digit(16)
-                        .map(|digit| value + digit as u16)
+                        .and_then(|digit| u16::try_from(digit).ok())
+                        .map(|digit| value + digit)
                 })
                 .ok_or_else(|| "invalid JSON Unicode escape".to_owned())?;
         }
@@ -2621,8 +2527,7 @@ impl Campaign {
             && inotify_watch_count_finished == 0;
         let build_environment_overrides_finished =
             forbidden_build_environment_names(
-                wasm_direct_example_base::environment()
-                    .map(|(name, _value)| name),
+                &self.config.build_variable_names,
             );
         let build_environment_stable =
             build_environment_overrides_finished.is_empty();
@@ -2814,7 +2719,7 @@ impl Campaign {
     fn run_positive(&self) -> AnyResult<CaseResult> {
         let name = "valid_capability";
         let region =
-            self.create_region(name, self.config.region_bytes as u64)?;
+            self.create_region(name, self.config.region_bytes.to_u64())?;
         let producer_stdout = self.logs.join("valid.producer.stdout");
         let producer_stderr = self.logs.join("valid.producer.stderr");
         let guest_stdout = self.logs.join("valid.guest.stdout");
@@ -2933,13 +2838,13 @@ impl Campaign {
         specification: &NegativeCase,
     ) -> AnyResult<CaseResult> {
         let region_len = match specification.backing {
-            Backing::Full => self.config.region_bytes as u64,
+            Backing::Full => self.config.region_bytes.to_u64(),
             Backing::Truncated => self
                 .config
                 .region_bytes
                 .checked_sub(1)
                 .ok_or("truncated case requires a positive region")?
-                as u64,
+                .to_u64(),
         };
         let region = self.create_region(specification.name, region_len)?;
         let stdout = self.logs.join(format!("{}.stdout", specification.name));
@@ -3079,7 +2984,7 @@ fn capture_local_path_closure(
     logs: &Path,
     phase: &str,
 ) -> AnyResult<(Vec<LocalPackage>, String, Vec<FrozenFile>)> {
-    validate_current_build_environment()?;
+    validate_clean_build_environment(&config.build_variable_names)?;
     validate_absent_external_cargo_configs(
         &config.external_cargo_config_candidates,
     )?;
@@ -3095,6 +3000,8 @@ fn capture_local_path_closure(
         .current_dir(&config.repo)
         .env("CARGO_NET_OFFLINE", "true")
         .env("RUSTC", &config.rustc)
+        .env("LC_ALL", "C")
+        .env("NO_COLOR", "1")
         .arg("metadata")
         .arg("--locked")
         .arg("--offline")
@@ -3113,7 +3020,7 @@ fn capture_local_path_closure(
         config.poll,
         &[],
     )?;
-    validate_current_build_environment()?;
+    validate_clean_build_environment(&config.build_variable_names)?;
     validate_absent_external_cargo_configs(
         &config.external_cargo_config_candidates,
     )?;
@@ -3346,15 +3253,15 @@ fn parse_local_path_closure(
         })?;
         let manifest_relative = manifest
             .strip_prefix(repo)
-            .map_err(|_| {
-                "canonical local manifest lost repository containment"
-            })?
+            .map_err(
+                |_| "canonical local manifest lost repository containment",
+            )?
             .to_owned();
         let root_relative = root
             .strip_prefix(repo)
-            .map_err(|_| {
-                "canonical local package root lost repository containment"
-            })?
+            .map_err(
+                |_| "canonical local package root lost repository containment",
+            )?
             .to_owned();
         let source_roots = collect_package_source_roots(repo, package)?;
         let support_paths = collect_package_support_paths(repo, root, package)?;
@@ -3655,26 +3562,6 @@ fn append_initial_provenance(
     ))?;
     output.line("final_evidence_eligible_before_completion=0")?;
     output.line(&format!(
-        "git_revision={}",
-        command_text(
-            "git",
-            &["-C", path_text(&config.repo), "rev-parse", "HEAD"]
-        )
-    ))?;
-    output.line(&format!(
-        "git_status_porcelain={}",
-        escape_provenance(&command_text(
-            "git",
-            &[
-                "-C",
-                path_text(&config.repo),
-                "status",
-                "--porcelain",
-                "--untracked-files=normal"
-            ]
-        ))
-    ))?;
-    output.line(&format!(
         "rustc={}",
         escape_provenance(&config.cargo_identity.rustc_backend_version)
     ))?;
@@ -3865,10 +3752,8 @@ fn append_initial_provenance(
         ))?;
     }
     output.line("bracket_stable_at_freeze=1")?;
-    output.line(&format!(
-        "embedded_self_source_sha256={}",
-        config.embedded_self_source_sha256
-    ))?;
+    output
+        .line(&format!("self_source_sha256={}", config.self_source_sha256))?;
     output.line(&format!("campaign={}", artifacts.campaign.path.display()))?;
     output.line(&format!("campaign_bytes={}", artifacts.campaign.bytes))?;
     output.line(&format!("campaign_mode={:04o}", artifacts.campaign.mode))?;
@@ -3966,6 +3851,8 @@ fn run_builds(
         .env("CARGO_TARGET_DIR", &config.target_dir)
         .env("CARGO_NET_OFFLINE", "true")
         .env("RUSTC", &config.rustc)
+        .env("LC_ALL", "C")
+        .env("NO_COLOR", "1")
         .arg("build")
         .arg("--locked")
         .arg("--offline")
@@ -3995,6 +3882,8 @@ fn run_builds(
         .env("CARGO_TARGET_DIR", &config.target_dir)
         .env("CARGO_NET_OFFLINE", "true")
         .env("RUSTC", &config.rustc)
+        .env("LC_ALL", "C")
+        .env("NO_COLOR", "1")
         .arg("build")
         .arg("--locked")
         .arg("--offline")
@@ -4025,7 +3914,7 @@ fn run_bracketed_build(
     source_initial: &[u8],
     source_entries: &[SourceEntry],
 ) -> AnyResult<Vec<FrozenFile>> {
-    validate_current_build_environment()?;
+    validate_clean_build_environment(&config.build_variable_names)?;
     validate_absent_external_cargo_configs(
         &config.external_cargo_config_candidates,
     )?;
@@ -4050,7 +3939,7 @@ fn run_bracketed_build(
         config.poll,
         &[],
     )?;
-    validate_current_build_environment()?;
+    validate_clean_build_environment(&config.build_variable_names)?;
     validate_absent_external_cargo_configs(
         &config.external_cargo_config_candidates,
     )?;
@@ -4191,7 +4080,7 @@ fn capture_dep_info_manifest(
         let bytes = fs::read(&depfile)?;
         depfile_records.push((
             depfile_relative,
-            bytes.len() as u64,
+            bytes.len().to_u64(),
             sha256_hex(&bytes),
         ));
         for token in parse_dep_info_inputs(&bytes)? {
@@ -4375,7 +4264,7 @@ fn collect_dep_info_files(
         let file_type = child.file_type()?;
         if file_type.is_symlink() {
             return Err(format!(
-                "dep-info traversal refuses symlink {}",
+                "dep-info traversal stops at symlink {}",
                 path.display()
             )
             .into());
@@ -4948,18 +4837,14 @@ impl CsvOutput {
 
     /// Syncs the result file and seals it, and answers whether both happened.
     ///
-    /// The seal stood in a `Drop` alone, where there is no caller to answer,
-    /// and its answer was thrown away with the flush and the sync beside it.
-    /// So a run that could not make its own result file read-only finished
-    /// reporting success, and the sealing this campaign claims of its output
-    /// was a claim nothing here read. It is made on the road that finishes,
-    /// where the answer reaches the caller, and nowhere else.
+    /// The seal happens on the road that finishes, where its answer reaches
+    /// the caller, so a run that fails to make its result file read-only
+    /// reports that failure.
     ///
-    /// There is no `Drop` beside this on purpose. A run that ends before it
-    /// reaches here is already answering some other error, and the bytes it
-    /// wrote reach the disk through the buffer's own teardown; what it must
-    /// not do is seal, because a sealed file is this campaign's statement that
-    /// the run finished.
+    /// A run that ends ahead of this point is already answering some other
+    /// error, and the bytes it wrote reach the disk through the buffer's own
+    /// teardown; such a run leaves the file writable, because a sealed file is
+    /// this campaign's statement that the run finished.
     fn finish(&mut self) -> AnyResult<()> {
         self.sync()?;
         set_mode(&self.path, 0o444)
@@ -5213,7 +5098,6 @@ fn run_positive_pair(
 fn configure_child(command: &mut Command, cpus: &[usize]) {
     let cpus = cpus.to_vec();
     let parent_pid = unsafe { ::libc::getpid() };
-    command.env("LC_ALL", "C").env("NO_COLOR", "1");
     unsafe {
         command.pre_exec(move || {
             if ::libc::prctl(::libc::PR_SET_PDEATHSIG, ::libc::SIGKILL) != 0 {
@@ -5237,7 +5121,7 @@ fn configure_child(command: &mut Command, cpus: &[usize]) {
                 if ::libc::sched_setaffinity(
                     0,
                     mem::size_of::<::libc::cpu_set_t>(),
-                    &set as *const ::libc::cpu_set_t,
+                    &raw const set,
                 ) != 0
                 {
                     return Err(io::Error::last_os_error());
@@ -5248,9 +5132,6 @@ fn configure_child(command: &mut Command, cpus: &[usize]) {
     }
 }
 
-const ACTIVE_GROUP_SLOTS: usize = 2;
-const DROP_CLEANUP_GRACE: Duration = Duration::from_secs(5);
-const DROP_CLEANUP_POLL: Duration = Duration::from_millis(2);
 static ACTIVE_GROUPS: [AtomicI32; ACTIVE_GROUP_SLOTS] =
     [AtomicI32::new(0), AtomicI32::new(0)];
 static SUPERVISOR_CLEANUP_FAILED: AtomicBool = AtomicBool::new(false);
@@ -5271,6 +5152,10 @@ fn enable_child_subreaper() -> AnyResult<()> {
     Ok(())
 }
 
+#[allow(
+    clippy::as_conversions,
+    reason = "sigaction takes the handler as its address"
+)]
 fn install_cleanup_signal_handlers() -> AnyResult<()> {
     for signal in [
         ::libc::SIGINT,
@@ -5784,7 +5669,8 @@ fn cleanup_adopted_children_until(
                     .iter()
                     .map(|child| format!(
                         "{}:{}",
-                        child.pid, child.state as char
+                        child.pid,
+                        char::from(child.state)
                     ))
                     .collect::<Vec<_>>()
                     .join(",")
@@ -6215,7 +6101,7 @@ fn fold_file(path: &Path, fold: Fold) -> AnyResult<(u64, u64)> {
     let mut input = BufReader::new(File::open(path)?);
     let mut buffer = [0_u8; 64 * 1024];
     let mut bytes = 0_u64;
-    let mut value = fold.seed();
+    let mut value = fold.init();
     loop {
         let read = input.read(&mut buffer)?;
         if read == 0 {
@@ -6224,7 +6110,7 @@ fn fold_file(path: &Path, fold: Fold) -> AnyResult<(u64, u64)> {
         bytes = bytes
             .checked_add(u64::try_from(read)?)
             .ok_or("independent payload byte count overflow")?;
-        value = fold.update(value, &buffer[..read]);
+        value = fold.fold(value, &buffer[..read]);
     }
     Ok((bytes, value))
 }
@@ -6362,19 +6248,18 @@ struct PositiveTerminalEvidence {
 }
 
 fn scan_success_terminals(stdout: &[u8]) -> TerminalScan {
-    const MARKER: &[u8] = b"EPIPE_TERMINAL";
     let mut scan = TerminalScan::default();
     for raw_line in stdout.split(|byte| *byte == b'\n') {
         let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
         let occurrences = line
-            .windows(MARKER.len())
-            .filter(|window| *window == MARKER)
+            .windows(TERMINAL_MARKER.len())
+            .filter(|window| *window == TERMINAL_MARKER)
             .count();
         if occurrences == 0 {
             continue;
         }
         scan.marker_count = scan.marker_count.saturating_add(occurrences);
-        let record = if occurrences == 1 && line.starts_with(MARKER) {
+        let record = if occurrences == 1 && line.starts_with(TERMINAL_MARKER) {
             ::std::str::from_utf8(line)
                 .ok()
                 .and_then(parse_success_terminal_line)
@@ -6514,19 +6399,18 @@ impl RejectionScan {
 }
 
 fn scan_rejections(bytes: &[u8]) -> RejectionScan {
-    const MARKER: &[u8] = b"EPIPE_REJECTION";
     let mut scan = RejectionScan::default();
     for raw_line in bytes.split(|byte| *byte == b'\n') {
         let line = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
         let occurrences = line
-            .windows(MARKER.len())
-            .filter(|window| *window == MARKER)
+            .windows(REJECTION_MARKER.len())
+            .filter(|window| *window == REJECTION_MARKER)
             .count();
         if occurrences == 0 {
             continue;
         }
         scan.marker_count = scan.marker_count.saturating_add(occurrences);
-        let record = if occurrences == 1 && line.starts_with(MARKER) {
+        let record = if occurrences == 1 && line.starts_with(REJECTION_MARKER) {
             ::std::str::from_utf8(line)
                 .ok()
                 .and_then(parse_rejection_line)
@@ -6584,8 +6468,8 @@ fn parse_rejection_line(line: &str) -> Option<TypedRejection> {
 }
 
 /// Extracts the runner-owned structured rejection immediately before its
-/// established terminal `Error` line. Free-form text elsewhere is ignored and
-/// can never satisfy the oracle.
+/// established terminal `Error` line. The oracle reads that record alone and
+/// ignores free-form text elsewhere.
 fn terminal_rejection(stderr: &[u8]) -> Option<TypedRejection> {
     let text = ::std::str::from_utf8(stderr).ok()?;
     let lines = text
@@ -6706,1561 +6590,6 @@ fn read_optional(path: &str) -> String {
         .unwrap_or_else(|error| format!("unavailable: {error}"))
 }
 
-fn path_text(path: &Path) -> &str {
-    path.to_str().unwrap_or("<non-UTF8-path>")
-}
-
-fn command_text(program: &str, arguments: &[&str]) -> String {
-    match Command::new(program).args(arguments).output() {
-        Ok(output) if output.status.success() => {
-            String::from_utf8_lossy(&output.stdout).trim().to_owned()
-        }
-        Ok(output) => format!(
-            "unavailable: status={} stderr={}",
-            output.status,
-            String::from_utf8_lossy(&output.stderr).trim()
-        ),
-        Err(error) => format!("unavailable: {error}"),
-    }
-}
-
-// Minimal, streaming SHA-256 implementation. Keeping it local makes artifact
-// identity independent of a shell utility or an additional Rust dependency.
-struct Sha256 {
-    state: [u32; 8],
-    block: [u8; 64],
-    block_len: usize,
-    total_len: u64,
-}
-
-impl Sha256 {
-    fn new() -> Self {
-        Self {
-            state: [
-                0x6a09_e667,
-                0xbb67_ae85,
-                0x3c6e_f372,
-                0xa54f_f53a,
-                0x510e_527f,
-                0x9b05_688c,
-                0x1f83_d9ab,
-                0x5be0_cd19,
-            ],
-            block: [0; 64],
-            block_len: 0,
-            total_len: 0,
-        }
-    }
-
-    fn update(&mut self, mut input: &[u8]) {
-        self.total_len = self.total_len.wrapping_add(input.len() as u64);
-        while !input.is_empty() {
-            if self.block_len == 0 && input.len() >= 64 {
-                let mut block = [0_u8; 64];
-                block.copy_from_slice(&input[..64]);
-                self.compress(&block);
-                input = &input[64..];
-                continue;
-            }
-            let count = (64 - self.block_len).min(input.len());
-            self.block[self.block_len..self.block_len + count]
-                .copy_from_slice(&input[..count]);
-            self.block_len += count;
-            input = &input[count..];
-            if self.block_len == 64 {
-                let block = self.block;
-                self.compress(&block);
-                self.block_len = 0;
-            }
-        }
-    }
-
-    fn finalize(mut self) -> [u8; 32] {
-        let bit_len = self.total_len.wrapping_mul(8);
-        self.block[self.block_len] = 0x80;
-        self.block_len += 1;
-        if self.block_len > 56 {
-            self.block[self.block_len..].fill(0);
-            let block = self.block;
-            self.compress(&block);
-            self.block = [0; 64];
-            self.block_len = 0;
-        }
-        self.block[self.block_len..56].fill(0);
-        self.block[56..64].copy_from_slice(&bit_len.to_be_bytes());
-        let block = self.block;
-        self.compress(&block);
-        let mut output = [0_u8; 32];
-        for (chunk, word) in output.chunks_exact_mut(4).zip(self.state) {
-            chunk.copy_from_slice(&word.to_be_bytes());
-        }
-        output
-    }
-
-    fn compress(&mut self, block: &[u8; 64]) {
-        const K: [u32; 64] = [
-            0x428a_2f98,
-            0x7137_4491,
-            0xb5c0_fbcf,
-            0xe9b5_dba5,
-            0x3956_c25b,
-            0x59f1_11f1,
-            0x923f_82a4,
-            0xab1c_5ed5,
-            0xd807_aa98,
-            0x1283_5b01,
-            0x2431_85be,
-            0x550c_7dc3,
-            0x72be_5d74,
-            0x80de_b1fe,
-            0x9bdc_06a7,
-            0xc19b_f174,
-            0xe49b_69c1,
-            0xefbe_4786,
-            0x0fc1_9dc6,
-            0x240c_a1cc,
-            0x2de9_2c6f,
-            0x4a74_84aa,
-            0x5cb0_a9dc,
-            0x76f9_88da,
-            0x983e_5152,
-            0xa831_c66d,
-            0xb003_27c8,
-            0xbf59_7fc7,
-            0xc6e0_0bf3,
-            0xd5a7_9147,
-            0x06ca_6351,
-            0x1429_2967,
-            0x27b7_0a85,
-            0x2e1b_2138,
-            0x4d2c_6dfc,
-            0x5338_0d13,
-            0x650a_7354,
-            0x766a_0abb,
-            0x81c2_c92e,
-            0x9272_2c85,
-            0xa2bf_e8a1,
-            0xa81a_664b,
-            0xc24b_8b70,
-            0xc76c_51a3,
-            0xd192_e819,
-            0xd699_0624,
-            0xf40e_3585,
-            0x106a_a070,
-            0x19a4_c116,
-            0x1e37_6c08,
-            0x2748_774c,
-            0x34b0_bcb5,
-            0x391c_0cb3,
-            0x4ed8_aa4a,
-            0x5b9c_ca4f,
-            0x682e_6ff3,
-            0x748f_82ee,
-            0x78a5_636f,
-            0x84c8_7814,
-            0x8cc7_0208,
-            0x90be_fffa,
-            0xa450_6ceb,
-            0xbef9_a3f7,
-            0xc671_78f2,
-        ];
-        let mut words = [0_u32; 64];
-        for (index, chunk) in block.chunks_exact(4).enumerate() {
-            words[index] =
-                u32::from_be_bytes(chunk.try_into().expect("four-byte chunk"));
-        }
-        for index in 16..64 {
-            let s0 = words[index - 15].rotate_right(7)
-                ^ words[index - 15].rotate_right(18)
-                ^ (words[index - 15] >> 3);
-            let s1 = words[index - 2].rotate_right(17)
-                ^ words[index - 2].rotate_right(19)
-                ^ (words[index - 2] >> 10);
-            words[index] = words[index - 16]
-                .wrapping_add(s0)
-                .wrapping_add(words[index - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] =
-            self.state;
-        for index in 0..64 {
-            let sum1 =
-                e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let choice = (e & f) ^ ((!e) & g);
-            let temporary1 = h
-                .wrapping_add(sum1)
-                .wrapping_add(choice)
-                .wrapping_add(K[index])
-                .wrapping_add(words[index]);
-            let sum0 =
-                a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let majority = (a & b) ^ (a & c) ^ (b & c);
-            let temporary2 = sum0.wrapping_add(majority);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(temporary1);
-            d = c;
-            c = b;
-            b = a;
-            a = temporary1.wrapping_add(temporary2);
-        }
-        for (state, value) in
-            self.state.iter_mut().zip([a, b, c, d, e, f, g, h])
-        {
-            *state = state.wrapping_add(value);
-        }
-    }
-}
-
-fn sha256_hex(bytes: &[u8]) -> String {
-    let mut hasher = Sha256::new();
-    hasher.update(bytes);
-    hex(&hasher.finalize())
-}
-
 fn hash_file(path: &Path) -> AnyResult<String> {
-    let mut input = BufReader::new(File::open(path)?);
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 << 10];
-    loop {
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        hasher.update(&buffer[..count]);
-    }
-    Ok(hex(&hasher.finalize()))
-}
-
-fn hex(bytes: &[u8]) -> String {
-    const DIGITS: &[u8; 16] = b"0123456789abcdef";
-    let mut output = String::with_capacity(bytes.len() * 2);
-    for &byte in bytes {
-        output.push(DIGITS[(byte >> 4) as usize] as char);
-        output.push(DIGITS[(byte & 0x0f) as usize] as char);
-    }
-    output
-}
-
-#[cfg(test)]
-mod tests {
-    use std::sync::Mutex;
-
-    use super::*;
-
-    static SUPERVISOR_TEST_LOCK: Mutex<()> = Mutex::new(());
-
-    /// A [`Display`](std::fmt::Display) implementation that refuses leaves the
-    /// line short, and the record says so where the bytes stop. Dropping the
-    /// `Result` instead lets a truncated provenance record read as a whole
-    /// one, and a record is the only thing an audit of a finished campaign
-    /// has to go on.
-    #[test]
-    fn dump_spells_a_formatting_refusal() {
-        struct Refuses;
-
-        impl ::std::fmt::Display for Refuses {
-            fn fmt(
-                &self,
-                _: &mut ::std::fmt::Formatter<'_>,
-            ) -> ::std::fmt::Result {
-                Err(::std::fmt::Error)
-            }
-        }
-
-        let refuses = Refuses;
-        let mut dump = Dump(String::new());
-        dump.line(format_args!("point={refuses}"));
-
-        assert_eq!(dump.into_bytes(), b"point=unformattable\n");
-    }
-
-    #[test]
-    fn sha256_known_vectors() {
-        assert_eq!(
-            sha256_hex(b""),
-            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
-        );
-        assert_eq!(
-            sha256_hex(b"abc"),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-        let mut hasher = Sha256::new();
-        hasher.update(b"a");
-        hasher.update(b"bc");
-        assert_eq!(
-            hex(&hasher.finalize()),
-            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-        );
-
-        for (length, expected) in [
-            (
-                55,
-                "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318",
-            ),
-            (
-                56,
-                "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a",
-            ),
-            (
-                64,
-                "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb",
-            ),
-            (
-                65,
-                "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0",
-            ),
-        ] {
-            assert_eq!(sha256_hex(&vec![b'a'; length]), expected);
-        }
-        assert_eq!(
-            sha256_hex(&vec![b'a'; 1_000_000]),
-            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
-        );
-    }
-
-    #[test]
-    fn size_parser_is_checked_and_configurable() {
-        assert_eq!(parse_size("x", "1").unwrap(), 1);
-        assert_eq!(parse_size("x", "64KiB").unwrap(), 65_536);
-        assert_eq!(parse_size("x", "2_MiB").unwrap(), 2_097_152);
-        assert!(parse_size("x", "1XB").is_err());
-    }
-
-    #[test]
-    fn timeout_policy_checks_individual_and_composed_boundaries() {
-        for option in [
-            "--case-timeout-ms",
-            "--peer-timeout-ms",
-            "--build-timeout-ms",
-        ] {
-            assert!(validate_single_timeout_ms(option, 1_740_000).is_ok());
-            assert!(validate_single_timeout_ms(option, 1_741_000).is_err());
-            assert!(validate_single_timeout_ms(option, 0).is_err());
-        }
-        for option in ["--kill-grace-ms", "--poll-ms"] {
-            assert!(validate_cleanup_interval_ms(option, 60_000).is_ok());
-            assert!(validate_cleanup_interval_ms(option, 60_001).is_err());
-            assert!(validate_cleanup_interval_ms(option, 0).is_err());
-        }
-        assert!(validate_supervised_budget_ms(
-            "positive",
-            1_740_000,
-            12_000,
-            POSITIVE_PAIR_CLEANUP_PHASES,
-        )
-        .is_ok());
-        assert!(validate_supervised_budget_ms(
-            "positive",
-            1_740_000,
-            12_001,
-            POSITIVE_PAIR_CLEANUP_PHASES,
-        )
-        .is_err());
-        assert!(validate_supervised_budget_ms(
-            "single",
-            1_740_000,
-            20_000,
-            SINGLE_GROUP_CLEANUP_PHASES,
-        )
-        .is_ok());
-        assert!(validate_supervised_budget_ms(
-            "single",
-            1_740_000,
-            20_001,
-            SINGLE_GROUP_CLEANUP_PHASES,
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn fresh_build_environment_rejects_codegen_overrides_by_name() {
-        for forbidden in [
-            "RUSTFLAGS",
-            "CARGO_ENCODED_RUSTFLAGS",
-            "RUSTDOC",
-            "RUSTDOCFLAGS",
-            "CARGO_ENCODED_RUSTDOCFLAGS",
-            "RUSTC",
-            "RUSTC_WRAPPER",
-            "RUSTC_WORKSPACE_WRAPPER",
-            "RUSTUP_HOME",
-            "RUSTUP_TOOLCHAIN",
-            "CARGO_INCREMENTAL",
-            "CARGO_HOME",
-            "CARGO_TARGET_DIR",
-            "CARGO_BUILD_RUSTFLAGS",
-            "CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER",
-            "CARGO_BUILD_TARGET",
-            "CARGO_BUILD_TARGET_DIR",
-            "CARGO_BUILD_BUILD_DIR",
-            "CARGO_BUILD_DEP_INFO_BASEDIR",
-            "CARGO_PROFILE_PRODUCTION_OPT_LEVEL",
-            "CARGO_PROFILE_RELEASE_LTO",
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS",
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER",
-            "CC",
-            "CC_x86_64-unknown-linux-gnu",
-            "CC_x86_64_unknown_linux_gnu",
-            "HOST_CC",
-            "TARGET_CC",
-            "ARFLAGS_x86_64_unknown_linux_gnu",
-            "x86_64_unknown_linux_gnu_RANLIB",
-            "HOST_CFLAGS",
-            "TARGET_LDFLAGS",
-            "CXXSTDLIB",
-            "NVCC_aarch64_unknown_linux_gnu",
-            "CRATE_CC_NO_DEFAULTS",
-            "CROSS_COMPILE",
-        ] {
-            assert!(forbidden_build_environment_name(OsStr::new(forbidden)));
-            assert!(validate_clean_build_environment([forbidden]).is_err());
-        }
-        for allowed in [
-            "PATH",
-            "HOME",
-            "CARGO_NET_OFFLINE",
-            "CARGO_BUILD_JOBS",
-            "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUNNER",
-            "CCACHE_DIR",
-            "TARGET_DIRECTORY",
-            "WASI_SYSROOT",
-            "LD_LIBRARY_PATH",
-        ] {
-            assert!(!forbidden_build_environment_name(OsStr::new(allowed)));
-        }
-        assert!(validate_clean_build_environment(["PATH", "HOME"]).is_ok());
-        let error = validate_clean_build_environment([
-            "RUSTFLAGS",
-            "CARGO_PROFILE_PRODUCTION_OPT_LEVEL",
-        ])
-        .unwrap_err()
-        .to_string();
-        assert!(error.contains("CARGO_PROFILE_PRODUCTION_OPT_LEVEL,RUSTFLAGS"));
-        assert_eq!(
-            forbidden_build_environment_names([
-                "RUSTFLAGS",
-                "PATH",
-                "RUSTFLAGS",
-                "CARGO_BUILD_TARGET",
-            ]),
-            vec!["CARGO_BUILD_TARGET", "RUSTFLAGS"]
-        );
-    }
-
-    #[test]
-    fn final_default_tool_resolution_ignores_path_shadow_entries() {
-        let root = test_temp_directory("path-shadow");
-        let home = root.join("home");
-        let trusted = home.join(".cargo/bin/cargo");
-        let shadow = root.join("shadow/cargo");
-        fs::create_dir_all(trusted.parent().unwrap()).unwrap();
-        fs::create_dir_all(shadow.parent().unwrap()).unwrap();
-        fs::copy("/bin/true", &trusted).unwrap();
-        fs::copy("/bin/false", &shadow).unwrap();
-        let adversarial_path =
-            format!("{}:/usr/bin:/bin", shadow.parent().unwrap().display());
-        assert!(adversarial_path.starts_with(
-            &shadow.parent().unwrap().to_string_lossy().to_string()
-        ));
-        let selected =
-            default_cargo_invocation_path(Some(home.into_os_string())).unwrap();
-        assert_eq!(selected, trusted);
-        assert_ne!(selected, shadow);
-        assert_eq!(
-            selected.parent().unwrap().join("rustc"),
-            trusted.parent().unwrap().join("rustc")
-        );
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn executable_replacement_is_detected_while_pinned_inode_remains_exact() {
-        let _guard = SUPERVISOR_TEST_LOCK.lock().unwrap();
-        let root = test_temp_directory("tool-replacement");
-        fs::create_dir(&root).unwrap();
-        let tool = root.join("cargo");
-        let displaced = root.join("cargo.initial");
-        fs::copy("/bin/true", &tool).unwrap();
-        set_mode(&tool, 0o755).unwrap();
-        let initial = capture_executable_identity(&tool, "test Cargo").unwrap();
-        let pinned = File::open(&tool).unwrap();
-        let pinned_path =
-            PathBuf::from(format!("/proc/self/fd/{}", pinned.as_raw_fd()));
-
-        fs::rename(&tool, &displaced).unwrap();
-        fs::copy("/bin/false", &tool).unwrap();
-        set_mode(&tool, 0o755).unwrap();
-        let replacement =
-            capture_executable_identity(&tool, "test Cargo").unwrap();
-        assert_ne!(replacement, initial);
-        assert_ne!(replacement.inode, initial.inode);
-        assert_ne!(replacement.sha256, initial.sha256);
-        assert_eq!(hash_file(&pinned_path).unwrap(), initial.sha256);
-        assert!(Command::new(&pinned_path).status().unwrap().success());
-        assert!(!Command::new(&tool).status().unwrap().success());
-        drop(pinned);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn external_cargo_config_audit_allows_captured_repo_config_only() {
-        let directory = test_temp_directory("external-cargo-config");
-        let repo = directory.join("ancestor/repo");
-        let home = directory.join("home");
-        fs::create_dir_all(repo.join(".cargo")).unwrap();
-        fs::create_dir_all(&home).unwrap();
-        let captured = repo.join(".cargo/config.toml");
-        let captured_legacy = repo.join(".cargo/config");
-        fs::write(&captured, b"[build]\nrustflags=[]\n").unwrap();
-        fs::write(&captured_legacy, b"[build]\nincremental=false\n").unwrap();
-
-        let candidates = external_cargo_config_candidates(
-            &repo,
-            Some(home.clone().into_os_string()),
-        )
-        .unwrap();
-        assert!(!candidates.contains(&captured));
-        assert!(!candidates.contains(&captured_legacy));
-        let ancestor_config = directory.join("ancestor/.cargo/config.toml");
-        let home_config = home.join(".cargo/config");
-        assert!(candidates.contains(&ancestor_config));
-        assert!(candidates.contains(&home_config));
-        let focused = vec![ancestor_config.clone(), home_config.clone()];
-        validate_absent_external_cargo_configs(&focused).unwrap();
-
-        fs::create_dir_all(ancestor_config.parent().unwrap()).unwrap();
-        fs::write(&ancestor_config, b"[build]\nrustflags=['-Copt-level=0']\n")
-            .unwrap();
-        assert!(validate_absent_external_cargo_configs(&focused).is_err());
-        fs::remove_file(&ancestor_config).unwrap();
-
-        fs::create_dir_all(home_config.parent().unwrap()).unwrap();
-        fs::write(&home_config, b"[build]\nrustc-wrapper='wrapper'\n").unwrap();
-        assert!(validate_absent_external_cargo_configs(&focused).is_err());
-        fs::remove_dir_all(directory).unwrap();
-
-        assert!(external_cargo_config_candidates(
-            Path::new("relative/repo"),
-            Some(PathBuf::from("/test/home").into_os_string()),
-        )
-        .is_err());
-        assert!(
-            external_cargo_config_candidates(Path::new("/repo"), None).is_err()
-        );
-        assert!(external_cargo_config_candidates(
-            Path::new("/repo"),
-            Some(PathBuf::from("relative/home").into_os_string()),
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn cpu_set_parser_supports_ranges_and_deduplicates() {
-        assert_eq!(parse_cpu_set("none").unwrap(), Vec::<usize>::new());
-        assert_eq!(parse_cpu_set("3,1-3,8").unwrap(), vec![1, 2, 3, 8]);
-        assert!(parse_cpu_set("3-1").is_err());
-        assert!(parse_cpu_set("1,,2").is_err());
-        assert!(parse_cpu_set(&format!("0-{}", usize::MAX)).is_err());
-    }
-
-    #[test]
-    fn region_normalization_is_checked() {
-        assert_eq!(normalize_power_of_two(1).unwrap(), 1);
-        assert_eq!(normalize_power_of_two(16 << 20).unwrap(), 16 << 20);
-        assert_eq!(normalize_power_of_two((16 << 20) + 1).unwrap(), 32 << 20);
-        assert!(normalize_power_of_two(0).is_err());
-        assert!(normalize_power_of_two(usize::MAX).is_err());
-        let page = host_page_size().unwrap();
-        assert_eq!(normalize_power_of_two(1).unwrap().max(page), page);
-    }
-
-    #[test]
-    fn splitmix64_stream_is_stable_across_fill_boundaries() {
-        let mut one = SplitMix64::new(0);
-        assert_eq!(one.next_u64(), 0xe220_a839_7b1d_cdaf);
-        assert_eq!(one.next_u64(), 0x6e78_9e6a_a1b9_65f4);
-        let mut chunked = SplitMix64::new(17);
-        let mut first = [0_u8; 23];
-        chunked.fill(&mut first[..7]);
-        chunked.fill(&mut first[7..]);
-        let mut whole = SplitMix64::new(17);
-        let mut second = [0_u8; 23];
-        whole.fill(&mut second);
-        assert_eq!(first, second);
-    }
-
-    #[test]
-    fn csv_and_excerpt_preserve_evidence_safely() {
-        assert_eq!(csv_quote("a,\"b\""), "\"a,\"\"b\"\"\"");
-        assert_eq!(excerpt(b" one\n\ttwo  three ", 100), "one two three");
-    }
-
-    #[test]
-    fn matrix_contains_exactly_thirteen_unique_negative_cases() {
-        let config = test_config();
-        let cases = negative_cases(&config).unwrap();
-        assert_eq!(cases.len(), 13);
-        let names = cases.iter().map(|case| case.name).collect::<BTreeSet<_>>();
-        assert_eq!(names.len(), 13);
-        assert_eq!(
-            cases
-                .iter()
-                .filter(|case| case.backing == Backing::Truncated)
-                .count(),
-            1
-        );
-        assert_eq!(
-            cases
-                .iter()
-                .find(|case| case.name == "wait_budget_exceeded")
-                .unwrap()
-                .expected_kind,
-            "PermissionDenied"
-        );
-    }
-
-    #[test]
-    fn ordinary_failure_excludes_timeout_and_signal() {
-        assert!(ProcessOutcome {
-            code: Some(1),
-            signal: None,
-            timed_out: false
-        }
-        .ordinary_failure());
-        assert!(!ProcessOutcome {
-            code: None,
-            signal: Some(::libc::SIGTERM),
-            timed_out: false
-        }
-        .ordinary_failure());
-        assert!(!ProcessOutcome {
-            code: Some(1),
-            signal: None,
-            timed_out: true
-        }
-        .ordinary_failure());
-    }
-
-    const SUPERVISOR_HELPER_MODE: &str = "EPIPE_SUPERVISOR_HELPER_MODE";
-    const SUPERVISOR_PID_FILE: &str = "EPIPE_SUPERVISOR_PID_FILE";
-    const INHERITED_FD_PATH: &str = "EPIPE_INHERITED_FD_PATH";
-    const INHERITED_FD_SHA256: &str = "EPIPE_INHERITED_FD_SHA256";
-
-    fn run_supervisor_helper_if_requested() -> bool {
-        let Some(mode) =
-            wasm_direct_example_base::setting_os(SUPERVISOR_HELPER_MODE)
-        else {
-            return false;
-        };
-        let mode = mode.to_string_lossy();
-        let mut pipe = [0_i32; 2];
-        assert_eq!(unsafe { ::libc::pipe(pipe.as_mut_ptr()) }, 0);
-        let descendant = unsafe { ::libc::fork() };
-        assert!(descendant >= 0);
-        if descendant == 0 {
-            unsafe {
-                ::libc::close(pipe[0]);
-                if mode == "escaped-session" {
-                    assert!(::libc::setsid() >= 0);
-                }
-                if mode != "normal-descendant" {
-                    ::libc::signal(::libc::SIGTERM, ::libc::SIG_IGN);
-                }
-                let ready = [1_u8; 1];
-                let _ =
-                    ::libc::write(pipe[1], ready.as_ptr().cast(), ready.len());
-                ::libc::close(pipe[1]);
-                if mode == "normal-descendant" {
-                    ::libc::_exit(0);
-                }
-                loop {
-                    ::libc::pause();
-                }
-            }
-        }
-        unsafe {
-            ::libc::close(pipe[1]);
-            let mut ready = [0_u8; 1];
-            assert_eq!(
-                ::libc::read(pipe[0], ready.as_mut_ptr().cast(), ready.len()),
-                1
-            );
-            ::libc::close(pipe[0]);
-        }
-        if mode == "normal-descendant" {
-            thread::sleep(Duration::from_millis(50));
-        }
-        let pid_file = PathBuf::from(
-            wasm_direct_example_base::setting_os(SUPERVISOR_PID_FILE)
-                .expect("supervisor helper PID file is missing"),
-        );
-        fs::write(
-            pid_file,
-            format!("LEADER_PID={}\nDESCENDANT_PID={descendant}\n", unsafe {
-                ::libc::getpid()
-            }),
-        )
-        .unwrap();
-        if matches!(mode.as_ref(), "timeout" | "drop") {
-            unsafe {
-                ::libc::signal(::libc::SIGTERM, ::libc::SIG_IGN);
-                loop {
-                    ::libc::pause();
-                }
-            }
-        }
-        true
-    }
-
-    fn supervisor_command(
-        test_name: &str,
-        mode: &str,
-        pid_file: &Path,
-    ) -> Command {
-        let mut command = Command::new(
-            wasm_direct_example_base::current_executable().unwrap(),
-        );
-        command
-            .arg("--exact")
-            .arg(test_name)
-            .arg("--nocapture")
-            .env(SUPERVISOR_HELPER_MODE, mode)
-            .env(SUPERVISOR_PID_FILE, pid_file);
-        command
-    }
-
-    fn wait_for_supervisor_pids(path: &Path) -> (i32, i32) {
-        let deadline = checked_deadline(
-            Duration::from_secs(5),
-            "supervisor PID-file deadline",
-        )
-        .unwrap();
-        loop {
-            match fs::read_to_string(path) {
-                Ok(contents) => {
-                    let parse = |name: &str| {
-                        contents.lines().find_map(|line| {
-                            line.strip_prefix(name)?.parse::<i32>().ok()
-                        })
-                    };
-                    if let (Some(leader), Some(descendant)) =
-                        (parse("LEADER_PID="), parse("DESCENDANT_PID="))
-                    {
-                        return (leader, descendant);
-                    }
-                }
-                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-                Err(error) => panic!(
-                    "cannot inspect supervisor helper PID file {}: {error}",
-                    path.display()
-                ),
-            }
-            assert!(
-                Instant::now() < deadline,
-                "supervisor helper did not publish its PIDs"
-            );
-            thread::sleep(Duration::from_millis(2));
-        }
-    }
-
-    fn assert_process_group_absent(leader: i32, descendant: i32) {
-        assert!(
-            !Path::new(&format!("/proc/{leader}")).exists(),
-            "leader {leader} remains in /proc"
-        );
-        assert!(
-            !Path::new(&format!("/proc/{descendant}")).exists(),
-            "descendant {descendant} remains in /proc"
-        );
-        let population = process_group_population(leader).unwrap();
-        assert_eq!(population.non_zombie, 0);
-        assert_eq!(population.zombie, 0);
-        assert!(!process_group_exists(leader).unwrap());
-        assert!(adopted_direct_children().unwrap().is_empty());
-    }
-
-    fn run_supervisor_exit_case(test_name: &str, mode: &str) {
-        let _guard = SUPERVISOR_TEST_LOCK.lock().unwrap();
-        let directory = test_temp_directory("supervisor-exit");
-        fs::create_dir(&directory).unwrap();
-        let pid_file = directory.join("pids");
-        let mut command = supervisor_command(test_name, mode, &pid_file);
-        let outcome = run_one_command(
-            &mut command,
-            &directory.join("stdout"),
-            &directory.join("stderr"),
-            Duration::from_secs(5),
-            Duration::from_secs(1),
-            Duration::from_millis(1),
-            &[],
-        )
-        .unwrap();
-        assert!(outcome.success());
-        let (leader, descendant) = wait_for_supervisor_pids(&pid_file);
-        assert_process_group_absent(leader, descendant);
-        assert!(!SUPERVISOR_CLEANUP_FAILED.load(Ordering::SeqCst));
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn child_group_kills_term_ignoring_descendant_after_leader_exit() {
-        if run_supervisor_helper_if_requested() {
-            return;
-        }
-        run_supervisor_exit_case(
-            "tests::child_group_kills_term_ignoring_descendant_after_leader_exit",
-            "ignore-term-descendant",
-        );
-    }
-
-    #[test]
-    fn child_group_reaps_normal_exit_descendant_after_leader_exit() {
-        if run_supervisor_helper_if_requested() {
-            return;
-        }
-        run_supervisor_exit_case(
-            "tests::child_group_reaps_normal_exit_descendant_after_leader_exit",
-            "normal-descendant",
-        );
-    }
-
-    #[test]
-    fn child_group_kills_term_ignoring_descendant_that_escapes_with_setsid() {
-        if run_supervisor_helper_if_requested() {
-            return;
-        }
-        run_supervisor_exit_case(
-            "tests::child_group_kills_term_ignoring_descendant_that_escapes_with_setsid",
-            "escaped-session",
-        );
-    }
-
-    #[test]
-    fn child_group_timeout_kills_term_ignoring_leader_and_descendant() {
-        if run_supervisor_helper_if_requested() {
-            return;
-        }
-        let _guard = SUPERVISOR_TEST_LOCK.lock().unwrap();
-        let directory = test_temp_directory("supervisor-timeout");
-        fs::create_dir(&directory).unwrap();
-        let pid_file = directory.join("pids");
-        let mut command = supervisor_command(
-            "tests::child_group_timeout_kills_term_ignoring_leader_and_descendant",
-            "timeout",
-            &pid_file,
-        );
-        let outcome = run_one_command(
-            &mut command,
-            &directory.join("stdout"),
-            &directory.join("stderr"),
-            Duration::from_millis(100),
-            Duration::from_millis(100),
-            Duration::from_millis(1),
-            &[],
-        )
-        .unwrap();
-        assert!(outcome.timed_out);
-        let (leader, descendant) = wait_for_supervisor_pids(&pid_file);
-        assert_process_group_absent(leader, descendant);
-        assert!(!SUPERVISOR_CLEANUP_FAILED.load(Ordering::SeqCst));
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn child_group_drop_kills_term_ignoring_leader_and_descendant() {
-        if run_supervisor_helper_if_requested() {
-            return;
-        }
-        let _guard = SUPERVISOR_TEST_LOCK.lock().unwrap();
-        let directory = test_temp_directory("supervisor-drop");
-        fs::create_dir(&directory).unwrap();
-        let pid_file = directory.join("pids");
-        let mut command = supervisor_command(
-            "tests::child_group_drop_kills_term_ignoring_leader_and_descendant",
-            "drop",
-            &pid_file,
-        );
-        command.stdout(Stdio::from(
-            create_log(&directory.join("stdout")).unwrap(),
-        ));
-        command.stderr(Stdio::from(
-            create_log(&directory.join("stderr")).unwrap(),
-        ));
-        let child = ChildGroup::spawn(&mut command, &[]).unwrap();
-        let (leader, descendant) = wait_for_supervisor_pids(&pid_file);
-        assert_eq!(child.pgid, leader);
-        drop(child);
-        assert_process_group_absent(leader, descendant);
-        assert!(!SUPERVISOR_CLEANUP_FAILED.load(Ordering::SeqCst));
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn pinned_rustc_descriptor_is_inherited_only_by_configured_cargo_child() {
-        if let Some(path) =
-            wasm_direct_example_base::setting_os(INHERITED_FD_PATH)
-        {
-            let expected =
-                wasm_direct_example_base::setting(INHERITED_FD_SHA256).unwrap();
-            assert_eq!(hash_file(Path::new(&path)).unwrap(), expected);
-            return;
-        }
-        let _guard = SUPERVISOR_TEST_LOCK.lock().unwrap();
-        let directory = test_temp_directory("inherited-rustc-fd");
-        fs::create_dir(&directory).unwrap();
-        let rustc = File::open("/bin/true").unwrap();
-        let descriptor = rustc.as_raw_fd();
-        let descriptor_path =
-            PathBuf::from(format!("/proc/self/fd/{descriptor}"));
-        let expected = hash_file(&descriptor_path).unwrap();
-        let flags_before =
-            unsafe { ::libc::fcntl(descriptor, ::libc::F_GETFD) };
-        assert_ne!(flags_before & ::libc::FD_CLOEXEC, 0);
-
-        let mut command = Command::new(
-            wasm_direct_example_base::current_executable().unwrap(),
-        );
-        command
-            .arg("--exact")
-            .arg("tests::pinned_rustc_descriptor_is_inherited_only_by_configured_cargo_child")
-            .arg("--nocapture")
-            .env(INHERITED_FD_PATH, &descriptor_path)
-            .env(INHERITED_FD_SHA256, &expected);
-        inherit_descriptor_for_command(&mut command, descriptor);
-        let outcome = run_one_command(
-            &mut command,
-            &directory.join("stdout"),
-            &directory.join("stderr"),
-            Duration::from_secs(5),
-            Duration::from_secs(1),
-            Duration::from_millis(1),
-            &[],
-        )
-        .unwrap();
-        assert!(outcome.success());
-        let flags_after = unsafe { ::libc::fcntl(descriptor, ::libc::F_GETFD) };
-        assert_ne!(flags_after & ::libc::FD_CLOEXEC, 0);
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn typed_oracle_requires_exact_runner_owned_record() {
-        let expected = TypedRejection {
-            kind: "NotFound".to_owned(),
-            reason: "capability_not_found".to_owned(),
-            stage: "capability_lookup".to_owned(),
-        };
-        assert_eq!(
-            terminal_rejection(
-                b"context\nEPIPE_REJECTION v=1 kind=NotFound reason=capability_not_found stage=capability_lookup\nError: Error { kind: NotFound }\n"
-            ),
-            Some(expected)
-        );
-        assert!(
-            terminal_rejection(b"Error: Error { kind: NotFound }\n").is_none()
-        );
-        assert!(terminal_rejection(
-            b"EPIPE_REJECTION v=1 kind=InvalidInput reason=capability_not_found stage=capability_lookup\nError: Error { kind: NotFound }\n"
-        ).is_none());
-        assert!(terminal_rejection(
-            b"EPIPE_REJECTION v=1 kind=NotFound reason=capability_not_found stage=capability_lookup extra=x\nError: Error { kind: NotFound }\n"
-        ).is_none());
-        let noncanonical_spacing = b"EPIPE_REJECTION  v=1 kind=NotFound reason=capability_not_found stage=capability_lookup\nError: Error { kind: NotFound }\n";
-        assert!(terminal_rejection(noncanonical_spacing).is_none());
-        let scan = scan_rejections(noncanonical_spacing);
-        assert_eq!(scan.marker_count, 1);
-        assert_eq!(scan.malformed_count, 1);
-    }
-
-    #[test]
-    fn negative_terminal_oracle_rejects_cross_channel_success_duplicate_and_forged_markers(
-    ) {
-        let expected = b"EPIPE_REJECTION v=1 kind=NotFound reason=capability_not_found stage=capability_lookup\nError: Error { kind: NotFound }\n";
-        let passes = |stdout: &[u8], stderr: &[u8]| {
-            negative_terminal_oracle(
-                &scan_negative_terminal_evidence(stdout, stderr),
-                "NotFound",
-                "capability_not_found",
-                "capability_lookup",
-            )
-        };
-        assert!(passes(b"", expected));
-
-        let success = b"EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=9 observed_bytes=1 fold=crc32c fold_value=1 terminal=success\n";
-        assert!(!passes(success, expected));
-        let mut stderr_success = success.to_vec();
-        stderr_success.extend_from_slice(expected);
-        assert!(!passes(b"", &stderr_success));
-
-        let rejection = b"EPIPE_REJECTION v=1 kind=NotFound reason=capability_not_found stage=capability_lookup\n";
-        assert!(!passes(rejection, expected));
-        let mut duplicate = rejection.to_vec();
-        duplicate.extend_from_slice(expected);
-        assert!(!passes(b"", &duplicate));
-
-        let forged = b"diagnostic EPIPE_REJECTION v=1 kind=NotFound reason=capability_not_found stage=capability_lookup\n";
-        let forged_scan = scan_rejections(forged);
-        assert_eq!(forged_scan.marker_count, 1);
-        assert_eq!(forged_scan.malformed_count, 1);
-        assert!(!passes(forged, expected));
-    }
-
-    #[test]
-    fn positive_terminal_oracle_rejects_duplicate_malformed_stale_and_truncated_records(
-    ) {
-        let producer = b"EPIPE_TERMINAL v=1 role=producer origin=host run_tag=41 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success\n";
-        let consumer = b"EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=41 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success\n";
-        let evidence =
-            |producer: &[u8], consumer: &[u8]| PositiveTerminalEvidence {
-                producer: scan_success_terminals(producer),
-                consumer: scan_success_terminals(consumer),
-                producer_rejections: RejectionScan::default(),
-                consumer_rejections: RejectionScan::default(),
-                independent_bytes: 4096,
-                independent_fold_value: 77,
-            };
-        assert!(positive_terminal_oracle(
-            &evidence(producer, consumer),
-            Fold::Crc32c
-        ));
-        for noncanonical in [
-            "EPIPE_TERMINAL v=1 role=producer origin=host run_tag=+41 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success",
-            "EPIPE_TERMINAL v=1 role=producer origin=host run_tag=041 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success",
-            "EPIPE_TERMINAL v=1 role=producer origin=host run_tag=41 observed_bytes=0004096 fold=crc32c fold_value=77 terminal=success",
-            "EPIPE_TERMINAL v=1 role=producer origin=host run_tag=41 observed_bytes=4096 fold=crc32c fold_value=077 terminal=success",
-        ] {
-            assert!(parse_success_terminal_line(noncanonical).is_none());
-            let scan = scan_success_terminals(noncanonical.as_bytes());
-            assert_eq!(scan.marker_count, 1);
-            assert_eq!(scan.malformed_count, 1);
-        }
-
-        let mut duplicate = producer.to_vec();
-        duplicate.extend_from_slice(producer);
-        assert!(!positive_terminal_oracle(
-            &evidence(&duplicate, consumer),
-            Fold::Crc32c
-        ));
-        let malformed = b"EPIPE_TERMINAL v=1 role=producer origin=host run_tag=41 observed_bytes=4096 fold=crc32c terminal=success\n";
-        assert!(!positive_terminal_oracle(
-            &evidence(malformed, consumer),
-            Fold::Crc32c
-        ));
-        let stale = b"EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=40 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success\n";
-        assert!(!positive_terminal_oracle(
-            &evidence(producer, stale),
-            Fold::Crc32c
-        ));
-        let truncated = b"EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=41 observed_bytes=4095 fold=crc32c fold_value=77 terminal=success\n";
-        assert!(!positive_terminal_oracle(
-            &evidence(producer, truncated),
-            Fold::Crc32c
-        ));
-    }
-
-    #[test]
-    fn positive_terminal_oracle_scans_each_endpoints_stdout_stderr_union() {
-        let producer = b"EPIPE_TERMINAL v=1 role=producer origin=host run_tag=41 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success\n";
-        let consumer = b"EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=41 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success\n";
-        let malformed_consumer = b"EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=41 observed_bytes=4096 fold=crc32c terminal=success\n";
-        let evidence =
-            |producer_stdout: &[u8],
-             producer_stderr: &[u8],
-             consumer_stdout: &[u8],
-             consumer_stderr: &[u8]| PositiveTerminalEvidence {
-                producer: scan_success_terminal_channels(
-                    producer_stdout,
-                    producer_stderr,
-                ),
-                consumer: scan_success_terminal_channels(
-                    consumer_stdout,
-                    consumer_stderr,
-                ),
-                producer_rejections: scan_rejection_channels(
-                    producer_stdout,
-                    producer_stderr,
-                ),
-                consumer_rejections: scan_rejection_channels(
-                    consumer_stdout,
-                    consumer_stderr,
-                ),
-                independent_bytes: 4096,
-                independent_fold_value: 77,
-            };
-
-        assert!(positive_terminal_oracle(
-            &evidence(producer, b"", b"", consumer),
-            Fold::Crc32c
-        ));
-        assert!(!positive_terminal_oracle(
-            &evidence(producer, producer, consumer, b""),
-            Fold::Crc32c
-        ));
-        assert!(!positive_terminal_oracle(
-            &evidence(producer, b"", consumer, malformed_consumer),
-            Fold::Crc32c
-        ));
-        assert!(!positive_terminal_oracle(
-            &evidence(b"", producer, consumer, consumer),
-            Fold::Crc32c
-        ));
-        assert!(!positive_terminal_oracle(
-            &evidence(producer, b"EPIPE_TERMINAL malformed\n", b"", consumer,),
-            Fold::Crc32c
-        ));
-        let rejection = b"EPIPE_REJECTION v=1 kind=InvalidInput reason=forged stage=terminal\n";
-        assert!(!positive_terminal_oracle(
-            &evidence(producer, rejection, b"", consumer),
-            Fold::Crc32c
-        ));
-
-        let forged = b"diagnostic prefix EPIPE_TERMINAL v=1 role=producer origin=host run_tag=41 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success\n";
-        let forged_scan = scan_success_terminals(forged);
-        assert_eq!(forged_scan.marker_count, 1);
-        assert_eq!(forged_scan.malformed_count, 1);
-        assert!(!positive_terminal_oracle(
-            &evidence(producer, forged, b"", consumer),
-            Fold::Crc32c
-        ));
-
-        let mut same_line_duplicate =
-            producer.strip_suffix(b"\n").unwrap().to_vec();
-        same_line_duplicate.extend_from_slice(b" EPIPE_TERMINAL forged\n");
-        let duplicate_scan = scan_success_terminals(&same_line_duplicate);
-        assert_eq!(duplicate_scan.marker_count, 2);
-        assert_eq!(duplicate_scan.malformed_count, 1);
-        assert!(!positive_terminal_oracle(
-            &evidence(&same_line_duplicate, b"", b"", consumer),
-            Fold::Crc32c
-        ));
-    }
-
-    #[test]
-    fn local_path_closure_reaches_build_dependencies() {
-        let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-        let repo = manifest_dir
-            .parent()
-            .and_then(Path::parent)
-            .and_then(Path::parent)
-            .unwrap()
-            .canonicalize()
-            .unwrap();
-        let manifest =
-            |relative: &str| repo.join(relative).to_string_lossy().into_owned();
-        let document = format!(
-            concat!(
-                r#"{{"packages":["#,
-                r#"{{"id":"runner","name":"runner","source":null,"manifest_path":"{}","targets":[{{"src_path":"{}"}}]}},"#,
-                r#"{{"id":"guest","name":"guest","source":null,"manifest_path":"{}","targets":[{{"src_path":"{}"}}]}},"#,
-                r#"{{"id":"core","name":"wasm-direct-core","source":null,"manifest_path":"{}","targets":[{{"src_path":"{}"}},{{"src_path":"{}"}}]}},"#,
-                r#"{{"id":"bindgen","name":"wasm-direct-bindgen","source":null,"manifest_path":"{}","readme":"../../README.md","targets":[{{"src_path":"{}"}}]}},"#,
-                r#"{{"id":"vendored","name":"wasmtime-internal-core","source":null,"manifest_path":"{}","targets":[{{"src_path":"{}"}}]}},"#,
-                r#"{{"id":"registry","name":"serde","source":"registry+https://example.invalid/index","manifest_path":"/registry/serde/Cargo.toml","targets":[{{"src_path":"/registry/serde/src/lib.rs"}}]}}"#,
-                r#"],"resolve":{{"nodes":["#,
-                r#"{{"id":"runner","deps":[{{"pkg":"core"}}]}},"#,
-                r#"{{"id":"guest","deps":[{{"pkg":"core"}}]}},"#,
-                r#"{{"id":"core","deps":[{{"pkg":"bindgen"}},{{"pkg":"vendored"}}]}},"#,
-                r#"{{"id":"bindgen","deps":[{{"pkg":"registry"}}]}},"#,
-                r#"{{"id":"vendored","deps":[]}},"#,
-                r#"{{"id":"registry","deps":[]}}]}}}}"#,
-            ),
-            manifest("contrib/demo-cxl-guest-runner/Cargo.toml"),
-            manifest("contrib/demo-cxl-guest-runner/src/main.rs"),
-            manifest("contrib/demo-cxl-guest/Cargo.toml"),
-            manifest("contrib/demo-cxl-guest/src/lib.rs"),
-            manifest("crates/wasm-direct-core/Cargo.toml"),
-            manifest("crates/wasm-direct-core/src/lib.rs"),
-            manifest("crates/wasm-direct-core/build.rs"),
-            manifest("crates/wasm-direct-bindgen/Cargo.toml"),
-            manifest("crates/wasm-direct-bindgen/src/lib.rs"),
-            manifest("3rd/wasmtime/crates/core/Cargo.toml"),
-            manifest("3rd/wasmtime/crates/core/src/lib.rs"),
-        );
-        let runner = "runner".to_owned();
-        let guest = "guest".to_owned();
-        let closure = parse_local_path_closure(
-            &repo,
-            document.as_bytes(),
-            &[&runner, &guest],
-        )
-        .unwrap();
-        assert_eq!(closure.len(), 5);
-        let names = closure
-            .iter()
-            .map(|package| package.name.as_str())
-            .collect::<BTreeSet<_>>();
-        assert!(names.contains("wasm-direct-bindgen"));
-        assert!(!names.contains("serde"));
-        let vendored = closure
-            .iter()
-            .find(|package| package.name == "wasmtime-internal-core")
-            .unwrap();
-        assert!(vendored
-            .support_paths
-            .contains(&PathBuf::from("3rd/wasmtime/Cargo.toml")));
-        let bindgen = closure
-            .iter()
-            .find(|package| package.name == "wasm-direct-bindgen")
-            .unwrap();
-        assert!(bindgen.support_paths.contains(&PathBuf::from("README.md")));
-    }
-
-    #[test]
-    fn campaign_direct_dependencies_are_exactly_local_dynstat_and_libc() {
-        let manifest = fs::read_to_string(
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
-        )
-        .unwrap();
-        let mut in_dependencies = false;
-        let mut dependencies = BTreeSet::new();
-        for line in manifest.lines() {
-            let line = line.trim();
-            if line.starts_with('[') {
-                in_dependencies = line == "[dependencies]";
-            } else if in_dependencies
-                && !line.is_empty()
-                && !line.starts_with('#')
-            {
-                dependencies.insert(
-                    line.split_once('=')
-                        .expect("dependency must use key = value")
-                        .0
-                        .trim()
-                        .to_owned(),
-                );
-            }
-        }
-        assert_eq!(
-            dependencies,
-            BTreeSet::from(["dynstat".to_owned(), "libc".to_owned()])
-        );
-    }
-
-    #[test]
-    fn campaign_process_inherits_no_inotify_watches() {
-        let _guard = SUPERVISOR_TEST_LOCK.lock().unwrap();
-        assert_eq!(self_inotify_watch_count().unwrap(), 0);
-    }
-
-    #[test]
-    fn source_mutation_watch_detects_write_and_closes_cleanly() {
-        let _guard = SUPERVISOR_TEST_LOCK.lock().unwrap();
-        let root = test_temp_directory("source-watch");
-        let repo = root.join("repo");
-        let source = repo.join("src/lib.rs");
-        fs::create_dir_all(source.parent().unwrap()).unwrap();
-        fs::write(&source, b"initial\n").unwrap();
-        let entries = vec![SourceEntry {
-            relative: PathBuf::from("src/lib.rs"),
-            bytes: 8,
-            sha256: sha256_hex(b"initial\n"),
-        }];
-        let watch = SourceMutationWatch::start(&repo, &entries).unwrap();
-        assert_eq!(watch.directory_count(), 1);
-        assert!(self_inotify_watch_count().unwrap() >= 1);
-        fs::write(&source, b"changed\n").unwrap();
-        let report = watch.finish().unwrap();
-        assert!(report.detected);
-        assert!(!report.events.is_empty());
-        assert!(report
-            .events
-            .iter()
-            .any(|event| event.contains("src/lib.rs")));
-        assert_eq!(self_inotify_watch_count().unwrap(), 0);
-        fs::remove_dir_all(root).unwrap();
-    }
-
-    #[test]
-    fn owned_scripts_are_excluded_and_rejected() {
-        let owned = SourceEntry {
-            relative: "contrib/example/run.sh".into(),
-            bytes: 1,
-            sha256: "x".to_owned(),
-        };
-        let vendored = SourceEntry {
-            relative: "3rd/example/build.py".into(),
-            bytes: 1,
-            sha256: "y".to_owned(),
-        };
-        assert!(assert_no_owned_scripts(&[owned]).is_err());
-        assert!(assert_no_owned_scripts(&[vendored]).is_ok());
-        assert!(!owned_source_file_selected(Path::new("run.sh")));
-        assert!(!owned_source_file_selected(Path::new("tool.py")));
-        assert!(owned_source_file_selected(Path::new("lib.rs")));
-        assert!(owned_source_file_selected(Path::new("grammar.lalrpop")));
-    }
-
-    #[test]
-    fn capability_identity_requires_scalar_guest_and_excludes_legacy_guest() {
-        let scalar_package = LocalPackage {
-            id: "scalar".to_owned(),
-            name: REQUIRED_GUEST_PACKAGE.to_owned(),
-            manifest_relative: REQUIRED_GUEST_MANIFEST.into(),
-            root_relative: "contrib/demo-epipe-guest".into(),
-            source_roots: vec!["contrib/demo-epipe-guest/src".into()],
-            support_paths: vec![REQUIRED_GUEST_MANIFEST.into()],
-        };
-        assert!(validate_capability_package_identity(::std::slice::from_ref(
-            &scalar_package
-        ))
-        .is_ok());
-        let mut legacy_package = scalar_package.clone();
-        legacy_package.id = "legacy".to_owned();
-        legacy_package.name = "demo-cxl-guest".to_owned();
-        legacy_package.root_relative = LEGACY_GUEST_ROOT.into();
-        assert!(validate_capability_package_identity(&[
-            scalar_package,
-            legacy_package,
-        ])
-        .is_err());
-
-        let scalar_entries = vec![
-            SourceEntry {
-                relative: REQUIRED_GUEST_MANIFEST.into(),
-                bytes: 1,
-                sha256: "manifest".to_owned(),
-            },
-            SourceEntry {
-                relative: REQUIRED_GUEST_SOURCE.into(),
-                bytes: 1,
-                sha256: "source".to_owned(),
-            },
-        ];
-        assert!(validate_capability_source_identity(&scalar_entries).is_ok());
-        let mut with_legacy = scalar_entries;
-        with_legacy.push(SourceEntry {
-            relative: format!("{LEGACY_GUEST_ROOT}/src/lib.rs").into(),
-            bytes: 1,
-            sha256: "legacy".to_owned(),
-        });
-        assert!(validate_capability_source_identity(&with_legacy).is_err());
-    }
-
-    #[test]
-    fn mutation_injection_fails_prebuild_and_postbuild_brackets() {
-        let directory = test_temp_directory("bracket-mutation");
-        let repo = directory.join("repo");
-        let snapshot = directory.join("snapshot");
-        fs::create_dir_all(repo.join("src")).unwrap();
-        let source = repo.join("src/input.rs");
-        fs::write(&source, b"pub const VALUE: u8 = 1;\n").unwrap();
-        let roots = vec![PathBuf::from("src")];
-        let entries = collect_source_entries(&repo, &roots).unwrap();
-        let initial = render_source_manifest(&entries);
-        snapshot_sources(&repo, &snapshot, &entries).unwrap();
-
-        fs::write(&source, b"pub const VALUE: u8 = 2;\n").unwrap();
-        let persistent_live = render_source_manifest(
-            &collect_source_entries(&repo, &roots).unwrap(),
-        );
-        let frozen = render_source_manifest(
-            &collect_snapshot_entries(&snapshot).unwrap(),
-        );
-        assert!(validate_pre_build_bracket(
-            "injected-persistent",
-            &initial,
-            &persistent_live,
-            &frozen,
-        )
-        .is_err());
-
-        fs::write(&source, b"pub const VALUE: u8 = 1;\n").unwrap();
-        let pre_live = render_source_manifest(
-            &collect_source_entries(&repo, &roots).unwrap(),
-        );
-        let pre_snapshot = render_source_manifest(
-            &collect_snapshot_entries(&snapshot).unwrap(),
-        );
-        validate_pre_build_bracket(
-            "injected-during",
-            &initial,
-            &pre_live,
-            &pre_snapshot,
-        )
-        .unwrap();
-        fs::write(&source, b"pub const VALUE: u8 = 3;\n").unwrap();
-        let post_live = render_source_manifest(
-            &collect_source_entries(&repo, &roots).unwrap(),
-        );
-        let post_snapshot = render_source_manifest(
-            &collect_snapshot_entries(&snapshot).unwrap(),
-        );
-        assert!(validate_post_build_bracket(
-            "injected-during",
-            &initial,
-            &pre_live,
-            &pre_snapshot,
-            &post_live,
-            &post_snapshot,
-        )
-        .is_err());
-
-        thaw_snapshot(&snapshot);
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    #[test]
-    fn dep_info_cross_check_hashes_files_and_rejects_unsnapshotted_inputs() {
-        let directory = test_temp_directory("dep-info");
-        let repo = directory.join("repo");
-        let output = directory.join("output");
-        let target = directory.join("target");
-        fs::create_dir_all(repo.join("src")).unwrap();
-        fs::create_dir_all(target.join("deps")).unwrap();
-        fs::create_dir(&output).unwrap();
-        let source = repo.join("src/input.rs");
-        let generated = target.join("deps/generated.rs");
-        fs::write(&source, b"pub fn input() {}\n").unwrap();
-        fs::write(&generated, b"generated\n").unwrap();
-        let depfile = target.join("deps/input.d");
-        fs::write(
-            &depfile,
-            format!(
-                "{}: {} {}\n\n# env-dep:CARGO_PKG_NAME=fixture\n",
-                target.join("deps/input.o").display(),
-                source.display(),
-                generated.display(),
-            ),
-        )
-        .unwrap();
-        let entries =
-            collect_source_entries(&repo, &[PathBuf::from("src")]).unwrap();
-        let mut config = test_config();
-        config.repo = repo.clone();
-        config.output = output.clone();
-        config.target_dir = target.clone();
-        let frozen =
-            capture_dep_info_manifest(&config, "complete", &target, &entries)
-                .unwrap();
-        let manifest = fs::read_to_string(frozen.path).unwrap();
-        assert!(manifest.contains("record\tsha256\tbytes\tpath"));
-        assert!(manifest.contains("deps/input.d"));
-        assert!(manifest.contains("src/input.rs"));
-        assert!(!manifest.contains("generated.rs"));
-
-        let missing = repo.join("src/not-snapshotted.rs");
-        fs::write(&missing, b"pub fn missing() {}\n").unwrap();
-        fs::write(
-            &depfile,
-            format!(
-                "{}: {} {}\n",
-                target.join("deps/input.o").display(),
-                source.display(),
-                missing.display(),
-            ),
-        )
-        .unwrap();
-        assert!(capture_dep_info_manifest(
-            &config,
-            "incomplete",
-            &target,
-            &entries,
-        )
-        .is_err());
-        fs::remove_dir_all(directory).unwrap();
-    }
-
-    fn test_temp_directory(label: &str) -> PathBuf {
-        wasm_direct_example_base::temporary_root().join(format!(
-            "epipe-capability-{label}-{}-{}",
-            ::std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ))
-    }
-
-    fn thaw_snapshot(snapshot: &Path) {
-        let mut directories = Vec::new();
-        collect_directories(snapshot, &mut directories).unwrap();
-        for directory in directories {
-            set_mode(&directory, 0o755).unwrap();
-        }
-    }
-
-    #[test]
-    fn snapshot_containment_detects_output_recursion() {
-        let source = Path::new("/repo/examples/cxl-experiments/runner");
-        assert!(path_is_within(
-            source,
-            Path::new("/repo/examples/cxl-experiments/runner/results/run")
-        ));
-        assert!(path_is_within(source, source));
-        assert!(!path_is_within(
-            source,
-            Path::new("/repo/target/experiments/run")
-        ));
-        assert!(!path_is_within(
-            source,
-            Path::new("/repo/examples/cxl-experiments/runner-other/run")
-        ));
-    }
-
-    fn test_config() -> Config {
-        let executable_identity =
-            capture_executable_identity(Path::new("/bin/true"), "test tool")
-                .unwrap();
-        let cargo_executable = Arc::new(File::open("/bin/true").unwrap());
-        let rustc_executable = Arc::new(File::open("/bin/true").unwrap());
-        Config {
-            repo: "/repo".into(),
-            output: "/out".into(),
-            work_dir: "/work".into(),
-            target_dir: "/target".into(),
-            runner_source: "/runner".into(),
-            wasm_source: "/guest.wasm".into(),
-            aot_source: None,
-            cargo: PathBuf::from(format!(
-                "/proc/self/fd/{}",
-                cargo_executable.as_raw_fd()
-            )),
-            rustc: PathBuf::from(format!(
-                "/proc/self/fd/{}",
-                rustc_executable.as_raw_fd()
-            )),
-            cargo_identity: CargoIdentity {
-                invocation: executable_identity.clone(),
-                backend: executable_identity.clone(),
-                rustc_invocation: executable_identity.clone(),
-                rustc_backend: executable_identity,
-                invocation_version: "test".to_owned(),
-                backend_version: "test".to_owned(),
-                rustc_invocation_version: "test".to_owned(),
-                rustc_backend_version: "test".to_owned(),
-            },
-            cargo_executable,
-            rustc_executable,
-            runner_package: "runner".to_owned(),
-            guest_package: REQUIRED_GUEST_PACKAGE.to_owned(),
-            build: false,
-            source_paths: Vec::new(),
-            local_packages: Vec::new(),
-            cargo_metadata_initial_sha256: "metadata-test".to_owned(),
-            evidence_class: EvidenceClass::Smoke,
-            stream_bytes: 1 << 20,
-            payload_seed: 1,
-            region_requested: 16 << 20,
-            region_bytes: 16 << 20,
-            chunk_bytes: 64 << 10,
-            capacity: 16,
-            pool_min_chunks: 8,
-            capability: 24,
-            unknown_capability: 25,
-            fold: Fold::Crc32c,
-            case_timeout: Duration::from_secs(1),
-            peer_timeout_ms: 100,
-            excess_wait_ms: 101,
-            kill_grace: Duration::from_millis(20),
-            poll: Duration::from_millis(1),
-            build_timeout: Duration::from_secs(1),
-            cpu_set: Vec::new(),
-            host_page_bytes: 4096,
-            inotify_watch_count_initial: 0,
-            embedded_self_source_sha256: "test".to_owned(),
-            external_cargo_config_candidates: Vec::new(),
-        }
-    }
+    Ok(sha256_read(File::open(path)?)?)
 }

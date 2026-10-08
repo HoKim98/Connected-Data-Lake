@@ -1,16 +1,23 @@
 //! Bounded, borrowed GGUF v3 tensor import (explicit little endian).
 
-use crate::{consts::*, payload::Payload};
 use wasm_direct_core::math::{
     consts::{ONE, ZERO},
     weights::{Dtype, Encoding},
 };
 
+use crate::{
+    consts::*,
+    payload::{Entries, Entry, Payload, elements},
+};
+
+/// A little-endian reader over a GGUF file.
 struct Cursor<'a> {
     bytes: &'a [u8],
     offset: usize,
 }
+
 impl<'a> Cursor<'a> {
+    /// Takes the next `length` bytes.
     fn take(&mut self, length: usize) -> Option<&'a [u8]> {
         let end = self.offset.checked_add(length)?;
         let bytes = self.bytes.get(self.offset..end)?;
@@ -18,12 +25,14 @@ impl<'a> Cursor<'a> {
         Some(bytes)
     }
 
+    /// Reads one little-endian `u32`.
     fn u32(&mut self) -> Option<u32> {
         Some(u32::from_le_bytes(
             self.take(GGUF_U32_BYTES)?.try_into().ok()?,
         ))
     }
 
+    /// Reads one little-endian `u64` that fits a `usize`.
     fn size(&mut self) -> Option<usize> {
         usize::try_from(u64::from_le_bytes(
             self.take(GGUF_U64_BYTES)?.try_into().ok()?,
@@ -31,12 +40,14 @@ impl<'a> Cursor<'a> {
         .ok()
     }
 
+    /// Reads one length-prefixed UTF-8 string.
     fn text(&mut self) -> Option<&'a str> {
         let length = self.size()?;
         core::str::from_utf8(self.take(length)?).ok()
     }
 
-    /// Iterative traversal avoids recursive guest calls even for nested arrays.
+    /// Steps over one metadata value of type `kind`, iteratively, so nested
+    /// arrays run without recursive guest calls.
     fn skip<const DEPTH: usize>(&mut self, kind: u32) -> Option<()> {
         let mut parents = [None; DEPTH];
         let mut depth = ZERO;
@@ -83,16 +94,6 @@ impl<'a> Cursor<'a> {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Entry<'a, const RANK: usize> {
-    name: &'a str,
-    dimensions: [usize; RANK],
-    rank: usize,
-    dtype: Dtype,
-    start: usize,
-    end: usize,
-}
-
 /// Const bounds for tensor count, rank, metadata count and array nesting.
 /// Decodes F32/F16/BF16 and Q4_0/Q8_0 version-two blocks.
 #[derive(Debug)]
@@ -103,14 +104,8 @@ pub struct Gguf<
     const METADATA: usize = TENSORS,
     const DEPTH: usize = GGUF_METADATA_DEPTH,
 > {
-    entries: [Option<Entry<'a, RANK>>; TENSORS],
+    entries: Entries<&'a str, TENSORS, RANK>,
     data: &'a [u8],
-    len: usize,
-}
-
-fn aligned(value: usize, alignment: usize) -> Option<usize> {
-    let remainder = value.checked_rem(alignment)?;
-    value.checked_add((alignment - remainder) % alignment)
 }
 
 impl<
@@ -179,15 +174,12 @@ impl<
             }
         }
         let alignment = alignment.unwrap_or(GGUF_ALIGNMENT);
-        let mut entries: [Option<Entry<'a, RANK>>; TENSORS] = [None; TENSORS];
-        for index in ZERO..len {
+        let mut entries = Entries::new();
+        for _ in ZERO..len {
             let name = cursor.text()?;
             if name.is_empty()
                 || name.len() > GGUF_NAME_BYTES
-                || entries[..index]
-                    .iter()
-                    .flatten()
-                    .any(|old| old.name == name)
+                || entries.contains(name)
             {
                 return None;
             }
@@ -215,29 +207,23 @@ impl<
             {
                 return None;
             }
-            let count = if dimensions[..rank].contains(&ZERO) {
-                ZERO
-            } else {
-                dimensions[..rank]
-                    .iter()
-                    .try_fold(ONE, |n, &dim| n.checked_mul(dim))?
-            };
+            let count = elements(dimensions.get(..rank)?)?;
             let start = cursor.size()?;
             if start % alignment != ZERO {
                 return None;
             }
             let end = start
                 .checked_add((count / block).checked_mul(dtype.bytes())?)?;
-            entries[index] = Some(Entry {
+            entries.push(Entry {
                 name,
                 dimensions,
                 rank,
                 dtype,
                 start,
                 end,
-            });
+            })?;
         }
-        let data_start = aligned(cursor.offset, alignment)?;
+        let data_start = cursor.offset.checked_next_multiple_of(alignment)?;
         if cursor
             .take(data_start.checked_sub(cursor.offset)?)?
             .iter()
@@ -246,31 +232,22 @@ impl<
             return None;
         }
         let data = bytes.get(data_start..)?;
-        entries[..len].sort_unstable_by_key(|entry| {
-            entry.map(|entry| (entry.start, entry.end))
-        });
-        let mut end = ZERO;
-        for entry in entries[..len].iter().flatten() {
-            if entry.start < end || entry.end > data.len() {
-                return None;
-            }
-            end = entry.end;
-        }
+        entries.layout(data.len(), false)?;
         ::wasm_direct_core::tracing::info!(
             tensors = len,
             "GGUF index check completed"
         );
-        Some(Self { entries, data, len })
+        Some(Self { entries, data })
     }
 
     /// The number of tensors.
     pub fn len(&self) -> usize {
-        self.len
+        self.entries.len()
     }
 
     /// Whether the checkpoint holds zero tensors.
     pub fn is_empty(&self) -> bool {
-        self.len == ZERO
+        self.entries.len() == ZERO
     }
 
     /// Shape is returned in conventional row-major order (GGML axes reversed).
@@ -278,18 +255,8 @@ impl<
         &self,
         name: &str,
     ) -> Option<Payload<'a, DIMENSIONS, Dtype>> {
-        let entry = self.entries[..self.len]
-            .iter()
-            .flatten()
-            .find(|entry| entry.name == name)?;
-        if entry.rank != DIMENSIONS {
-            return None;
-        }
-        let dimensions = entry.dimensions.get(..DIMENSIONS)?.try_into().ok()?;
-        Payload::new(
-            self.data.get(entry.start..entry.end)?,
-            dimensions,
-            entry.dtype,
-        )
+        self.entries
+            .find(|entry| *entry == name)?
+            .payload(self.data)
     }
 }

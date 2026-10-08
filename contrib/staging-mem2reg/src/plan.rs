@@ -24,7 +24,7 @@ use cranelift_codegen::{
 };
 
 /// Where a value points, as far as this pass can tell.
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Default, PartialEq, Eq)]
 pub(crate) enum Address {
     /// Not the result of a `stack_addr`, so it names no slot this pass owns.
     #[default]
@@ -34,7 +34,7 @@ pub(crate) enum Address {
 }
 
 /// One fixed-width location inside one stack slot.
-#[derive(Clone, Copy, Eq, Hash, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct Cell {
     pub(crate) slot: StackSlot,
     pub(crate) offset: i64,
@@ -72,7 +72,7 @@ impl Cell {
 }
 
 /// What one instruction does to one promotable cell.
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Default, PartialEq, Eq)]
 pub(crate) enum Touch {
     /// Nothing this pass rewrites.
     #[default]

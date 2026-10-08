@@ -90,13 +90,19 @@ impl IoEngineOptions for WasmDirectOptions {
     };
 }
 
+/// The engine one `fio` job opens: the NVMe device and its identities.
 #[derive(Debug)]
 struct WasmDirect {
+    /// The runtime configuration every job thread builds its runtime from.
     builder: RuntimeBuilder,
+    /// The NVMe device the job drives.
     device: nvme::NvmeDevice<PciDevice>,
+    /// The identity of the NVMe controller.
     controller: NvmeControllerIdentity,
+    /// The identity of the namespace the job drives.
     ns: NvmeNamespaceIdentity,
-    // virtual cache line 1
+    // Virtual cache line 1
+    /// The NVMe namespace the job drives.
     nsid: u32,
 }
 
@@ -113,14 +119,14 @@ impl IoEngine for WasmDirect {
     const NAME: &'static CStr = c"wasm-direct";
 
     fn new(td: &mut thread_data) -> Result<Self> {
-        // SAFETY: Valid `fd`
+        // SAFETY: `fio` hands over the option block `OPTIONS` registers.
         let &WasmDirectOptions { __pad: _, nsid } =
             unsafe { Self::options(td) };
 
         let o = &mut td.o;
 
-        // SAFETY: `fio` verifies the filename pointer before it hands
-        // the options over.
+        // SAFETY: `fio` hands over a NUL-terminated filename, and a PCI
+        // address spells it in ASCII.
         let filename = unsafe {
             str::from_utf8_unchecked(CStr::from_ptr(o.filename).to_bytes())
         };
@@ -137,24 +143,24 @@ impl IoEngine for WasmDirect {
             )
         }
 
-        // parse options
+        // Parse options
         let pci_addr: PciBusAddr = filename.parse()?;
 
-        // apply options
+        // Apply options
         let mut builder = RuntimeBuilder::try_default()?;
         builder.edma.io_uring.capacity = o.iodepth.next_power_of_two();
 
-        // build a thread-local runtime
+        // Build a thread-local runtime
         let rt = builder.clone().build_local()?;
 
-        // initialize an NVMe device
+        // Initialize an NVMe device
         let device = rt.block_on(PciDevice::open(pci_addr))?;
         let device = rt.block_on(nvme::NvmeDevice::init(device))?;
 
-        // identify
+        // Identify
         let controller = rt.block_on(device.identify())?;
 
-        // fetch the namespace
+        // Fetch the namespace
         let ns = rt.block_on(device.namespace(nsid)).ok_or_else(|| {
             error!(NotFound, "no such NVMe namespace: {nsid}")
         })?;
@@ -167,7 +173,7 @@ impl IoEngine for WasmDirect {
             device,
             controller,
             ns,
-            // virtual cache line 1
+            // Virtual cache line 1
             nsid,
         })
     }
@@ -183,10 +189,10 @@ impl IoEngine for WasmDirect {
             nsid,
         } = self;
 
-        // build a thread-local runtime
+        // Build a thread-local runtime
         let rt = builder.clone().build_local()?;
 
-        // limit the maximum number of LBAs per operation (MDTS) by 25%
+        // Limit the maximum number of LBAs per operation (MDTS) by 25%
         let batch_size_lba = controller
             .maximum_data_transfer_size()
             .saturating_sub(2)
@@ -219,10 +225,9 @@ impl IoEngine for WasmDirect {
             ns,
             queue,
             rt,
-            //
             sq: SubmissionQueue::with_capacity(queue_capacity),
             cq: CompletionQueue::with_capacity(queue_capacity),
-            // virtual cache line 1
+            // Virtual cache line 1
             nsid,
             sq_len: 0,
             q_len: queue_size,
@@ -232,21 +237,29 @@ impl IoEngine for WasmDirect {
     }
 }
 
+/// One submitted `io_u` and the commands it still waits for.
 #[derive(Copy, Clone, Debug, Default)]
 #[repr(align(16))]
 struct SubmissionEntry {
+    /// The unit `fio` submitted.
     io_u: *mut io_u,
+    /// The commands of the unit still running.
     count: u16,
 }
 
+/// The ring of submitted units, indexed by command identifier.
 #[derive(Debug, Default)]
 struct SubmissionQueue {
+    /// The submitted units.
     array: Box<[SubmissionEntry]>,
+    /// The capacity minus one, masking a tail into an index.
     mask: u16,
+    /// The next command identifier.
     tail: u16,
 }
 
 impl SubmissionQueue {
+    /// Creates a ring of `capacity` units, a power of two.
     #[inline]
     fn with_capacity(capacity: u16) -> Self {
         debug_assert!(capacity.is_power_of_two());
@@ -257,18 +270,20 @@ impl SubmissionQueue {
         }
     }
 
+    /// Counts one completion against its unit, answering the unit once its
+    /// last command completes.
     #[inline]
     fn complete(
         &mut self,
         cqe: &ring::CompletionQueueEntry<u16, Pin<&mut nvme::cqueue::Entry>>,
     ) -> Option<*mut io_u> {
-        // decrease the counter
+        // Decrease the counter
         let cid = cqe.value.cid().to_usize();
         let entry = &mut self.array[cid];
         debug_assert!(entry.count > 0);
         entry.count -= 1;
 
-        // handle error(s)
+        // Handle error(s)
         if let Err(error) = cqe.value.handle_error() {
             // SAFETY: The `io_u` must be initialized.
             unsafe {
@@ -276,7 +291,7 @@ impl SubmissionQueue {
             }
         }
 
-        // consume
+        // Consume
         if entry.count == 0 {
             Some(entry.io_u)
         } else {
@@ -284,26 +299,31 @@ impl SubmissionQueue {
         }
     }
 
+    /// Registers `io_u` with `count` commands, answering its command
+    /// identifier.
     #[inline]
     fn push_back(&mut self, io_u: *mut io_u, count: u16) -> u16 {
-        // peek
+        // Peek
         let tail = self.tail & self.mask;
         self.tail += 1;
 
-        // push
+        // Push
         self.array[tail.to_usize()] = SubmissionEntry { io_u, count };
 
-        // complete
+        // Complete
         tail
     }
 }
 
+/// The completed units of one `get_events` call, indexed by event.
 #[derive(Debug, Default)]
 struct CompletionQueue {
+    /// The completed units.
     array: Box<[*mut io_u]>,
 }
 
 impl CompletionQueue {
+    /// Creates a table of `capacity` events, a power of two.
     #[inline]
     fn with_capacity(capacity: u16) -> Self {
         debug_assert!(capacity.is_power_of_two());
@@ -312,32 +332,45 @@ impl CompletionQueue {
         }
     }
 
+    /// Answers the unit of `event`.
     #[inline]
     fn get(&self, event: i32) -> *mut io_u {
         self.array[event.to_usize()]
     }
 
+    /// Stores the unit of `event`.
     #[inline]
     fn insert(&mut self, event: i32, io_u: *mut io_u) {
         self.array[event.to_usize()] = io_u
     }
 }
 
+/// The engine state of one `fio` job thread.
 #[derive(Debug)]
 #[repr(align(64))]
 struct WasmDirectInstance {
+    /// The DMA I/O buffer `iomem_alloc` attaches.
     iobuf: mem::MaybeUninit<DMABuf<'static, u8, Mmap>>,
+    /// The identity of the namespace the thread drives.
     ns: NvmeNamespaceIdentity,
+    /// The queue pair of the thread.
     queue: nvme::NvmeQueue<PciDevice>,
+    /// The thread-local runtime.
     rt: LocalRuntime,
-    //
+    /// The submitted units.
     sq: SubmissionQueue,
+    /// The completed units.
     cq: CompletionQueue,
-    // virtual cache line 1
+    // Virtual cache line 1
+    /// The NVMe namespace the thread drives.
     nsid: u32,
+    /// The commands running on the queue.
     sq_len: u16,
+    /// The commands the queue holds at once.
     q_len: u16,
+    /// The base-2 logarithm of the blocks one command carries.
     batch_size_lba: u8,
+    /// The completions one `get_events` call consumes before it answers.
     batch_size_poll: u16,
 }
 
@@ -356,11 +389,11 @@ impl IoEngineInstance for WasmDirectInstance {
         _td: &mut thread_data,
         io_u: &mut io_u,
     ) -> fio_q_status::Type {
-        // load the DMA I/O buffer
+        // Load the DMA I/O buffer
         // SAFETY: The I/O buffer must be initialized.
         let iobuf = unsafe { self.iobuf.assume_init_mut() };
 
-        // get LBA index
+        // Get LBA index
         let block_size = self.ns.block_size();
         let mut lba = io_u.offset / block_size;
 
@@ -373,48 +406,52 @@ impl IoEngineInstance for WasmDirectInstance {
         let nlb_unit: u16 = 1 << self.batch_size_lba;
         let nlb_unit_bytes = (u64::from(nlb_unit) * block_size).to_usize();
 
-        // calculate the number of operations
+        // Calculate the number of operations
         let count = (nlb_remaining >> self.batch_size_lba).max(1);
 
-        // do nothing if the sq is full
+        // Do nothing if the sq is full
         if self.sq_len.saturating_add(count) > self.q_len {
             return fio_q_status::FIO_Q_BUSY;
         }
 
-        // get DMA address
+        // Get DMA address
         let offset = io_u.buf.expose_provenance();
+        // SAFETY: `fio` carves every `io_u` buffer out of `iobuf`, which
+        // `iomem_alloc` attaches to the controller.
         let mut addr = unsafe { iobuf.phy_addr().byte_add(offset) };
 
-        // register
+        // Register
         let cid = self.sq.push_back(io_u, count);
 
-        // get current namespace
+        // Get current namespace
         let nsid = self.nsid;
 
-        // define handlers
+        // Define handlers
         let mut enqueue_io = |opcode| loop {
-            // take
+            // Take
             let nlb = nlb_remaining.min(nlb_unit);
             nlb_remaining -= nlb;
             let is_last = nlb_remaining == 0;
 
-            // submit an entry
-            // SAFETY: Valid I/O parameters and queue size
+            // Submit an entry
+            // SAFETY: `sq_len` stays under `q_len`, so the queue holds room
+            // for every entry, and `addr` lies inside the attached buffer.
             unsafe {
                 self.queue
                     .request_io_unchecked(opcode, cid, nsid, lba, nlb, addr);
             }
 
-            // next
-            // SAFETY: Valid memory space
+            // Next
             if is_last {
                 break;
             }
             lba += u64::from(nlb_unit);
+            // SAFETY: `nlb_remaining` blocks follow, so the next unit lies
+            // inside the `io_u` buffer.
             addr = unsafe { addr.byte_add(nlb_unit_bytes) };
         };
 
-        // enqueue
+        // Enqueue
         match io_u.ddir {
             fio_ddir::DDIR_READ => {
                 let opcode = nvme::squeue::NvmeCommandOpcode::Read;
@@ -430,19 +467,19 @@ impl IoEngineInstance for WasmDirectInstance {
             }
         }
 
-        // commit
+        // Commit
         self.queue.submit();
         self.sq_len += count;
 
-        // continue
+        // Continue
         fio_q_status::FIO_Q_QUEUED
     }
 
     /// Answers how many submitted units have completed.
     ///
     /// The timeout is read to whole seconds, which is the resolution the
-    /// `SPDK` engine reads it to, so an engine swap does not change what a
-    /// job's timeout means.
+    /// `SPDK` engine reads it to, so a job's timeout keeps one meaning on
+    /// both engines.
     fn get_events(
         &mut self,
         _td: &mut thread_data,
@@ -459,17 +496,17 @@ impl IoEngineInstance for WasmDirectInstance {
             None => 0,
         };
 
-        // start polling
+        // Start polling
         let mut consumed = 0;
         let mut events: i32 = 0;
         'batch: while self.sq_len > 0 {
-            // poll
+            // Poll
             let mut task = self.queue.peek();
             let cqe = 'poll: loop {
                 match task.try_poll() {
                     Poll::Ready(cqe) => break cqe,
                     Poll::Pending => {
-                        // yield
+                        // Yield
                         if events.to_unsigned() == min {
                             break 'batch;
                         }
@@ -482,19 +519,19 @@ impl IoEngineInstance for WasmDirectInstance {
             consumed += 1;
             self.sq_len -= 1;
 
-            // complete an operation
+            // Complete an operation
             let io_u = match self.sq.complete(&cqe) {
                 Some(io_u) => io_u,
                 None => continue 'batch,
             };
 
-            // enqueue
+            // Enqueue
             self.cq.insert(events, io_u);
 
-            // update the counter
+            // Update the counter
             events += 1;
 
-            // limit the maximum number of completions per operation
+            // Limit the maximum number of completions per operation
             if events.to_unsigned() == max
                 || events.to_unsigned() >= min
                     && consumed >= self.batch_size_poll
@@ -502,7 +539,7 @@ impl IoEngineInstance for WasmDirectInstance {
                 break;
             }
 
-            // timeout
+            // Timeout
             if timeout_sec > 0 {
                 // SAFETY: The instant must be initialized.
                 let elapsed = unsafe { instant.assume_init_ref().elapsed() };
@@ -552,21 +589,21 @@ impl IoEngineInstance for WasmDirectInstance {
         td: &mut thread_data,
         size: usize,
     ) -> Result<bool> {
-        // align the LBA block to the page size
+        // Align the LBA block to the page size
         let paged_block_size = PAGE_SIZE.max(self.ns.block_size().to_usize());
 
-        // validate the buffer size
+        // The buffer holds one paged block per queue slot
         let iodepth = td.o.iodepth.to_usize().next_power_of_two();
         debug_assert!(paged_block_size.strict_mul(iodepth) <= size);
 
-        // create a DMA I/O buffer
+        // Create a DMA I/O buffer
         let size = size.next_power_of_two();
         let mut iobuf = self.rt.block_on(async {
             let buf = DMABuf::anonymous(size)?;
             self.queue.device().attach_dma_buffer(buf).await
         })?;
 
-        // register the buffer
+        // Register the buffer
         td.orig_buffer = iobuf.as_mut_ptr().cast::<i8>();
         self.iobuf.write(iobuf);
 
@@ -575,10 +612,10 @@ impl IoEngineInstance for WasmDirectInstance {
 
     #[inline]
     fn iomem_free(&mut self, td: &mut thread_data) {
-        // unregister the buffer
+        // Unregister the buffer
         td.orig_buffer = ptr::null_mut();
 
-        // free
+        // Free
         // SAFETY: The I/O buffer must be initialized.
         unsafe { self.iobuf.assume_init_drop() }
     }

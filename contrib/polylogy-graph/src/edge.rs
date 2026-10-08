@@ -15,16 +15,16 @@ use crate::vertex::LinkState;
 /// uplink or a shared port included). A source that leaves the line unset
 /// draws it dotted.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
     Default,
-    Deserialize,
-    Eq,
-    Ord,
     PartialEq,
+    Eq,
     PartialOrd,
+    Ord,
     Serialize,
+    Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Line {
@@ -60,7 +60,7 @@ impl Line {
 }
 
 /// One directed relation.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Edge {
     pub from: String,
     pub to: String,
@@ -125,7 +125,7 @@ impl Edge {
 
 /// The kind of an edge, its data left aside.
 #[derive(
-    Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd, Serialize,
+    Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum EdgeKind {
@@ -169,7 +169,8 @@ impl EdgeKind {
         }
     }
 
-    /// Whether the relation carries traffic, so a network path may cross it.
+    /// Whether the relation carries traffic, which lets a network path cross
+    /// it.
     #[inline]
     pub const fn carries(self) -> bool {
         matches!(
@@ -203,7 +204,7 @@ impl EdgeKind {
 }
 
 /// The data of an edge, tagged by its kind.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum EdgeBody {
     /// `from` encloses `to`: machine → NUMA node → memory tier / root

@@ -1,7 +1,11 @@
 //! Borrowed GPT-2-style `merges.txt` priorities for byte-level BPE.
 
-use crate::{consts::BPE_MERGES_HEADER, token::ByteLevel};
 use wasm_direct_core::math::consts::{ONE, ZERO};
+
+use crate::{
+    consts::BPE_MERGES_HEADER,
+    token::{ByteLevel, search},
+};
 
 /// One merge pair with its file priority.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -11,7 +15,7 @@ pub struct Entry<'a> {
     priority: usize,
 }
 
-/// Sorted borrowed spellings with original file priorities. Storage can be a
+/// Sorted borrowed spellings with original file priorities. Storage is a
 /// const array, a mutable slice, or an owned buffer; the index stays
 /// allocation-free.
 pub struct Index<'a, B> {
@@ -23,25 +27,11 @@ pub struct Index<'a, B> {
 impl<'a, B: AsRef<[Option<Entry<'a>>]>> Index<'a, B> {
     /// O(log n) spelling comparisons, preserving the first duplicate priority.
     pub fn rank(&self, left: &[u8], right: &[u8]) -> Option<usize> {
-        let entries = &self.entries.as_ref()[..self.count];
-        let compare = |entry: &Option<Entry<'a>>| {
-            let entry = entry.as_ref().unwrap();
-            entry
-                .left
-                .chars()
-                .cmp(left.iter().copied().map(ByteLevel::encode))
-                .then_with(|| {
-                    entry
-                        .right
-                        .chars()
-                        .cmp(right.iter().copied().map(ByteLevel::encode))
-                })
-        };
-        let index = entries.partition_point(|entry| compare(entry).is_lt());
-        let entry = entries.get(index)?;
-        compare(entry)
-            .is_eq()
-            .then(|| entry.as_ref().unwrap().priority)
+        search(&self.entries.as_ref()[..self.count], |entry| {
+            ByteLevel::compare(entry.left.chars(), left)
+                .then_with(|| ByteLevel::compare(entry.right.chars(), right))
+        })
+        .map(|entry| entry.priority)
     }
 }
 
@@ -107,12 +97,8 @@ impl<'a> Merges<'a> {
             let Some((first, second)) = line.split_once(' ') else {
                 return false;
             };
-            first
-                .chars()
-                .eq(left.iter().copied().map(ByteLevel::encode))
-                && second
-                    .chars()
-                    .eq(right.iter().copied().map(ByteLevel::encode))
+            ByteLevel::compare(first.chars(), left).is_eq()
+                && ByteLevel::compare(second.chars(), right).is_eq()
         })
     }
 }

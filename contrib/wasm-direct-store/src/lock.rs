@@ -11,7 +11,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-use wasm_direct_fs::Filesystem;
+use wasm_direct_fs::{Filesystem, missing};
 
 use crate::Volume;
 use crate::consts::lock::LEASE;
@@ -24,10 +24,6 @@ async fn token() -> Result<String> {
     let mut random = [0u8; 32];
     builtins::clock::fill_random(&mut random).await?;
     Ok(crate::hex(&random))
-}
-
-fn missing(error: &wasm_direct_core::error::Error) -> bool {
-    *error.kind() == ErrorKind::NotFound
 }
 
 enum Holder {

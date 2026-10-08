@@ -1,6 +1,6 @@
 //! Qwen2.5-0.5B-Instruct HTTP guest.
 
-#![feature(type_alias_impl_trait)]
+#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
 #![feature(core_float_math)]
 #![no_std]
 
@@ -474,7 +474,7 @@ async fn chat(mut handle: HttpHandle) -> Result<HttpResponse> {
         return failure(
             handle,
             500,
-            "The Qwen decoder refused this request.",
+            "The Qwen decoder rejected this request.",
             "server_error",
         )
         .await;

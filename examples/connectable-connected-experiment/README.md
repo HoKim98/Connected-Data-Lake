@@ -1,6 +1,6 @@
 # Connected execution
 
-Generates an input and runs a local campaign. Existing fixture, manifest, holder, gateway, client and campaign commands remain available.
+Generates an input dataset and runs a local campaign over loopback TCP. The `generate`, `manifest`, `result-manifest`, `schedule`, `holder`, `gateway`, `client` and `campaign` commands run each step on its own.
 
 ```sh
 just example connectable-connected-experiment

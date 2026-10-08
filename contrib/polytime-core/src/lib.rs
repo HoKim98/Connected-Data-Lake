@@ -3,15 +3,15 @@
 //! Four boundaries live here, one per arrow of
 //! `.poly -> Frontend -> Plugins -> Backend -> Machine -> emit`. A
 //! [`frontend::Frontend`] turns source into PolyASM IR, a [`plugin::Plugin`]
-//! verifies that IR and may rewrite it, a [`backend::Backend`] turns it into
-//! ahead-of-time, just-in-time or interpreted execution, and a
-//! [`machine::Machine`] turns it into machine-dependent IR and emits. The
-//! first three never name one another, so a lowering cannot reach into a
-//! plugin and a plugin cannot reach into a code generator; a plugin may not
-//! name [`machine::Machine`] at all, and meets the target through
-//! [`capability::Capabilities`] alone.
+//! checks that IR and rewrites it where it chooses to, a
+//! [`backend::Backend`] turns it into ahead-of-time, just-in-time or
+//! interpreted execution, and a [`machine::Machine`] turns it into
+//! machine-dependent IR and emits. The first three name one another nowhere,
+//! so a lowering stays outside every plugin and a plugin stays outside every
+//! code generator; a plugin names [`machine::Machine`] nowhere at all, and
+//! meets the target through [`capability::Capabilities`] alone.
 //!
-//! The plugin boundary is two traits rather than one, because verifying and
+//! The plugin boundary is two traits rather than one, because checking and
 //! rewriting are different jobs. [`plugin::Guard`] is the read half and names
 //! no IR; `plugin::Plugin<Ir>: Guard` adds the rewrite. Every
 //! [`backend::Backend`] method takes a `Guard`, since no backend rewrites
@@ -29,11 +29,18 @@
 //! unit of that choice is a body.
 //!
 //! Every boundary is answered by a no-op implementation here as well as by a
-//! real one elsewhere, so a runtime that has not turned something on names
-//! the no-op, with no `cfg` asking whether it exists. Where that
-//! implementation carries no state it is the unit type itself, because `()`
-//! means "nothing", and inventing a `Noop*` name beside it would be a
-//! second spelling for the same thing.
+//! real one elsewhere, so a runtime that leaves something off names the
+//! no-op, with no `cfg` asking whether it exists. Where that implementation
+//! carries no state it is the unit type itself, because `()` means "nothing",
+//! and inventing a `Noop*` name beside it would be a second spelling for the
+//! same thing.
+//!
+//! Every concrete component lives in the crate of its kind and implements the
+//! one trait that kind meets: a `polytime-frontend-*` crate implements
+//! [`frontend::Frontend`], a `polytime-plugin-*` crate [`plugin::Plugin`], a
+//! `polytime-backend-*` crate [`backend::Backend`], a `polytime-machine-*`
+//! crate [`machine::Machine`], and `polylogy_graph::placement` holds every
+//! [`placement::Placement`] policy. `polytime::Runtime` composes one of each.
 //!
 //! Every boundary also carries `&mut T` and `Box<T>` implementations, which
 //! are what keep `dyn` a means of storage rather than one of passing: a
@@ -59,15 +66,14 @@ extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
-pub mod consts;
-pub mod elementary;
-mod global;
-
 pub mod backend;
 pub mod capability;
+pub mod consts;
+pub mod elementary;
 pub mod environment;
 pub mod frontend;
 pub mod geometry;
+mod global;
 pub mod ir;
 pub mod machine;
 pub mod observe;

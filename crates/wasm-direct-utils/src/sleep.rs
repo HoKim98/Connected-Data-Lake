@@ -1,11 +1,9 @@
-extern crate std;
-
 use core::{hint::spin_loop, time::Duration};
 use std::time::Instant;
 
-const DEFAULT_ITERATIONS: u32 = super::bench::DEFAULT_ITERATIONS;
+use crate::consts::DEFAULT_ITERATIONS;
 
-/// A precise timer using spin loop.
+/// A precise timer that spins on the clock.
 pub struct SpinSleep {
     elapsed: Duration,
     instant: Instant,
@@ -20,16 +18,15 @@ impl Default for SpinSleep {
 }
 
 impl SpinSleep {
-    /// Creates a new [SpinSleep] with given `iterations`.
-    /// Preliminarily measure the overhead incurred
-    /// for a given number of `iterations`.
+    /// Creates a [`SpinSleep`] that measures the overhead of one clock reading
+    /// over `iterations` readings.
     ///
     /// # Panics
     ///
     /// Panics if the `iterations` is zero.
     #[cold]
     pub fn with_iterations(iterations: u32) -> Self {
-        debug_assert!(iterations > 0, "Cannot iterate with zero");
+        debug_assert!(iterations > 0, "a timer runs one or more iterations");
 
         // Warm-up `elapsed`
         let mut instant = Instant::now();
@@ -64,8 +61,8 @@ impl SpinSleep {
         self.overhead
     }
 
-    /// Wait for the given `duration`.
-    /// Wait at least once.
+    /// Spins for `duration`, minus the measured overhead, reading the clock
+    /// at least once.
     #[cold]
     pub fn sleep(&mut self, duration: Duration) {
         let duration = duration.saturating_sub(self.overhead);

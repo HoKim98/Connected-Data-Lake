@@ -1,6 +1,5 @@
 #![feature(const_convert)]
 #![feature(const_trait_impl)]
-#![feature(cstr_display)]
 #![no_std]
 
 pub extern crate wasm_direct_core;
@@ -8,6 +7,7 @@ pub extern crate wasm_direct_core;
 mod bucket_uuid;
 mod consts;
 
+/// The items every connected data lake service names.
 pub mod prelude {
     pub use cdl_model_s3 as models;
     pub use wasm_direct_core::{self, error::bail, export, fs, result::Result};
@@ -47,17 +47,15 @@ use crate::consts::{PREFIX, TABLE_BUCKETS, TABLE_KMS, TABLE_OBJECTS};
 
 extern crate alloc;
 
-/// Attaches the metadata into the response.
+/// Attaches the metadata into the response: the content type, the
+/// modification time when `modified` holds, and the content length.
 fn append_metadata(
     response: &mut HttpResponseBuilder,
     metadata: &FileMetadata,
+    modified: bool,
 ) -> Result<()> {
-    // response.insert_header("accept-ranges", "bytes");
-    response.append_header("content-type", "application/octat-stream");
-    // if let Some(etag) = metadata.etag.as_deref() {
-    //     response.insert_header("etag", etag);
-    // }
-    {
+    response.append_header("content-type", "application/octet-stream");
+    if modified {
         // `RFC 9110`
         let timestamp = Timestamp::try_from(metadata.mtime)?;
         let datetime =
@@ -68,11 +66,13 @@ fn append_metadata(
     Ok(())
 }
 
+/// Answers the directory holding every bucket record of one access key.
 #[inline]
 fn get_bucket_info_root(access_key: &str) -> Result<PathBuf> {
     format!("{PREFIX}/{TABLE_BUCKETS}/{access_key}").try_into()
 }
 
+/// Answers the bucket record of one access key and bucket name.
 #[inline]
 fn get_bucket_info_path<S>(access_key: &str, bucket_name: S) -> Result<PathBuf>
 where
@@ -81,21 +81,25 @@ where
     format!("{PREFIX}/{TABLE_BUCKETS}/{access_key}/{bucket_name}").try_into()
 }
 
+/// Answers the secret key record of one access key.
 #[inline]
 fn get_kms_path(access_key: &str) -> Result<PathBuf> {
     format!("{PREFIX}/{TABLE_KMS}/{access_key}").try_into()
 }
 
+/// Answers the object root directory of one bucket key.
 #[inline]
 fn get_object_root_path(bucket_key: &Uuid) -> Result<PathBuf> {
     format!("{PREFIX}/{TABLE_OBJECTS}/{bucket_key}").try_into()
 }
 
+/// Answers the path of one object under one bucket key.
 #[inline]
 fn get_object_key(bucket_key: &Uuid, object_path: &str) -> Result<PathBuf> {
     format!("{PREFIX}/{TABLE_OBJECTS}/{bucket_key}/{object_path}").try_into()
 }
 
+/// Reads one bucket record.
 async fn get_bucket_info(path: &Path) -> Result<BucketInfo<Uuid>> {
     // Open a file
     let options = FileOptions::default().read_only();
@@ -111,6 +115,8 @@ async fn get_bucket_info(path: &Path) -> Result<BucketInfo<Uuid>> {
     value
 }
 
+/// Reads the secret key of one access key, or `None` when it stays
+/// unreadable.
 async fn get_secret_key(access_key: &str) -> Option<String> {
     // Configure a path
     let path = get_kms_path(access_key).ok()?;
@@ -151,6 +157,9 @@ impl<'a> ConnectedDataLake<'a> {
         self.auth.access_key()
     }
 
+    /// Opens the bucket the leading segment of `path` names, with the rest as
+    /// its object path, registering it first when `create` asks for a missing
+    /// one.
     pub async fn bucket<'b>(
         &'a self,
         path: &'b str,
@@ -224,7 +233,7 @@ impl<'a> ConnectedDataLake<'a> {
         })
     }
 
-    /// Creates a new target bucket if not exists.
+    /// Opens the target bucket, registering it first when it is missing.
     #[inline]
     pub async fn create_target_bucket(&'a self) -> Result<Bucket<'a, 'a>> {
         let path = self.handle.path();
@@ -365,15 +374,16 @@ pub struct ObjectKey<'a> {
 }
 
 impl<'a> ObjectKey<'a> {
+    /// Writes the request body of `handle` into a fresh object at this key.
     pub async fn copy_from_handle(
         &self,
         handle: &mut HttpHandle,
     ) -> Result<()> {
-        // create
+        // Create
         let object = self.create().await?;
         let mut offset = 0;
 
-        // download
+        // Download
         let chunks = handle.chunks();
         let mut chunks = pin!(chunks);
         let result = loop {
@@ -391,10 +401,10 @@ impl<'a> ObjectKey<'a> {
             }
         };
 
-        // close
+        // Close
         let closed = object.close().await;
 
-        // return
+        // Return
         result?;
         closed
     }
@@ -402,7 +412,7 @@ impl<'a> ObjectKey<'a> {
     /// Creates a new [`Object`], replacing an old one.
     #[inline]
     pub async fn create(&self) -> Result<Object> {
-        // create
+        // Create
         let mkdir = true;
         let file = File::create(&self.key, mkdir).await?;
         Ok(Object { file })
@@ -427,7 +437,7 @@ impl<'a> ObjectKey<'a> {
         fs_stream::listdir(&self.key).await
     }
 
-    /// Returns the metadata, not opening a file.
+    /// Returns the metadata without opening a file.
     #[inline]
     pub async fn metadata(&'a self) -> Result<ObjectMetadata> {
         let metadata = fs::statx(&self.key).await?;
@@ -437,9 +447,7 @@ impl<'a> ObjectKey<'a> {
     /// Opens an [`Object`] with a read-only permission.
     #[inline]
     pub async fn open(&self) -> Result<Object> {
-        let options = FileOptions::default().read_only();
-        let file = File::open(&self.key, options).await?;
-        Ok(Object { file })
+        Object::open(&self.key).await
     }
 
     /// Returns the object path.
@@ -497,7 +505,7 @@ impl ObjectMetadata {
     /// Attaches the metadata into the response.
     #[inline]
     pub fn append_to(&self, response: &mut HttpResponseBuilder) -> Result<()> {
-        append_metadata(response, &self.metadata)
+        append_metadata(response, &self.metadata, true)
     }
 }
 
@@ -507,16 +515,43 @@ pub struct Object {
 }
 
 impl Object {
+    /// Opens the file at `path` with a read-only permission.
+    #[inline]
+    pub async fn open(path: &Path) -> Result<Self> {
+        let options = FileOptions::default().read_only();
+        let file = File::open(path, options).await?;
+        Ok(Self { file })
+    }
+
     /// Appends the data and metadata into the response.
     #[inline]
     pub async fn append_to(
         self,
+        response: HttpResponseBuilder,
+    ) -> Result<HttpResponse> {
+        self.send(response, true).await
+    }
+
+    /// Appends the data with its content type and length into the response.
+    #[inline]
+    pub async fn stream_to(
+        self,
+        response: HttpResponseBuilder,
+    ) -> Result<HttpResponse> {
+        self.send(response, false).await
+    }
+
+    /// Appends the data and metadata into the response, the modification
+    /// time when `modified` holds.
+    async fn send(
+        self,
         mut response: HttpResponseBuilder,
+        modified: bool,
     ) -> Result<HttpResponse> {
         let Self { file } = self;
 
         // Append metadata
-        append_metadata(&mut response, &file.metadata)?;
+        append_metadata(&mut response, &file.metadata, modified)?;
 
         // Attach data
         response.copy_from_file(file).await

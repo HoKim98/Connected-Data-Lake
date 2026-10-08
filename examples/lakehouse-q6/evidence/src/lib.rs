@@ -16,28 +16,49 @@
 /// This is the publication itself, not a description of one: a capture is
 /// admitted only when its published environment map carries exactly these
 /// key/value pairs, widened by [`CAPTURE_ENVIRONMENT_KEYS`] and nothing else.
-pub static FROZEN_ENVIRONMENT_IDENTITIES: std::sync::LazyLock<Vec<(&'static str, &'static str)>> = std::sync::LazyLock::new(|| {
-    [
-        ("iceberg_rust", "Q6_IDENTITY_ICEBERG_RUST"),
-        ("iceberg_datafusion", "Q6_IDENTITY_ICEBERG_DATAFUSION"),
-        ("datafusion", "Q6_IDENTITY_DATAFUSION"),
-        ("arrow", "Q6_IDENTITY_ARROW"),
-        ("parquet", "Q6_IDENTITY_PARQUET"),
-        ("wasmtime", "Q6_IDENTITY_WASMTIME"),
-        ("versitygw", "Q6_IDENTITY_VERSITYGW"),
-        ("kubernetes", "Q6_IDENTITY_KUBERNETES"),
-        ("rook", "Q6_IDENTITY_ROOK"),
-        ("ceph", "Q6_IDENTITY_CEPH"),
-        ("rust", "Q6_IDENTITY_RUST"),
-        ("client_os", "Q6_IDENTITY_CLIENT_OS"),
-        ("client_kernel", "Q6_IDENTITY_CLIENT_KERNEL"),
-        ("storage_os", "Q6_IDENTITY_STORAGE_OS"),
-        ("storage_kernel", "Q6_IDENTITY_STORAGE_KERNEL"),
-    ].into_iter().map(|(key, variable)| {
-        let value = wasm_direct_example_base::setting(variable).expect("configure experiment software identities in .env");
-        (key, &*Box::leak(value.into_boxed_str()))
-    }).collect()
-});
+/// Each runner takes the values on its command line, where clap reads them
+/// from the `Q6_IDENTITY_*` variables, and hands them down here.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FrozenEnvironmentIdentities {
+    pub iceberg_rust: String,
+    pub iceberg_datafusion: String,
+    pub datafusion: String,
+    pub arrow: String,
+    pub parquet: String,
+    pub wasmtime: String,
+    pub versitygw: String,
+    pub kubernetes: String,
+    pub rook: String,
+    pub ceph: String,
+    pub rust: String,
+    pub client_os: String,
+    pub client_kernel: String,
+    pub storage_os: String,
+    pub storage_kernel: String,
+}
+
+impl FrozenEnvironmentIdentities {
+    /// Answers every frozen identity under its published key.
+    pub fn pairs(&self) -> [(&'static str, &str); 15] {
+        [
+            ("iceberg_rust", &self.iceberg_rust),
+            ("iceberg_datafusion", &self.iceberg_datafusion),
+            ("datafusion", &self.datafusion),
+            ("arrow", &self.arrow),
+            ("parquet", &self.parquet),
+            ("wasmtime", &self.wasmtime),
+            ("versitygw", &self.versitygw),
+            ("kubernetes", &self.kubernetes),
+            ("rook", &self.rook),
+            ("ceph", &self.ceph),
+            ("rust", &self.rust),
+            ("client_os", &self.client_os),
+            ("client_kernel", &self.client_kernel),
+            ("storage_os", &self.storage_os),
+            ("storage_kernel", &self.storage_kernel),
+        ]
+    }
+}
 
 /// The published key naming the exact client image one capture ran.
 pub const CAPTURE_CLIENT_IMAGE_KEY: &str = "client_image";
@@ -67,7 +88,7 @@ mod tests {
     use std::{fs, path::Path};
 
     use super::{
-        CAPTURE_ENVIRONMENT_KEYS, FROZEN_ENVIRONMENT_IDENTITIES,
+        CAPTURE_ENVIRONMENT_KEYS, FrozenEnvironmentIdentities,
         PUBLISHED_ENVIRONMENT_IDENTITY_COUNT,
     };
 
@@ -98,9 +119,11 @@ mod tests {
 
     #[test]
     fn frozen_table_is_a_map() {
-        let mut keys: Vec<&str> = FROZEN_ENVIRONMENT_IDENTITIES
-            .iter()
-            .map(|(key, _)| *key)
+        let identities = FrozenEnvironmentIdentities::default();
+        let mut keys: Vec<&str> = identities
+            .pairs()
+            .into_iter()
+            .map(|(key, _)| key)
             .chain(CAPTURE_ENVIRONMENT_KEYS.iter().copied())
             .collect();
         let published = keys.len();
@@ -113,19 +136,17 @@ mod tests {
         );
         assert_eq!(published, PUBLISHED_ENVIRONMENT_IDENTITY_COUNT);
         assert!(
-            FROZEN_ENVIRONMENT_IDENTITIES
-                .iter()
-                .all(|(key, value)| !key.is_empty() && !value.is_empty()),
-            "a frozen identity is absent"
+            keys.iter().all(|key| !key.is_empty()),
+            "a frozen identity key is absent"
         );
     }
 
-    /// Reddens when a second literal copy of the frozen table reappears.
+    /// Reddens when a second literal copy of the frozen key table reappears.
     ///
     /// A copy that has drifted differs from this one in an entry or two, so
-    /// membership is not asked as "carries every pair" — that would let the
+    /// membership is not asked as "carries every key" — that would let the
     /// drifted copy through, which is the only copy that matters.  A file
-    /// carrying more than half the frozen pairs verbatim is a copy.
+    /// carrying more than half the frozen keys as tuple heads is a copy.
     #[test]
     fn frozen_table_has_one_home() {
         let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -148,13 +169,13 @@ mod tests {
             let Ok(text) = fs::read_to_string(&source) else {
                 continue;
             };
-            let carried = FROZEN_ENVIRONMENT_IDENTITIES
+            let identities = FrozenEnvironmentIdentities::default();
+            let pairs = identities.pairs();
+            let carried = pairs
                 .iter()
-                .filter(|(key, value)| {
-                    text.contains(&format!("(\"{key}\", \"{value}\")"))
-                })
+                .filter(|(key, _)| text.contains(&format!("(\"{key}\",")))
                 .count();
-            if carried * 2 > FROZEN_ENVIRONMENT_IDENTITIES.len() {
+            if carried * 2 > pairs.len() {
                 copies.push(format!("{} carries {carried}", source.display()));
             }
         }

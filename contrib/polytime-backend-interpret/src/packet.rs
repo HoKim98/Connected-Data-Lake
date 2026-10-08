@@ -1,6 +1,6 @@
-//! Validation of the packet storage lent by an execution environment.
+//! The admission of the packet storage lent by an execution environment.
 //!
-//! This checks the context contract independently of any instruction. Packet
+//! This checks the context layout independently of any instruction. Packet
 //! instructions choose their own origin, signed offset, width and byte order
 //! in the execution loop; this module performs no packet read.
 
@@ -10,7 +10,7 @@ use ::wasm_direct_core::error::{bail, error};
 pub(crate) mod provenance;
 
 /// Stops inconsistent storage before an instruction uses its addresses.
-pub(crate) fn validate(context: Context<'_>) -> Result<()> {
+pub(crate) fn admit(context: Context<'_>) -> Result<()> {
     let initial_end =
         u64::try_from(context.storage.bytes.len()).map_err(|_| {
             error!(

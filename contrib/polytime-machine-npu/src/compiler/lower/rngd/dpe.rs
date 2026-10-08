@@ -332,7 +332,7 @@ pub fn body(
     emit_callable_shared(columns, plan)
 }
 
-fn convolve_program(
+pub(crate) fn convolve_program(
     form: &RowForm,
     unit: &mut rows::Unit,
 ) -> Result<bool, String> {
@@ -347,7 +347,7 @@ fn convolve_program(
     Ok(true)
 }
 
-fn grouped_program(
+pub(crate) fn grouped_program(
     form: &RowForm,
     unit: &mut rows::Unit,
 ) -> Result<bool, String> {
@@ -363,7 +363,7 @@ fn grouped_program(
     Ok(true)
 }
 
-fn gemm_program(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
+pub(crate) fn gemm_program(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
     if form.row != Opcode::Gemm {
         return Ok(false);
     }
@@ -375,7 +375,7 @@ fn gemm_program(form: &RowForm, unit: &mut rows::Unit) -> Result<bool, String> {
     Ok(true)
 }
 
-fn attend_program(
+pub(crate) fn attend_program(
     form: &RowForm,
     unit: &mut rows::Unit,
 ) -> Result<bool, String> {

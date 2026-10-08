@@ -1,16 +1,20 @@
 use std::collections::BTreeMap;
 
+use lakehouse_q6_evidence::FrozenEnvironmentIdentities;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub fn client_node() -> &'static str {
-    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| wasm_direct_example_base::setting("Q6_CLIENT_NODE").expect("configure Q6_CLIENT_NODE in .env"));
-    VALUE.as_str()
+/// The registered cluster a capture answers against.
+#[derive(Clone, Debug)]
+pub struct Site {
+    /// Node registered for the analytical client.
+    pub client_node: String,
+    /// Node registered for the storage server.
+    pub storage_node: String,
+    /// Software identities frozen before the first warm-up.
+    pub identities: FrozenEnvironmentIdentities,
 }
-pub fn storage_node() -> &'static str {
-    static VALUE: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| wasm_direct_example_base::setting("Q6_STORAGE_NODE").expect("configure Q6_STORAGE_NODE in .env"));
-    VALUE.as_str()
-}
+
 pub const BIN_NS: u64 = 100_000_000;
 pub const MAX_SAMPLE_GAP_NS: u64 = 250_000_000;
 pub const T_975_DF5: f64 = 2.570_581_835_636_314;

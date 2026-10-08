@@ -23,15 +23,76 @@
 use std::{
     fmt::Display,
     io::{self, Write},
+    ops::RangeInclusive,
     process::ExitCode,
     time::Instant,
 };
 
+use clap::Parser;
 use polylogy::{
     AcceleratorClass, Demand, LeaseMode, Namespace, namespace::Return,
     node::Node,
 };
 
+/// One claim on the global namespace, or one release with `--return`
+#[derive(Debug, Parser)]
+#[command(args_override_self = true)]
+struct Arguments {
+    /// The node configuration file
+    #[arg(
+        long,
+        value_name = "FILE",
+        default_value = polylogy::settings::CONFIG_PATH
+    )]
+    config: String,
+
+    /// An accelerator class file (JSON) the node takes beside its own
+    #[arg(long = "class-file", value_name = "FILE")]
+    class_files: Vec<String>,
+
+    /// The accelerator class name
+    #[arg(long, value_name = "NAME", required_unless_present = "order")]
+    class: Option<String>,
+
+    /// The card count: `N` or `A..=B`
+    #[arg(long, value_name = "N", value_parser = count)]
+    count: Option<RangeInclusive<u32>>,
+
+    /// Every device on one NUMA node
+    #[arg(long)]
+    numa_local: bool,
+
+    /// Every ring hop turns inside a PCIe switch
+    #[arg(long)]
+    peer_direct: bool,
+
+    /// The lease hands the devices over through VFIO
+    #[arg(long)]
+    vfio: bool,
+
+    /// Only devices below the vertex this selector names
+    #[arg(long, value_name = "SELECTOR")]
+    on: Option<String>,
+
+    /// One label every device or its machine carries
+    #[arg(long = "label", value_name = "KEY=VALUE", value_parser = label)]
+    labels: Vec<(String, String)>,
+
+    /// Milliseconds the claim holds the devices
+    #[arg(long, value_name = "N", default_value_t = 0)]
+    hold_ms: u64,
+
+    /// Returns the devices by awaiting `release` in place of a drop
+    #[arg(long)]
+    release: bool,
+
+    /// The one release this run performs: the JSON `Return` of a dropped
+    /// claim
+    #[arg(long = "return", value_name = "RETURN")]
+    order: Option<String>,
+}
+
+/// One run: a claim, or the release `--return` names.
 struct Args {
     config: String,
     classes: Vec<AcceleratorClass>,
@@ -42,88 +103,77 @@ struct Args {
     order: Option<Return>,
 }
 
-fn parse() -> Result<Args, String> {
-    let mut args = Args {
-        config: String::from(polylogy::settings::CONFIG_PATH),
-        classes: Vec::new(),
-        demand: Demand::default(),
-        hold_ms: 0,
-        release: false,
-        order: None,
-    };
-    let mut words = std::env::args().skip(1);
-    while let Some(key) = words.next() {
-        let mut value =
-            || words.next().ok_or_else(|| format!("{key} takes a value"));
-        match key.as_str() {
-            "--config" => args.config = value()?,
-            "--class-file" => {
-                let path = value()?;
-                let text = std::fs::read_to_string(&path)
+impl Arguments {
+    /// Reads the class files and the release, and builds the demand.
+    fn build(self) -> Result<Args, String> {
+        let classes = self
+            .class_files
+            .iter()
+            .map(|path| {
+                let text = std::fs::read_to_string(path)
                     .map_err(|error| format!("{path}: {error}"))?;
-                args.classes.push(
-                    serde_json::from_str(&text)
-                        .map_err(|error| format!("{path}: {error}"))?,
-                );
-            }
-            "--class" => {
-                args.demand = Demand {
-                    class: value()?,
-                    ..args.demand
-                }
-                .count(1)
-            }
-            "--count" => {
-                let text = value()?;
-                args.demand = match text.split_once("..=") {
-                    Some((low, high)) => args.demand.count(
-                        low.parse::<u32>().map_err(|error| {
-                            format!("--count {text}: {error}")
-                        })?
-                            ..=high.parse::<u32>().map_err(|error| {
-                                format!("--count {text}: {error}")
-                            })?,
-                    ),
-                    None => {
-                        args.demand.count(text.parse::<u32>().map_err(
-                            |error| format!("--count {text}: {error}"),
-                        )?)
-                    }
-                };
-            }
-            "--numa-local" => args.demand = args.demand.numa_local(),
-            "--peer-direct" => args.demand = args.demand.peer_direct(),
-            "--vfio" => args.demand = args.demand.mode(LeaseMode::Vfio),
-            "--on" => args.demand = args.demand.on(value()?),
-            "--label" => {
-                let text = value()?;
-                let (label, wanted) = text
-                    .split_once('=')
-                    .ok_or_else(|| format!("--label {text}: KEY=VALUE"))?;
-                args.demand = args.demand.label(label, wanted);
-            }
-            "--hold-ms" => {
-                args.hold_ms = value()?
-                    .parse()
-                    .map_err(|error| format!("--hold-ms: {error}"))?
-            }
-            "--release" => args.release = true,
-            "--return" => {
-                let text = value()?;
-                args.order = Some(Return::parse(&text).map_err(|failure| {
+                serde_json::from_str(&text)
+                    .map_err(|error| format!("{path}: {error}"))
+            })
+            .collect::<Result<_, String>>()?;
+        let order = self
+            .order
+            .map(|text| {
+                Return::parse(&text).map_err(|failure| {
                     format!("--return: {}", failure.message())
-                })?);
-            }
-            other => return Err(format!("unknown argument {other}")),
+                })
+            })
+            .transpose()?;
+        let mut demand = Demand::default();
+        if let Some(class) = self.class {
+            demand = Demand { class, ..demand }.count(1);
         }
+        if let Some(count) = self.count {
+            demand = demand.count(count);
+        }
+        if self.numa_local {
+            demand = demand.numa_local();
+        }
+        if self.peer_direct {
+            demand = demand.peer_direct();
+        }
+        if self.vfio {
+            demand = demand.mode(LeaseMode::Vfio);
+        }
+        if let Some(selector) = self.on {
+            demand = demand.on(selector);
+        }
+        for (label, wanted) in self.labels {
+            demand = demand.label(label, wanted);
+        }
+        Ok(Args {
+            config: self.config,
+            classes,
+            demand,
+            hold_ms: self.hold_ms,
+            release: self.release,
+            order,
+        })
     }
-    if args.order.is_some() {
-        return Ok(args);
+}
+
+/// Reads a card count: `N` or `A..=B`.
+fn count(text: &str) -> Result<RangeInclusive<u32>, String> {
+    let number = |part: &str| {
+        part.parse::<u32>()
+            .map_err(|error| format!("{text}: {error}"))
+    };
+    match text.split_once("..=") {
+        Some((low, high)) => Ok(number(low)?..=number(high)?),
+        None => number(text).map(|count| count..=count),
     }
-    if args.demand.class.is_empty() {
-        return Err(String::from("--class NAME names the accelerator class"));
-    }
-    Ok(args)
+}
+
+/// Reads one `KEY=VALUE` label.
+fn label(text: &str) -> Result<(String, String), String> {
+    text.split_once('=')
+        .map(|(key, value)| (key.to_owned(), value.to_owned()))
+        .ok_or_else(|| format!("{text}: KEY=VALUE"))
 }
 
 fn millis(since: Instant) -> f64 {
@@ -208,7 +258,7 @@ async fn run(args: Args) -> polylogy::Result<()> {
 }
 
 fn main() -> ExitCode {
-    let args = match parse() {
+    let args = match Arguments::parse().build() {
         Ok(args) => args,
         Err(message) => return fail(message),
     };

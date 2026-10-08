@@ -1,12 +1,17 @@
 //! A common borrowed tensor source for model architecture loaders.
 
-use crate::{gguf::Gguf, index::Index, onnx::Onnx, payload::Payload};
 use wasm_direct_core::math::weights::{Dtype, Encoding};
 
+use crate::{gguf::Gguf, index::Index, onnx::Onnx, payload::Payload};
+
 /// Returned payloads borrow checkpoint storage for `'a`, independently of the
-/// lookup borrow, so a loader can retain multiple tensors without copying them.
+/// lookup borrow, so a loader retains multiple tensors in place, copy-free.
 pub trait Source<'a> {
+    /// The encoding every payload of this source carries.
     type Encoding: Encoding;
+
+    /// Resolves the payload named `name` at rank `RANK`, and answers `None`
+    /// for a missing name or a different rank.
     fn tensor<const RANK: usize>(
         &mut self,
         name: &str,
@@ -56,10 +61,13 @@ impl<'a> Source<'a> for Onnx<'a> {
 }
 
 /// ONNX with caller-provided external storage; the ONNX parser checks the
-/// locations and byte ranges. The reader may maintain lookup
-/// state.
+/// locations and byte ranges, and the reader keeps whatever lookup state it
+/// wants.
 pub struct ExternalOnnx<'a, F> {
+    /// The model whose initializers name external files.
     pub model: Onnx<'a>,
+
+    /// The reader that maps a checked relative path to its file bytes.
     pub read: F,
 }
 

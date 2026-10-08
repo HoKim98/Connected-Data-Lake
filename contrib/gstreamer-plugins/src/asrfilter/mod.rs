@@ -1,3 +1,5 @@
+//! The `asrfilter` element: raw audio in, one JSON transcript line out.
+
 mod imp;
 
 use std::sync::LazyLock;
@@ -9,8 +11,8 @@ use gst::{
 
 use crate::consts::asrfilter::metadata;
 
-// The public Rust wrapper type of this element.
 glib::wrapper! {
+    /// The public Rust wrapper type of this element.
     struct Plugin(ObjectSubclass<self::imp::Plugin>)
     @extends
         Object,
@@ -19,7 +21,7 @@ glib::wrapper! {
     ;
 }
 
-// This plugin's common debug information.
+/// This plugin's common debug information.
 static CAT: LazyLock<DebugCategory> = LazyLock::new(|| {
     DebugCategory::new(
         self::metadata::NAME,
@@ -28,9 +30,8 @@ static CAT: LazyLock<DebugCategory> = LazyLock::new(|| {
     )
 });
 
-/// Registers the type for our element, and then registers in GStreamer under
-/// the name for being able to instantiate it via e.g.
-/// gst::ElementFactory::make().
+/// Registers the element under its factory name, the name
+/// `gst::ElementFactory::make` takes.
 pub(super) fn register(plugin: &::gst::Plugin) -> Result<(), glib::BoolError> {
     Element::register(
         Some(plugin),

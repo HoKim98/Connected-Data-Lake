@@ -99,7 +99,7 @@ pub(crate) struct MatrixVectorMatch {
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum Capture {
+pub(crate) enum Capture {
     Input,
     Weights,
     Bias,
@@ -132,7 +132,7 @@ impl Capture {
 }
 
 #[derive(Copy, Clone, PartialEq, Eq)]
-enum Label {
+pub(crate) enum Label {
     RowLoop,
     RowStart,
     ColumnLoop,
@@ -141,7 +141,7 @@ enum Label {
     DotLoop,
 }
 
-struct Pattern {
+pub(crate) struct Pattern {
     opcode: Opcode,
     registers: &'static [Capture],
     immediate: Option<i64>,
@@ -150,23 +150,23 @@ struct Pattern {
 }
 
 impl Pattern {
-    const fn immediate(mut self, value: i64) -> Self {
+    pub(crate) const fn immediate(mut self, value: i64) -> Self {
         self.immediate = Some(value);
         self
     }
 
-    const fn label(mut self, value: Label) -> Self {
+    pub(crate) const fn label(mut self, value: Label) -> Self {
         self.label = Some(value);
         self
     }
 
-    const fn target(mut self, value: Label) -> Self {
+    pub(crate) const fn target(mut self, value: Label) -> Self {
         self.target = Some(value);
         self
     }
 }
 
-const fn p(opcode: Opcode, registers: &'static [Capture]) -> Pattern {
+pub(crate) const fn p(opcode: Opcode, registers: &'static [Capture]) -> Pattern {
     Pattern {
         opcode,
         registers,

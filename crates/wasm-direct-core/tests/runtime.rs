@@ -1,5 +1,4 @@
 #![cfg(all(feature = "runtime", feature = "std"))]
-#![feature(unsafe_cell_access)]
 
 use std::{
     cell::{RefCell, UnsafeCell},

@@ -82,6 +82,40 @@ pub fn bundle(ports: &[Port<'_>]) -> Result<Vec<u8>> {
     })
 }
 
+/// One companion image a command line names as `<bits>=<path>`.
+///
+/// A width-unfixed crate compiles once per pointer width, and the second
+/// compilation names the first one's image this way; [`paired`] then writes
+/// the two as one bundle.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Companion<'a> {
+    /// Where the companion image is read from.
+    pub path: &'a str,
+
+    /// The pointer width the companion image is compiled at.
+    pub width: PointerWidth,
+}
+
+impl<'a> Companion<'a> {
+    /// Reads one `<bits>=<path>` spelling, and answers `None` for a spelling
+    /// without `=` or with bits outside the PolyASM widths 32 and 64.
+    #[must_use]
+    pub fn named(spelled: &'a str) -> Option<Self> {
+        let (bits, path) = spelled.split_once('=')?;
+        let width = PointerWidth::try_from(bits.parse::<u8>().ok()?).ok()?;
+        Some(Self { path, width })
+    }
+}
+
+/// Bundles one compilation's image with its companion's, one port per width.
+///
+/// The one bundling both compiler lanes run when a width-unfixed crate
+/// publishes its second width: the image this compilation answers at its own
+/// width beside the image the companion compilation answered at the other.
+pub fn paired(own: Port<'_>, companion: Port<'_>) -> Result<Vec<u8>> {
+    self::bundle(&[own, companion])
+}
+
 /// Answers every fixed-width image a width-unfixed image carries, ordered by
 /// width, and an empty list for a fixed-width image.
 ///

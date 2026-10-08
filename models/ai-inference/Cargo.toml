@@ -1,0 +1,42 @@
+[package]
+name = "cdl-model-ai-inference"
+
+authors = { workspace = true }
+description = { workspace = true }
+edition = { workspace = true }
+license = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+tracing = [
+    "dynmodel/tracing",
+    "wasm-direct-core/tracing",
+    "wasm-direct-http/tracing",
+]
+tracing-debug = [
+    "dynmodel/tracing-debug",
+    "tracing",
+    "wasm-direct-core/tracing-debug",
+]
+
+[dependencies]
+dynmodel = { workspace = true }
+regex = { workspace = true, features = ["unicode"] }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, features = ["alloc"] }
+# `alloc` holds the resident checkpoint and every operator's output,
+# `builtins-fs` reads the checkpoint, `builtins-clock` answers the wall clock
+# and the completion identifier's entropy, and `macros` with the HTTP
+# `macros` writes the handler `serve!` registers.
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-clock",
+    "builtins-fs",
+    "macros",
+] }
+wasm-direct-http = { workspace = true, features = ["macros"] }

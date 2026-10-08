@@ -16,8 +16,9 @@ pub(crate) mod control {
     }
 
     pub(crate) mod nodes {
-        /// The taints a node carries while its kubelet stays silent or reports
-        /// not ready.
+        /// The taints a node carries while its kubelet stays silent
+        /// (`unreachable`) or reports its `Ready` condition false
+        /// (`not-ready`).
         pub(crate) const UNREACHABLE: &str = "node.kubernetes.io/unreachable";
         pub(crate) const NOT_READY: &str = "node.kubernetes.io/not-ready";
     }

@@ -1,46 +1,52 @@
 //! The check that decides which memory accesses need a bound test.
 //!
-//! A stop here is not a rejected body. An access this check stops is one
-//! that must carry a bound test when it is lowered; an access it admits is
-//! one whose cell is already known to lie inside a window, so the test would
-//! compare two constants and the lowering may leave it out. That is what the
-//! native lowering's `guard-bounds` decides at every displaced access, and
-//! what its `guard-read-only` decides at every store.
+//! A stop here marks an access for a bound test, and the body stays admitted.
+//! An access this check stops is one that carries a bound test when it is
+//! lowered; an access it admits is one whose cell is already known to lie
+//! inside a window, so the test would compare two constants and the lowering
+//! leaves it out. That is what the native lowering's `guard-bounds` decides
+//! at every displaced access, and what its `guard-read-only` decides at
+//! every store.
 //!
-//! Two windows and nothing else are addressable. The linear window starts at
-//! guest zero and runs for as many bytes as the image is linked with. The
-//! private stack sits at the top of the guest space, at its own base, for its
-//! own length. An offset in neither, an offset that cannot be placed at all,
-//! or a width no test can be built at is stopped, and the lowering emits the
-//! test.
+//! Two windows alone are addressable. The linear window starts at guest zero
+//! and runs for as many bytes as the image is linked with. The private stack
+//! sits at the top of the guest space, at its own base, for its own length.
+//! An offset outside both, an offset this check fails to place, or a width
+//! beyond every buildable test is stopped, and the lowering emits the test.
 //!
 //! Nothing here accumulates, so [`Guard::settled`] is left as the trait
 //! wrote it: this check answers one site at a time and has no figure to act
 //! on once a body ends.
 //!
-//! Reached through [`Guard`] and not through
-//! [`::polytime_core::plugin::Plugin`], because nothing here rewrites the IR:
-//! every question this check answers is about an offset and a width, and an
-//! offset and a width are numbers the asking site already holds. Naming the
-//! write half would have made this crate carry an IR type parameter that
-//! every one of its methods ignored. A runtime turns this on by naming
-//! [`BoundsPlugin`] in a [`::polytime_core::plugin::ChainPlugin`] pair rather
-//! than by asking with a `cfg` whether the check exists.
+//! [`BoundsPlugin`] is a [`Plugin`] over every IR, with the default
+//! [`Plugin::transform`]: the IR stays as the frontend wrote it, and every
+//! question this check answers is about an offset and a width, which are
+//! numbers the asking site already holds. So the check is the `G` of a
+//! `polytime::Runtime` on its own, or one link of a
+//! [`::polytime_core::plugin::ChainPlugin`] pair, and a runtime turns it on
+//! by naming it there rather than by asking with a `cfg` whether the check
+//! exists.
 //!
-//! Never linked into a benchmark, in any form. No bench target may name this
-//! crate, no `benches` directory may reference it, and it must stay out of
-//! `benchmarks/progressing` entirely. A measurement that carries a check is
-//! measuring the check.
+//! Linked outside every benchmark, in every form: bench targets, `benches`
+//! directories and `benchmarks/progressing` all stay clear of this crate. A
+//! measurement that carries a check is measuring the check.
 
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate std;
 
+mod consts;
+mod global;
+
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
 use ::polyasm_format::executable::{Opcode, OperandLayout};
+use ::polyasm_format::ir::Program;
 use ::polytime_core::Result;
 use ::polytime_core::geometry::{guest_address_bytes, stack_base, stack_bytes};
-pub use ::polytime_core::plugin::{Guard, Stop, Stopped, Stretch, Touched};
+pub use ::polytime_core::plugin::{
+    Guard, Plugin, Stop, Stopped, Stretch, Touched,
+};
 use ::std::string::String;
 use ::wasm_direct_core::{error::bail, primitive::BigPrimitive};
 
@@ -48,10 +54,10 @@ pub use crate::consts::DEFAULT_MAX_ACCESS_BYTES;
 
 /// Where this run's private stack begins, as a window field spells it.
 ///
-/// The top of what a guest can name where the host states no stack, which is
-/// an address above every window and therefore one no access is admitted at.
-/// Paired with [`lent_stack_bytes`] answering zero, it states a guest with no
-/// private stack rather than inventing one it was never lent.
+/// The top of what a guest names where the host states no stack, which is an
+/// address above every window and therefore one every access misses. Paired
+/// with [`lent_stack_bytes`] answering zero, it states a guest with an empty
+/// private stack rather than inventing one the host lends nowhere.
 #[inline]
 fn lent_stack_base() -> u64 {
     stack_base().unwrap_or_else(guest_address_bytes)
@@ -69,15 +75,15 @@ fn lent_stack_bytes() -> u64 {
 
 /// The windows a guest address is admitted into without a test.
 ///
-/// One type is both the declaration of what can be tuned and the check that
-/// reads it, so there is no second place a geometry could drift to. The
-/// defaults are the geometry the rest of the project already agreed on:
-/// `polyasm_format`'s linked heap and the private stack `polytime_core`'s
-/// `geometry` asks this run's host for, read rather than restated.
+/// One type is both the declaration of what is tunable and the check that
+/// reads it, so a geometry lives in one place alone. The defaults are the
+/// geometry the rest of the project already agreed on: `polyasm_format`'s
+/// linked heap and the private stack `polytime_core`'s `geometry` asks this
+/// run's host for, read rather than restated.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "PolyASM bounds")]
 pub struct BoundsPlugin {
-    /// Whether an access can be asked to carry a bound test at all.
+    /// Whether an access is asked to carry a bound test at all.
     ///
     /// Off means no test is ever emitted, so every access is lowered bare
     /// and this check admits all of them. On is the ordinary case, where
@@ -94,7 +100,7 @@ pub struct BoundsPlugin {
     )]
     pub tested: bool,
 
-    /// How many bytes of the linear window a guest may address.
+    /// How many bytes of the linear window a guest addresses.
     ///
     /// The window starts at guest zero, so this is both its length and the
     /// first address past it.
@@ -113,7 +119,7 @@ pub struct BoundsPlugin {
     )]
     pub stack_base: u64,
 
-    /// How many bytes of private stack a guest may address.
+    /// How many bytes of private stack a guest addresses.
     #[arg(
         long = "bounds-stack-bytes",
         env = "POLYTIME_BOUNDS_STACK_BYTES",
@@ -121,11 +127,11 @@ pub struct BoundsPlugin {
     )]
     pub stack_bytes: u64,
 
-    /// The widest access one bound test can be built at.
+    /// The widest access one bound test is built at.
     ///
     /// A test compares a cell's last byte against a window's end, so a width
-    /// the lowering has no ceiling for is one no test can be built at. Such
-    /// an access is stopped.
+    /// beyond the lowering's ceiling is one every test misses. Such an access
+    /// is stopped.
     #[arg(
         long = "bounds-max-access-bytes",
         env = "POLYTIME_BOUNDS_MAX_ACCESS_BYTES",
@@ -133,12 +139,11 @@ pub struct BoundsPlugin {
     )]
     pub max_access_bytes: u32,
 
-    /// How many bytes at the foot of the linear window a store may not reach.
+    /// How many bytes at the foot of the linear window every store stays off.
     ///
     /// This is the read-only span: constant data the image is linked with,
-    /// which a load may name and a store may not. Zero names no such span,
-    /// which is what a runtime that has not turned the read-only end on asks
-    /// for.
+    /// which a load names and a store stays off. Zero names an empty span,
+    /// which is what a runtime with the read-only end turned off asks for.
     #[arg(
         long = "bounds-read-only-bytes",
         env = "POLYTIME_BOUNDS_READ_ONLY_BYTES",
@@ -150,10 +155,10 @@ pub struct BoundsPlugin {
 impl BoundsPlugin {
     /// Returns a guard over a window of the stated length.
     ///
-    /// There is no `Default`. The window's length is the one figure this
-    /// guard cannot pick for a caller: the polyasm targets define no heap
-    /// size, so a guard that filled one in would be checking accesses against
-    /// a bound nothing in the image ever stated.
+    /// The window's length is the one figure this guard leaves to its
+    /// caller, so the type carries no `Default`: the polyasm targets define
+    /// no heap size, and a guard that filled one in would be checking
+    /// accesses against a bound the image states nowhere.
     #[inline]
     pub fn over(linear_bytes: u64) -> Self {
         Self {
@@ -165,24 +170,12 @@ impl BoundsPlugin {
             read_only_bytes: 0,
         }
     }
-}
 
-impl BoundsPlugin {
-    /// Reads the geometry out of the environment the build is started under.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "bounds_from_env",
-        level = Level::INFO,
-    )]
-    #[inline]
-    pub fn from_env() -> Self {
-        <Self as Parser>::parse_from([env!("CARGO_PKG_NAME")])
-    }
-
-    /// Whether a bound test can be built at `width`.
+    /// Whether a bound test is buildable at `width`.
     ///
     /// A test names a cell's last byte, which only a positive power-of-two
-    /// width up to the widest one the lowering has a ceiling for can be
-    /// placed at.
+    /// width up to the widest one the lowering has a ceiling for is placed
+    /// at.
     #[inline]
     pub const fn testable(&self, width: u32) -> bool {
         width > 0 && width.is_power_of_two() && width <= self.max_access_bytes
@@ -190,12 +183,12 @@ impl BoundsPlugin {
 
     /// Whether one opcode is one this check has anything to say about.
     ///
-    /// Not a [`Guard`] method: stopping an opcode rejects a body, and an
-    /// opcode is never what this check stops. It is here so a lowering
-    /// knows which instructions to ask [`Guard::admits_access`] about,
-    /// and the answer is read out of the PolyASM registry rather than out of
-    /// a table restated here. Both displaced addressing suites carry an
-    /// address in their operands and nothing else does.
+    /// An inherent method beside [`Guard`]: stopping an opcode rejects a
+    /// body, and this check stops accesses alone. It is here so a lowering
+    /// knows which instructions to ask [`Guard::admits_access`] about, and
+    /// the answer is read out of the PolyASM registry rather than out of a
+    /// table restated here. Both displaced addressing suites carry an address
+    /// in their operands, and they alone do.
     #[inline]
     pub fn addresses(&self, opcode: Opcode) -> bool {
         matches!(
@@ -238,8 +231,8 @@ impl BoundsPlugin {
 
     /// Whether a cell reaches any byte of the read-only span.
     ///
-    /// An offset this check cannot place is treated as reaching it, so an
-    /// address it cannot reason about is never handed a store.
+    /// An offset this check fails to place is treated as reaching it, so a
+    /// store to an address outside this check's reasoning carries the test.
     #[inline]
     fn reaches_read_only(&self, offset: i64, width: u32) -> bool {
         let Ok(at) = u64::try_from(offset) else {
@@ -248,12 +241,12 @@ impl BoundsPlugin {
         width > 0 && at < self.read_only_bytes
     }
 
-    /// Whether one memory access can be lowered without a bound test.
+    /// Whether one memory access is lowered without a bound test.
     ///
     /// The inherent spelling of [`Guard::admits_access`]. The trait method and
     /// [`BoundsPlugin::stopped_accesses`] both read it, so what this geometry
-    /// admits cannot come to mean two things, and neither of them has to name
-    /// an IR type to ask a question that does not depend on one.
+    /// admits keeps one meaning, and each of them asks an IR-free question
+    /// without naming an IR type.
     #[inline]
     fn access_admitted(&self, touched: Touched) -> bool {
         if !self.tested {
@@ -356,5 +349,6 @@ impl Guard for BoundsPlugin {
     }
 }
 
-mod consts;
-mod global;
+/// The check rewrites nothing, so the IR reaches the backend as the
+/// frontend wrote it and this answers every question through [`Guard`].
+impl<Ir: Program + ?Sized> Plugin<Ir> for BoundsPlugin {}

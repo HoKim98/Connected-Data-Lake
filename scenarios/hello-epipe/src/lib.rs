@@ -1,7 +1,13 @@
 //! Log filtering scenarios over epipes, guest elements and host pipelines.
+#![expect(
+    incomplete_features,
+    reason = "`generic_const_exprs` carries the compiler's unfinished mark; \
+the element arrays of the epipe elements use it"
+)]
 #![feature(const_default)]
 #![feature(const_trait_impl)]
 #![feature(derive_const)]
+#![feature(generic_const_exprs)]
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
@@ -31,6 +37,7 @@ use wasm_direct_core::{
         FIFOWorkQueue, GuestWorkQueue, LocalWorkQueue, LocalWorkTable,
     },
 };
+use wasm_direct_scenario_log_filter_pipe::{grep_args, stages};
 
 use crate::consts::{
     ADD_COUNT, ADD_SUM, BGL, BGL_CLEAN, BGL_CLEAN_PATTERN, BUFFER_QUEUE_SIZE,
@@ -196,12 +203,12 @@ fn command(shape: Shape, log: Log, bytes: usize) -> String {
         file = log.file(),
         size = size(bytes),
     );
-    let grep = format!("grep pattern='{}'", log.pattern());
+    let [grep, interpolate] = stages(log.pattern());
     let sha256sum = log.sha256sum();
-    let (source, grep, sha256sum) = (&*source, &*grep, &*sha256sum);
+    let (source, grep, interpolate, sha256sum) =
+        (&*source, &*grep, &*interpolate, &*sha256sum);
     let call = "call id=0";
-    let interpolate = "interpolate sep='\n'";
-    let stages: &[&str] = match shape {
+    let chain: &[&str] = match shape {
         Shape::Base => &[source, grep, interpolate, sha256sum],
         Shape::CallAfter => &[source, grep, call, interpolate, sha256sum],
         Shape::CallBefore => &[source, call, grep, interpolate, sha256sum],
@@ -211,7 +218,7 @@ fn command(shape: Shape, log: Log, bytes: usize) -> String {
         Shape::QueuePrefix => &[source, "queue", grep, interpolate, sha256sum],
         Shape::QueueSuffix => &[source, grep, "queue", interpolate, sha256sum],
     };
-    stages.join(" ! ")
+    chain.join(" ! ")
 }
 
 /// Spawns `command` with the guest `elements` over `bufs_host` and
@@ -297,7 +304,7 @@ async fn guest(
     let command = command(shape, log, bytes);
     match guest {
         Guest::Grep => {
-            let args = format!("pattern='{}'", log.pattern());
+            let args = grep_args(log.pattern());
             element(GrepBuilder::default(), "grep", &args, &command, bytes)
                 .await
         }

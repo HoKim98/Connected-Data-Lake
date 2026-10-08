@@ -3777,14 +3777,62 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrTable32<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::BrTable32 { index, arms } =
+            *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "BrTable32: this GPU has no native spelling for this opcode"
-        )
+        self.registers
+            .get(usize::from(index.register.number()))
+            .ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "BrTable32 names an unavailable index register"
+                )
+            })?;
+        let Some((default, named)) = arms.split_last() else {
+            bail!(InvalidInput, "BrTable32 names no arm to reach")
+        };
+        let default = default
+            .ok_or_else(|| error!(InvalidInput, "BrTable32 has an absent arm"))?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        // One compare and one conditional transfer per named arm, then the
+        // last arm for every index the table leaves unnamed.
+        sink.text("    cvt.u32.u64 %word, ")?;
+        sink.register(index.register)?;
+        sink.text(";\n")?;
+        for (position, arm) in (0_u64..).zip(named) {
+            let target = arm.ok_or_else(|| {
+                error!(InvalidInput, "BrTable32 has an absent arm")
+            })?;
+            sink.text("    setp.eq.u32 %p0, %word, ")?;
+            sink.decimal(position)?;
+            sink.text(";\n    @%p0")?;
+            sink.text(
+                [" bra.uni ", " bra "]
+                    [usize::from(self.options.divergent_branches)],
+            )?;
+            sink.label(target)?;
+            sink.text(";\n")?;
+            self.frame.branch(target).ok_or_else(|| {
+                error!(
+                    InvalidInput,
+                    "inconsistent frame depth at branch {target}"
+                )
+            })?;
+        }
+        sink.text("    bra.uni ")?;
+        sink.label(default)?;
+        sink.text(";\n")?;
+        self.frame.branch(default).ok_or_else(|| {
+            error!(InvalidInput, "inconsistent frame depth at branch {default}")
+        })?;
+        self.frame.stop();
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -4886,14 +4934,32 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xctz32<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::Xctz32 { into, from } =
+            *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "Xctz32: this GPU has no native spelling for this opcode"
-        )
+        for register in [into.register, from.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "Xctz32 names an unavailable register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        // PTX counts leading zeros only, so the word is reversed first; a
+        // zero word answers thirty-two either way.
+        sink.text("    cvt.u32.u64 %word, ")?;
+        sink.register(from.register)?;
+        sink.text(";\n    brev.b32 %bits, %word;\n    clz.b32 %bits, %bits;\n")?;
+        sink.text("    cvt.u64.u32 ")?;
+        sink.register(into.register)?;
+        sink.text(", %bits;\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -6308,14 +6374,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xsgt32: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::Xsgt32 { into, lhs, rhs } =
+            *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_Xslt32(&::polyasm_format::operands::carried::Xslt32 {
+            into,
+            lhs: rhs,
+            rhs: lhs,
+        })
     }
 
     #[inline]
@@ -6323,14 +6389,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xsgteq32: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::Xsgteq32 { into, lhs, rhs } =
+            *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_Xslteq32(&::polyasm_format::operands::carried::Xslteq32 {
+            into,
+            lhs: rhs,
+            rhs: lhs,
+        })
     }
 
     #[inline]
@@ -6338,14 +6404,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xugt32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xugt32: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::Xugt32 { into, lhs, rhs } =
+            *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_Xult32(&::polyasm_format::operands::carried::Xult32 {
+            into,
+            lhs: rhs,
+            rhs: lhs,
+        })
     }
 
     #[inline]
@@ -6353,14 +6419,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xugteq32: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::Xugteq32 { into, lhs, rhs } =
+            *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_Xulteq32(&::polyasm_format::operands::carried::Xulteq32 {
+            into,
+            lhs: rhs,
+            rhs: lhs,
+        })
     }
 
     #[inline]
@@ -6368,14 +6434,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xsgt64: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::Xsgt64 { into, lhs, rhs } =
+            *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_Xslt64(&::polyasm_format::operands::carried::Xslt64 {
+            into,
+            lhs: rhs,
+            rhs: lhs,
+        })
     }
 
     #[inline]
@@ -6383,14 +6449,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xsgteq64: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::Xsgteq64 { into, lhs, rhs } =
+            *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_Xslteq64(&::polyasm_format::operands::carried::Xslteq64 {
+            into,
+            lhs: rhs,
+            rhs: lhs,
+        })
     }
 
     #[inline]
@@ -6398,14 +6464,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xugt64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xugt64: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::Xugt64 { into, lhs, rhs } =
+            *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_Xult64(&::polyasm_format::operands::carried::Xult64 {
+            into,
+            lhs: rhs,
+            rhs: lhs,
+        })
     }
 
     #[inline]
@@ -6413,14 +6479,14 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "Xugteq64: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::Xugteq64 { into, lhs, rhs } =
+            *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_Xulteq64(&::polyasm_format::operands::carried::Xulteq64 {
+            into,
+            lhs: rhs,
+            rhs: lhs,
+        })
     }
 
     #[inline]
@@ -6428,14 +6494,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "BrIfXsgt32: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::BrIfXsgt32 {
+            lhs,
+            rhs,
+            target,
+        } = *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_BrIfXslt32(&::polyasm_format::operands::carried::BrIfXslt32 {
+            lhs: rhs,
+            rhs: lhs,
+            target,
+        })
     }
 
     #[inline]
@@ -6443,13 +6512,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "BrIfXsgteq32: this GPU has no native spelling for this opcode"
+        let ::polyasm_format::operands::carried::BrIfXsgteq32 {
+            lhs,
+            rhs,
+            target,
+        } = *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_BrIfXslteq32(
+            &::polyasm_format::operands::carried::BrIfXslteq32 {
+                lhs: rhs,
+                rhs: lhs,
+                target,
+            },
         )
     }
 
@@ -6458,14 +6532,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "BrIfXugt32: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::BrIfXugt32 {
+            lhs,
+            rhs,
+            target,
+        } = *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_BrIfXult32(&::polyasm_format::operands::carried::BrIfXult32 {
+            lhs: rhs,
+            rhs: lhs,
+            target,
+        })
     }
 
     #[inline]
@@ -6473,13 +6550,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "BrIfXugteq32: this GPU has no native spelling for this opcode"
+        let ::polyasm_format::operands::carried::BrIfXugteq32 {
+            lhs,
+            rhs,
+            target,
+        } = *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_BrIfXulteq32(
+            &::polyasm_format::operands::carried::BrIfXulteq32 {
+                lhs: rhs,
+                rhs: lhs,
+                target,
+            },
         )
     }
 
@@ -6488,14 +6570,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "BrIfXsgt64: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::BrIfXsgt64 {
+            lhs,
+            rhs,
+            target,
+        } = *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_BrIfXslt64(&::polyasm_format::operands::carried::BrIfXslt64 {
+            lhs: rhs,
+            rhs: lhs,
+            target,
+        })
     }
 
     #[inline]
@@ -6503,13 +6588,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "BrIfXsgteq64: this GPU has no native spelling for this opcode"
+        let ::polyasm_format::operands::carried::BrIfXsgteq64 {
+            lhs,
+            rhs,
+            target,
+        } = *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_BrIfXslteq64(
+            &::polyasm_format::operands::carried::BrIfXslteq64 {
+                lhs: rhs,
+                rhs: lhs,
+                target,
+            },
         )
     }
 
@@ -6518,14 +6608,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "BrIfXugt64: this GPU has no native spelling for this opcode"
-        )
+        let ::polyasm_format::operands::carried::BrIfXugt64 {
+            lhs,
+            rhs,
+            target,
+        } = *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_BrIfXult64(&::polyasm_format::operands::carried::BrIfXult64 {
+            lhs: rhs,
+            rhs: lhs,
+            target,
+        })
     }
 
     #[inline]
@@ -6533,13 +6626,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
     ) -> Result<()> {
-        let _ = operands;
-        self.open.ok_or_else(|| {
-            error!(InvalidInput, "an instruction needs an open record")
-        })?;
-        bail!(
-            Unsupported,
-            "BrIfXugteq64: this GPU has no native spelling for this opcode"
+        let ::polyasm_format::operands::carried::BrIfXugteq64 {
+            lhs,
+            rhs,
+            target,
+        } = *operands;
+        // The row is its less-than mirror with the operands exchanged.
+        self.emit_BrIfXulteq64(
+            &::polyasm_format::operands::carried::BrIfXulteq64 {
+                lhs: rhs,
+                rhs: lhs,
+                target,
+            },
         )
     }
 
@@ -10635,14 +10733,31 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmin32U<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::Xmin32U { into, lhs, rhs } =
+            *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "Xmin32U: this GPU has no native spelling for this opcode"
-        )
+        for register in [into.register, lhs.register, rhs.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "Xmin32U names an unavailable register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    cvt.u32.u64 %word, ")?;
+        sink.register(lhs.register)?;
+        sink.text(";\n    cvt.u32.u64 %bits, ")?;
+        sink.register(rhs.register)?;
+        sink.text(";\n    min.u32 %word, %word, %bits;\n    cvt.u64.u32 ")?;
+        sink.register(into.register)?;
+        sink.text(", %word;\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -10665,14 +10780,31 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmax32U<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::Xmax32U { into, lhs, rhs } =
+            *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "Xmax32U: this GPU has no native spelling for this opcode"
-        )
+        for register in [into.register, lhs.register, rhs.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "Xmax32U names an unavailable register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    cvt.u32.u64 %word, ")?;
+        sink.register(lhs.register)?;
+        sink.text(";\n    cvt.u32.u64 %bits, ")?;
+        sink.register(rhs.register)?;
+        sink.text(";\n    max.u32 %word, %word, %bits;\n    cvt.u64.u32 ")?;
+        sink.register(into.register)?;
+        sink.text(", %word;\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -10710,14 +10842,31 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmin64S<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::Xmin64S { into, lhs, rhs } =
+            *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "Xmin64S: this GPU has no native spelling for this opcode"
-        )
+        for register in [into.register, lhs.register, rhs.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "Xmin64S names an unavailable register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    min.s64 ")?;
+        sink.register(into.register)?;
+        sink.text(", ")?;
+        sink.register(lhs.register)?;
+        sink.text(", ")?;
+        sink.register(rhs.register)?;
+        sink.text(";\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -10740,14 +10889,31 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xmax64S<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::Xmax64S { into, lhs, rhs } =
+            *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "Xmax64S: this GPU has no native spelling for this opcode"
-        )
+        for register in [into.register, lhs.register, rhs.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "Xmax64S names an unavailable register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    max.s64 ")?;
+        sink.register(into.register)?;
+        sink.text(", ")?;
+        sink.register(lhs.register)?;
+        sink.text(", ")?;
+        sink.register(rhs.register)?;
+        sink.text(";\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -15613,14 +15779,60 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xadd128<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::Xadd128 {
+            into_low,
+            into_high,
+            lhs_low,
+            lhs_high,
+            rhs_low,
+            rhs_high,
+        } = *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "Xadd128: this GPU has no native spelling for this opcode"
-        )
+        for register in [
+            into_low.register,
+            into_high.register,
+            lhs_low.register,
+            lhs_high.register,
+            rhs_low.register,
+            rhs_high.register,
+        ] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "Xadd128 names an unavailable register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        // Both halves land in scoped registers first, because either
+        // destination may name a source the other half still reads.
+        sink.text("    {\n    .reg .b64 %wide_low, %wide_high;\n")?;
+        for (operation, left, right) in [
+            ("    add.cc.u64 %wide_low, ", lhs_low, rhs_low),
+            ("    addc.u64 %wide_high, ", lhs_high, rhs_high),
+        ] {
+            sink.text(operation)?;
+            sink.register(left.register)?;
+            sink.text(", ")?;
+            sink.register(right.register)?;
+            sink.text(";\n")?;
+        }
+        for (into, wide) in
+            [(into_low, "%wide_low"), (into_high, "%wide_high")]
+        {
+            sink.text("    mov.u64 ")?;
+            sink.register(into.register)?;
+            sink.text(", ")?;
+            sink.text(wide)?;
+            sink.text(";\n")?;
+        }
+        sink.text("    }\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -15628,14 +15840,60 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xsub128<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::Xsub128 {
+            into_low,
+            into_high,
+            lhs_low,
+            lhs_high,
+            rhs_low,
+            rhs_high,
+        } = *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "Xsub128: this GPU has no native spelling for this opcode"
-        )
+        for register in [
+            into_low.register,
+            into_high.register,
+            lhs_low.register,
+            lhs_high.register,
+            rhs_low.register,
+            rhs_high.register,
+        ] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "Xsub128 names an unavailable register")
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        // Both halves land in scoped registers first, because either
+        // destination may name a source the other half still reads.
+        sink.text("    {\n    .reg .b64 %wide_low, %wide_high;\n")?;
+        for (operation, left, right) in [
+            ("    sub.cc.u64 %wide_low, ", lhs_low, rhs_low),
+            ("    subc.u64 %wide_high, ", lhs_high, rhs_high),
+        ] {
+            sink.text(operation)?;
+            sink.register(left.register)?;
+            sink.text(", ")?;
+            sink.register(right.register)?;
+            sink.text(";\n")?;
+        }
+        for (into, wide) in
+            [(into_low, "%wide_low"), (into_high, "%wide_high")]
+        {
+            sink.text("    mov.u64 ")?;
+            sink.register(into.register)?;
+            sink.text(", ")?;
+            sink.text(wide)?;
+            sink.text(";\n")?;
+        }
+        sink.text("    }\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -15658,14 +15916,58 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::Xwidemul64U<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::Xwidemul64U {
+            into_low,
+            into_high,
+            lhs,
+            rhs,
+        } = *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "Xwidemul64U: this GPU has no native spelling for this opcode"
-        )
+        for register in [
+            into_low.register,
+            into_high.register,
+            lhs.register,
+            rhs.register,
+        ] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(
+                        InvalidInput,
+                        "Xwidemul64U names an unavailable register"
+                    )
+                })?;
+        }
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        // Both halves land in scoped registers first, because either
+        // destination may name a factor the other half still reads.
+        sink.text("    {\n    .reg .b64 %wide_low, %wide_high;\n")?;
+        for operation in
+            ["    mul.lo.u64 %wide_low, ", "    mul.hi.u64 %wide_high, "]
+        {
+            sink.text(operation)?;
+            sink.register(lhs.register)?;
+            sink.text(", ")?;
+            sink.register(rhs.register)?;
+            sink.text(";\n")?;
+        }
+        for (into, wide) in
+            [(into_low, "%wide_low"), (into_high, "%wide_high")]
+        {
+            sink.text("    mov.u64 ")?;
+            sink.register(into.register)?;
+            sink.text(", ")?;
+            sink.text(wide)?;
+            sink.text(";\n")?;
+        }
+        sink.text("    }\n")?;
+        self.emitted += sink.written();
+        Ok(())
     }
 
     #[inline]
@@ -23662,14 +23964,71 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryMove<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::MemoryMove {
+            destination,
+            source,
+            count,
+        } = *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "MemoryMove: this GPU has no native spelling for this opcode"
-        )
+        for register in [destination.register, source.register, count.register]
+        {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "move names an unavailable register")
+                })?;
+        }
+        let label = self.temporary_labels;
+        let next_label = label.checked_add(1).ok_or_else(|| {
+            error!(InvalidInput, "the internal PTX label range is exhausted")
+        })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        // A destination above its source walks down from the last byte, so an
+        // overlapping run reads every byte before it is written.
+        sink.text("    {\n    .reg .b64 %move_source, %move_destination, %move_count;\n    .reg .b32 %move_byte;\n    .reg .pred %move_done;\n")?;
+        for (name, register) in [
+            ("%move_source", source.register),
+            ("%move_destination", destination.register),
+        ] {
+            sink.text("    add.u64 ")?;
+            sink.text(name)?;
+            sink.text(", %base, ")?;
+            sink.register(register)?;
+            sink.text(";\n")?;
+        }
+        sink.text("    mov.u64 %move_count, ")?;
+        sink.register(count.register)?;
+        sink.text(";\n    setp.gt.u64 %move_done, ")?;
+        sink.register(destination.register)?;
+        sink.text(", ")?;
+        sink.register(source.register)?;
+        sink.text(";\n    @%move_done bra $move_down_")?;
+        sink.decimal(label)?;
+        sink.text(";\n$move_up_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    setp.eq.u64 %move_done, %move_count, 0;\n    @%move_done bra $move_end_")?;
+        sink.decimal(label)?;
+        sink.text(";\n    ld.global.u8 %move_byte, [%move_source];\n    st.global.u8 [%move_destination], %move_byte;\n    add.u64 %move_source, %move_source, 1;\n    add.u64 %move_destination, %move_destination, 1;\n    sub.u64 %move_count, %move_count, 1;\n    bra $move_up_")?;
+        sink.decimal(label)?;
+        sink.text(";\n$move_down_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    add.u64 %move_source, %move_source, %move_count;\n    add.u64 %move_destination, %move_destination, %move_count;\n$move_back_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    setp.eq.u64 %move_done, %move_count, 0;\n    @%move_done bra $move_end_")?;
+        sink.decimal(label)?;
+        sink.text(";\n    sub.u64 %move_source, %move_source, 1;\n    sub.u64 %move_destination, %move_destination, 1;\n    ld.global.u8 %move_byte, [%move_source];\n    st.global.u8 [%move_destination], %move_byte;\n    sub.u64 %move_count, %move_count, 1;\n    bra $move_back_")?;
+        sink.decimal(label)?;
+        sink.text(";\n$move_end_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    }\n")?;
+        self.emitted += sink.written();
+        self.temporary_labels = next_label;
+        Ok(())
     }
 
     #[inline]
@@ -23677,14 +24036,47 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::MemorySet<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::MemorySet {
+            destination,
+            fill,
+            count,
+        } = *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "MemorySet: this GPU has no native spelling for this opcode"
-        )
+        for register in [destination.register, fill.register, count.register] {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "fill names an unavailable register")
+                })?;
+        }
+        let label = self.temporary_labels;
+        let next_label = label.checked_add(1).ok_or_else(|| {
+            error!(InvalidInput, "the internal PTX label range is exhausted")
+        })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        sink.text("    {\n    .reg .b64 %fill_destination, %fill_count;\n    .reg .b32 %fill_byte;\n    .reg .pred %fill_done;\n    add.u64 %fill_destination, %base, ")?;
+        sink.register(destination.register)?;
+        sink.text(";\n    mov.u64 %fill_count, ")?;
+        sink.register(count.register)?;
+        sink.text(";\n    cvt.u32.u64 %fill_byte, ")?;
+        sink.register(fill.register)?;
+        sink.text(";\n$fill_loop_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    setp.eq.u64 %fill_done, %fill_count, 0;\n    @%fill_done bra $fill_end_")?;
+        sink.decimal(label)?;
+        sink.text(";\n    st.global.u8 [%fill_destination], %fill_byte;\n    add.u64 %fill_destination, %fill_destination, 1;\n    sub.u64 %fill_count, %fill_count, 1;\n    bra $fill_loop_")?;
+        sink.decimal(label)?;
+        sink.text(";\n$fill_end_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    }\n")?;
+        self.emitted += sink.written();
+        self.temporary_labels = next_label;
+        Ok(())
     }
 
     #[inline]
@@ -23692,14 +24084,64 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
         &mut self,
         operands: &::polyasm_format::operands::carried::MemoryCompare<'_>,
     ) -> Result<()> {
-        let _ = operands;
+        let ::polyasm_format::operands::carried::MemoryCompare {
+            answer,
+            lhs,
+            rhs,
+            count,
+        } = *operands;
         self.open.ok_or_else(|| {
             error!(InvalidInput, "an instruction needs an open record")
         })?;
-        bail!(
-            Unsupported,
-            "MemoryCompare: this GPU has no native spelling for this opcode"
-        )
+        for register in
+            [answer.register, lhs.register, rhs.register, count.register]
+        {
+            self.registers
+                .get(usize::from(register.number()))
+                .ok_or_else(|| {
+                    error!(InvalidInput, "compare names an unavailable register")
+                })?;
+        }
+        let label = self.temporary_labels;
+        let next_label = label.checked_add(1).ok_or_else(|| {
+            error!(InvalidInput, "the internal PTX label range is exhausted")
+        })?;
+        let mut sink =
+            Sink::new(self.object.get_mut(self.emitted..).ok_or_else(
+                || error!(StorageFull, "the PTX buffer is full"),
+            )?);
+        // The answer is the sign of the first differing byte pair: minus one,
+        // zero or one, written once every input register has been read.
+        sink.text("    {\n    .reg .b64 %compare_left, %compare_right, %compare_count, %compare_answer;\n    .reg .b32 %compare_one, %compare_other;\n    .reg .pred %compare_done;\n")?;
+        for (name, register) in
+            [("%compare_left", lhs.register), ("%compare_right", rhs.register)]
+        {
+            sink.text("    add.u64 ")?;
+            sink.text(name)?;
+            sink.text(", %base, ")?;
+            sink.register(register)?;
+            sink.text(";\n")?;
+        }
+        sink.text("    mov.u64 %compare_count, ")?;
+        sink.register(count.register)?;
+        sink.text(";\n    mov.u64 %compare_answer, 0;\n$compare_loop_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    setp.eq.u64 %compare_done, %compare_count, 0;\n    @%compare_done bra $compare_end_")?;
+        sink.decimal(label)?;
+        sink.text(";\n    ld.global.u8 %compare_one, [%compare_left];\n    ld.global.u8 %compare_other, [%compare_right];\n    setp.ne.u32 %compare_done, %compare_one, %compare_other;\n    @%compare_done bra $compare_differ_")?;
+        sink.decimal(label)?;
+        sink.text(";\n    add.u64 %compare_left, %compare_left, 1;\n    add.u64 %compare_right, %compare_right, 1;\n    sub.u64 %compare_count, %compare_count, 1;\n    bra $compare_loop_")?;
+        sink.decimal(label)?;
+        sink.text(";\n$compare_differ_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    setp.lt.u32 %compare_done, %compare_one, %compare_other;\n    selp.s64 %compare_answer, -1, 1, %compare_done;\n$compare_end_")?;
+        sink.decimal(label)?;
+        sink.text(":\n    mov.u64 ")?;
+        sink.register(answer.register)?;
+        sink.text(", %compare_answer;\n    }\n")?;
+        self.emitted += sink.written();
+        self.temporary_labels = next_label;
+        Ok(())
     }
 
     #[inline]

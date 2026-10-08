@@ -23,7 +23,7 @@ use ::wasm_direct_core::error::{bail, error};
 use crate::address::{Indexed, Offset};
 use crate::global::NO_PROVENANCE;
 
-/// One live contiguous allocation; fragments do not participate.
+/// One live contiguous allocation; fragments stay outside it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Window {
     context: ContextAddress,
@@ -35,7 +35,7 @@ pub(crate) struct Window {
 
 impl Window {
     pub(crate) fn from_context(context: Context<'_>) -> Result<Self> {
-        super::validate(context)?;
+        super::admit(context)?;
         Ok(Self {
             context: context.address,
             identity: context.identity,
@@ -114,8 +114,9 @@ pub(crate) struct State {
     pub(crate) registers: [Snapshot; Register::WIDTH],
     /// Provenance of addressable guest values, separate from private slots.
     memory_values: BTreeMap<u64, Snapshot>,
-    /// Each boundary production owns its proof, including equal addresses.
-    proofs: Vec<Option<u64>>,
+    /// Each boundary production owns its checked prefix, including equal
+    /// addresses.
+    prefixes: Vec<Option<u64>>,
 }
 
 pub(crate) struct Preparing<'a, E: ?Sized> {
@@ -149,8 +150,8 @@ pub(crate) struct Reading<'a, E: ?Sized> {
 
 impl State {
     pub(crate) fn boundary(&mut self, boundary: Boundary) {
-        let origin = self.proofs.len();
-        self.proofs.push(None);
+        let origin = self.prefixes.len();
+        self.prefixes.push(None);
         self.registers[usize::from(boundary.register.number())] = Snapshot {
             pointer: Some(Pointer {
                 window: boundary.window,
@@ -167,8 +168,8 @@ impl State {
         preparing: Preparing<'_, E>,
     ) -> Result<Captured> {
         // Every pointer and predicate descends from a boundary. Before the
-        // first boundary, registers, memory and private slots carry no proof.
-        if self.proofs.is_empty() {
+        // first boundary, registers, memory and private slots carry no prefix.
+        if self.prefixes.is_empty() {
             return Ok(Captured::Empty);
         }
         let Preparing { step, environment } = preparing;
@@ -462,7 +463,7 @@ impl State {
             Opcode::CallIndirectHost => {
                 self.registers.fill(Snapshot::default());
                 self.memory_values.clear();
-                self.proofs.fill(None);
+                self.prefixes.fill(None);
             }
             _ => {}
         }
@@ -517,8 +518,8 @@ impl State {
             && end_address == start.window.end
             && limit.is_some_and(|limit| limit <= end_address);
         if valid {
-            self.proofs[start.origin] = Some(
-                self.proofs[start.origin]
+            self.prefixes[start.origin] = Some(
+                self.prefixes[start.origin]
                     .unwrap_or(start_address)
                     .max(limit.unwrap()),
             );
@@ -555,11 +556,11 @@ impl State {
                 "a memory address cannot truncate packet provenance"
             )
         }
-        let Some(limit) = self.proofs.get(pointer.origin).copied().flatten()
+        let Some(limit) = self.prefixes.get(pointer.origin).copied().flatten()
         else {
             bail!(
                 InvalidInput,
-                "a packet pointer load has no successful prefix proof"
+                "a packet pointer load has no successful prefix check"
             )
         };
         if address < pointer.window.start
@@ -567,17 +568,17 @@ impl State {
                 .checked_add(u64::from(span.bytes()))
                 .is_none_or(|end| end > limit)
         {
-            bail!(InvalidInput, "a packet load exceeds its proven prefix")
+            bail!(InvalidInput, "a packet load exceeds its checked prefix")
         }
         let Some(context) = environment.packet(Lookup {
             address: pointer.window.context,
         }) else {
-            bail!(InvalidInput, "a proven packet load lost its context")
+            bail!(InvalidInput, "a checked packet load lost its context")
         };
         if Window::from_context(context)? != pointer.window {
             bail!(
                 InvalidInput,
-                "a proven packet load received an expired window"
+                "a checked packet load received an expired window"
             )
         }
         let offset = usize::try_from(address - pointer.window.storage)

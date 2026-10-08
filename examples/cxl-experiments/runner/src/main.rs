@@ -1,16 +1,30 @@
 //! Release entrypoint for the CXL experiment binaries.
-use clap::{Parser, Subcommand, ValueEnum};
+
 use std::{
     ffi::OsString,
+    io,
+    path::{Path, PathBuf},
     process::{Command, ExitCode},
 };
 
+use clap::{Parser, Subcommand, ValueEnum};
+use wasm_direct_example_cxl_experiments::consts::MANIFEST;
+
+/// Command line of the CXL experiment entrypoint.
 #[derive(Parser)]
 #[command(about = "Run CXL experiments; defaults to a local socketpair demo")]
 struct Args {
     #[command(subcommand)]
     command: Option<Action>,
+    /// Cargo executable that builds the experiment tools.
+    #[arg(long, env = "CARGO", default_value = "cargo")]
+    cargo: PathBuf,
+    /// Cargo target directory; a relative path names a repository child.
+    #[arg(long, env = "CARGO_TARGET_DIR", default_value = "target")]
+    target_dir: PathBuf,
 }
+
+/// One entrypoint action.
 #[derive(Subcommand)]
 enum Action {
     /// Run a native experiment tool, preserving its arguments.
@@ -23,6 +37,8 @@ enum Action {
     /// Build the experiment tools in release mode.
     Build,
 }
+
+/// Experiment tool the entrypoint builds and runs.
 #[derive(Clone, ValueEnum)]
 enum Tool {
     Rttbaseline,
@@ -39,7 +55,9 @@ enum Tool {
     Auxiliary,
     Capability,
 }
+
 impl Tool {
+    /// Answers the binary target of the tool.
     fn binary(&self) -> &'static str {
         match self {
             Self::Rttbaseline => "exp-rttbaseline",
@@ -58,29 +76,45 @@ impl Tool {
         }
     }
 }
-fn run() -> std::io::Result<ExitCode> {
-    let action = Args::parse().command.unwrap_or(Action::Run {
+
+/// Builds `options` of the experiment manifest in release mode into `target`.
+fn build(cargo: &Path, target: &Path, options: &[&str]) -> io::Result<()> {
+    let status = Command::new(cargo)
+        .current_dir(wasm_direct_example_base::repository())
+        .args(["build", "--release", "--manifest-path", MANIFEST])
+        .arg("--target-dir")
+        .arg(target)
+        .args(options)
+        .status()?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("experiment tool build failed"))
+    }
+}
+
+fn run() -> io::Result<ExitCode> {
+    let Args {
+        command,
+        cargo,
+        target_dir,
+    } = Args::parse();
+    let target = wasm_direct_example_base::repository().join(target_dir);
+    let action = command.unwrap_or(Action::Run {
         tool: Tool::Rttbaseline,
         arguments: Vec::new(),
     });
-    let manifest = "examples/cxl-experiments/runner/Cargo.toml";
     match action {
         Action::Build => {
-            wasm_direct_example_base::build(manifest, &["--bins"])?;
+            build(&cargo, &target, &["--bins"])?;
             Ok(ExitCode::SUCCESS)
         }
         Action::Run { tool, arguments } => {
-            wasm_direct_example_base::build(
-                manifest,
-                &["--bin", tool.binary()],
-            )?;
-            let status = Command::new(
-                wasm_direct_example_base::target()
-                    .join("release")
-                    .join(tool.binary()),
-            )
-            .args(arguments)
-            .status()?;
+            build(&cargo, &target, &["--bin", tool.binary()])?;
+            let status =
+                Command::new(target.join("release").join(tool.binary()))
+                    .args(arguments)
+                    .status()?;
             Ok(if status.success() {
                 ExitCode::SUCCESS
             } else {
@@ -89,9 +123,10 @@ fn run() -> std::io::Result<ExitCode> {
         }
     }
 }
+
 fn main() -> ExitCode {
     run().unwrap_or_else(|error| {
-        eprintln!("{error}");
+        ::wasm_direct_core::tracing::warn!("{error}");
         ExitCode::FAILURE
     })
 }

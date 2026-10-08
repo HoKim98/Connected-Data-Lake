@@ -17,7 +17,7 @@ use base64::Engine as _;
 use serde_json::{Map, Value, json};
 
 /// How one field reads.
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 pub(crate) enum Ty {
     Str,
     Bool,

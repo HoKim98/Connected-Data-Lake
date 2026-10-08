@@ -3,7 +3,7 @@ extern crate alloc;
 
 #[cfg(feature = "alloc")]
 use alloc::boxed::Box;
-use core::{fmt, marker::Unsize, ops, pin::PinCoerceUnsized};
+use core::{fmt, marker::Unsize, ops, pin::PinSafePointer};
 
 /// A container that is either heap allocated or `'static`. Use this when you
 /// are not sure whether the object will be created dynamically or defined
@@ -19,7 +19,7 @@ where
 
 impl<T: ?Sized + Unsize<U>, U: ?Sized> ops::CoerceUnsized<SBox<U>> for SBox<T> {}
 
-unsafe impl<T: ?Sized> PinCoerceUnsized for SBox<T> {}
+unsafe impl<T: ?Sized> PinSafePointer for SBox<T> {}
 
 unsafe impl<T> Send for SBox<T> where T: Send + ?Sized {}
 unsafe impl<T> Sync for SBox<T> where T: Sync + ?Sized {}

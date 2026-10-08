@@ -38,7 +38,7 @@ pub fn is_bdf(name: &str) -> bool {
 }
 
 /// One host bridge: a root complex and the bus it opens.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RootComplex {
     /// The directory name, `pciDDDD:BB`.
     pub name: String,
@@ -49,7 +49,7 @@ pub struct RootComplex {
 }
 
 /// One class device a function publishes with a node under `/dev`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClassDevice {
     /// The class directory (`nvme`, `vfio-dev`, `infiniband_verbs`, ...).
     pub class: String,
@@ -61,7 +61,7 @@ pub struct ClassDevice {
 }
 
 /// One PCI function with the attributes the kernel publishes for it.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Function {
     pub bdf: String,
     /// The root complex directory the function sits under.
@@ -104,7 +104,7 @@ impl Function {
 }
 
 /// The PCI part of one machine.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pci {
     pub roots: Vec<RootComplex>,
     pub functions: Vec<Function>,
@@ -113,7 +113,7 @@ pub struct Pci {
 }
 
 /// One IOMMU group.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IommuGroup {
     pub kind: Option<String>,
     pub members: Vec<String>,

@@ -64,7 +64,7 @@ pub struct Options {
     /// One further argument handed to clang, repeatable.
     ///
     /// This is where an include path or a macro definition goes, so a unit
-    /// that needs one does not need a change here.
+    /// that needs one leaves this file as it is.
     #[arg(long = "c-argument", env = "POLYTIME_C_ARGUMENT")]
     pub arguments: Vec<String>,
 
@@ -87,8 +87,8 @@ pub struct Options {
     /// The name of the function a run is entered at, where the unit defines
     /// one.
     ///
-    /// Looked up by name after the whole unit is lowered, so the entry does
-    /// not depend on the order the definitions are written in.
+    /// Looked up by name after the whole unit is lowered, so the entry stays
+    /// the same whatever order the definitions are written in.
     #[arg(
         long = "c-entry-name",
         env = "POLYTIME_C_ENTRY_NAME",
@@ -109,20 +109,20 @@ pub struct Options {
         long = "c-result-register",
         env = "POLYTIME_C_RESULT_REGISTER",
         value_parser = parse_register,
-        default_value = RESULT_REGISTER
+        default_value_t = RESULT_REGISTER
     )]
     pub result_register: Register,
 
-    /// The lowest register a temporary can be taken from.
+    /// The lowest register a temporary is taken from.
     #[arg(
         long = "c-first-temporary",
         env = "POLYTIME_C_FIRST_TEMPORARY",
         value_parser = parse_register,
-        default_value = FIRST_TEMPORARY
+        default_value_t = FIRST_TEMPORARY
     )]
     pub first_temporary: Register,
 
-    /// How many registers above [`Options::first_temporary`] temporaries may
+    /// How many registers above [`Options::first_temporary`] temporaries
     /// use.
     #[arg(
         long = "c-temporary-registers",
@@ -136,11 +136,11 @@ pub struct Options {
         long = "c-address-register",
         env = "POLYTIME_C_ADDRESS_REGISTER",
         value_parser = parse_register,
-        default_value = ADDRESS_REGISTER
+        default_value_t = ADDRESS_REGISTER
     )]
     pub address_register: Register,
 
-    /// How many locals a record may keep in registers.
+    /// How many locals a record keeps in registers.
     #[arg(
         long = "c-register-locals",
         env = "POLYTIME_C_REGISTER_LOCALS",
@@ -164,11 +164,11 @@ pub struct Options {
     )]
     pub frame_alignment: u32,
 
-    /// The most arms one `switch` may lower into a jump table.
+    /// The most arms one `switch` lowers into a jump table.
     ///
     /// Above this the arms are lowered as a chain of comparisons instead, so
-    /// a sparse `switch` over a wide range never builds a table the size of
-    /// that range.
+    /// a sparse `switch` over a wide range builds no table the size of that
+    /// range.
     #[arg(
         long = "c-jump-table-limit",
         env = "POLYTIME_C_JUMP_TABLE_LIMIT",
@@ -186,15 +186,32 @@ pub struct Options {
 }
 
 impl Default for Options {
-    /// Parses an empty command line, so the defaults are the parser's own.
+    /// Answers the compiled-in choice every flag defaults to.
     ///
-    /// That is what keeps a default stated exactly once: written here as well,
-    /// the two spellings could drift and a caller that constructed
-    /// `Options` directly would get different behaviour from one that
-    /// parsed no arguments.
+    /// A runner's command line fills the deployed choices through its own
+    /// `clap` struct, which flattens this one, and hands them down.
     #[inline]
     fn default() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
+        Self {
+            address_register: ADDRESS_REGISTER,
+            arguments: Vec::new(),
+            constants_base: CONSTANTS_BASE,
+            cxx_standard: String::from(CXX_STANDARD),
+            entry_name: String::from(ENTRY_NAME),
+            entry_record: ENTRY_RECORD,
+            first_temporary: FIRST_TEMPORARY,
+            frame_alignment: FRAME_ALIGNMENT,
+            inline_copy_bytes: INLINE_COPY_BYTES,
+            jump_table_limit: JUMP_TABLE_LIMIT,
+            libclang: String::from(LIBCLANG_SEARCH),
+            register_locals: REGISTER_LOCALS,
+            register_object_bytes: REGISTER_OBJECT_BYTES,
+            result_register: RESULT_REGISTER,
+            standard: String::from(STANDARD),
+            temporary_registers: TEMPORARY_REGISTERS,
+            triple: String::from(TRIPLE),
+            unit_name: String::from(UNIT_NAME),
+        }
     }
 }
 

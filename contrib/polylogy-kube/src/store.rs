@@ -30,7 +30,7 @@ use crate::{
 };
 
 /// The kind of one change.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Change {
     Added,
     Modified,

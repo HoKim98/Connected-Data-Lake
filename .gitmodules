@@ -23,6 +23,11 @@ branch = feat/polyasm
 path = 3rd/aws-sign-v4
 url = git@github.com:ulagbulag/polyasm-aws-sign-v4.git
 
+[submodule "3rd/bstr"]
+branch = feat/polyasm
+path = 3rd/bstr
+url = git@github.com:ulagbulag/polyasm-bstr.git
+
 [submodule "3rd/dlmalloc-rs"]
 branch = feat/polyasm
 path = 3rd/dlmalloc-rs
@@ -47,6 +52,11 @@ branch = feat/polyasm
 path = 3rd/httparse
 url = git@github.com:ulagbulag/polyasm-httparse.git
 
+[submodule "3rd/icu4x"]
+branch = feat/polyasm
+path = 3rd/icu4x
+url = git@github.com:ulagbulag/polyasm-icu4x.git
+
 [submodule "3rd/io-uring"]
 branch = feat/polyasm
 path = 3rd/io-uring
@@ -61,6 +71,16 @@ url = git@github.com:ulagbulag/polyasm-jiff.git
 branch = feat/polyasm
 path = 3rd/json
 url = git@github.com:ulagbulag/polyasm-json.git
+
+[submodule "3rd/lz4_flex"]
+branch = feat/polyasm
+path = 3rd/lz4_flex
+url = git@github.com:ulagbulag/polyasm-lz4_flex.git
+
+[submodule "3rd/malachite"]
+branch = feat/polyasm
+path = 3rd/malachite
+url = git@github.com:ulagbulag/polyasm-malachite.git
 
 [submodule "3rd/memchr"]
 branch = feat/polyasm
@@ -87,6 +107,11 @@ branch = feat/polyasm
 path = 3rd/pprof-rs
 url = git@github.com:ulagbulag/polyasm-pprof-rs.git
 
+[submodule "3rd/pymath"]
+branch = feat/polyasm
+path = 3rd/pymath
+url = git@github.com:ulagbulag/polyasm-pymath.git
+
 [submodule "3rd/regex"]
 branch = feat/polyasm
 path = 3rd/regex
@@ -96,6 +121,11 @@ url = git@github.com:ulagbulag/polyasm-regex.git
 branch = feat/polyasm
 path = 3rd/ring
 url = git@github.com:ulagbulag/polyasm-ring.git
+
+[submodule "3rd/ruff"]
+branch = feat/polyasm
+path = 3rd/ruff
+url = git@github.com:ulagbulag/polyasm-ruff.git
 
 [submodule "3rd/rust"]
 branch = feat/polyasm
@@ -141,6 +171,11 @@ url = git@github.com:ulagbulag/polyasm-string-combiner.git
 path = 3rd/ubpf
 url = https://github.com/iovisor/ubpf.git
 
+[submodule "3rd/unwinding"]
+branch = feat/polyasm
+path = 3rd/unwinding
+url = git@github.com:ulagbulag/polyasm-unwinding.git
+
 [submodule "3rd/wamr-rust-sdk"]
 branch = feat/polyasm
 path = 3rd/wamr-rust-sdk
@@ -154,6 +189,11 @@ url = https://github.com/WebAssembly/wasi-sdk.git
 branch = feat/polyasm
 path = 3rd/wasmtime
 url = git@github.com:ulagbulag/polyasm-wasmtime.git
+
+[submodule "3rd/wide"]
+branch = feat/polyasm
+path = 3rd/wide
+url = git@github.com:ulagbulag/polyasm-wide.git
 
 [submodule "3rd/zerocopy"]
 branch = feat/polyasm

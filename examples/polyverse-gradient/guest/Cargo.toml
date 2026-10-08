@@ -1,7 +1,15 @@
 [package]
 name = "wasm-direct-example-polyverse-gradient-guest"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
 edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
 license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
 rust-version = { workspace = true }
 version = { workspace = true }
 
@@ -16,5 +24,7 @@ default = []
 std = ["polyasm/std", "wasm-direct-core/std"]
 
 [dependencies]
-polyasm = { workspace = true }
 wasm-direct-core = { workspace = true, features = ["alloc"] }
+
+[target.'cfg(target_abi = "polyasm")'.dependencies]
+polyasm = { workspace = true }

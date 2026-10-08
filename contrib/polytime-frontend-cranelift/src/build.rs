@@ -1,11 +1,11 @@
 //! Raising one source unit into Cranelift IR, and handing it to the mid-end.
 //!
 //! Every local is a `Variable`, so `cranelift-frontend` constructs the SSA form
-//! and no local is ever given a frame cell. What the mid-end then does to that
+//! and every local stays out of the frame. What the mid-end then does to that
 //! form (forwarding a load from the store that reached it, numbering two equal
 //! addresses as one, lifting an invariant out of a loop) is Cranelift's
-//! decision and not this module's, which is exactly why the emitted code is
-//! worth asserting on.
+//! decision rather than this module's, which is exactly why the emitted code
+//! is worth asserting on.
 
 use ::alloc::vec::Vec;
 use ::cranelift_codegen::{
@@ -25,7 +25,7 @@ use ::wasm_direct_core::{
     primitive::{Primitive, U64Primitive},
 };
 
-pub use crate::consts::{RECORD_NAMESPACE, WORD};
+pub use crate::consts::polysrc::{RECORD_NAMESPACE, WORD};
 use crate::{
     options::Options,
     source::{Record, Statement, Unit},
@@ -57,12 +57,12 @@ pub fn flags(options: &Options) -> Result<MemFlags> {
 
 /// Answers the ISA whose mid-end pipeline a raised function is optimized
 /// under.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "clif_target",
-    level = tracing::Level::INFO,
+    level = Level::INFO,
     skip(options),
     err(Display),
-))]
+)]
 pub fn target(options: &Options) -> Result<OwnedTargetIsa> {
     if !isa::ALL_ARCHITECTURES.contains(&options.isa.as_str()) {
         bail!(InvalidInput, "an ISA this build cannot name is asked for")
@@ -71,7 +71,9 @@ pub fn target(options: &Options) -> Result<OwnedTargetIsa> {
     let mut set = |name: &str, value: &str| -> Result<()> {
         match shared.set(name, value) {
             Ok(()) => Ok(()),
-            Err(_) => bail!(InvalidInput, "a Cranelift setting is refused"),
+            Err(_) => {
+                bail!(InvalidInput, "Cranelift stops at the setting {name}")
+            }
         }
     };
     set("opt_level", &options.opt_level)?;
@@ -85,12 +87,18 @@ pub fn target(options: &Options) -> Result<OwnedTargetIsa> {
     )?;
     let builder = match isa::lookup_by_name(&options.isa) {
         Ok(builder) => builder,
-        Err(_) => bail!(Unsupported, "this build carries no such ISA"),
+        Err(_) => {
+            bail!(
+                Unsupported,
+                "the ISA {} stands outside this build",
+                options.isa
+            )
+        }
     };
     match builder.finish(settings::Flags::new(shared)) {
         Ok(isa) => Ok(isa),
         Err(_) => {
-            bail!(Unsupported, "an ISA refused the settings it is given")
+            bail!(Unsupported, "the ISA stops at the settings it is given")
         }
     }
 }
@@ -397,12 +405,12 @@ impl<'a> Raiser<'a> {
 ///
 /// The answer is the optimized function, so everything a test reads from the
 /// lowered code is decided by the mid-end rather than by the raising.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "clif_raise",
-    level = tracing::Level::INFO,
+    level = Level::INFO,
     skip(unit, record, options, isa),
     err(Display),
-))]
+)]
 pub fn raise(
     unit: &Unit,
     record: &Record,
@@ -456,7 +464,7 @@ pub fn raise(
     let mut plane = ControlPlane::default();
     match context.optimize(isa, &mut plane) {
         Ok(()) => Ok(context.func),
-        Err(_) => bail!(Unsupported, "the mid-end refused a raised record"),
+        Err(_) => bail!(Unsupported, "the mid-end stops at a raised record"),
     }
 }
 

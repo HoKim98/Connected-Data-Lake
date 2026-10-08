@@ -15,7 +15,7 @@ use wasm_direct_core::{
 use crate::sysfs;
 
 /// One loaded module from `/proc/modules`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Module {
     pub name: String,
     pub size: u64,
@@ -52,7 +52,7 @@ pub async fn modules() -> Vec<Module> {
 }
 
 /// One granted lock from `/proc/locks`.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Lock {
     /// `FLOCK`, `POSIX`, `OFDLCK`, `LEASE` or `DELEG`.
     pub kind: String,
@@ -146,7 +146,7 @@ pub async fn comm(pid: i64) -> Option<String> {
 }
 
 /// The use of one VFIO group character device.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VfioGroup {
     /// `/dev/vfio/<group>` is absent: no function of the group is on VFIO.

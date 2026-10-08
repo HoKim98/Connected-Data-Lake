@@ -1,493 +1,426 @@
-//! Durable source and incremental replica over TCP, with caller-supplied data.
-//! Connections are serialized at the source so every response has a committed
-//! view.
-use crate::{
-    durable::DurableReplica,
-    engine::{self, Delta, Store},
+//! One medium served over TCP, and the client that pushes deltas to it,
+//! synchronizes replicas from it and runs the join next to it.
+//!
+//! Each connection carries one request, and [`serve`] answers requests one
+//! at a time, so every response reads one committed state. A request opens
+//! with its operation byte:
+//!
+//! - snapshot: the committed snapshot as `begin(length)`, `chunk`s and
+//!   `end(sequence)`, then `done(sequence)`;
+//! - commit `delta`: `data(sequence, commit ns, segments, bytes, base)`;
+//! - sync `cursor`: one `data(delta)` per delta after the cursor, or the
+//!   snapshot once the cursor is older than the journal, then `done(sequence)`;
+//! - query `batch`, `budget`: one `data(rows)` per batch, then `done(rows)`;
+//! - stop: `done`, and the service answers its medium.
+//!
+//! A failing request answers one `failure(message)` frame and the service
+//! goes on.
+
+use alloc::{
+    format,
+    string::{String, ToString},
+    vec::Vec,
 };
+use core::{fmt, mem};
 use std::{
-    cell::Cell,
-    fs::{self, OpenOptions},
-    io::{self, Read, Write},
-    net::{TcpListener, TcpStream},
-    path::Path,
-    time::{Duration, Instant},
+    io::{Read, Write},
+    net::TcpListener,
+    thread,
+    time::Instant,
 };
-fn invalid(s: impl ToString) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, s.to_string())
-}
-#[derive(Copy, Clone, Debug, Default)]
-pub struct Traffic {
-    pub sent: u64,
-    pub received: u64,
-}
-thread_local! { static TRAFFIC: Cell<Traffic> = Cell::new(Traffic::default()); }
-pub fn reset_traffic() {
-    TRAFFIC.with(|v| v.set(Traffic::default()));
-}
-pub fn traffic() -> Traffic {
-    TRAFFIC.with(Cell::get)
-}
-const MAX: usize = 512 * 1024 * 1024;
-pub(crate) fn send(s: &mut TcpStream, bytes: &[u8]) -> io::Result<()> {
-    if bytes.len() > MAX {
-        return Err(invalid("frame too large"));
-    }
-    s.write_all(&(bytes.len() as u64).to_le_bytes())?;
-    s.write_all(bytes)?;
-    TRAFFIC.with(|v| {
-        let mut t = v.get();
-        t.sent += bytes.len() as u64 + 8;
-        v.set(t);
-    });
-    Ok(())
-}
-fn recv(s: &mut TcpStream) -> io::Result<Vec<u8>> {
-    recv_bounded(s, MAX)
-}
-pub(crate) fn recv_bounded(
-    s: &mut TcpStream,
-    limit: usize,
-) -> io::Result<Vec<u8>> {
-    let mut len = [0; 8];
-    s.read_exact(&mut len)?;
-    let n = usize::try_from(u64::from_le_bytes(len)).map_err(invalid)?;
-    if n > limit {
-        return Err(invalid("frame too large"));
-    }
-    let mut b = vec![0; n];
-    s.read_exact(&mut b)?;
-    TRAFFIC.with(|v| {
-        let mut t = v.get();
-        t.received += n as u64 + 8;
-        v.set(t);
-    });
-    Ok(b)
-}
-pub(crate) fn setup(s: &TcpStream) -> io::Result<()> {
-    s.set_nodelay(true)?;
-    s.set_read_timeout(Some(Duration::from_secs(60)))?;
-    s.set_write_timeout(Some(Duration::from_secs(60)))
-}
-pub(crate) fn response(
-    s: &mut TcpStream,
-    tag: u8,
-    payload: &[u8],
-) -> io::Result<()> {
-    let mut b = Vec::with_capacity(payload.len() + 1);
-    b.push(tag);
-    b.extend_from_slice(payload);
-    send(s, &b)
-}
-fn receive(s: &mut TcpStream) -> io::Result<(u8, Vec<u8>)> {
-    let b = recv(s)?;
-    if b.is_empty() {
-        return Err(invalid("empty response"));
-    }
-    match b[0] {
-        0 | 3 | 4 => Ok((b[0], b[1..].to_vec())),
-        1 => Err(invalid(String::from_utf8_lossy(&b[1..]))),
-        _ => Err(invalid("invalid response tag")),
-    }
-}
-pub(crate) fn connect(
-    address: &str,
-    op: u8,
-    payload: &[u8],
-) -> io::Result<TcpStream> {
-    let mut s = TcpStream::connect(address)?;
-    setup(&s)?;
-    let mut b = vec![op];
-    b.extend_from_slice(payload);
-    send(&mut s, &b)?;
-    Ok(s)
-}
-fn single(address: &str, op: u8, payload: &[u8]) -> io::Result<Vec<u8>> {
-    let mut s = connect(address, op, payload)?;
-    let (tag, b) = receive(&mut s)?;
-    if tag != 0 {
-        return Err(invalid("expected single response"));
-    }
-    Ok(b)
-}
-fn handle(source: &mut DurableReplica, s: &mut TcpStream) -> io::Result<()> {
-    source.ensure_healthy()?;
-    let b = recv(s)?;
-    let op = *b.first().ok_or_else(|| invalid("empty request"))?;
-    match op {
-        0 if b.len() == 1 => {
-            response(s, 0, &engine::encode(&source.state.snapshot()))
-        }
-        1 => {
-            let delta = engine::decode(&b[1..]).map_err(invalid)?;
-            source.commit(&delta)?;
-            response(s, 0, &source.state.sequence.to_le_bytes())
-        }
-        5 => {
-            let start = Instant::now();
-            let delta = engine::decode(&b[1..]).map_err(invalid)?;
-            source.commit(&delta)?;
-            let commit_ns = start.elapsed().as_nanos() as u64;
-            let (segments, bytes) = source.retained_journal();
-            let mut ack = source.state.sequence.to_le_bytes().to_vec();
-            for value in
-                [commit_ns, segments as u64, bytes, source.base_sequence]
-            {
-                ack.extend_from_slice(&value.to_le_bytes());
+
+use ::serde::{Deserialize, Serialize};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::U64Primitive,
+    result::Result,
+};
+
+use crate::{
+    consts::link::{
+        BATCH_LIMIT, CHUNK_BYTES, FRAME_LIMIT, LOOPBACK, OP_COMMIT, OP_QUERY,
+        OP_SNAPSHOT, OP_STOP, OP_SYNC, TAG_BEGIN, TAG_CHUNK, TAG_DATA,
+        TAG_DONE, TAG_END, TAG_FAILURE,
+    },
+    engine::{self, Delta},
+    link::{Link, Traffic, word_at},
+    measure::nanoseconds,
+    medium::{Emit, Medium, Retained},
+};
+
+/// Serves `medium` on `listener` until a stop request, and answers it.
+pub fn serve<M: Medium>(listener: TcpListener, mut medium: M) -> Result<M> {
+    ::wasm_direct_core::tracing::debug!(
+        "placement source serves on {:?}",
+        listener.local_addr(),
+    );
+    for stream in listener.incoming() {
+        let mut link = Link::over(stream?)?;
+        match handle(&mut medium, &mut link) {
+            Ok(true) => return Ok(medium),
+            Ok(false) => {}
+            Err(error) => {
+                ::wasm_direct_core::tracing::warn!(
+                    "placement source request: {error}",
+                );
+                let message = error.to_string();
+                if let Err(error) =
+                    link.respond(TAG_FAILURE, message.as_bytes())
+                {
+                    ::wasm_direct_core::tracing::warn!(
+                        "placement source failure frame: {error}",
+                    );
+                }
             }
-            response(s, 0, &ack)
         }
-        2 if b.len() == 9 => {
-            let cursor = u64::from_le_bytes(b[1..].try_into().unwrap());
-            if cursor < source.oldest_cursor {
-                response(s, 4, &engine::encode(&source.state.snapshot()))?;
+    }
+    Ok(medium)
+}
+
+/// Serves `medium` on a loopback port, runs `body` with a client of it, then
+/// stops the source and answers what `body` answers; `label` names the
+/// source in the report of a panicked server thread.
+pub fn on_loopback<M: Medium + Send + 'static, T>(
+    medium: M,
+    label: impl fmt::Display,
+    body: impl FnOnce(&mut Client) -> Result<T>,
+) -> Result<T> {
+    let listener = TcpListener::bind(LOOPBACK)?;
+    let mut client = Client::new(address(&listener)?);
+    let server = thread::spawn(move || serve(listener, medium));
+    let answer = body(&mut client);
+    let stopped = client.stop();
+    let served = server
+        .join()
+        .map_err(|_| error!(Other, "the {label} source panicked"))?;
+    let answer = answer?;
+    stopped?;
+    drop(served?);
+    Ok(answer)
+}
+
+/// Answers one request; answers `true` once the request stops the service.
+fn handle<M: Medium>(medium: &mut M, link: &mut Link) -> Result<bool> {
+    let request = link.receive(FRAME_LIMIT)?;
+    let Some((&operation, body)) = request.split_first() else {
+        bail!(InvalidData, "an empty request")
+    };
+    if operation == OP_STOP {
+        link.respond(TAG_DONE, &[])?;
+        return Ok(true);
+    }
+    medium.healthy()?;
+    match operation {
+        OP_SNAPSHOT => {
+            send_snapshot(medium, link)?;
+        }
+        OP_COMMIT => {
+            let start = Instant::now();
+            medium.commit(&engine::decode(body)?)?;
+            let commit_ns = nanoseconds(start);
+            let retained = medium.retained();
+            let mut ack = Vec::new();
+            for word in [
+                medium.header().sequence,
+                commit_ns,
+                retained.segments,
+                retained.bytes,
+                retained.base,
+            ] {
+                ack.extend_from_slice(&word.to_le_bytes());
+            }
+            link.respond(TAG_DATA, &ack)?;
+            return Ok(false);
+        }
+        OP_SYNC => {
+            let cursor = word_at(body, 0)?;
+            let sequence = medium.header().sequence;
+            if cursor > sequence {
+                bail!(InvalidInput, "cursor {cursor} past {sequence}")
+            }
+            if cursor < medium.oldest_cursor() {
+                send_snapshot(medium, link)?;
             } else {
-                source.visit_deltas_after(cursor, |delta| {
-                    response(s, 0, &engine::encode(&delta))
+                medium.visit(cursor, &mut |delta| {
+                    link.respond(TAG_DATA, &engine::encode(delta))
                 })?;
             }
-            response(s, 3, &source.state.sequence.to_le_bytes())
         }
-        3 if b.len() == 9 => {
-            let batch =
-                usize::try_from(u64::from_le_bytes(b[1..].try_into().unwrap()))
-                    .map_err(invalid)?;
-            if batch == 0 || batch > 65536 {
-                return Err(invalid("invalid result batch size"));
+        OP_QUERY => {
+            let batch = usize::try_from(word_at(body, 0)?).unwrap_or(0);
+            let budget = usize::try_from(word_at(body, 8)?).unwrap_or(0);
+            if batch == 0 || batch > BATCH_LIMIT {
+                bail!(InvalidInput, "a batch of {batch} rows")
             }
-            let count = source
-                .state
-                .join(batch, |rows| response(s, 0, &engine::encode_rows(rows)))
-                .map_err(|e| invalid(format!("join: {e:?}")))?;
-            response(s, 3, &count.to_le_bytes())
+            let mut frame = Vec::new();
+            let answered = medium.query(batch, budget, &mut |rows| {
+                frame.clear();
+                frame.push(TAG_DATA);
+                engine::encode_rows_into(rows, &mut frame);
+                link.send(&frame)
+            })?;
+            link.respond(TAG_DONE, &answered.rows.to_le_bytes())?;
+            return Ok(false);
         }
-        _ => Err(invalid("invalid request")),
+        _ => bail!(InvalidData, "request {operation}"),
     }
+    link.respond(TAG_DONE, &medium.header().sequence.to_le_bytes())?;
+    Ok(false)
 }
-pub fn serve(
-    listener: TcpListener,
-    directory: &Path,
-    max_requests: Option<usize>,
-) -> io::Result<()> {
-    let source = DurableReplica::open(directory, None)?;
-    serve_owned(listener, source, max_requests)
-}
-pub fn serve_owned(
-    listener: TcpListener,
-    mut source: DurableReplica,
-    max_requests: Option<usize>,
-) -> io::Result<()> {
-    for (i, stream) in listener.incoming().enumerate() {
-        let mut socket = stream?;
-        setup(&socket)?;
-        if let Err(e) = handle(&mut source, &mut socket) {
-            let _ = response(&mut socket, 1, e.to_string().as_bytes());
-            eprintln!("placement durable source: {e}");
-        }
-        if max_requests == Some(i + 1) {
-            break;
-        }
-    }
-    Ok(())
-}
-pub fn push(address: &str, delta: &Delta) -> io::Result<()> {
-    let reply = single(address, 1, &engine::encode(delta))?;
-    if reply != delta.sequence.to_le_bytes() {
-        return Err(invalid("commit acknowledgement mismatch"));
-    }
-    Ok(())
-}
-pub fn synchronize(
-    address: &str,
-    directory: &Path,
-) -> io::Result<DurableReplica> {
-    let mut replica = if directory.join("snapshot.bin").exists() {
-        DurableReplica::open(directory, None)?
-    } else {
-        let bytes = single(address, 0, &[])?;
-        let snapshot =
-            Store::from_snapshot(&engine::decode(&bytes).map_err(invalid)?)
-                .map_err(invalid)?;
-        DurableReplica::open(directory, Some(&snapshot))?
-    };
-    synchronize_open(address, &mut replica)?;
-    Ok(replica)
-}
-pub fn snapshot(address: &str) -> io::Result<Delta> {
-    engine::decode(&single(address, 0, &[])?).map_err(invalid)
-}
-pub fn push_measured(address: &str, delta: &Delta) -> io::Result<[u64; 4]> {
-    let reply = single(address, 5, &engine::encode(delta))?;
-    if reply.len() != 40 || reply[..8] != delta.sequence.to_le_bytes() {
-        return Err(invalid("measured commit acknowledgement mismatch"));
-    }
-    Ok(std::array::from_fn(|i| {
-        u64::from_le_bytes(reply[8 + i * 8..16 + i * 8].try_into().unwrap())
-    }))
-}
-pub fn synchronize_open(
-    address: &str,
-    replica: &mut DurableReplica,
-) -> io::Result<()> {
-    let mut socket =
-        connect(address, 2, &replica.state.sequence.to_le_bytes())?;
+
+/// Streams the committed snapshot of `medium`.
+fn send_snapshot<M: Medium>(medium: &M, link: &mut Link) -> Result<()> {
+    let (length, mut reader) = medium.snapshot()?;
+    link.respond(TAG_BEGIN, &length.to_le_bytes())?;
+    let mut chunk = Vec::with_capacity(CHUNK_BYTES.saturating_add(1));
+    let mut sent = 0_u64;
     loop {
-        let (tag, bytes) = receive(&mut socket)?;
-        if tag == 3 {
-            if bytes != replica.state.sequence.to_le_bytes() {
-                return Err(invalid("sync final cursor mismatch"));
-            }
+        chunk.clear();
+        chunk.push(TAG_CHUNK);
+        let read = reader
+            .by_ref()
+            .take(CHUNK_BYTES.to_u64())
+            .read_to_end(&mut chunk)?;
+        if read == 0 {
             break;
         }
-        let d = engine::decode(&bytes).map_err(invalid)?;
-        if tag == 4 {
-            replica.install_snapshot(&d)?;
+        link.send(&chunk)?;
+        sent = sent.saturating_add(read.to_u64());
+    }
+    if sent != length {
+        bail!(InvalidData, "{sent} of {length} snapshot bytes")
+    }
+    link.respond(TAG_END, &medium.header().sequence.to_le_bytes())
+}
+
+/// What one commit acknowledgement carries.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
+pub struct Ack {
+    /// The committed sequence.
+    pub sequence: u64,
+    /// Nanoseconds the source spent committing.
+    pub commit_ns: u64,
+    /// The journal the source retains.
+    pub retained: Retained,
+}
+
+/// The client of one source.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Client {
+    address: String,
+    traffic: Traffic,
+}
+
+impl Client {
+    /// Answers the client of the source at `address`.
+    #[inline]
+    pub fn new(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            traffic: Traffic::default(),
+        }
+    }
+
+    /// Answers the bytes this client carried since the last
+    /// [`Client::take_traffic`].
+    #[inline]
+    pub const fn traffic(&self) -> Traffic {
+        self.traffic
+    }
+
+    /// Answers the bytes this client carried and restarts the count.
+    #[inline]
+    pub fn take_traffic(&mut self) -> Traffic {
+        mem::take(&mut self.traffic)
+    }
+
+    /// Sends one request on a new connection and reads its response.
+    fn exchange<T>(
+        &mut self,
+        request: &[u8],
+        respond: impl FnOnce(&mut Link) -> Result<T>,
+    ) -> Result<T> {
+        let mut link = Link::connect(self.address.as_str())?;
+        let answer = link.send(request).and_then(|()| respond(&mut link));
+        self.traffic.add(link.traffic());
+        answer
+    }
+
+    /// Commits `delta` at the source.
+    pub fn push(&mut self, delta: &Delta) -> Result<Ack> {
+        let mut request = Vec::from([OP_COMMIT]);
+        request.extend_from_slice(&engine::encode(delta));
+        self.exchange(&request, |link| {
+            let response = link.response(FRAME_LIMIT)?;
+            let payload = response.payload();
+            if response.tag() != TAG_DATA {
+                bail!(InvalidData, "a commit answered by {}", response.tag())
+            }
+            let ack = Ack {
+                sequence: word_at(payload, 0)?,
+                commit_ns: word_at(payload, 8)?,
+                retained: Retained {
+                    segments: word_at(payload, 16)?,
+                    bytes: word_at(payload, 24)?,
+                    base: word_at(payload, 32)?,
+                },
+            };
+            if ack.sequence != delta.header.sequence {
+                bail!(
+                    InvalidData,
+                    "commit {} acknowledged as {}",
+                    delta.header.sequence,
+                    ack.sequence,
+                )
+            }
+            Ok(ack)
+        })
+    }
+
+    /// Brings `replica` to the committed state of the source: the full
+    /// snapshot when `full` holds, else the deltas after its cursor or the
+    /// snapshot once the cursor is older than the source journal.
+    pub fn synchronize<M: Medium>(
+        &mut self,
+        replica: &mut M,
+        full: bool,
+    ) -> Result<()> {
+        let mut request = Vec::new();
+        if full {
+            request.push(OP_SNAPSHOT);
         } else {
-            replica.commit(&d)?;
+            request.push(OP_SYNC);
+            request.extend_from_slice(&replica.header().sequence.to_le_bytes());
         }
-    }
-    Ok(())
-}
-
-pub fn remote_query(
-    address: &str,
-    batch: usize,
-    mut emit: impl FnMut(&[engine::Joined]) -> io::Result<()>,
-) -> io::Result<u64> {
-    let mut s = connect(address, 3, &(batch as u64).to_le_bytes())?;
-    let mut count = 0u64;
-    loop {
-        let (tag, bytes) = receive(&mut s)?;
-        if tag == 3 {
-            if bytes != count.to_le_bytes() {
-                return Err(invalid("result trailer mismatch"));
-            }
-            return Ok(count);
-        }
-        let rows = engine::decode_rows(&bytes).map_err(invalid)?;
-        count = count
-            .checked_add(rows.len() as u64)
-            .ok_or_else(|| invalid("result count overflow"))?;
-        emit(&rows)?;
-    }
-}
-pub fn command(args: &[String]) -> io::Result<bool> {
-    match args.get(1).map(String::as_str) {
-        Some("serve-store") => {
-            if args.len() != 4 {
-                return Err(invalid("serve-store STORE_DIR LISTEN_ADDRESS"));
-            }
-            let listener = TcpListener::bind(&args[3])?;
-            eprintln!("durable source listening on {}", listener.local_addr()?);
-            serve(listener, Path::new(&args[2]), None)?;
-        }
-        Some("push-delta") => {
-            if args.len() != 4 {
-                return Err(invalid("push-delta SOURCE_ADDRESS DELTA.pcd"));
-            }
-            push(
-                &args[2],
-                &engine::decode(&fs::read(&args[3])?).map_err(invalid)?,
-            )?;
-        }
-        Some("sync-store") => {
-            if args.len() != 4 {
-                return Err(invalid("sync-store SOURCE_ADDRESS REPLICA_DIR"));
-            }
-            let r = synchronize(&args[2], Path::new(&args[3]))?;
-            println!(
-                "synchronized sequence {}; pipeline {}",
-                r.state.sequence, r.state.pipeline
-            );
-        }
-        Some("query-source") => {
-            if args.len() != 5 {
-                return Err(invalid(
-                    "query-source SOURCE_ADDRESS OUTPUT.tsv BATCH_ROWS",
-                ));
-            }
-            let mut file = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&args[3])?;
-            let count = remote_query(
-                &args[2],
-                args[4].parse().map_err(invalid)?,
-                |rows| {
-                    for r in rows {
-                        writeln!(
-                            file,
-                            "{}\t{}\t{}\t{}",
-                            r.left_id, r.right_id, r.key, r.value
-                        )?;
+        self.exchange(&request, |link| {
+            let mut installed = false;
+            loop {
+                let response = link.response(FRAME_LIMIT)?;
+                let payload = response.payload();
+                match response.tag() {
+                    TAG_DONE => {
+                        let sequence = word_at(payload, 0)?;
+                        if sequence != replica.header().sequence
+                            || (full && !installed)
+                        {
+                            bail!(
+                                InvalidData,
+                                "the replica at {} after a sync to {sequence}",
+                                replica.header().sequence,
+                            )
+                        }
+                        return Ok(());
                     }
-                    Ok(())
-                },
-            )?;
-            file.sync_all()?;
-            println!("received {count} rows");
-        }
-        _ => return Ok(false),
+                    TAG_BEGIN if !installed => {
+                        receive_snapshot(link, replica, word_at(payload, 0)?)?;
+                        installed = true;
+                    }
+                    TAG_DATA if !full && !installed => {
+                        replica.commit(&engine::decode(payload)?)?;
+                    }
+                    tag => bail!(InvalidData, "a sync response tagged {tag}"),
+                }
+            }
+        })
     }
-    Ok(true)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::{Change, Row};
-    use std::thread;
-    #[test]
-    fn source_replica_restart_and_pipeline_over_tcp() {
-        let root = wasm_direct_example_base::temporary_root()
-            .join(format!("service-test-{}", std::process::id()));
-        let source_dir = root.join("source");
-        let replica_dir = root.join("replica");
-        let mut initial = Store::new();
-        initial.left.put(Row {
-            id: 1,
-            key: Some(7),
-            value: 3,
-        });
-        initial.right.put(Row {
-            id: 8,
-            key: Some(7),
-            value: 2,
-        });
-        initial.right.put(Row {
-            id: 9,
-            key: Some(7),
-            value: 4,
-        });
-        drop(DurableReplica::open(&source_dir, Some(&initial)).unwrap());
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let dir = source_dir.clone();
-        let worker =
-            thread::spawn(move || serve(listener, &dir, Some(6)).unwrap());
-        {
-            let r = synchronize(&address, &replica_dir).unwrap();
-            assert_eq!(r.state.grouped(1).unwrap()[&7], (2, 18));
-        }
-        let d = Delta {
-            sequence: 1,
-            pipeline: 1,
-            minimum: 4,
-            changes: vec![
-                Change::Upsert {
-                    right: false,
-                    row: Row {
-                        id: 1,
-                        key: Some(7),
-                        value: 6,
-                    },
-                },
-                Change::Delete { right: true, id: 8 },
-            ],
-        };
-        push(&address, &d).unwrap();
-        push(&address, &d).unwrap();
-        {
-            let r = synchronize(&address, &replica_dir).unwrap();
-            assert_eq!(r.state.pipeline, 1);
-            assert_eq!(r.state.grouped(1).unwrap()[&7], (1, 24));
-        }
-        let mut rows = Vec::new();
-        assert_eq!(
-            remote_query(&address, 1, |batch| {
-                rows.extend_from_slice(batch);
-                Ok(())
-            })
-            .unwrap(),
-            1
-        );
-        assert_eq!(rows[0].value, 24);
-        worker.join().unwrap();
-        assert_eq!(
-            DurableReplica::open(&source_dir, None)
-                .unwrap()
-                .state
-                .sequence,
-            1
-        );
-        assert_eq!(
-            DurableReplica::open(&replica_dir, None)
-                .unwrap()
-                .state
-                .sequence,
-            1
-        );
+
+    /// Runs the join at the source under `budget` operator bytes and hands
+    /// its batches of at most `batch` rows to `emit`; answers the rows.
+    pub fn query(
+        &mut self,
+        batch: usize,
+        budget: usize,
+        emit: Emit<'_>,
+    ) -> Result<u64> {
+        let mut request = Vec::from([OP_QUERY]);
+        request.extend_from_slice(&batch.to_u64().to_le_bytes());
+        request.extend_from_slice(&budget.to_u64().to_le_bytes());
+        self.exchange(&request, |link| {
+            let mut count = 0_u64;
+            loop {
+                let response = link.response(FRAME_LIMIT)?;
+                match response.tag() {
+                    TAG_DONE => {
+                        let rows = word_at(response.payload(), 0)?;
+                        if rows != count {
+                            bail!(InvalidData, "{count} of {rows} rows")
+                        }
+                        return Ok(count);
+                    }
+                    TAG_DATA => {
+                        let rows = engine::decode_rows(response.payload())?;
+                        if rows.len() > batch {
+                            bail!(
+                                InvalidData,
+                                "{} rows over a batch",
+                                rows.len()
+                            )
+                        }
+                        count = count.saturating_add(rows.len().to_u64());
+                        emit(&rows)?;
+                    }
+                    tag => bail!(InvalidData, "a query response tagged {tag}"),
+                }
+            }
+        })
+    }
+
+    /// Stops the source.
+    pub fn stop(&mut self) -> Result<()> {
+        self.exchange(&[OP_STOP], |link| {
+            let response = link.response(FRAME_LIMIT)?;
+            if response.tag() != TAG_DONE {
+                bail!(InvalidData, "a stop answered by {}", response.tag())
+            }
+            Ok(())
+        })
     }
 }
 
-#[cfg(test)]
-mod retention_tests {
-    use super::*;
-    use crate::{
-        durable::Retention,
-        engine::{Change, Row},
-    };
-    #[test]
-    fn expired_replica_bootstraps_and_then_applies_next_delta() {
-        let root = wasm_direct_example_base::temporary_root()
-            .join(format!("service-expired-{}", std::process::id()));
-        let source = root.join("source");
-        let replica = root.join("replica");
-        drop(DurableReplica::open(&replica, Some(&Store::new())).unwrap());
-        let mut r = DurableReplica::open_with_retention(
-            &source,
-            Some(&Store::new()),
-            Retention {
-                segments: 1,
-                bytes: 1000,
-            },
-        )
-        .unwrap();
-        for sequence in 1..=4 {
-            r.commit(&Delta {
-                sequence,
-                pipeline: 0,
-                minimum: i64::MIN,
-                changes: vec![Change::Upsert {
-                    right: false,
-                    row: Row {
-                        id: sequence,
-                        key: Some(1),
-                        value: 3,
-                    },
-                }],
-            })
-            .unwrap();
+/// Lands one streamed snapshot of `length` bytes in `replica` and installs
+/// it.
+fn receive_snapshot<M: Medium>(
+    link: &mut Link,
+    replica: &mut M,
+    length: u64,
+) -> Result<()> {
+    let mut landing = replica.land(length)?;
+    let mut received = 0_u64;
+    loop {
+        let response = link.response(FRAME_LIMIT)?;
+        let payload = response.payload();
+        match response.tag() {
+            TAG_CHUNK => {
+                received = received.saturating_add(payload.len().to_u64());
+                if received > length {
+                    bail!(InvalidData, "a snapshot past {length} bytes")
+                }
+                landing.write_all(payload)?;
+            }
+            TAG_END => {
+                if received != length {
+                    bail!(UnexpectedEof, "{received} of {length} bytes")
+                }
+                return replica.install(landing, word_at(payload, 0)?);
+            }
+            tag => bail!(InvalidData, "a snapshot frame tagged {tag}"),
         }
-        assert!(r.base_sequence > 0);
-        drop(r);
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap().to_string();
-        let worker = std::thread::spawn(move || {
-            serve(listener, &source, Some(3)).unwrap()
-        });
-        let r = synchronize(&address, &replica).unwrap();
-        assert_eq!(r.state.left.rows.len(), 4);
-        drop(r);
-        push(
-            &address,
-            &Delta {
-                sequence: 5,
-                pipeline: 1,
-                minimum: 4,
-                changes: vec![Change::Delete {
-                    right: false,
-                    id: 1,
-                }],
-            },
-        )
-        .unwrap();
-        let r = synchronize(&address, &replica).unwrap();
-        assert_eq!(r.state.sequence, 5);
-        assert_eq!(r.state.pipeline, 1);
-        assert_eq!(r.state.left.rows.len(), 3);
-        drop(r);
-        worker.join().unwrap();
-        let r = DurableReplica::open(&replica, None).unwrap();
-        assert_eq!(r.state.sequence, 5);
     }
+}
+
+/// Answers the address text of `listener`.
+pub fn address(listener: &TcpListener) -> Result<String> {
+    Ok(format!("{}", listener.local_addr()?))
 }

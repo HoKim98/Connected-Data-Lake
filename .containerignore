@@ -51,7 +51,6 @@
 
 # Python
 /**/__pycache__/
-/python/wasm_direct_bindgen
 
 # Rust
 /**/*.rs.bk

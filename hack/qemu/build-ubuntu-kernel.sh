@@ -17,7 +17,7 @@ WORKDIR="${WORKDIR:-$(realpath "$(dirname "$0")/../../")}"
 LINUX_KERNEL_ARCH="${LINUX_KERNEL_ARCH:-$(dpkg --print-architecture)}"
 LINUX_KERNEL_SRC_PKGNAME="${LINUX_KERNEL_SRC_PKGNAME:-linux-image-unsigned-$(uname -r)}"
 
-# Set common environment variables [2/2]
+# Set kernel configuration environment variables [2/2]
 LINUX_KERNEL_CONFIG_PATH="${LINUX_KERNEL_CONFIG_PATH:-${WORKDIR}/.config}"
 
 # Set build-dependent environment variables
@@ -56,7 +56,7 @@ echo
 
 # Discover
 if [ ! -f "${LINUX_KERNEL_CONFIG_PATH}" ]; then
-    echo "* ERROR: No such kernel config file: ${LINUX_KERNEL_CONFIG_PATH}" >&2
+    echo "* ERROR: the kernel config file ${LINUX_KERNEL_CONFIG_PATH} is absent" >&2
     exit 1
 fi
 
@@ -72,10 +72,10 @@ done
 #   Detect and Check Host OS                              #
 ###########################################################
 
-if ! cat /etc/os-release | grep -Posq '^ID_LIKE=debian$' ||
+if ! grep -Posq '^ID_LIKE=debian$' /etc/os-release ||
     ! which 'apt' >/dev/null 2>/dev/null ||
     ! which 'dpkg' >/dev/null 2>/dev/null; then
-    echo "* ERROR: No such kernel config file: ${LINUX_KERNEL_CONFIG_PATH}" >&2
+    echo "* ERROR: The kernel build runs on a Debian/Ubuntu host with apt and dpkg." >&2
     exit 1
 fi
 
@@ -121,9 +121,8 @@ trap _cleanup EXIT
 
 # Download source package
 if ! apt source "${LINUX_KERNEL_SRC_PKGNAME}"; then
-    echo "* ERROR: Failed to get a source package "${LINUX_KERNEL_SRC_PKGNAME}"." >&2
-    echo "* NOTE: You may want to enable 'deb-src' repository." >&2
-    echo "* NOTE: Then, please visit 'https://documentation.ubuntu.com/kernel/how-to/source-code/enable-source-repositories/'." >&2
+    echo "* ERROR: apt stopped on the source package '${LINUX_KERNEL_SRC_PKGNAME}'." >&2
+    echo "* NOTE: Enable the 'deb-src' repositories as 'https://documentation.ubuntu.com/kernel/how-to/source-code/enable-source-repositories/' describes." >&2
     exit 1
 fi
 
@@ -153,7 +152,7 @@ echo "* DEBIAN=${DEBIAN}"
 # Find `changelog`
 CHANGELOG="${DEBIAN}/changelog"
 if [ ! -f "${CHANGELOG}" ]; then
-    echo "* ERROR: No such file: ${CHANGELOG}" >&2
+    echo "* ERROR: ${CHANGELOG} is absent" >&2
     exit 1
 fi
 
@@ -169,8 +168,8 @@ if [ -f "${LINUX_KERNEL_ARCH_MK}" ]; then
             :
             ;;
         *)
-            echo "* Error: Unsupported flavour: ${LINUX_KERNEL_BUILD_FLAVOUR}" >&2
-            echo "* NOTE: Supported flavors: ${SUPPORTED_FLAVOURS}" >&2
+            echo "* ERROR: Unknown flavour: ${LINUX_KERNEL_BUILD_FLAVOUR}" >&2
+            echo "* NOTE: Known flavours: ${SUPPORTED_FLAVOURS}" >&2
             exit 1
             ;;
     esac
@@ -179,8 +178,8 @@ fi
 # Find 'annotations'
 BUILD_ANNO='debian/scripts/misc/annotations'
 if [ ! -f "${BUILD_ANNO}" ]; then
-    echo "* ERROR: No such config file: ${BUILD_ANNO}" >&2
-    echo '* NOTE: We do NOT support older kernels' >&2
+    echo "* ERROR: the config file ${BUILD_ANNO} is absent" >&2
+    echo '* NOTE: The build takes a kernel source that ships the annotations script' >&2
     exit 1
 fi
 
@@ -245,7 +244,7 @@ fakeroot debian/rules "${BUILD_TARGETS[@]}" ${LINUX_KERNEL_BUILD_PARAMS}
 
 # Copy output packages
 echo '* Build completed!'
-for pkg in $(ls -1 "${BUILD_DIR}"/*.deb); do
-    echo "${DST_DIR}/${pkg}"
+for pkg in "${BUILD_DIR}"/*.deb; do
     cp "${pkg}" "${DST_DIR}/"
+    echo "${DST_DIR}/${pkg##*/}"
 done

@@ -110,6 +110,7 @@ pub(crate) async fn mkdir(value: &str) -> Result<()> {
     builtins::fs::mkdir(&path(value)?, 0o700, true).await
 }
 
-pub(crate) fn missing(error: &wasm_direct_core::error::Error) -> bool {
+/// Whether `error` answers a missing file or directory.
+pub fn missing(error: &wasm_direct_core::error::Error) -> bool {
     *error.kind() == ErrorKind::NotFound
 }

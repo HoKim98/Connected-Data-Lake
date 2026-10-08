@@ -15,7 +15,7 @@ use crate::consts::config::{
 use serde::{Deserialize, Serialize};
 
 /// The role a PCI Express capability reports for its function.
-#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum PortType {
     Endpoint,
@@ -60,7 +60,7 @@ impl PortType {
 }
 
 /// The PCI Express capability.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Pcie {
     /// Offset of the capability in configuration space.
     pub offset: u16,
@@ -88,7 +88,7 @@ pub struct Pcie {
 /// words. Bit 0 source requester-ID guard (SV), 1 translation blocking,
 /// 2 P2P request redirect, 3 P2P completion redirect, 4 upstream forwarding,
 /// 5 P2P egress control, 6 direct translated P2P.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Acs {
     pub offset: u16,
     pub capability: u16,
@@ -117,7 +117,7 @@ impl Acs {
 }
 
 /// The Downstream Port Containment capability.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Dpc {
     pub offset: u16,
     pub capability: u16,
@@ -134,7 +134,7 @@ impl Dpc {
 }
 
 /// The Advanced Error Reporting capability.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Aer {
     pub offset: u16,
     pub uncorrectable_status: u32,
@@ -166,7 +166,7 @@ impl Aer {
 }
 
 /// One capability header: its id, its offset and its list.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capability {
     pub id: u16,
     pub offset: u16,
@@ -174,7 +174,7 @@ pub struct Capability {
 }
 
 /// Everything the capability walk finds in one function's config space.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Capabilities {
     /// Bytes of configuration space the reader received.
     pub size: u32,

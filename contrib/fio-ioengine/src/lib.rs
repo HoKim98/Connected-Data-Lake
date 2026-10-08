@@ -31,6 +31,7 @@ use crate::consts::IOENGINE_ABI_VERSION;
 /// A wrapped IO error code.
 pub type Error = i32;
 
+/// Reads a `fio` return code: zero is success, anything else the error.
 #[inline]
 const fn from_os_error<E>(ret: Error) -> Result<(), E>
 where
@@ -42,6 +43,7 @@ where
     }
 }
 
+/// Writes a result as a `fio` return code: zero, or the negated error.
 #[inline]
 const fn into_os_error<E>(result: Result<(), E>) -> Error
 where
@@ -53,6 +55,7 @@ where
     }
 }
 
+/// Writes a result as a `fio` return code: the value, or the negated error.
 #[inline]
 const fn into_os_error_with_val<T, E>(result: Result<T, E>) -> Error
 where
@@ -89,15 +92,15 @@ pub trait IoEngine: Sync + 'static {
     type Options: IoEngineOptions;
 
     /// The setup function is called once per process, and should set up any
-    /// structures that this io engine requires to keep track of io. Not
-    /// required.
+    /// structures that this io engine requires to keep track of io.
+    /// Optional.
     fn new(td: &mut thread_data) -> Result<Self, Self::Error>
     where
         Self: Sized;
 
     /// The init function is called once per thread/process, and should set up
-    /// any structures that this io engine requires to keep track of io. Not
-    /// required.
+    /// any structures that this io engine requires to keep track of io.
+    /// Optional.
     fn init(&self, td: &mut thread_data) -> Result<Self::Instance, Self::Error>
     where
         Self::Instance: Sized;
@@ -116,7 +119,7 @@ pub trait IoEngineInstance: 'static {
     /// The [`IoEngine::prep`] function is called for each io_u prior to being
     /// submitted with [`IoEngine::queue`]. This hook allows the io engine to
     /// perform any preparatory actions on the io_u, before being submitted.
-    /// Not required.
+    /// Optional.
     #[inline]
     fn prep(
         &mut self,
@@ -127,13 +130,13 @@ pub trait IoEngineInstance: 'static {
     }
 
     /// The [`IoEngine::queue`] hook is responsible for initiating io on the
-    /// io_u being passed in. If the io engine is a synchronous one, io may
-    /// complete before [`IoEngine::queue`] returns. Required.
+    /// io_u being passed in. A synchronous io engine completes the io before
+    /// [`IoEngine::queue`] returns. Required.
     ///
     /// The io engine must transfer in the direction noted by `io_u->ddir`
     /// to the buffer pointed to by `io_u->xfer_buf` for as many bytes as
-    /// `io_u->xfer_buflen`. Residual data count may be set in `io_u->resid`
-    /// for a short read/write.
+    /// `io_u->xfer_buflen`. A short read/write sets its residual data count in
+    /// `io_u->resid`.
     fn queue(
         &mut self,
         td: &mut thread_data,
@@ -142,8 +145,8 @@ pub trait IoEngineInstance: 'static {
 
     /// The [`IoEngine::get_events`] hook is used to reap completion events from
     /// an async io engine. It returns the number of completed events since
-    /// the last call, which may then be retrieved by calling the
-    /// [`IoEngine::event`] hook with the event numbers. Required.
+    /// the last call, and the [`IoEngine::event`] hook retrieves each of them
+    /// by its event number. Required.
     fn get_events(
         &mut self,
         td: &mut thread_data,
@@ -206,7 +209,7 @@ pub trait IoEngineInstance: 'static {
     fn iomem_free(&mut self, td: &mut thread_data) {}
 
     /// Hook for getting the zoned model of a zoned block device for
-    /// zonemode=zbd. The zoned model can be one of (see `zbd_types.h`):
+    /// zonemode=zbd. The zoned model is one of (see `zbd_types.h`):
     /// - [`zbd_zoned_model::ZBD_NONE`]: regular block device (zone emulation
     ///   will be used)
     /// - [`zbd_zoned_model::ZBD_HOST_AWARE`]: host aware zoned block device
@@ -224,9 +227,9 @@ pub trait IoEngineInstance: 'static {
 
     /// Hook called for getting zone information of a
     /// [`zbd_zoned_model::ZBD_HOST_AWARE`] or
-    /// [`zbd_zoned_model::ZBD_HOST_MANAGED`] zoned block device. Up to
-    /// `nr_zones` zone information structures can be reported using the
-    /// array zones for zones starting from `offset`. The number of zones
+    /// [`zbd_zoned_model::ZBD_HOST_MANAGED`] zoned block device. The hook
+    /// reports up to `nr_zones` zone information structures in the array
+    /// `zones`, for zones starting from `offset`. The number of zones
     /// reported must be returned or a negative error code in case of error.
     fn report_zones(
         &mut self,

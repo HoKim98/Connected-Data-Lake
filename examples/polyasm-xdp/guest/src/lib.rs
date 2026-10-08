@@ -1,8 +1,13 @@
-//! Drop untagged IPv4 frames and incomplete Ethernet headers.
+//! An XDP filter dropping untagged IPv4 frames and incomplete Ethernet
+//! headers.
 
 #![no_std]
 
 use wasm_direct_core as _;
+
+use self::consts::{ETHERNET_HEADER, ETHERTYPE_IPV4};
+
+pub mod consts;
 
 /// Verdict of the filter, numbered as the Linux XDP return values.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -14,22 +19,27 @@ pub enum Action {
     Pass = 2,
 }
 
-/// Keep packet parsing independent of the device that supplies the bytes.
+/// Decides the verdict of one frame from its bytes alone, whatever device
+/// supplies them.
 #[inline(always)]
 pub fn filter(packet: &[u8]) -> Action {
-    let Some(header) = packet.get(..14) else {
+    let Some(header) = packet.get(..ETHERNET_HEADER) else {
         return Action::Drop;
     };
     match u16::from_be_bytes([header[12], header[13]]) {
-        0x0800 => Action::Drop,
+        ETHERTYPE_IPV4 => Action::Drop,
         _ => Action::Pass,
     }
 }
 
-/// Adapt the runtime-lent packet context to the portable packet filter.
+/// Adapts the runtime-lent packet context to the portable packet filter.
 #[cfg(target_abi = "polyasm")]
+#[allow(
+    clippy::as_conversions,
+    reason = "the `repr(u32)` discriminant of a verdict is its XDP return value"
+)]
 pub fn polyasm_entry(context: &polyasm::PacketContext) -> u32 {
-    let Some(header) = context.window().prefix::<14>() else {
+    let Some(header) = context.window().prefix::<ETHERNET_HEADER>() else {
         return Action::Drop as u32;
     };
     filter(header) as u32

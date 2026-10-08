@@ -14,29 +14,23 @@ use ::cranelift_codegen::ir::{
     condcodes::{FloatCC, IntCC},
     types,
 };
-use ::polyasm_format::executable::{InstructionRecord, Relocation};
+use ::polyasm_format::executable::{InstructionRecord, Opcode, Relocation};
 use ::polyasm_format::{
     bank::{Bank, FloatFile, IntegerFile},
     operands::{self, OpCode},
     register::{Banked, Register},
 };
 use ::polytime_core::Result;
-use ::polytime_machine_polyasm::Body;
+use ::polytime_machine_polyasm::{Body, PacketRow};
 use ::wasm_direct_core::{
     error::{bail, error},
     primitive::{Primitive, ShortPrimitive},
 };
 
-pub use crate::consts::{OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT};
-use crate::{
-    build::record_of,
-    consts::{
-        EPIPE_RUN_HOST_SYMBOL, PACKET_DATA_RANGE_SYMBOL,
-        RUNTIME_WORK_ABORT_SYMBOL, RUNTIME_WORK_READ_SYMBOL,
-        RUNTIME_WORK_WAKE_CURRENT_SYMBOL, RUNTIME_WORK_WAKE_SYMBOL,
-    },
-    options::Options,
+pub use crate::consts::polysrc::{
+    OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT,
 };
+use crate::{build::record_of, options::Options};
 
 macro_rules! integer_access {
     (body: $body:expr, address: $address:expr,
@@ -64,13 +58,13 @@ macro_rules! integer_access {
     };
 }
 
-/// Answers a wire-format refusal in the failure vocabulary every crate here
-/// shares, so nothing below defines a second one.
+/// Answers a wire-format stop in the failure vocabulary every crate here
+/// shares, so the vocabulary stays one.
 pub fn wire<T>(answer: ::polyasm_format::result::Result<T>) -> Result<T> {
     match answer {
         Ok(value) => Ok(value),
         Err(_) => {
-            bail!(InvalidData, "the PolyASM wire format refused a record")
+            bail!(InvalidData, "the PolyASM wire format stops at a record")
         }
     }
 }
@@ -91,7 +85,7 @@ pub struct Lowered {
 }
 
 /// The one dedicated PolyASM operation a fixed Cranelift symbol names.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum DedicatedCallee {
     EpipeRunHost,
     PacketDataRange,
@@ -134,13 +128,18 @@ fn dedicated_callee(callee: CalleeName<'_>) -> Option<DedicatedCallee> {
         }
         _ => return None,
     };
-    match name {
-        EPIPE_RUN_HOST_SYMBOL => Some(DedicatedCallee::EpipeRunHost),
-        PACKET_DATA_RANGE_SYMBOL => Some(DedicatedCallee::PacketDataRange),
-        RUNTIME_WORK_READ_SYMBOL => Some(DedicatedCallee::RuntimeWorkRead),
-        RUNTIME_WORK_ABORT_SYMBOL => Some(DedicatedCallee::RuntimeWorkAbort),
-        RUNTIME_WORK_WAKE_SYMBOL => Some(DedicatedCallee::RuntimeWorkWake),
-        RUNTIME_WORK_WAKE_CURRENT_SYMBOL => {
+    let name = ::core::str::from_utf8(name).ok()?;
+    let opcode = match ::polyasm_format::library::instruction(name) {
+        Some((opcode, None)) => opcode,
+        _ => ::polyasm_format::syscall::dedicated_by_name(name)?,
+    };
+    match opcode {
+        Opcode::EpipeRunHost => Some(DedicatedCallee::EpipeRunHost),
+        Opcode::PacketDataRange => Some(DedicatedCallee::PacketDataRange),
+        Opcode::RuntimeWorkRead => Some(DedicatedCallee::RuntimeWorkRead),
+        Opcode::RuntimeWorkAbort => Some(DedicatedCallee::RuntimeWorkAbort),
+        Opcode::RuntimeWorkWake => Some(DedicatedCallee::RuntimeWorkWake),
+        Opcode::RuntimeWorkWakeCurrent => {
             Some(DedicatedCallee::RuntimeWorkWakeCurrent)
         }
         _ => None,
@@ -151,9 +150,9 @@ fn dedicated_callee(callee: CalleeName<'_>) -> Option<DedicatedCallee> {
 ///
 /// The instruction map is read by the handle `layout` hands out for the same
 /// function, so the read is total: an `Inst` is a name the data-flow graph
-/// minted, and not an offset this pass computed. `cranelift-codegen` exposes
-/// its instruction map through `Index` alone, so a fallible read of it has no
-/// spelling, and the handle's origin is what stands in for one.
+/// minted, apart from any offset this pass computed. `cranelift-codegen`
+/// exposes its instruction map through `Index` alone, so the handle's origin
+/// stands in for a fallible read.
 fn ranges(function: &Function) -> Result<(LiveRanges, LoopSpans)> {
     let mut starts: BTreeMap<Block, usize> = BTreeMap::new();
     let mut index = 0;
@@ -285,20 +284,19 @@ fn call_width(input: CallWidth<'_>) -> usize {
 /// PolyASM keeps integers and floats in separate files addressed by the same
 /// operand byte, and the opcode is what says which file a number means. A
 /// number therefore stands for two registers at once, one per file, so the
-/// allocation below walks two arrays and a float and an integer may hold the
-/// same number without either seeing the other.
+/// allocation below walks two arrays and a float and an integer hold the
+/// same number each in its own file.
 ///
-/// Nothing is answered for a vector or a wide integer. PolyASM carries a
-/// vector file, so refusing one is a lowering this crate has yet to write and
-/// not a shape the format lacks; the refusal that reads this stands at the
-/// allocation, where the value that asked is nameable.
+/// A vector or a wide integer answers nothing. PolyASM carries a vector file,
+/// so a vector is a lowering this crate has yet to write rather than a shape
+/// the format lacks; the stop that reads this stands at the allocation, where
+/// the value that asked is nameable.
 ///
-/// That the two files are two is the one claim in this module no test in this
-/// tree reddens for. An allocation keeping a single array answers correctly
-/// and only hands out fewer registers, which no count of instructions and no
-/// registry row can see, and the run that would see it needs an evaluator
-/// that steps a floating instruction. `polytime-backend-interpret` steps
-/// none.
+/// That the two files are two is the one claim in this module the checks of
+/// this tree stay silent about. An allocation keeping a single array answers
+/// correctly and hands out fewer registers, which no count of instructions
+/// and no registry row sees, and the run that sees it needs an evaluator that
+/// steps a floating instruction; `polytime-backend-interpret` steps none.
 fn bank_of(ty: types::Type) -> Option<Bank> {
     match ty {
         types::I8 | types::I16 | types::I32 | types::I64 => Some(Bank::Integer),
@@ -424,39 +422,74 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
             register: self.register(address)?,
             file: IntegerFile,
         };
-        let value = Banked { register: value, file: FloatFile };
+        let value = Banked {
+            register: value,
+            file: FloatFile,
+        };
         match self.function.dfg.value_type(address) {
             types::I32 => {
                 let access = match (load, wide) {
-                    (true, true) => OpCode::Fload64LeO32(
-                        operands::Fload64LeO32 { value, base, displacement },
-                    ),
-                    (true, false) => OpCode::Fload32LeO32(
-                        operands::Fload32LeO32 { value, base, displacement },
-                    ),
-                    (false, true) => OpCode::Fstore64LeO32(
-                        operands::Fstore64LeO32 { value, base, displacement },
-                    ),
-                    (false, false) => OpCode::Fstore32LeO32(
-                        operands::Fstore32LeO32 { value, base, displacement },
-                    ),
+                    (true, true) => {
+                        OpCode::Fload64LeO32(operands::Fload64LeO32 {
+                            value,
+                            base,
+                            displacement,
+                        })
+                    }
+                    (true, false) => {
+                        OpCode::Fload32LeO32(operands::Fload32LeO32 {
+                            value,
+                            base,
+                            displacement,
+                        })
+                    }
+                    (false, true) => {
+                        OpCode::Fstore64LeO32(operands::Fstore64LeO32 {
+                            value,
+                            base,
+                            displacement,
+                        })
+                    }
+                    (false, false) => {
+                        OpCode::Fstore32LeO32(operands::Fstore32LeO32 {
+                            value,
+                            base,
+                            displacement,
+                        })
+                    }
                 };
                 ::polytime_core::machine::Emitter::emit(&mut self.body, &access)
             }
             types::I64 => {
                 let access = match (load, wide) {
-                    (true, true) => OpCode::Fload64LeO64(
-                        operands::Fload64LeO64 { value, base, displacement },
-                    ),
-                    (true, false) => OpCode::Fload32LeO64(
-                        operands::Fload32LeO64 { value, base, displacement },
-                    ),
-                    (false, true) => OpCode::Fstore64LeO64(
-                        operands::Fstore64LeO64 { value, base, displacement },
-                    ),
-                    (false, false) => OpCode::Fstore32LeO64(
-                        operands::Fstore32LeO64 { value, base, displacement },
-                    ),
+                    (true, true) => {
+                        OpCode::Fload64LeO64(operands::Fload64LeO64 {
+                            value,
+                            base,
+                            displacement,
+                        })
+                    }
+                    (true, false) => {
+                        OpCode::Fload32LeO64(operands::Fload32LeO64 {
+                            value,
+                            base,
+                            displacement,
+                        })
+                    }
+                    (false, true) => {
+                        OpCode::Fstore64LeO64(operands::Fstore64LeO64 {
+                            value,
+                            base,
+                            displacement,
+                        })
+                    }
+                    (false, false) => {
+                        OpCode::Fstore32LeO64(operands::Fstore32LeO64 {
+                            value,
+                            base,
+                            displacement,
+                        })
+                    }
                 };
                 ::polytime_core::machine::Emitter::emit(&mut self.body, &access)
             }
@@ -2282,7 +2315,11 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 };
                 match (opcode, bank, wide) {
                     (ClifOpcode::Load, Bank::Float, _) => self.float_access(
-                        true, wide, arg, destination, displacement,
+                        true,
+                        wide,
+                        arg,
+                        destination,
+                        displacement,
                     ),
                     (ClifOpcode::Load, _, true) => {
                         integer_access! {
@@ -2380,7 +2417,11 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 };
                 match (opcode, bank, wide) {
                     (ClifOpcode::Store, Bank::Float, _) => self.float_access(
-                        false, wide, address_value, source, displacement,
+                        false,
+                        wide,
+                        address_value,
+                        source,
+                        displacement,
                     ),
                     (ClifOpcode::Store, _, true) => {
                         integer_access! {
@@ -2514,26 +2555,13 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         let answer = self.register(*answer_value)?;
                         let start = self.register(*start_value)?;
                         let end = self.register(*end_value)?;
-                        ::polytime_core::machine::Emitter::emit(
-                            &mut self.body,
-                            &OpCode::PacketDataRange(
-                                operands::PacketDataRange {
-                                    answer: Banked {
-                                        register: answer,
-                                        file: IntegerFile,
-                                    },
-                                    start: Banked {
-                                        register: start,
-                                        file: IntegerFile,
-                                    },
-                                    end: Banked {
-                                        register: end,
-                                        file: IntegerFile,
-                                    },
-                                    length,
-                                },
-                            ),
-                        )?;
+                        self.body.packet(PacketRow {
+                            answer,
+                            constant: Some(length),
+                            context: start,
+                            opcode: Opcode::PacketDataRange,
+                            operand: Some(end),
+                        })?;
                         return Ok(());
                     }
                     Some(DedicatedCallee::EpipeRunHost) => {
@@ -3142,12 +3170,12 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
 }
 
 /// Lowers one optimized Cranelift function into PolyASM instruction records.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "clif_lower",
-    level = tracing::Level::INFO,
+    level = Level::INFO,
     skip(function, options),
     err(Display),
-))]
+)]
 pub fn lower<const REGISTERS: usize>(
     function: &Function,
     options: &Options,

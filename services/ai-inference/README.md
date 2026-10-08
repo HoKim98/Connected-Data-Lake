@@ -1,14 +1,21 @@
 # AI inference service
 
-HTTP guests on `wasm-direct-core` and `wasm-direct-http`.
+HTTP guests on `wasm-direct-core` and `wasm-direct-http`. One model crate
+holds everything the served models share, and one crate under
+`services/ai-inference/<model>` serves each model.
 
-| Crate          | Role                                                                                               |
-| -------------- | -------------------------------------------------------------------------------------------------- |
-| `chat`         | `POST /v1/chat/completions` for Qwen3-0.6B through the shared Qwen3 decoder of `dynmodel`          |
-| `front`        | The model-agnostic OpenAI serving front of plain PolyASM guests ([front](front/README.md))         |
-| `gpt-oss-120b` | `POST /v1/chat/completions` through the GPT-OSS-120B guest of `examples/ai-inference/gpt-oss-120b` |
-| `models`       | `GET /v1/models` with the development model catalog                                                |
-| `protocol`     | The borrowed OpenAI request, response and stream types the guests share                            |
+| Crate                                           | Path                                 | Role                                                                                                                                                                                        |
+| ----------------------------------------------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `cdl-model-ai-inference`                        | `models/ai-inference`                | The model crate: OpenAI request decoding, response and stream encoding, tokenizer and chat templates, the sampler, the generation loop, shared layer blocks and the HTTP registration macro |
+| `wasm-direct-service-ai-inference-gpt-oss-120b` | `services/ai-inference/gpt-oss-120b` | GPT-OSS-120B at `POST /v1/chat/completions`: its configuration and its modules in the structure of the reference model, plus one invocation of the registration macro                       |
+
+Each `services/ai-inference/<model>` crate holds only the code a converter
+emits from its reference model and one invocation of the registration macro
+`cdl_model_ai_inference::serve!`. The macro expands to the
+`#[::wasm_direct_http::offload]` handler that serves the model type, and
+that handler is the crate's single exposure. The RNGD compiler route and the
+gateway offload route both take `services/ai-inference/gpt-oss-120b` as it
+stands.
 
 ## Development
 
@@ -16,57 +23,28 @@ HTTP guests on `wasm-direct-core` and `wasm-direct-http`.
 just dev-ai-inference
 ```
 
-The command downloads model assets, compiles the `chat` and `models`
-PolyASM HTTP guests, builds the Polytime gateway and starts it at
-`127.0.0.1:8000`. Set `AI_INFERENCE_TOOLCHAIN` to an installed Rust
+The command compiles every `services/ai-inference/<model>` crate as a
+PolyASM HTTP guest (`just build-ai-inference-guests`), builds the Polytime
+gateway and starts it at `127.0.0.1:8000`. Set `AI_INFERENCE_TOOLCHAIN` to an installed Rust
 toolchain providing the PolyASM target, Cranelift backend and matching Rust
 library sources. Guest builds compile `core` and `alloc` with that toolchain.
 
-The gateway runs both guests through the Polytime interpreter. The gateway
+The gateway runs the guests through the Polytime interpreter. The gateway
 CLI depends on `std`; the guests use `no_std`.
 
-| Variable                  | Default                          |
-| ------------------------- | -------------------------------- |
-| `AI_INFERENCE_ADDR`       | `127.0.0.1:8000`                 |
-| `AI_INFERENCE_MODEL_DIR`  | `./data/ai-inference/Qwen3-0.6B` |
-| `AI_INFERENCE_TARGET`     | `polyasm32-unknown-unknown`      |
-| `AI_INFERENCE_TARGET_DIR` | `./target/ai-inference`          |
-| `AI_INFERENCE_TOOLCHAIN`  | `polyasm-ai-inference`           |
+| Variable                  | Default                     |
+| ------------------------- | --------------------------- |
+| `AI_INFERENCE_ADDR`       | `127.0.0.1:8000`            |
+| `AI_INFERENCE_TARGET`     | `polyasm32-unknown-unknown` |
+| `AI_INFERENCE_TARGET_DIR` | `./target/ai-inference`     |
+| `AI_INFERENCE_TOOLCHAIN`  | `polyasm-ai-inference`      |
 
 `AI_INFERENCE_TARGET` selects the guest target for both compilation and
 gateway discovery. It also accepts `polyasm64-unknown-unknown`.
-`AI_INFERENCE_MODEL_DIR` also names the model directory `chat` reads, fixed
-when the guest builds.
-
-## Model assets
-
-`just _ai-inference-model` downloads Qwen3-0.6B weights, configuration,
-tokenizer files and Unicode character-category data.
-
-Downloads write temporary `.part` files and rename them after completion.
-Existing nonempty files stay as they are.
 
 ## Guest build
 
 The `tracing` feature of each guest turns on the events of
-`wasm-direct-core`. Set `POLYASM_TOOLCHAIN` to the toolchain name and
-`GUEST_BUILD` to the guest output directory.
-
-```sh
-rustup run "$POLYASM_TOOLCHAIN" cargo build \
-  -p wasm-direct-service-ai-inference-models \
-  --target polyasm32-unknown-unknown \
-  --target-dir "$GUEST_BUILD" \
-  --profile nostd --no-default-features -Zbuild-std=core,alloc --offline
-```
-
-The same sources check for Wasm:
-
-```sh
-cargo check -p wasm-direct-service-ai-inference-models \
-  --target wasm32-unknown-unknown --profile nostd \
-  -Zbuild-std=core,alloc --offline
-```
-
-[Text encoding](../../examples/tensor/QWEN3.md#ordinary-text-encoding)
-describes the tokenizer the decoder reads.
+`wasm-direct-core`. `just build-ai-inference-guests` builds every
+`services/ai-inference/<model>` crate for `AI_INFERENCE_TARGET` into
+`AI_INFERENCE_TARGET_DIR/guest`.

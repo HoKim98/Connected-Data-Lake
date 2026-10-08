@@ -34,7 +34,7 @@ pub trait Real: Copy {
 
 impl Real for f32 {
     fn portable_exp(self) -> f32 {
-        core::intrinsics::expf32(self)
+        core::intrinsics::exp(self)
     }
 
     fn portable_sqrt(self) -> f32 {
@@ -44,7 +44,7 @@ impl Real for f32 {
 
 impl Real for f64 {
     fn portable_exp(self) -> f64 {
-        core::intrinsics::expf64(self)
+        core::intrinsics::exp(self)
     }
 
     fn portable_sqrt(self) -> f64 {
@@ -106,7 +106,15 @@ pub trait Values: Sized {
     fn max_values(values: &[Self]) -> Self;
 }
 
-impl<T: Elementary + Default + PartialOrd + core::ops::Add<Output = T> + core::ops::Neg<Output = T> + Bounded> Values for T {
+impl<
+    T: Elementary
+        + Default
+        + PartialOrd
+        + core::ops::Add<Output = T>
+        + core::ops::Neg<Output = T>
+        + Bounded,
+> Values for T
+{
     default fn exp_values(values: &mut [T]) {
         for value in values {
             *value = Elementary::exp(*value);
@@ -134,7 +142,14 @@ impl<T: Elementary + Default + PartialOrd + core::ops::Add<Output = T> + core::o
 
 impl Values for f32 {
     fn exp_values(values: &mut [f32]) {
-        if super::kernel::map_in_place(values, super::kernel::unary::EXP, 0.0, 0.0).is_none() {
+        if super::kernel::map_in_place(
+            values,
+            super::kernel::unary::EXP,
+            0.0,
+            0.0,
+        )
+        .is_none()
+        {
             for value in values {
                 *value = Elementary::exp(*value);
             }
@@ -142,13 +157,14 @@ impl Values for f32 {
     }
 
     fn sum_values(values: &[f32]) -> f32 {
-        super::kernel::fold_values(values, super::kernel::fold::SUM).unwrap_or_else(|| {
-            let mut sum = 0.0;
-            for &value in values {
-                sum += value;
-            }
-            sum
-        })
+        super::kernel::fold_values(values, super::kernel::fold::SUM)
+            .unwrap_or_else(|| {
+                let mut sum = 0.0;
+                for &value in values {
+                    sum += value;
+                }
+                sum
+            })
     }
 
     fn max_values(values: &[f32]) -> f32 {

@@ -68,7 +68,7 @@ impl Default for Config {
 }
 
 /// One hop a trace reports.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TraceHop {
     pub ttl: u32,
     /// The address that answered; `None` for a silent hop.
@@ -77,7 +77,7 @@ pub struct TraceHop {
 }
 
 /// One target with its route and trace.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Trace {
     pub address: Option<Ipv4Addr>,
     /// The vertex the path ends at.
@@ -625,7 +625,7 @@ pub async fn trace(
 ) -> (Graph, Vec<Trace>, Vec<String>) {
     let mut extra = Vec::new();
     for name in &config.targets {
-        for address in crate::kube::resolve(tools, name).await {
+        for address in crate::kube::resolve(name).await {
             extra.push((address, name.clone()));
         }
     }

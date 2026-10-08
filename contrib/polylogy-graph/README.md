@@ -140,11 +140,34 @@ own bus. The turn class (`switch`, `root_complex`, `numa`, `machine`, and
 - `place` groups free cards per machine, picks the machine with the larger
   grant and the faster step, and returns the devices in ring order with their ordinals,
   which peer-group ordinals follow.
-- `offload_efficiency`: E = host seconds / (device seconds + transfer seconds
-  - launch seconds) over the host-to-device route; E > 1 admits the offload.
+- `offload_efficiency`: E = host seconds / (device seconds + transfer
+  seconds + launch seconds) over the host-to-device route; E > 1 admits the
+  offload.
   The transfer charges the upload (`bytes_in` over the route) plus
   `refill_seconds` once and divides that charge over the `reuse` calls that
   read the uploaded bytes; `reuse` 1 charges one-shot data in full.
+
+## Polytime placement
+
+`placement` holds every policy that implements
+`polytime_core::placement::Placement`, the boundary a polytime backend asks
+once per record; a runtime composes one as the `L` of `polytime::Runtime`.
+
+- `FirstFit` takes the first offered machine whose capabilities meet the
+  record's demands, `Everything` puts every record on one machine, and
+  `Requested` asks the machines the image's request names first and then
+  every machine: the request orders the search and `Demands::met_by`, which
+  reads what the walk established, decides it.
+- `Inspected` wraps a policy and writes one `Decision` per record (the
+  request, the walk's answer and the placement) into a `Journal`.
+- `Stepping` places for a stepping lane: the default machine, and
+  `Placed::Interpreted` for a record whose requested target the offers lack.
+- `PerCall` places a record as `Requested` does and refines each call of a
+  placed callee between its lane body, the agreeing host kernel and the
+  device by E over an `OffloadRoute`: the host vertex beside the caller's
+  NUMA node, the card vertex and the calibration class of the route.
+- `Pool::select` chooses the device pool a caller names over a `View`: the
+  cards the pool holds and the card vertices a deployment leaves out.
 
 ## Classes, availability and leases
 

@@ -346,6 +346,19 @@ impl Request<'_> {
     ) -> Result<Option<(Response, bool)>> {
         request_bounded(self, halt, limit).await
     }
+
+    /// Runs this request as [`Request::halting`] does, anchored in the
+    /// authorities of `credentials` and presenting its client identity; see
+    /// [`request_with_credentials`].
+    pub async fn halting_with_credentials(
+        self,
+        credentials: &Credentials<'_>,
+        halt: &impl Halt,
+    ) -> Result<Option<Response>> {
+        Ok(exchange_halting(self, Some(credentials), halt, None)
+            .await?
+            .map(|(response, _)| response))
+    }
 }
 
 /// Builds the request head for a body of `length` bytes; the body travels
@@ -524,13 +537,14 @@ fn split_target(url: &str) -> Result<(bool, &str, u16, &str)> {
     Ok((false, host, port, path))
 }
 
-/// Runs one request that ends early at a halt. Every phase gives way to
-/// the halt: name resolution, the TCP connect, the TLS handshake (forgotten
-/// whole with its receive buffers), the body slices and each response
-/// receive. On a halt the socket is closed explicitly and the answer is
-/// `Ok(None)`.
+/// Runs one request that ends early at a halt, anchored in the authorities
+/// of `credentials` when it carries them. Every phase gives way to the halt:
+/// name resolution, the TCP connect, the TLS handshake (forgotten whole with
+/// its receive buffers), the body slices and each response receive. On a
+/// halt the socket is closed explicitly and the answer is `Ok(None)`.
 async fn exchange_halting(
     request: Request<'_>,
+    credentials: Option<&Credentials<'_>>,
     halt: &dyn Halt,
     limit: Option<usize>,
 ) -> Result<Bounded> {
@@ -579,7 +593,8 @@ async fn exchange_halting(
             return read_plain_halting(fd, halt, limit).await;
         }
         let Some(session) =
-            settle(Box::pin(handshake::connect(fd, host, None)), halt).await
+            settle(Box::pin(handshake::connect(fd, host, credentials)), halt)
+                .await
         else {
             return Ok(None);
         };
@@ -614,7 +629,7 @@ pub async fn request_halting(
     request: Request<'_>,
     halt: &dyn Halt,
 ) -> Result<Option<Response>> {
-    Ok(exchange_halting(request, halt, None)
+    Ok(exchange_halting(request, None, halt, None)
         .await?
         .map(|(response, _)| response))
 }
@@ -627,7 +642,7 @@ pub async fn request_bounded(
     halt: &dyn Halt,
     limit: usize,
 ) -> Result<Option<(Response, bool)>> {
-    exchange_halting(request, halt, Some(limit)).await
+    exchange_halting(request, None, halt, Some(limit)).await
 }
 
 /// Runs one https request with a public IPv4 destination gate.

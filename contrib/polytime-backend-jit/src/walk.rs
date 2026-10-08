@@ -1,9 +1,9 @@
 //! What one record's surviving steps are directed as.
 //!
 //! This is the whole of what a hardware-neutral backend does with a body: it
-//! reads the steps [`crate::analysis`] left, asks the check what each
-//! site may do, and issues one directive per step. It never spells an
-//! instruction and never sees one.
+//! reads the steps [`crate::analysis`] left, asks the check what each site
+//! does, and issues one directive per step. The machine spells every
+//! instruction.
 //!
 //! Counting and directing are the same walk. [`Counting`] is a machine that
 //! writes nothing and adds one, so what [`crate::JitBackend::extent`] answers
@@ -57,14 +57,14 @@ use ::wasm_direct_core::{
 use crate::consts::walk::{EVERY_REGISTER, LIVENESS_ROUNDS};
 /// The rows this walk directs that no step of a body spells.
 ///
-/// Five, and they are the whole of what [`direct`] may hand a machine
-/// beyond the body's own steps: a constant it materialised, the two halves
-/// of a frame it folded, and the test and the transfer a jump table
-/// becomes. Re-exported here rather than read out of `crate::consts` by a
-/// caller, because the choice is this walk's and the module that owns a
-/// subject is where its constant is read from.
+/// Five, and they are the whole of what [`direct`] hands a machine beyond
+/// the body's own steps: a constant it materialised, the two halves of a
+/// frame it folded, and the comparison and the transfer a jump table
+/// becomes. Re-exported here for a caller to read, because the choice is
+/// this walk's and the module that owns a subject is where its constant is
+/// read from.
 pub use crate::consts::{
-    FRAME_CLOSED, FRAME_OPENED, MATERIALISED_CONSTANT, TABLE_ARM_TEST,
+    FRAME_CLOSED, FRAME_OPENED, MATERIALISED_CONSTANT, TABLE_ARM_COMPARE,
     TABLE_DEFAULT,
 };
 use crate::{
@@ -72,7 +72,7 @@ use crate::{
         ARGUMENT_WINDOW, NO_FRAME_BYTES, RESIDENT_BANK, SAVES_NOTHING,
         VECTOR_OPERANDS,
     },
-    rows::{self, Issue},
+    rows::{self, Issue, counted_rows},
 };
 
 /// What one surviving step is directed as.
@@ -86,11 +86,11 @@ pub enum Shape {
     Folded,
     /// The frame opens by this many bytes, preserving this register set.
     ///
-    /// The second field is a bit set over PolyASM's callee-saved bank, bit
-    /// `n` naming guest register `16 + n`. It is carried to the machine
-    /// rather than expanded here: preserving a register means storing it in
-    /// the frame, only the machine knows where its frame is, and a walk that
-    /// expanded it would have to write a register the step never names.
+    /// The second field is a bit set over PolyASM's callee-saved bank, bit `n`
+    /// naming guest register `16 + n`. It is carried to the machine as the
+    /// word: preserving a register means storing it in the frame, the machine
+    /// alone knows where its frame is, and expanding it here would write
+    /// registers the step leaves unnamed.
     FrameOpen(Framed),
     /// The frame closes by this many bytes, restoring this register set.
     FrameClose(Framed),
@@ -98,13 +98,12 @@ pub enum Shape {
     FramePointer,
     /// The return address goes into a register.
     ///
-    /// [`Shape::FramePointer`]'s twin, and it stood inside [`Shape::Move`]
-    /// until this. Both rows name **one** register and read a place the guest
-    /// never wrote — the frame pointer in one and the link register in the
-    /// other — which is why
-    /// [`::polyasm_format::place::moves`] excludes them both by name and
-    /// admits exactly the three that carry one of the guest's own registers
-    /// into another of the same file.
+    /// [`Shape::FramePointer`]'s twin. Both rows name **one** register and read
+    /// a place the guest leaves unwritten (the frame pointer in one and the
+    /// link register in the other), which is why
+    /// [`::polyasm_format::place::moves`] excludes them both by name and admits
+    /// exactly the three that carry one of the guest's own registers into
+    /// another of the same file.
     ///
     /// Held as a move, the second slot of a one-register row decoded as zero
     /// and every reading of the shape read it. [`traffic`] survived it by
@@ -126,12 +125,12 @@ pub enum Shape {
     Move,
     /// One of two registers goes into a third, chosen by a fourth.
     ///
-    /// One directive and not an expansion into a branch, because a branch
+    /// One directive in place of an expansion into a branch, because a branch
     /// needs a name for the join and [`Emitter::emit_label`] names a directed
-    /// step: there is no way to name a point inside the run of instructions
-    /// one step becomes. A machine with no conditional move stops it, which
-    /// is the honest answer where the alternative is a transfer that is wrong
-    /// about what the machine holds.
+    /// step: a point inside the run of instructions one step becomes stays
+    /// unnamed. A machine without a conditional move stops it, which is the
+    /// honest answer where the alternative is a transfer that is wrong about
+    /// what the machine holds.
     Select,
     /// One operand answers another register.
     Unary,
@@ -144,15 +143,14 @@ pub enum Shape {
     /// [`Self::BinaryConstant`] where the register the step writes is the
     /// register it reads. The two are the same work, and they are separate
     /// shapes because the row handed over is a different one: the folded row
-    /// names two registers and this names one, so a machine reading the
-    /// second slot of the narrow row would be reading a slot it does not
-    /// carry.
+    /// names two registers and this names one, so a machine reading the second
+    /// slot of the narrow row would be reading a slot the row leaves out.
     ///
-    /// What it buys is at the machine and not here. A guest cell that holds
-    /// no seat is memory, and a machine spelling the wide row against memory
-    /// walks the cell out into a register, works on it and puts it straight
-    /// back — a load, the work and a store, where the arithmetic against
-    /// memory this row names is one instruction.
+    /// What it buys is at the machine. A guest cell that holds zero seats is
+    /// memory, and a machine spelling the wide row against memory walks the
+    /// cell out into a register, works on it and puts it straight back: a load,
+    /// the work and a store, where the arithmetic against memory this row names
+    /// is one instruction.
     ///
     /// The opcode is carried rather than derived at the emission, because
     /// which narrow row answers a wide one is
@@ -161,10 +159,10 @@ pub enum Shape {
     Accumulate(Opcode),
     /// The constant is placed and then two operands answer a register.
     ///
-    /// This is what a machine that folds no immediate gets. The constant goes
-    /// into the register the step writes, which is the only one a walk may
-    /// touch without a liveness of its own, so a step that reads the register
-    /// it writes cannot be spelled this way at all.
+    /// This is what a machine that folds zero immediates gets. The constant
+    /// goes into the register the step writes, which is the one a walk touches
+    /// without a liveness of its own, so a step that reads the register it
+    /// writes takes another shape.
     BinaryMaterialised(Opcode),
     /// Packet storage is observed with its distinct context and exit effects.
     Packet(::polyasm_format::packet::Effects),
@@ -189,37 +187,38 @@ pub enum Shape {
     /// directives the table becomes: one equality branch per arm but the
     /// last, and an unconditional transfer to that last arm. The last arm is
     /// the default because that is what the format says an index outside the
-    /// table reaches, so the arm that ends the chain needs no test.
+    /// table reaches, so the arm that ends the chain takes an unconditional
+    /// transfer.
     Table(u32),
     /// Two operands answer a product, and a third is added to it.
     ///
     /// The two opcodes are the register-operand multiply and add this widens
-    /// into, because no machine is asked for a fused step it may not have:
-    /// what a walk hands over is the pair every machine answers, and
-    /// one that has a single instruction for both is free to fold them back.
+    /// into, because every machine answers that pair: what a walk hands over is
+    /// the pair, and a machine that has a single instruction for both is free
+    /// to fold them back.
     MultiplyAdd(Fused),
     /// Two operands answer a product, added into the register written.
     ///
     /// What [`Self::MultiplyAdd`] becomes where the step writes the very
-    /// register it accumulates. The pair cannot be spelled there: the
-    /// multiply lands on the addend before the add reads it, and a walk has
-    /// no spare guest register to move the product through. The whole step
-    /// goes to the machine as one directive, which answers it out of a
-    /// register it reserved for itself.
+    /// register it accumulates. The pair would misfire there: the multiply
+    /// lands on the addend before the add reads it, and a walk holds zero spare
+    /// guest registers to move the product through. The whole step goes to the
+    /// machine as one directive, which answers it out of a register it reserved
+    /// for itself.
     MultiplyAccumulate,
     /// Two operands answer a product that fills two registers.
     ///
-    /// One directive and not a multiply beside a high multiply, because the
-    /// two halves are one instruction's answer wherever the silicon has one
-    /// and the pair would compute the product twice.
+    /// One directive in place of a multiply beside a high multiply, because the
+    /// two halves are one instruction's answer wherever the silicon has one and
+    /// the pair would compute the product twice.
     MultiplyWide,
     /// Two operands twice as wide as a register answer a third.
     ///
-    /// One directive and not a sum beside a carry step, because the carry out
-    /// of the low half is a flag on most silicon and a register on the rest,
-    /// and a walk spelling the pair would have to name somewhere to keep it
-    /// that no format field holds. It is the shape [`Self::MultiplyWide`] is,
-    /// read from the other end: there the answer fills two registers, here
+    /// One directive in place of a sum beside a carry step, because the carry
+    /// out of the low half is a flag on most silicon and a register on the
+    /// rest, and a walk spelling the pair would name a place to keep it that
+    /// every format field leaves out. It is the shape [`Self::MultiplyWide`]
+    /// is, read from the other end: there the answer fills two registers, here
     /// both operands do as well.
     AddWide,
     /// Every write before this one is finished before any write after it.
@@ -232,35 +231,34 @@ pub enum Shape {
     /// One indivisible access of the guest's memory.
     ///
     /// The address is a base register and a signed displacement, and both
-    /// halves go to the machine, so a machine that spells no such step
-    /// stops it for its own reach and not for the directive's.
+    /// halves go to the machine, so a machine that leaves such a step unspelled
+    /// stops it for its own reach, apart from the directive's.
     Atomic,
     /// Two whole vectors answer a third.
     ///
-    /// Read off the registry and not off a list here: a step whose three
-    /// named slots are all the vector file is a vector step whatever it
-    /// computes, and which of them a machine has an instruction for is that
-    /// machine's answer to give.
+    /// Read off the registry: a step whose three named slots are all the vector
+    /// file is a vector step whatever it computes, and which of them a machine
+    /// has an instruction for is that machine's answer to give.
     Vector,
     /// Two whole vectors answer a third, lane by lane, as a constant names.
     ///
     /// Apart from [`Self::Vector`] because the constant is what the step does
-    /// and no vector directive carries one. It is read out of the mask arena
-    /// beside the step, the way a jump table's arms are, because a wide
-    /// immediate is the one operand a step cannot hold by value.
+    /// and vector directives carry zero constants. It is read out of the mask
+    /// arena beside the step, the way a jump table's arms are, because a wide
+    /// immediate is the one operand a step holds by reference.
     Shuffle,
     /// One lane of a vector register and one register of a scalar file, one
     /// way or the other.
     ///
     /// Apart from [`Self::Vector`] for the reason [`Self::Shuffle`] is: the
-    /// lane index is half of what the step does and no vector directive
-    /// carries one. Apart from [`Self::Shuffle`] because the index is one
-    /// byte of the step's own immediate rather than a wide constant beside
-    /// it, and because the registers are not three vectors.
+    /// lane index is half of what the step does and vector directives carry
+    /// zero lane indices. Apart from [`Self::Shuffle`] because the index is one
+    /// byte of the step's own immediate, apart from a wide constant beside it,
+    /// and because the registers span more than one file.
     ///
-    /// Which way it goes is not carried here. The registry says, slot by
-    /// slot, which file each register belongs to, and a machine that had to
-    /// be told would be reading a name this walk had read for it.
+    /// Which way it goes is the registry's to say. The registry says, slot by
+    /// slot, which file each register belongs to, and a machine reads that name
+    /// itself.
     Lane,
     /// A comparison names the next fetch.
     Branch,
@@ -292,29 +290,28 @@ pub enum Shape {
     Return,
     /// The body stops here.
     Trap,
-    /// The check would not admit this site, so it becomes a stop.
+    /// The check stops this site, so it becomes a stop.
     ///
-    /// It carries no reason, because the reason has a reader already: the
-    /// guard is told which of its own tests declined, through
-    /// [`::polytime_core::plugin::Guard::stop`], at the site that declined.
-    /// What the *guest* is shown is a different question with a different
-    /// vocabulary, and every one of these sites answers it the same way —
-    /// this backend does not support the site. That answer used to be written
-    /// as the number one.
+    /// It carries zero reasons, because the reason has a reader: the guard is
+    /// told which of its own questions stopped, through
+    /// [`::polytime_core::plugin::Guard::stop`], at the site that stopped. What
+    /// the *guest* is shown is a different question with a different
+    /// vocabulary, and every one of these sites answers it the same way: this
+    /// backend leaves the site unsupported.
     Stopped,
 }
 
 impl Shape {
     /// Answers how many directives this shape is.
     ///
-    /// Every shape is named and there is no `_` arm. This is the number
-    /// `extent` promises and `reach` produces, so a shape that expands into
-    /// two directives while a catch-all answered one would make the counter
-    /// and the walk disagree — and the disagreement would surface as a buffer
-    /// one directive short, in whichever machine happened to be driven first.
-    /// The judgement beside this crate holds the two counts equal over every
-    /// body of a real guest; this is the same claim made where the compiler
-    /// can hold it.
+    /// Every shape is named, with zero `_` arms. This is the number `extent`
+    /// promises and `reach` produces, so a shape that expands into two
+    /// directives while a catch-all answered one would make the counter and the
+    /// walk disagree, and the disagreement would surface as a buffer one
+    /// directive short, in whichever machine happened to be driven first. The
+    /// judgement beside this crate holds the two counts equal over every body
+    /// of a real guest; this is the same claim made where the compiler holds
+    /// it.
     #[inline]
     pub const fn directives(&self) -> u32 {
         match self {
@@ -365,11 +362,11 @@ impl Shape {
 
 /// How far one frame directive moves the frame, and what it preserves.
 ///
-/// Named fields and not a pair of `u32`. The extent is a count of bytes and
+/// Named fields in place of a pair of `u32`. The extent is a count of bytes and
 /// the bank is a bit set over the callee-saved registers, they are the same
-/// type, and a site building the pair the other way round reserves a register
-/// mask's worth of frame and promises to preserve a byte count — which is
-/// what [`::polyasm_format::saved::extent`] exists because somebody did.
+/// type, and a site building the pair the other way round would reserve a
+/// register mask's worth of frame and promise to preserve a byte count, which
+/// is what [`::polyasm_format::saved::extent`] exists to rule out.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Framed {
     /// How many bytes the frame moves by.
@@ -377,24 +374,25 @@ pub struct Framed {
     /// The callee-saved bank this directive moves between file and frame, as
     /// the frame-save word the row carries it in.
     ///
-    /// **The bits are bank-relative and not register numbers.** Bit zero of
-    /// this word names the bank's first register and bit zero of a register
-    /// file word names `R0`; the type is a
+    /// **The bits are bank-relative, apart from register numbers.** Bit zero
+    /// of this word names the bank's first register and bit zero of a
+    /// register file word names `R0`; the type is a
     /// [`::polyasm_format::register::RegisterSet`] because the extent beside
-    /// it is a `u32` too and a bank written into a byte count type-checks,
-    /// and every machine reading a frame row reads this word bit by bit
-    /// through [`::polyasm_format::saved::named`] rather than as a file word.
+    /// it is a `u32` too and a bank written into a byte count would
+    /// type-check, and every machine reading a frame row reads this word
+    /// bit by bit through [`::polyasm_format::saved::named`], apart from
+    /// reading it as a file word.
     ///
-    /// **A reader wanting the registers themselves calls [`Framed::banked`]
-    /// and never [`::polyasm_format::register::RegisterSet::word`] on this.**
+    /// **A reader wanting the registers themselves calls [`Framed::banked`],
+    /// apart from [`::polyasm_format::register::RegisterSet::word`] on this.**
     /// The two are the same thirty-two bits meaning two different things, and
-    /// asking this one which registers it holds names fifteen it did not mean.
+    /// asking this one which registers it holds would name fifteen wrong ones.
     pub preserved: ::polyasm_format::register::RegisterSet,
 }
 
 impl Framed {
-    /// Answers which registers of the file this frame directive preserves,
-    /// and nothing for a word naming a register no body may preserve.
+    /// Answers which registers of the file this frame directive preserves, and
+    /// `None` for a word naming a register outside the preservable bank.
     ///
     /// The one crossing between a bank-relative frame-save word and the
     /// register file, and it is the format's own
@@ -413,10 +411,9 @@ impl Framed {
 ///
 /// Four schemas, and the same four [`immediate_of`] reads a constant out of:
 /// two registers beside a byte, a signed byte or a word, and the packed form
-/// whose third slot is a shift amount rather than a register. This stood as
-/// thirty names and all thirty carry one of the four; the six rows of those
-/// schemas the list did not name are the lane extracts, and every one of them
-/// is claimed as a lane two arms above this is reached.
+/// whose third slot is a shift amount in place of a register. Every row of
+/// those schemas lands here, and the lane extracts of those schemas are claimed
+/// as lanes two arms above this.
 const fn combines_constant(opcode: Opcode) -> bool {
     crate::schema::schema(opcode).combines_constant
 }
@@ -431,12 +428,12 @@ const fn combines_constant(opcode: Opcode) -> bool {
 /// destination, and a step naming one cell twice at a row with no twin has no
 /// narrow row to become.
 ///
-/// The equality is asked of two named registers and never of two slots. A slot
+/// The equality is asked of two named registers, apart from two slots. A slot
 /// the operand schema leaves unnamed decodes as absent, and absent equals
-/// absent, so a comparison of the raw slots answers *equal* for every row that
-/// names neither — which is every row this is asked about before the schema
-/// question has been asked. Both halves are named here so the order of the two
-/// questions cannot make the answer wrong.
+/// absent, so a comparison of the raw slots would answer *equal* for every row
+/// that names neither, which is every row this is asked about before the schema
+/// question. Both halves are named here so the order of the two questions keeps
+/// the answer right.
 fn gathered(step: &Step) -> Option<Opcode> {
     let narrowed = compose::accumulate_form(step.opcode)?;
     let (Some(into), Some(from)) = (step.regs[0], step.regs[1]) else {
@@ -447,44 +444,34 @@ fn gathered(step: &Step) -> Option<Opcode> {
 
 /// Answers the constant one immediate-carrying step combines.
 ///
-/// Two registry columns and no opcode name. This named eighteen opcodes one
-/// at a time on the ground that the schema does not carry the signedness,
-/// which is true and is not the whole of it: the registry states the
-/// signedness in a **column of its own**, beside the schema, and
-/// [`::polyasm_format::immediate::immediate`] is that column. The two
-/// together answer every row.
+/// Two registry columns, with zero opcode names. The schema leaves the
+/// signedness out, and the registry states the signedness in a **column of its
+/// own**, beside the schema: [`::polyasm_format::immediate::immediate`] is that
+/// column. The two together answer every row.
 ///
-/// * `PackedU6` carries no immediate field at all. Its shift amount is the
-///   third six-bit slot of the packed operand word, which the decoder leaves in
-///   the third register slot, and reading `immediate` for one of those turns
-///   every shift into a shift by nothing. Six rows.
+/// * `PackedU6` carries zero immediate fields. Its shift amount is the third
+///   six-bit slot of the packed operand word, which the decoder leaves in the
+///   third register slot, and reading `immediate` for one of those would turn
+///   every shift into a shift by zero. Six rows.
 /// * `TwoRegistersU32` decodes into the unsigned word, and whether those
-///   thirty-two bits mean a number up to four thousand million or one that can
-///   be negative is the immediate column's answer. Reading the field and not
-///   the column turns every negative mask into a positive one. Twelve rows,
-///   eight of them signed.
+///   thirty-two bits mean a number up to four thousand million or a signed one
+///   is the immediate column's answer. Reading the field alone would turn every
+///   negative mask into a positive one. Twelve rows, eight of them signed.
 /// * Every other schema answers the step's own immediate, which is where the
-///   decoder puts an operand whether it is signed or not.
+///   decoder puts an operand whether it is signed or unsigned.
 ///
-/// Six and twelve are eighteen, which is exactly the count that stood here as
-/// names, with no row over and none short — and unlike the names, the two
-/// columns are what the registry will still be saying after the next row
-/// joins it.
+/// Six and twelve are eighteen, every row of the two schemas, and the two
+/// columns keep answering as rows join the registry.
 ///
-/// **Which** of the three a schema is answering is
-/// [`crate::schema::Constant`] and no longer a `match` here with a `_` arm.
-/// That arm read the immediate field for every schema nobody had placed,
-/// which is a silent answer and not a stop: a schema added afterwards that
-/// puts its constant in the auxiliary word would have been read as whatever
-/// the immediate field happened to hold, at every row of it, with nothing
-/// saying so. The placement now happens in the one exhaustive match over the
-/// schema column, where a new schema stops the build.
+/// **Which** of the three a schema is answering is [`crate::schema::Constant`],
+/// placed in the one exhaustive match over the schema column, where a new
+/// schema stops the build; a `match` here with a `_` arm would read the
+/// immediate field for every unplaced schema, silently.
 ///
 /// Public because this is the one statement of where an arithmetic step's
 /// constant lives, and it is read twice: once here, on the way to a machine,
-/// and once by `polytime-backend-interpret`, on the way to being performed. A
-/// second copy of it stood in the interpreter and disagreed with this one at
-/// two shapes, which no round trip through the decoder could tell apart.
+/// and once by `polytime-backend-interpret`, on the way to being performed, so
+/// the two readers agree at every shape.
 pub fn immediate_of(step: &Step) -> i64 {
     match crate::schema::schema(step.opcode).constant {
         crate::schema::Constant::Immediate => step.immediate,
@@ -498,7 +485,7 @@ pub fn immediate_of(step: &Step) -> i64 {
     }
 }
 
-/// Answers the value one constant-placing step names, where this can name it.
+/// Answers the value one constant-placing step names, where this reads it.
 ///
 /// [`::polyasm_format::place::placement`] says **where** the value is written
 /// down, and this reads the field it names. Three places and three readings:
@@ -592,68 +579,52 @@ fn constant_of(step: &Step) -> Option<u64> {
 
 /// Answers whether one step reads one register and writes another.
 ///
-/// The schema and nothing else. Two register slots and no immediate **is**
+/// The schema alone. Two register slots and zero immediates **is**
 /// one-register-in-one-register-out, whatever the row computes with them: a
-/// count of set bits, a byte order reversal, a float root and a bitcast are
-/// one shape and four operations, and which of them a machine has an
-/// instruction for is that machine's answer and not this one's.
+/// count of set bits, a byte order reversal, a float root and a bitcast are one
+/// shape and four operations, and which of them a machine has an instruction
+/// for is that machine's answer.
 ///
-/// This stood as seventy opcode names, and every one of them carries
-/// `TwoRegisters` — nothing in the list said anything the schema did not.
-/// What the list did say was who it had forgotten: the registry carries
-/// seventy-five rows of that schema, and of the five unnamed, one (`Vmov`) is
-/// claimed as a move a few arms above and **four were reaching the stop at
-/// the end of this walk** — `Xbmask32`, `Xbmask64`, `VectorBitmask8X256` and
-/// `VectorBitmask8X512`. The last two are the siblings of a row the list does
-/// name, which is what a list written from one example looks like from the
-/// outside: the family is there, one member of it is remembered, and the
-/// backend stops the record on the others while its message reads as though
-/// somebody decided to.
+/// Every row of the `TwoRegisters` schema reaches here or a move above it:
+/// `Vmov` is claimed as a move a few arms above, and `Xbmask32`, `Xbmask64`,
+/// `VectorBitmask8X256` and `VectorBitmask8X512` reach this shape with the rest
+/// of their family, so the schema answers for the whole family at once.
 const fn writes_first(opcode: Opcode) -> bool {
     crate::schema::schema(opcode).unary
 }
 
-/// Answers whether one step reads two whole vectors and writes a third.
-///
-/// The registry answers it. A step that writes the vector file out of a vector
-/// is one of these, and listing the opcodes here would be this crate's second
-/// copy of a table `polyasm-format` keeps.
-///
-/// The third slot's file is deliberately not asked about. A packed shift
-/// takes its amount from the integer file and is a vector step all the same,
-/// and which file each slot names is read off the opcode by whatever answers
-/// it: the tag is what says the bank, so a machine that read the count out of
-/// the vector bank would be ignoring the registry rather than being misled by
-/// this.
-///
-/// Stopping them stood here once, with the reason written down: this host's
-/// narrowest packed shift moves sixteen-bit lanes, so spelling an eight-bit
-/// lane shift with it carries each lane's bits into its neighbour. That is
-/// still true of the shift *alone*, and it is why the machine spells the mask
-/// that clears exactly those bits rather than the bare shift.
-///
-/// The schema is asked as well as the files. This shape hands a machine three
-/// registers and nothing else, and a byte shuffle names three vectors *and* a
-/// sixteen-byte mask, which is a value this directive has nowhere to carry;
-/// that one is [`Shape::Shuffle`], and it is told apart by its operand schema
-/// and never by its files.
 /// Answers whether one step carries one lane between a vector register and a
 /// scalar file.
 ///
-/// Read off the registry's own lane declaration and never off a list beside
-/// it. That declaration is the only place a lane's count and width are
-/// stated, so a row that joins it is directed here without anything going
-/// short, and a row that leaves it stops being directed here for the same
-/// reason.
+/// Read off the registry's own lane declaration. That declaration is the one
+/// place a lane's count and width are stated, so a row that joins it is
+/// directed here in full, and a row that leaves it is directed elsewhere for
+/// the same reason.
 ///
-/// A row that indexes a lane and one that does not are told apart by nothing
-/// else at all: `VInsertX8` and `VInsertX64` share an operand schema and a
-/// bank list, and the only difference between them is the geometry this
-/// reads.
+/// A row that indexes a lane and one that indexes none are told apart by this
+/// alone: `VInsertX8` and `VInsertX64` share an operand schema and a bank list,
+/// and the one difference between them is the geometry this reads.
 fn lane_indexing(opcode: Opcode) -> bool {
     ::polyasm_format::packed::packed(opcode).is_some()
 }
 
+/// Answers whether one step reads two whole vectors and writes a third.
+///
+/// The registry answers it. A step that writes the vector file out of a
+/// vector is one of these, so `polyasm-format` keeps the one table.
+///
+/// The third slot's file stays out of this question by design. A packed shift
+/// takes its amount from the integer file and is a vector step all the same,
+/// and which file each slot names is read off the opcode by whatever answers
+/// it: the tag says the bank, so a machine reads the count out of the bank the
+/// registry names. This host's narrowest packed shift moves sixteen-bit lanes,
+/// so the machine spells an eight-bit lane shift as that shift and the mask
+/// that clears exactly the bits it carries into each neighbour.
+///
+/// The schema is asked as well as the files. This shape hands a machine three
+/// registers alone, and a byte shuffle names three vectors *and* a
+/// sixteen-byte mask, a value outside this directive's fields; that one is
+/// [`Shape::Shuffle`], and it is told apart by its operand schema.
 fn vectorial(opcode: Opcode) -> bool {
     let banks = opcode.banks();
     crate::schema::schema(opcode).three_registers
@@ -667,27 +638,26 @@ fn vectorial(opcode: Opcode) -> bool {
 
 /// Answers whether one step reads two registers and writes a third.
 ///
-/// This is a decision about the *shape* of a step and not about whether any
-/// machine has an instruction for it. A backend is hardware-neutral, so a
-/// multiply, a divide, a rotation and a float sum are directed here exactly
-/// as an add is, and the machine that cannot spell one stops it by name.
-/// Leaving them out of this list would be a backend deciding what
-/// silicon can do, which is the one thing it may not do.
+/// This is a decision about the *shape* of a step, apart from whether a machine
+/// has an instruction for it. A backend is hardware-neutral, so a multiply, a
+/// divide, a rotation and a float sum are directed here exactly as an add is,
+/// and a machine that leaves one unspelled stops it by name. Leaving them out
+/// of this list would be a backend deciding what silicon does, which belongs to
+/// the machine.
 ///
-/// Two schemas and one fault, where seventy-four names stood. The schemas are
-/// the two three-register forms, and the fault is the one thing about a row
-/// that the shape cannot say: `Xadd32UoverflowTrap` carries the schema, the
-/// banks, the immediate column and the access column of `Xadd32` exactly, and
-/// differs only in stopping on a carry out of the top bit. A plain binary
-/// shape would drop that stop, so it is asked of
-/// [`::polyasm_format::fault::fault`] and named as the kind it is.
+/// Two schemas and one fault. The schemas are the two three-register forms, and
+/// the fault is the one thing about a row the shape leaves unsaid:
+/// `Xadd32UoverflowTrap` carries the schema, the banks, the immediate column
+/// and the access column of `Xadd32` exactly, and differs in stopping on a
+/// carry out of the top bit alone. A plain binary shape would drop that stop,
+/// so it is asked of [`::polyasm_format::fault::fault`] and named as the kind
+/// it is.
 ///
-/// Only `Overflow` is turned away. The eight divides fault too, with `Zero`,
-/// and they stay — a divide that stops on a zero divisor is what every
-/// target's own divide instruction already does, while an overflow-trapping
-/// add is a plain add with a check somebody has to write around it. The kinds
-/// are three and not a flag because that is exactly the difference a reader
-/// has to act on.
+/// `Overflow` alone is turned away. The eight divides fault too, with `Zero`,
+/// and they stay: a divide that stops on a zero divisor is what every target's
+/// own divide instruction does, while an overflow-trapping add is a plain add
+/// with a check written around it. The kinds are three because that is exactly
+/// the difference a reader acts on.
 const fn combines(opcode: Opcode) -> bool {
     crate::schema::schema(opcode).combines
         && !matches!(
@@ -698,17 +668,14 @@ const fn combines(opcode: Opcode) -> bool {
 
 /// Answers whether one step places a constant in a register.
 ///
-/// `Xpcadd` is one of these and not a transfer. What it names is an address in
-/// the linked image (a record's entry or a datum, and which of the two is the
-/// reader's question and not the decoder's), so the number is written down by
-/// the time a walk sees it. Directing it as anything else
-/// would make a walk resolve a relocation that is resolved.
+/// `Xpcadd` is one of these, apart from a transfer. What it names is an address
+/// in the linked image (a record's entry or a datum, and which of the two is
+/// the reader's question), so the number is written down by the time a walk
+/// sees it. Directing it as anything else would make a walk resolve a resolved
+/// relocation.
 ///
-/// The registry's own answer, which is nine names plus the one this stood
-/// nine names to leave out. `Vconst128` places a constant, this did not say
-/// so, and the row reached the stop at the end of the walk with a message
-/// that reads as a decision — the same shape as the four bitmasks, found the
-/// same way.
+/// The registry's own answer, which is nine names plus `Vconst128`, which
+/// places a constant like the rest, so it reaches this shape with them.
 const fn constant(opcode: Opcode) -> bool {
     ::polyasm_format::place::places_constant(opcode)
         || matches!(opcode.operand_layout(), OperandLayout::RegisterRelocation)
@@ -721,11 +688,10 @@ const fn constant(opcode: Opcode) -> bool {
 /// it close it once. Folding them here is what keeps a machine from having to
 /// guess whether a push it is given will be followed by a reservation.
 ///
-/// It names no [`JitOptions`]. What a step is directed as is the step's, the
-/// check's and the machine's answer; the one thing a policy decides here is
-/// the code a stopped site is closed with, and that is read where the stop
-/// is issued rather than where the shape is chosen. A parameter nothing reads
-/// is a parameter that states a dependency the function does not have.
+/// It names zero [`JitOptions`]. What a step is directed as is the step's, the
+/// check's and the machine's answer; the one thing a policy decides here is the
+/// code a stopped site is closed with, and that is read where the stop is
+/// issued. Every parameter this takes is one the function reads.
 pub fn plan<G>(named: Planning<'_, '_, G>) -> Result<()>
 where
     G: Guard + ?Sized,
@@ -811,16 +777,16 @@ struct Spreading<'a, 'p> {
 /// there is nothing for a permission to name and the next reader loads the
 /// cell back. One instruction saved, one load bought.
 ///
-/// So the fold is right exactly where nothing reads the cell again before
-/// something writes it, and this is that question asked of the plan. It is
-/// asked here and not at [`shape_of`] because it is a question about the rest
-/// of the body, and a shape is chosen from one step and its neighbours.
+/// So the fold is right exactly where every later step leaves the cell unread
+/// until something writes it, and this is that question asked of the plan. It
+/// is asked here, apart from [`shape_of`], because it is a question about the
+/// rest of the body, and a shape is chosen from one step and its neighbours.
 ///
 /// The run stops at the first position that writes the cell, because past that
-/// the value a later reader wants is the new one and the permission this is
-/// protecting could never have reached it. It stops at a position that hands
-/// the file over for [`hands_over`]'s reason, and treats that as a read: what
-/// a callee does with the file is not this walk's to know.
+/// the value a later reader wants is the new one and the permission this
+/// protects ends there. It stops at a position that hands the file over for
+/// [`hands_over`]'s reason, and treats that as a read: what a callee does with
+/// the file is the callee's.
 fn spread_again(named: Spreading<'_, '_>) -> Result<()> {
     let Spreading {
         bodies,
@@ -875,10 +841,8 @@ fn spread_again(named: Spreading<'_, '_>) -> Result<()> {
 
 /// Everything [`plan`] reads, and the plan it fills.
 ///
-/// One named field per thing the walk was handed. It stood as five parameters,
-/// four of which are references the caller holds anyway; the fifth is where
-/// the answer goes, and a call that put the plan where the capabilities belong
-/// was a call nothing here could stop.
+/// One named field per thing the walk is handed, so the plan and the
+/// capabilities each arrive at their own name.
 pub struct Planning<'a, 'p, G>
 where
     G: Guard + ?Sized,
@@ -887,9 +851,9 @@ where
     pub bodies: &'a Bodies,
     /// The body whose surviving steps are being planned.
     pub body: &'a Body,
-    /// What decides which of those steps may be lowered at all.
+    /// What decides which of those steps are lowered.
     pub plugin: &'a G,
-    /// What the machine taking this body states it can do.
+    /// What the machine taking this body states it spells.
     pub capabilities: &'a Capabilities,
     /// Where the planned steps are written, one entry per survivor.
     pub plan: &'p mut Vec<(u32, Shape)>,
@@ -897,11 +861,9 @@ where
     /// cell.
     ///
     /// On, this walk spreads a folded row wherever the scan for the next
-    /// reader reaches a return, a trap or a stop, which is what it did
-    /// before [`ends_a_body`] was asked apart from [`hands_over`]. Off, such
-    /// a scan stops without spreading, and the narrow row stands in every
-    /// body that ends without handing the file to instructions this emitter
-    /// did not write.
+    /// reader reaches a return, a trap or a stop. Off, such a scan stops
+    /// without spreading, and the narrow row stands in every body that
+    /// ends without handing the file to instructions outside this emitter.
     pub ending: bool,
 }
 
@@ -920,9 +882,9 @@ where
     step: &'a Step,
     /// The live steps either side of it in the same body.
     beside: Neighbours<'a>,
-    /// What decides whether this step may be lowered.
+    /// What decides whether this step is lowered.
     plugin: &'a G,
-    /// What the machine taking this body states it can do.
+    /// What the machine taking this body states it spells.
     capabilities: &'a Capabilities,
     /// The record the step belongs to, for a stop to name its site.
     record: u32,
@@ -985,10 +947,9 @@ pub fn framed(step: &Step) -> Result<Option<Moves>> {
 
 /// Which way one frame row moves the frame, and by how much.
 ///
-/// Three values where a tuple stood, two of them `u32`. The direction was
-/// safe because `Frame` is its own type; the extent and the bank were not,
-/// and the caller read them by position out of a triple built two hundred
-/// lines away. The interpreter beside this crate reads the same answer.
+/// Three named values. The direction is its own type, `Frame`; the extent and
+/// the bank are both `u32`, so each carries its name. The interpreter beside
+/// this crate reads the same answer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Moves {
     /// Whether the frame is reserved or released.
@@ -1017,50 +978,44 @@ struct Neighbours<'a> {
 /// Answers what one step is directed as.
 ///
 /// Which way a frame row moves the frame, how far, and what it preserves is
-/// [`framed`]'s answer and is not read again here.
+/// [`framed`]'s answer, read there once.
 ///
 /// An access is held to **every** permission its direction names, and the
 /// registry names three directions. Which permissions those are is
-/// [`::polytime_core::plugin::admitted`]'s answer and is not read again here:
-/// this walk hands over the touch and the direction and receives the first
-/// stop, so a direction added to the registry is a compile error in that
-/// one place rather than a pair of `bool`s here that silently answers two of
-/// three. A counted run is the one shape whose halves name **different**
-/// bytes, so it asks twice — the write permission at the destination base and
-/// the read permission at the source base — and each half hands over the one
-/// direction it is.
+/// [`::polytime_core::plugin::admitted`]'s answer: this walk hands over the
+/// touch and the direction and receives the first stop, so a direction added to
+/// the registry is a compile error in that one place. A counted run is the one
+/// shape whose halves name **different** bytes, so it asks twice (the write
+/// permission at the destination base and the read permission at the source
+/// base), and each half hands over the one direction it is.
 ///
 /// The permission and the directed memory shape are read from the registry's
-/// **own** memory column and not from [`passes::access`]. Those two answers are
-/// not the same question. `passes::access` is an optimisation filter — it says
-/// whether the cell model can fold the row — and it drops every atomic, every
-/// address that model cannot form, and every big-endian row. Asking either the
-/// guard or the directing walk through it makes emission depend on whether a
-/// constant-folding pass understood the row: an O64 load is a complete linear
-/// access even though the four-byte cell model deliberately leaves it alone.
-/// The registry therefore bounds and directs every access here; only the
-/// optimisation passes use their narrower filter. Atomic accesses retain their
-/// separate [`Shape::Atomic`] below.
+/// **own** memory column, apart from [`passes::access`]. Those two answer
+/// different questions. `passes::access` is an optimisation filter (it says
+/// whether the cell model folds the row), and it leaves out every atomic, every
+/// address that model leaves unformed, and every big-endian row. Asking either
+/// the guard or the directing walk through it would make emission depend on
+/// whether a constant-folding pass understood the row: an O64 load is a
+/// complete linear access while the four-byte cell model leaves it alone by
+/// design. The registry therefore bounds and directs every access here; the
+/// optimisation passes alone use their narrower filter. Atomic accesses keep
+/// their separate [`Shape::Atomic`] below.
 ///
-/// The registry's memory column has two shapes and **both** are bounded here.
-/// A fixed-width access states its own byte count; a counted run states none,
-/// because its length arrives in a register. That second shape used to pass
-/// through with `admits_opcode` asked and neither range permission asked at
-/// all, so no guard in this tree could bound where a `memcpy` wrote — the
-/// permission took a byte count and a run had none to give.
-/// `::polytime_core::plugin::Stretch` is that pair closed, and a run is now
-/// handed over as the two registers that are the whole of what it states: the
-/// base its first byte is addressed through and the count carrying how far it
-/// reaches.
+/// The registry's memory column has two shapes and **both** are bounded here. A
+/// fixed-width access states its own byte count; a counted run states none,
+/// because its length arrives in a register. `::polytime_core::plugin::Stretch`
+/// covers both, and a run is handed over as the two registers that are the
+/// whole of what it states: the base its first byte is addressed through and
+/// the count carrying how far it reaches, so a guard bounds where a `memcpy`
+/// writes.
 ///
 /// Which register is which is the row's own operand schema and is resolved
-/// here rather than by the guard. Both counted-run schemas name the written
-/// base at slot zero and the count at slot two; slot one is a **source
-/// address** where the row copies and a **fill value** where it fills, which
-/// `Run::fill` is what tells apart. So a copy asks the write permission at its
-/// destination and the read permission at its source, and a fill asks the
-/// write permission alone — asking a read at a fill's slot one would be
-/// bounding an address the row does not have.
+/// here, ahead of the guard. Both counted-run schemas name the written base at
+/// slot zero and the count at slot two; slot one is a **source address** where
+/// the row copies and a **fill value** where it fills, which `Run::fill` tells
+/// apart. So a copy asks the write permission at its destination and the read
+/// permission at its source, and a fill asks the write permission alone,
+/// because a fill's slot one is a value, apart from an address.
 fn shape_of<G>(named: &Shaping<'_, G>) -> Result<Shape>
 where
     G: Guard + ?Sized,
@@ -1417,10 +1372,9 @@ where
 /// `placed` says where every record of the program went and `here` which
 /// machine this one is being directed into, which together are the whole of
 /// what a call needs: a callee on this machine is entered directly, and one
-/// anywhere else (another machine, or nowhere because it is interpreted)
-/// becomes the seam directive instead. A caller with one machine hands an empty
-/// `placed`, and every call is direct, which is what a program that is never
-/// spread does.
+/// anywhere else (another machine, or the interpreter) becomes the seam
+/// directive. A caller with one machine hands an empty `placed`, and every call
+/// is direct, which is what a program on one machine does.
 ///
 /// It is read here rather than decided here on purpose. Which machine a body
 /// belongs on is a [`::polytime_core::placement::Placement`]'s answer, and a
@@ -1432,7 +1386,7 @@ where
 )]
 pub fn direct<M, G>(named: Directing<'_, '_, M, G>) -> Result<u32>
 where
-    M: Machine + ?Sized,
+    M: Emitter + ?Sized,
     G: Guard + ?Sized,
 {
     let Directing {
@@ -1760,7 +1714,7 @@ where
                     rows::issue(rows::Directing {
                         machine,
                         issued: &Issue {
-                            opcode: TABLE_ARM_TEST,
+                            opcode: TABLE_ARM_COMPARE,
                             aux: value,
                             wide: None,
                             target: Some(named(steps::program_target(
@@ -1948,14 +1902,14 @@ fn floating_indexed_adjacent(
 /// field's name.
 pub struct Directing<'a, 'p, M, G>
 where
-    M: Machine + ?Sized,
+    M: Emitter + ?Sized,
     G: Guard + ?Sized,
 {
     /// Every body of the program, and the arenas they name.
     pub bodies: &'a Bodies,
     /// The body being walked.
     pub body: &'a Body,
-    /// What decides which of its steps may be lowered at all.
+    /// What decides which of its steps are lowered.
     pub plugin: &'a G,
     /// The machine each surviving step is directed into.
     pub machine: &'p mut M,
@@ -1965,16 +1919,14 @@ where
     pub placed: &'a [Placed],
     /// Which member of the placement this machine is.
     pub here: usize,
-    /// Whether the walk names the cell each step may read out of a host
-    /// register.
+    /// Whether the walk names the cell each step reads out of a host register.
     ///
-    /// Carried on the call and not read from the environment here, because
-    /// the policy that decides this is the same one every pass was given and
-    /// a walk reading its own would be a second policy to keep in step. Off,
-    /// every step is still directed [`None`] — the directive is said at every
-    /// step in both arms, and only what it says differs.
+    /// Carried on the call, because the policy that decides this is the same
+    /// one every pass is given, so the walk and the passes read one policy.
+    /// Off, every step is still directed [`None`]: the directive is said at
+    /// every step in both arms, and what it says alone differs.
     pub forwarding: bool,
-    /// Whether a permission may span more than the one pair of steps.
+    /// Whether a permission spans more than the one pair of steps.
     ///
     /// The narrow permission is the one this walk has always given: the step
     /// directed last wrote the cell and the step directed next reads it, with
@@ -1988,20 +1940,20 @@ where
     /// Whether a comparison whose forwarded cell is its second source is
     /// directed as the row that reads that source first.
     ///
-    /// A second bool beside [`Self::forwarding`] and not folded into it,
-    /// because the two are separable and one of them is not a permission:
-    /// naming a cell leaves the directed row alone and a machine may decline
-    /// it, while turning one changes which row the guest is written as. Off,
-    /// no row is turned, which is the arm a measurement of this is taken
-    /// against.
+    /// A second bool beside [`Self::forwarding`], because the two are
+    /// separable and one of them changes the row: naming a cell leaves the
+    /// directed row alone and a machine is free to decline it, while
+    /// turning one changes which row the guest is written as. Off, every
+    /// row stays as written, which is the arm a measurement of this is
+    /// taken against.
     pub turning: bool,
     /// Whether the row that ends a body is read as a reader of a folded cell.
     ///
     /// Carried beside the three above for the reason they are carried: what a
-    /// walk does is the policy's to decide and not the walk's to read out of
-    /// the environment. On, a folded row is spread wherever the scan for the
-    /// next reader of its cell reaches the bottom of the body, which is the
-    /// arm every earlier measurement of the folded row was taken against.
+    /// walk does is the policy's to decide. On, a folded row is spread
+    /// wherever the scan for the next reader of its cell reaches the
+    /// bottom of the body, which is the arm every measurement of the
+    /// folded row is taken against.
     pub ending: bool,
 }
 
@@ -2020,7 +1972,8 @@ where
     pub requested: Attributes,
 }
 
-/// Whether one shape hands the register file to a reader this walk cannot see.
+/// Whether one shape hands the register file to a reader outside this walk's
+/// sight.
 ///
 /// A shape named here is answered with every register read and none written,
 /// so nothing before it is ever called dead. Over-approximating costs one
@@ -2035,35 +1988,31 @@ where
 ///   registers a stopped body's caller is entitled to read.
 /// * [`Shape::Stopped`] ends a body the same way a trap does.
 /// * [`Shape::Call`], [`Shape::CallIndirect`] and [`Shape::HostCall`] leave the
-///   body. What the entered side reads is its own business and no part of this
-///   plan, so the file is current before every one of them. Narrowing the first
-///   of the three is measured and reverted: `Call1` through `Call4` name the
-///   registers the entered side is handed, and answering a call with those
-///   alone took 2,826 file stores out of the image, took the write-back of
-///   guest register 2 out of the filling loop of `.guest.record.4912`, and made
-///   `malloc-0-uninit-1000-x` 4.9% *slower* against a band of 0.07%. The two
-///   hot bodies of that work were the same or smaller and one of them byte for
-///   byte identical, absolute image placement was measured at 0.12% and 0.37%
-///   on two arms carrying identical bodies, and the front-end and translation
-///   miss rates did not separate the arms. So the stores are not the cost and
-///   removing them is not the win; whatever pays for them is not named yet.
+///   body. What the entered side reads is its own business, outside this plan,
+///   so the file is current before every one of them. Narrowing the first of
+///   the three to the registers `Call1` through `Call4` name took 2,826 file
+///   stores out of the image and made `malloc-0-uninit-1000-x` 4.9% *slower*
+///   against a band of 0.07%, with the two hot bodies the same size or smaller
+///   and one of them byte for byte identical; image placement measured at 0.12%
+///   and 0.37% on two arms carrying identical bodies, and the front-end and
+///   translation miss rates stayed level across the arms. So the stores stay,
+///   and the cost lies elsewhere.
 /// * [`Shape::FrameOpen`] and [`Shape::FrameClose`] move the callee-saved bank
 ///   between the file and the frame. The set they move is carried as a bit set
-///   the machine expands, so naming it here would be a second statement of a
-///   layout only the machine holds.
-/// * [`Shape::Table`] transfers to arms this walk would have to resolve one by
-///   one. Every other transfer is resolved below; a table is left out because
-///   nothing measured yet reaches one.
+///   the machine expands, so the machine states that layout once.
+/// * [`Shape::Table`] transfers to arms this walk would resolve one by one.
+///   Every other transfer is resolved below; a table stays whole because the
+///   measured guests reach zero tables.
 /// * [`Shape::Atomic`], [`Shape::Fence`], [`Shape::MultiplyWide`] and
-///   [`Shape::AddWide`] name registers in slots whose direction this walk has
-///   no separate statement of. Each is one reading of `banks` away from being
+///   [`Shape::AddWide`] name registers in slots whose direction this walk
+///   states in one place alone. Each is one reading of `banks` away from being
 ///   named exactly.
 ///
-/// The five dedicated host rows do not surrender the whole file. Their named
-/// operand structs state every guest register they read and write, so
-/// [`traffic`] can answer them exactly. They still answer `true` from
-/// [`hands_over`], because the native call they become may clobber a host
-/// register holding a forwarded cell.
+/// The five dedicated host rows keep the rest of the file. Their named operand
+/// structs state every guest register they read and write, so [`traffic`]
+/// answers them exactly. They still answer `true` from [`hands_over`], because
+/// the native call they become clobbers host registers that hold forwarded
+/// cells.
 const fn surrenders(shape: &Shape) -> bool {
     match shape {
         Shape::AddWide
@@ -2109,34 +2058,32 @@ const fn surrenders(shape: &Shape) -> bool {
     }
 }
 
-/// Whether one shape puts a host register beyond what the machine can read
-/// back.
+/// Whether one shape puts a host register beyond what the machine reads back.
 ///
-/// [`surrenders`]'s question asked for the **permission** and not for the
-/// liveness, and the two are not one question. Liveness asks what a later
-/// reader may still name, and over-approximating there costs a write-back and
-/// nothing else. This asks whether a value standing in a host register can
-/// still be standing there after the shape has been emitted, and the answer
-/// is decided by *who wrote the instructions in between*.
+/// [`surrenders`]'s question asked for the **permission**, apart from the
+/// liveness, and the two are separate questions. Liveness asks what a later
+/// reader still names, and over-approximating there costs a write-back alone.
+/// This asks whether a value standing in a host register still stands there
+/// after the shape is emitted, and the answer is decided by *who wrote the
+/// instructions in between*.
 ///
-/// Every member here writes instructions this emitter did not: a call and a
-/// computed call and a host operation enter a body whose registers are its
-/// own, a return and a trap and a stop end the body, a table transfers to
-/// arms this walk resolves one at a time, and the four wide and indivisible
-/// shapes name slots whose direction this walk has no statement of.
+/// Every member here writes instructions outside this emitter: a call and a
+/// computed call and a host operation enter a body whose registers are its own,
+/// a return and a trap and a stop end the body, a table transfers to arms this
+/// walk resolves one at a time, and the four wide and indivisible shapes name
+/// slots whose direction this walk states in one place alone.
 ///
-/// **The two frame shapes are not among them, and that is the whole of what
-/// this question exists to say.** A frame directive is spelled by this
-/// emitter, in this emission, out of the same assembler: it moves the stack
-/// pointer and, where its word names one, carries the callee-saved bank
-/// between the file and the frame. Every instruction it becomes is a byte the
-/// machine wrote and can read back, and the machine does read them —
-/// `Ending::Accumulator` where one wrote the register the value stands in,
-/// `Ending::Stored` where one wrote another cell of the file out of a
-/// register, `Ending::Cell` where the very cell was written again. So a
-/// permission that spans a frame directive is a permission the machine closes
-/// itself the moment the directive touches what it stands on, and the walk
-/// naming it costs nothing where it does not hold.
+/// **The two frame shapes stand outside them, and that is the whole of what
+/// this question exists to say.** A frame directive is spelled by this emitter,
+/// in this emission, out of the same assembler: it moves the stack pointer and,
+/// where its word names one, carries the callee-saved bank between the file and
+/// the frame. Every instruction it becomes is a byte the machine wrote and
+/// reads back, and the machine does read them: `Ending::Accumulator` where one
+/// wrote the register the value stands in, `Ending::Stored` where one wrote
+/// another cell of the file out of a register, `Ending::Cell` where the very
+/// cell was written again. So a permission that spans a frame directive is a
+/// permission the machine closes itself the moment the directive touches what
+/// it stands on, and the walk naming it costs zero where it fails to hold.
 ///
 /// What the walk still owes across one is the cell it writes, and that is
 /// [`passes::writes_cell`]'s answer: the stack pointer, and only where the
@@ -2194,20 +2141,20 @@ const fn hands_over(shape: &Shape) -> bool {
 /// Whether one shape is the last thing the body runs.
 ///
 /// A subset of [`hands_over`] and asked apart from it, because the two say
-/// different things to a walk deciding whether a value has to stay in a host
-/// register. A call hands the file to instructions this emitter did not write
-/// **and then the body goes on**, so a cell it may have read has to be
-/// readable out of the file *and* the register the body carries it in. A
-/// return, a trap and a stop end the body: there is no later reader in it
-/// to hand a permission to, and the caller reads the file itself — which the
-/// narrow row wrote, because writing memory is the whole of what it does.
+/// different things to a walk deciding whether a value stays in a host
+/// register. A call hands the file to instructions outside this emitter **and
+/// then the body goes on**, so a cell it reads stays readable out of the file
+/// *and* the register the body carries it in. A return, a trap and a stop end
+/// the body: the body holds zero later readers to hand a permission to, and the
+/// caller reads the file itself, which the narrow row wrote, because writing
+/// memory is the whole of what it does.
 ///
 /// So a scan looking for the next reader of a cell stops here and finds none,
-/// where reading this as a hand-over found one at the bottom of every body
-/// and spread every folded row of a leaf. `Dlmalloc::malloc` calls nothing at
-/// all and `Dlmalloc::free`'s one call is a division-by-zero panic that does
-/// not return, so for the two bodies the allocating cases spend their time in
-/// this is the only clause that ever fired.
+/// where reading this as a hand-over would find one at the bottom of every body
+/// and spread every folded row of a leaf. `Dlmalloc::malloc` calls zero bodies
+/// and `Dlmalloc::free`'s one call is a division-by-zero panic that leaves for
+/// good, so for the two bodies the allocating cases spend their time in, this
+/// is the clause that fires.
 const fn ends_a_body(shape: &Shape) -> bool {
     match shape {
         Shape::Stopped | Shape::Return | Shape::Trap => true,
@@ -2259,12 +2206,11 @@ const fn ends_a_body(shape: &Shape) -> bool {
 /// such a step, and answering zero here keeps the shift inside the width
 /// whatever order the two run in.
 ///
-/// Every bank is named and there is no `_` arm. [`Bank`] is the registry's
-/// enum, not this crate's, and a file added to it would fall to a catch-all
-/// here answering "no integer bit" — which is the right answer for a fourth
-/// file and the wrong one the day the registry splits the integer file in
-/// two. Named, that day is a compile error rather than a register cache
-/// quietly holding half of what it should.
+/// Every bank is named, with zero `_` arms. [`Bank`] is the registry's enum,
+/// and a file added to it would fall to a catch-all here answering "zero
+/// integer bits", which is right for a fourth file and wrong the day the
+/// registry splits the integer file in two. Named, that day is a compile error,
+/// and the register cache holds every bit it should.
 #[inline]
 fn integer_bit(named: &Slot<'_>) -> u32 {
     let &Slot {
@@ -2288,12 +2234,10 @@ fn integer_bit(named: &Slot<'_>) -> u32 {
 
 /// Which integer registers one step reads and which it writes.
 ///
-/// Named fields and not a pair of `u32`. Both halves are bit sets over the
-/// same file, so nothing about the types tells them apart, and every caller
-/// read them by position — two of them as `.0` and `.1`, which is the
-/// positional read at its plainest. A caller taking the writes for the reads
-/// builds a liveness set that says a register the step overwrote is still
-/// carrying its old value, and no compiler anywhere says a word.
+/// Named fields in place of a pair of `u32`. Both halves are bit sets over the
+/// same file, so the names are what tell them apart: a caller taking the writes
+/// for the reads would build a liveness set that says a register the step
+/// overwrote still carries its old value, so each half is read by its name.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Traffic {
     /// The registers the step reads.
@@ -2320,9 +2264,8 @@ struct Naming<'a> {
 
 /// One slot of one step, held against the file it must name a register in.
 ///
-/// [`integer_bit`] took the naming and the slot side by side, and the slot is
-/// the third `usize` in a row through this file. Named, a caller cannot hand
-/// the file width where the slot index belongs.
+/// [`integer_bit`] takes the naming and the slot as named fields, so a caller
+/// hands the file width and the slot index each to its own field.
 #[derive(Copy, Clone, Debug)]
 struct Slot<'a> {
     /// The step and the width of the file its registers are held against.
@@ -2370,9 +2313,9 @@ struct Carrying<'a> {
 
 /// One plan, and the file width every answer over it is computed against.
 ///
-/// The three things every pass over a directed plan reads. They stood as three
-/// bare parameters in nine functions here, and the width is a `usize` beside a
-/// slice whose length is also a count of steps.
+/// The three things every pass over a directed plan reads, held by name,
+/// because the width is a `usize` beside a slice whose length is also a count
+/// of steps.
 #[derive(Copy, Clone, Debug)]
 struct Walking<'a> {
     /// Every body of the program, and the arenas they name.
@@ -2385,12 +2328,11 @@ struct Walking<'a> {
 
 /// The plan [`liveness`] runs over, and the two sets it fills.
 ///
-/// `arriving` and `leaving` are both `&mut Vec<u32>` and stood adjacent in the
-/// parameter list, which is the one shape in this crate that no compiler
-/// anywhere stops: a call with the two the other way round hands every later
-/// reader the set live *after* a step where the set live *before* it belongs,
-/// and a machine writes back registers nothing reads while dropping ones the
-/// next step needs. Named, that call cannot be written.
+/// `arriving` and `leaving` are both `&mut Vec<u32>`, so each is named: a call
+/// with the two the other way round would hand every later reader the set live
+/// *after* a step where the set live *before* it belongs, and a machine would
+/// write back unread registers while dropping ones the next step needs. Named,
+/// each set lands in its own field.
 struct Liveness<'a, 'p> {
     /// The plan the sets are computed over.
     walking: Walking<'a>,
@@ -2415,23 +2357,22 @@ struct Permitting<'a, 'p> {
     /// The plan the answer is computed over.
     walking: Walking<'a>,
     /// Whether more than one edge arrives at each step, as [`arrivals`]
-    /// answered. A cell cannot travel into a step another edge also reaches,
-    /// because that edge carries its own file.
+    /// answered. A cell travels into a step reached by one edge alone, because
+    /// every other edge carries its own file.
     joined: &'a [bool],
     /// Whether any cell is named at all. Off, every position answers nothing,
     /// which is the arm a measurement against this walk is taken against.
     naming: bool,
-    /// Whether a permission may span more than the one pair of steps.
+    /// Whether a permission spans more than the one pair of steps.
     ///
-    /// A second flag beside [`Self::naming`] and not a widening of it, because
-    /// the two are separately measurable: the narrow arm is the permission
-    /// this walk has always given, and this says whether the walk also names
-    /// the runs [`Standing::UntilCarrierWritten`] spans. Off, every
-    /// permission named is [`Standing::ThroughNextStep`], which is exactly
-    /// what a machine standing where it stood before the lifetime was carried
-    /// is handed.
+    /// A second flag beside [`Self::naming`], because the two are separately
+    /// measurable: the narrow arm is the base permission this walk gives, and
+    /// this says whether the walk also names the runs
+    /// [`Standing::UntilCarrierWritten`] spans. Off, every permission named is
+    /// [`Standing::ThroughNextStep`], which is exactly what a machine reading
+    /// the narrow permission alone is handed.
     widening: bool,
-    /// Filled with the cell each step may read out of a host register, and how
+    /// Filled with the cell each step reads out of a host register, and how
     /// far the permission to read it reaches.
     forwarded: &'p mut Vec<Option<Forwarding>>,
 }
@@ -2460,9 +2401,9 @@ struct Spanning<'a> {
 struct Turning<'a, 'p> {
     /// The plan the answer is computed over.
     walking: Walking<'a>,
-    /// The cell each step may read out of a host register, as [`forwarding`]
-    /// answered. A position naming none is asked nothing: there is no
-    /// permission there for an exchange to move.
+    /// The cell each step reads out of a host register, as [`forwarding`]
+    /// answered. A position naming none is passed by: an exchange there moves
+    /// zero permissions.
     forwarded: &'a [Option<Forwarding>],
     /// Whether any row is turned at all. Off, every position answers nothing,
     /// which is the arm a measurement against this walk is taken against.
@@ -2475,20 +2416,20 @@ struct Turning<'a, 'p> {
 
 /// One comparison directed with its two sources exchanged.
 ///
-/// The slots travel with the row because they are not the same two for the
-/// two shapes that answer here: a comparison writes its answer into a
-/// register and names its sources in the two slots behind it, and a branch
-/// writes nothing and names them in the first two. Deriving them at the site
-/// that swaps would be that statement written a second time, and the second
-/// statement is the one that is short by whichever layout the registry gains
-/// next.
+/// The slots travel with the row because the two shapes that answer here use
+/// two different pairs: a comparison writes its answer into a register and
+/// names its sources in the two slots behind it, and a branch writes zero
+/// registers and names them in the first two. Deriving them at the site that
+/// swaps would state that a second time, and a second statement falls short by
+/// whichever layout the registry gains next.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Turned {
-    /// The row that states the same test reading the other source first.
+    /// The row that states the same comparison reading the other source first.
     ///
-    /// [`::polyasm_format::compose::reversed_form`]'s answer and never a
-    /// negation: the test is unmoved and only which source is read first
-    /// changes, so the landing the step named is the landing this row takes.
+    /// [`::polyasm_format::compose::reversed_form`]'s answer, apart from a
+    /// negation: the comparison stays and which source is read first alone
+    /// changes, so the landing the step named is the landing this row
+    /// takes.
     opcode: Opcode,
     /// The schema slot the row reads its first source out of.
     first: usize,
@@ -2535,18 +2476,19 @@ struct Preceding<'a, 'p> {
     /// The surviving steps of one body, in the order the record spells them.
     plan: &'a [(u32, Shape)],
     /// Filled with the positions each position is reached from. The record's
-    /// own entry is not among them, and position zero is stopped outright
-    /// rather than carrying a caller's edge nothing here can read.
+    /// own entry stays out of them, and position zero is stopped outright,
+    /// because a caller's edge arrives there carrying a file outside this
+    /// walk's sight.
     reached: &'p mut Vec<Vec<usize>>,
 }
 
 /// One landing, the edges that arrive at it, and the cell they are asked to
 /// agree about.
 ///
-/// Held together because the question is about the relation between them and
-/// not about any one: `cell` is what the position *before* the landing left
-/// in a host register, and the whole of what this asks is whether every other
-/// way in leaves the same value in the same place.
+/// Held together because the question is about the relation between them:
+/// `cell` is what the position *before* the landing left in a host register,
+/// and the whole of what this asks is whether every other way in leaves the
+/// same value in the same place.
 struct Agreeing<'a> {
     /// Every body of the program, and the arenas they name.
     bodies: &'a Bodies,
@@ -2584,9 +2526,9 @@ struct Running<'a> {
 
 /// The plan [`arrivals`] runs over, and what it fills.
 ///
-/// No width, because nothing here reads one: whether more than one edge
-/// reaches a step is a fact about the plan's transfers and not about the file
-/// a machine carries.
+/// Width-free, because this reads zero widths: whether more than one edge
+/// reaches a step is a fact about the plan's transfers, apart from the file a
+/// machine carries.
 struct Arrivals<'a, 'p> {
     /// Every body of the program, and the arenas they name.
     bodies: &'a Bodies,
@@ -2625,27 +2567,27 @@ struct Censusing<'a> {
     resident: &'a [Seat],
     /// How many host registers the record's steps demand at once.
     touched: u32,
-    /// Whether one cell of this record's frame may be held in a register.
+    /// Whether one cell of this record's frame is held in a register.
     promoted: bool,
 }
 
 /// The step that wrote one register last, and the row it spells.
 ///
-/// # Why the last writer and not the first
+/// # Why the last writer
 ///
 /// [`residents`] already carries the *first* writer of every register, and
 /// that is the answer to a different question: whether a landing or a call
 /// stands after a register is first written is what says whether a seat
 /// crosses a road. Folding an address needs the other end of the same walk.
 ///
-/// A machine folding the address arithmetic of a linear-memory access into
-/// one instruction's index removes an addition and adds nothing — unless the
-/// register it indexes by was itself read out of memory by the row just
+/// A machine folding the address arithmetic of a linear-memory access into one
+/// instruction's index removes an addition and adds zero instructions, unless
+/// the register it indexes by was itself read out of memory by the row just
 /// before, in which case the fold puts that load in the address's dependency
 /// chain and the fold that pays on a standing register loses on a freshly
-/// loaded one. That is not a fact about the access, about its opcode or
-/// about its width; it is a fact about the row that last wrote its base, and
-/// only a walk that has passed that row can state it.
+/// loaded one. That is a fact about the row that last wrote its base, apart
+/// from the access, its opcode or its width, and a walk that has passed that
+/// row is the one that states it.
 ///
 /// The position travels beside the opcode because the two answer different
 /// halves. The opcode says whether the value was loaded; the position says
@@ -2661,13 +2603,12 @@ struct Written {
 
 /// One record's walk, and where the answer it fills per position goes.
 ///
-/// The plan and the file width travel as [`Walking`] does everywhere else,
-/// and the vector is the one thing [`residents`] fills that is not a seat:
-/// whether each planned step forms its address out of a register a load
-/// wrote. It is filled by the very walk that offers the seats rather than by
-/// a pass of its own, because the answer is a reading of the writer the walk
-/// has already passed, and a second walk would be a second description of the
-/// same order.
+/// The plan and the file width travel as [`Walking`] does everywhere else, and
+/// the vector is the one thing [`residents`] fills apart from the seats:
+/// whether each planned step forms its address out of a register a load wrote.
+/// It is filled by the very walk that offers the seats, because the answer is a
+/// reading of the writer the walk has passed, and a second walk would be a
+/// second description of the same order.
 struct Residing<'a, 'p> {
     /// The plan the seats are computed over, and the file they name.
     walking: Walking<'a>,
@@ -2681,7 +2622,7 @@ struct Residing<'a, 'p> {
 struct Promoting<'a, 'p> {
     /// The plan the answer is computed over.
     walking: Walking<'a>,
-    /// Filled with whether each step addresses a cell the walk proved.
+    /// Filled with whether each step addresses a cell the walk established.
     at_cell: &'p mut Vec<bool>,
 }
 
@@ -2718,7 +2659,7 @@ struct Reaching<'a, 'p> {
     indices: &'a [u32],
     /// The positions the walk starts from.
     from: &'a [usize],
-    /// A position the walk may not pass through, where there is one.
+    /// A position the walk stops at, where there is one.
     blocked: Option<usize>,
     /// Marked at every position the walk reached.
     seen: &'p mut Vec<bool>,
@@ -2742,8 +2683,8 @@ struct Settling<'a, 'p> {
 ///
 /// The directions are the ones the emission below acts on, read off the same
 /// shapes: whatever slot a shape hands a machine as the register it writes is
-/// the slot named as written here. A shape [`surrenders`] answers for is never
-/// asked.
+/// the slot named as written here. A shape [`surrenders`] answers for stays out
+/// of this question.
 ///
 /// Every shape is named and there is no `_` arm. A catch-all here answered
 /// `(EVERY_REGISTER, 0)`, and the half of that which is safe is the reading
@@ -2894,7 +2835,7 @@ fn traffic(named: &Moving<'_>) -> Traffic {
     }
 }
 
-/// Answers which registers a later step may still read, position by position.
+/// Answers which registers a later step still reads, position by position.
 ///
 /// `into` answers what is live where a step is arrived at, which is what a
 /// landing's write-back owes its predecessors. `out` answers what is live
@@ -3050,77 +2991,38 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
     Ok(())
 }
 
-/// Answers, position by position, whether a step sits on a chain some loop
-/// carries around its own back edge.
-///
-/// Two additions that compute the same number are not the same instruction to
-/// this host. A three-operand form spells the sum without the copy that a
-/// two-operand one needs ahead of it, so it is one instruction where the pair
-/// was two; it is also longer in latency and narrower in the ports it issues
-/// on, while the copy it removes is the kind this host's renamer answers
-/// without executing. Which of the two is cheaper is therefore not a property
-/// of the addition at all. It is a property of what the addition's answer is
-/// waited on by: a sum whose own operand is the previous turn's sum is a
-/// distance every turn of the loop pays, and a sum nothing waits a turn for is
-/// paid for in instructions alone.
-///
-/// So the question this answers is which sums the loop waits a turn for. A
-/// register a loop *carries* is one that is live where the loop is arrived at
-/// and written somewhere inside it: the turn reads what the previous turn
-/// left, which is the definition of going round. A step whose written register
-/// is carried and whose read registers include a carried one is a link of that
-/// cycle. A step that reads a carried register and writes one nothing reads
-/// next turn hangs off the cycle rather than sitting on it, and a step that
-/// writes a carried register out of nothing carried begins the value afresh
-/// every turn; neither is waited on.
-///
-/// A back edge is an edge to a position at or before the one it leaves, which
-/// this plan's own numbering makes exact: [`plan`] holds the surviving steps
-/// in the order the record spells them and [`successors`] answers a transfer
-/// in that same numbering, so an edge that does not go forward is an edge that
-/// goes round. The span between the two ends is taken as the loop, which names
-/// more positions than the loop holds wherever a body sits between the header
-/// and the back edge without being reached from it. Every such position only
-/// adds registers to the carried set, and a register wrongly carried only
-/// moves a step onto a chain, which is the answer the machine had before this
-/// walk existed.
-///
-/// A width this walk cannot spell one bit per register for answers every
-/// position chained, which leaves the machine exactly where it was.
 /// Answers, for each planned position, the cell the step directed before it
 /// wrote and this step reads.
 ///
 /// The machine chose a host register for that write and stored it into the
-/// file; the read that follows is a load of an address whose contents are
-/// already in that register. Naming the cell is a permission to skip the
-/// load. It is never an instruction to skip the store, which is
-/// [`Machine::live`]'s question and not this one.
+/// file; the read that follows is a load of an address whose contents stand
+/// in that register. Naming the cell is a permission to skip the load. The
+/// store stays, which is [`Machine::live`]'s question.
 ///
 /// # Every position is answered
 ///
 /// The vector is filled to the plan's length and [`None`] is written as often
-/// as a cell is, because a machine may hold this in one field and read it
-/// back at the next step with no clearing of its own. A pass that spoke only
+/// as a cell is, because a machine holds this in one field and reads it back
+/// at the next step, clearing it by this answer alone. A pass that spoke only
 /// where something forwards would leave the last cell standing over every
 /// step after it, and the machine would answer a load out of a host register
 /// three steps of arithmetic had since overwritten.
 ///
 /// # What is asked before a cell is named
 ///
-/// Six, and each is stopped separately rather than folded into one condition,
-/// because a reader wanting to know why a position answers nothing reads the
-/// arm and not a conjunction:
+/// Six, and each stops separately in its own arm, so a reader wanting to know
+/// why a position answers `None` reads the arm:
 ///
 /// - **Both positions issue exactly one directive.** A folded position emits
-///   nothing, so the step the machine last saw is somewhere further back and
-///   the two are not adjacent in the instructions at all. A position that emits
-///   two — a materialised constant, a multiply-add — puts a directive between
-///   the write and the read, and the first of the two writes the very register
-///   the step is about to read.
-/// - **The reading position is not landed and not joined, or every edge into it
-///   agrees about the cell.** A landing is a point another edge arrives at
+///   zero, so the step the machine last saw is somewhere further back and the
+///   two stand apart in the instructions. A position that emits two (a
+///   materialised constant, a multiply-add) puts a directive between the write
+///   and the read, and the first of the two writes the very register the step
+///   is about to read.
+/// - **The reading position is free of landings and joins, or every edge into
+///   it agrees about the cell.** A landing is a point another edge arrives at
 ///   carrying its own register file, so a cell named there is a claim about
-///   every one of those edges and not only about the step spelled before it.
+///   every one of those edges, beyond the step spelled before it.
 ///
 ///   **This is where the whole of a measured guest's time is.**
 ///   `wasm-direct-example-polyasm-bench-guest` spends 42.9% of
@@ -3133,24 +3035,24 @@ fn liveness(named: Liveness<'_, '_>) -> Result<()> {
 ///   the fall-through.
 ///
 ///   [`agreeing`] is the question that lets those two in and keeps the rest
-///   out, and what it asks of every edge that is not the fall-through is
-///   stated there.
-/// - **Neither position hands the file to somebody else.** [`surrenders`] names
-///   those, and the list is the same one the liveness walk reads: a call, a
-///   computed call, a host operation, a return, a trap and a stop all leave the
-///   body, and a stop and a trap do not even spell the row their step names. A
-///   cell named across one of those is a host register somebody else's code has
-///   written since.
-/// - **The writing step does not transfer.** Where it does, the position after
+///   out, and what it asks of every edge besides the fall-through is stated
+///   there.
+/// - **Both positions keep the file to this body.** [`surrenders`] names the
+///   ones that hand it over, and the list is the same one the liveness walk
+///   reads: a call, a computed call, a host operation, a return, a trap and a
+///   stop all leave the body, and a stop and a trap leave the row their step
+///   names unspelled. A cell named across one of those is a host register
+///   somebody else's code has written since.
+/// - **The writing step stays in line.** Where it transfers, the position after
 ///   it is reached by falling through and also by whatever the transfer names,
-///   and the cell holds on one path only.
-/// - **The writing step names exactly one cell, and not a vector one.** Every
-///   call, frame directive, counted run and atomic reaches cells no operand of
-///   theirs names, and those answer nothing rather than a guess; a vector cell
-///   is stopped for a different reason, which [`passes::writes_cell`] states.
+///   and the cell holds on one path alone.
+/// - **The writing step names exactly one cell, of a scalar file.** Every call,
+///   frame directive, counted run and atomic reaches cells outside their
+///   operands, and those answer `None` in place of a guess; a vector cell is
+///   stopped for a different reason, which [`passes::writes_cell`] states.
 /// - **The reading step reads that cell.** Bank and number both, for the reason
-///   [`Forwarded`] carries the bank: a comparison over numbers alone answers
-///   *equal* for a float cell named against an integer store.
+///   [`Forwarded`] carries the bank: a comparison over numbers alone would
+///   answer *equal* for a float cell named against an integer store.
 fn forwarding(named: Permitting<'_, '_>) -> Result<()> {
     let Permitting {
         walking: Walking { bodies, plan, .. },
@@ -3324,16 +3226,16 @@ struct Arriving<'a> {
     computed: &'a [Forwarded],
 }
 
-/// Answers the cell one step reads that no step of its record computes.
+/// Answers the cell one step reads that every step of its record leaves
+/// uncomputed.
 ///
-/// **The value that arrives by being loaded.** Both older arms of
-/// [`Standing`] name a window a *write* opened: a step computed the value,
-/// the machine chose a host register to write it out of, and the permission
-/// is to read that register back. A cell nothing in the record writes has no
-/// such window and never had one, so a walk holding only those two arms named
-/// no permission over it at all — and the guest's allocator reads its frame
-/// cell nine hundred and seventeen times in `malloc` and two hundred and
-/// thirty-six times in `free` under exactly that shape.
+/// **The value that arrives by being loaded.** Two arms of [`Standing`] name a
+/// window a *write* opened: a step computed the value, the machine chose a host
+/// register to write it out of, and the permission is to read that register
+/// back. A cell the record leaves unwritten opens its window by the load, and
+/// this arm names that permission: the guest's allocator reads its frame cell
+/// nine hundred and seventeen times in `malloc` and two hundred and thirty-six
+/// times in `free` under exactly that shape.
 ///
 /// The frame directives are left out of the computed set on purpose, and they
 /// are the reason this answers anything. They *do* write the cell —
@@ -3344,30 +3246,29 @@ struct Arriving<'a> {
 /// opens nothing. Counting them as computing the cell would say the record
 /// produces a value it only ever moves.
 ///
-/// # What the walk owes here, and what it does not
+/// # What the walk owes here
 ///
-/// It owes that no step of the record writes the cell out of a register the
-/// permission would then be read against, which is the set above. It does
-/// **not** owe the *run* between the load and the read: a call, a return, a
-/// stop and a spelling the machine cannot read back all arrive as
+/// It owes that every step of the record leaves the cell unwritten out of the
+/// register the permission is read against, which is the set above. The *run*
+/// between the load and the read is the machine's: a call, a return, a stop and
+/// a spelling the machine leaves unreadable all arrive as
 /// [`::polytime_core::machine::Overwritten::Parted`], and `Forwarding::stands`
-/// declines every one of them. That is the arm's own statement and not a
-/// leniency taken here: a permission named where the window has ended is
-/// stopped by the contract at the step that asks.
+/// declines every one of them. That is the arm's own statement: a permission
+/// named where the window has ended is stopped by the window rule at the step
+/// that asks.
 ///
-/// A landing is stopped all the same, and by the walk rather than by the
-/// machine. Not for safety — the machine ends a window at one too — but
-/// because a cell named at a landing is a different claim with a different
-/// count: it says the value stands in a host register on **every** edge in,
-/// and the arm that makes that claim is [`agreeing`], whose population is
-/// held to a bound beside this crate. A permission named here at a landing
-/// would be counted against that bound and would move it without the claim
-/// having been made.
+/// A landing is stopped all the same, and by the walk, ahead of the machine.
+/// The machine ends a window at one too; the walk stops it because a cell named
+/// at a landing is a different claim with a different count: it says the value
+/// stands in a host register on **every** edge in, and the arm that makes that
+/// claim is [`agreeing`], whose population is held to a bound beside this
+/// crate. A permission named here at a landing would be counted against that
+/// bound and move it without the claim being made.
 ///
-/// The lowest slot answers, so the cell named is the same one whichever order
-/// a row spells its operands in. The destination is skipped where the walk can
-/// name it, for [`passes::reads_cell`]'s reason: a row naming its own
-/// destination at slot zero is writing that cell and not reading it.
+/// The lowest slot answers, so the cell named is the same one whichever order a
+/// row spells its operands in. The destination is skipped where the walk names
+/// it, for [`passes::reads_cell`]'s reason: a row naming its own destination at
+/// slot zero is writing that cell.
 ///
 /// The integer file alone. A forwarded cell is a value one host register
 /// holds, and the register cache that takes this permission reads the integer
@@ -3392,32 +3293,30 @@ fn arriving(named: &Arriving<'_>) -> Option<Forwarded> {
         .find(|cell| !computed.contains(cell))
 }
 
-/// Answers the last position one written cell may still be read out of a host
+/// Answers the last position one written cell is still read out of a host
 /// register at, where that is further along than the step directed next.
 ///
 /// The run starts at the position after the writer and stops at the first
-/// position that cannot be crossed. Every position of it owes what
-/// [`Emitter::forwarded`] lists of a permission that spans more than one
-/// pair, and each is asked here:
+/// position that ends it. Every position of it owes what [`Emitter::forwarded`]
+/// lists of a permission that spans more than one pair, and each is asked here:
 ///
 /// - **It issues exactly one directive**, for [`forwarding`]'s reason: a
-///   position that emits two puts a directive the walk cannot see between the
-///   steps the machine is being asked about.
-/// - **It hands the file to nobody else.** [`surrenders`] names those, and a
-///   run crossing one is a host register somebody else's code has written
-///   since.
-/// - **It is not landed and not joined.** Another edge arriving anywhere in the
-///   run carries its own file, and what the machine holds on the way in is not
-///   what it holds on the way round.
-/// - **The walk can name what it writes.** A step whose write answers neither a
-///   cell nor nothing writes registers no operand of it names, and a run
-///   crossing one is a claim about a file the walk did not read.
+///   position that emits two puts a directive outside the walk's sight between
+///   the steps the machine is being asked about.
+/// - **It keeps the file to this body.** [`surrenders`] names the ones that
+///   hand it over, and a run crossing one is a host register somebody else's
+///   code has written since.
+/// - **It is free of landings and joins.** Another edge arriving anywhere in
+///   the run carries its own file, and what the machine holds on the way in
+///   differs from what it holds on the way round.
+/// - **The walk names what it writes.** A step whose write answers neither a
+///   cell nor the empty set writes registers outside its operands, and a run
+///   crossing one is a claim about a file the walk left unread.
 ///
-/// The run also stops **after** the first position that writes the cell
-/// itself: past that the value in the file is the new one and the host
-/// register holds the old. That position may still read the cell — a step
-/// that adds to a counter reads it and writes it — so it is the run's last
-/// position rather than the one before it.
+/// The run also stops **after** the first position that writes the cell itself:
+/// past that the value in the file is the new one and the host register holds
+/// the old. That position still reads the cell at times (a step that adds to a
+/// counter reads it and writes it), so it is the run's last position.
 ///
 /// [`None`] where no position of the run reads the cell, and where the only
 /// one that does is the step directed next: the first is a permission nothing
@@ -3486,46 +3385,46 @@ fn sources(named: &Sourced<'_>) -> bool {
 /// Answers, for every planned position, the row it is directed as instead of
 /// its own.
 ///
-/// # Why a comparison and not every row
+/// # Why a comparison
 ///
-/// The permission [`forwarding`] names reaches **one** operand. A machine
-/// holds the host register the step before wrote the cell out of and the
-/// place that register is still the one it wrote is the first time this row
-/// reads the file; every later read of the row has instructions of that same
-/// row standing in front of it. So a comparison whose forwarded cell is its
-/// *second* source pays the reload the permission exists to close, and the
-/// permission is spent on a read that cannot take it.
+/// The permission [`forwarding`] names reaches **one** operand. A machine holds
+/// the host register the step before wrote the cell out of, and the place that
+/// register is still the one it wrote is the first time this row reads the
+/// file; every later read of the row has instructions of that same row standing
+/// in front of it. So a comparison whose forwarded cell is its *second* source
+/// pays the reload the permission exists to close, and the permission is spent
+/// on a read past its reach.
 ///
-/// The registry states the row that performs the same test reading the other
-/// source first, and directing that row with the two sources exchanged puts
-/// the cell where the permission reaches. Forty rows answer, of which the
-/// eight equality spellings answer themselves — an equality read the other
-/// way round is the same row — and that is exactly the set this may turn.
+/// The registry states the row that performs the same comparison reading the
+/// other source first, and directing that row with the two sources exchanged
+/// puts the cell where the permission reaches. Forty rows answer, of which the
+/// eight equality spellings answer themselves (an equality read the other way
+/// round is the same row), and that is exactly the set this turns.
 ///
 /// # What is asked before a row is turned
 ///
-/// * **A cell is named here at all**, because there is otherwise nothing for
-///   the exchange to move.
+/// * **A cell is named here**, because the exchange moves that cell and nothing
+///   else.
 /// * **The step is directed as its own row.** [`Shape::Binary`] and
 ///   [`Shape::Branch`] are the two shapes that hand a machine the step's own
 ///   opcode and the step's own registers; every other shape spells a row this
-///   walk chose, and turning the step's opcode would leave the spelled row
-///   untouched and the registers exchanged under it.
+///   walk chose, and turning the step's opcode would leave the spelled row as
+///   it is and the registers exchanged under it.
 /// * **The registry names a reversal**, which is what stops the immediate forms
 ///   and the stepped branches: those read one source out of the file and one
-///   out of their own bytes, and there is no second source to bring forward.
-/// * **The cell does not already stand in the first source**, because the
-///   permission reaches it where it stands and an exchange would carry it away.
+///   out of their own bytes, so a single source comes from the file.
+/// * **The cell stands outside the first source**, because the permission
+///   reaches it where it stands and an exchange would carry it away.
 /// * **The cell stands in the second source.** A cell read at neither is a
-///   destination the step writes, and a turn there moves nothing.
+///   destination the step writes, and a turn there moves zero cells.
 ///
-/// # What this is not
+/// # How this differs from an inverse
 ///
-/// It is not [`::polyasm_format::transfer::inverse`]. That one branches
-/// exactly where the row does not; this one keeps the test and changes which
-/// source is read first. `BrIfXslt32` negates to `BrIfXsgteq32` and reverses
-/// to `BrIfXsgt32`, and a walk that reached for the negation would direct a
-/// body that runs and takes the other way round.
+/// It stands apart from [`::polyasm_format::transfer::inverse`]. That one
+/// branches exactly where the row falls through; this one keeps the comparison
+/// and changes which source is read first. `BrIfXslt32` negates to
+/// `BrIfXsgteq32` and reverses to `BrIfXsgt32`, and a walk that reached for the
+/// negation would direct a body that runs and takes the other way round.
 fn turning(named: Turning<'_, '_>) -> Result<()> {
     let Turning {
         walking: Walking { bodies, plan, .. },
@@ -3585,10 +3484,10 @@ fn turning(named: Turning<'_, '_>) -> Result<()> {
 
 /// Answers one step's registers with the two sources a turn names exchanged.
 ///
-/// Every slot the turn does not name is left where it stands. A comparison
+/// Every slot the turn leaves unnamed stays where it stands. A comparison
 /// writes its answer into the slot in front of its two sources and a turn is
 /// about the sources alone, so a destination carried across is the same
-/// register the step named — and a walk that moved it would write the guest's
+/// register the step named, and a walk that moved it would write the guest's
 /// answer into whichever register the comparison happened to read.
 fn exchanged(
     named: &Exchanging<'_>,
@@ -3626,17 +3525,17 @@ fn exchanged(
 
 /// Answers, for every planned position, which positions reach it.
 ///
-/// One forward sweep over the plan, pushing the position being left onto
-/// every position it reaches. [`arrivals`] is the same sweep counting instead
-/// of keeping, and everything it says about the exactness of the count holds
-/// here of the list: every transfer this backend plans names a step of the
-/// same record, and a shape whose target could not be resolved belongs to a
-/// body this backend already stops at.
+/// One forward sweep over the plan, pushing the position being left onto every
+/// position it reaches. [`arrivals`] is the same sweep counting in place of
+/// keeping, and everything it says about the exactness of the count holds here
+/// of the list: every transfer this backend plans names a step of the same
+/// record, and a shape whose target stays unresolved belongs to a body this
+/// backend stops at.
 ///
-/// The record's own entry is not pushed anywhere. A caller's edge arrives at
-/// position zero carrying a file this walk never saw, and the one reader of
-/// this stops position zero outright rather than reading an empty list as
-/// "nothing arrives here".
+/// The record's own entry stays off every list. A caller's edge arrives at
+/// position zero carrying a file outside this walk's sight, and the one reader
+/// of this stops position zero outright, apart from reading an empty list as
+/// "zero arrivals here".
 fn preceding(named: Preceding<'_, '_>) -> Result<()> {
     let Preceding {
         bodies,
@@ -3671,27 +3570,26 @@ fn preceding(named: Preceding<'_, '_>) -> Result<()> {
 /// Answers whether every edge into one landing leaves the same cell in the
 /// same host register.
 ///
-/// The fall-through edge is the machine's own question and not this one. It
-/// wrote the cell out of a host register one instruction ago and it knows
-/// which register that was, so it is asked nothing here beyond what
-/// [`forwarding`] already asked of the step spelled before the landing.
+/// The fall-through edge is the machine's own question. The machine wrote the
+/// cell out of a host register one instruction ago and knows which register
+/// that was, so this asks of it what [`forwarding`] asked of the step spelled
+/// before the landing, and nothing more.
 ///
 /// Every other edge is this walk's, and it is stopped unless all of the
-/// following hold. Each closes a way the value could be somewhere else by the
-/// time control arrives:
+/// following hold. Each closes a way the value would otherwise stand somewhere
+/// else by the time control arrives:
 ///
-/// - **The landing is not the record's first position.** A caller's edge
-///   arrives there carrying a file this walk never saw.
-/// - **The cell is of the integer file.** It is the only bank a machine reads
-///   this permission for, and it is the only one whose host register this can
-///   reason about at all.
+/// - **The landing is past the record's first position.** A caller's edge
+///   arrives at the first position carrying a file outside this walk's sight.
+/// - **The cell is of the integer file.** It is the one bank a machine reads
+///   this permission for, and the one whose host register this reasons about.
 /// - **The landing's own step writes that same cell.** This is what makes the
 ///   landing the last writer of the cell on every way round: the stretch below
-///   writes nothing, so the value in the host register when control leaves the
-///   back edge is the one the landing itself put there.
+///   writes zero cells, so the value in the host register when control leaves
+///   the back edge is the one the landing itself put there.
 /// - **Every other edge comes from at or after the landing.** An edge from
-///   earlier in the record is a path that never passed the landing's own store,
-///   and what it carries is whatever its own last step left.
+///   earlier in the record is a path that bypassed the landing's own store, and
+///   what it carries is whatever its own last step left.
 /// - **The stretch that edge runs through carries the cell untouched**, which
 ///   is [`running`]'s question.
 fn agreeing(named: Agreeing<'_>) -> Result<bool> {
@@ -3746,34 +3644,34 @@ fn agreeing(named: Agreeing<'_>) -> Result<bool> {
 ///
 /// The stretch is every position after the landing up to and including the
 /// transfer that goes back to it. Control that arrives at the landing along
-/// that edge walked the landing's own step — which wrote the cell — and then
-/// exactly these, so what is asked of them is that none of them can have
-/// written over the value on its way past.
+/// that edge walked the landing's own step (which wrote the cell) and then
+/// exactly these, so what is asked of them is that each leaves the value in
+/// place on its way past.
 ///
-/// - **Each is reached from the position before it and from nowhere else.** A
-///   position some other edge also arrives at is a way into the stretch that
-///   never passed the landing's store, and a position the record's own entry
-///   reaches is another. The list [`preceding`] answers is compared whole
-///   rather than counted, so both are stopped by one reading.
-/// - **None of them writes any cell.** [`passes::writes_no_cell`] and not
-///   "writes some cell other than this one": a machine forms every answer it
-///   writes into the file in a host register first, and that register is the
-///   one this permission is about.
-/// - **None of them hands the file to somebody else**, which is the same
-///   [`surrenders`] the rest of this walk reads.
-/// - **Each is a jump naming no register, or a branch comparing this very cell
-///   against an immediate that fits a doubleword.** This is the narrow part,
-///   and it is narrow because the question underneath it is a machine's: *does
-///   the instruction this becomes write the register the machine forms its
-///   answers in?* A jump with no operands spells one transfer. A branch that
-///   compares a cell against a doubleword immediate spells the comparison
-///   against the cell's own address in the file and reads no value into a
-///   register at all — which is what the five instructions this whole extension
-///   exists for do, and it is why the counter's cell survives the comparison
-///   that stands between its store and the branch. A branch naming a second
-///   register, or one whose immediate is wider than the comparison can spell,
-///   is a value a machine has to form somewhere first, and this stops both
-///   rather than guessing where.
+/// - **Each is reached from the position before it alone.** A position some
+///   other edge also arrives at is a way into the stretch that bypassed the
+///   landing's store, and a position the record's own entry reaches is another.
+///   The list [`preceding`] answers is compared whole, so one reading stops
+///   both.
+/// - **Each writes zero cells.** [`passes::writes_no_cell`], apart from "writes
+///   some cell besides this one": a machine forms every answer it writes into
+///   the file in a host register first, and that register is the one this
+///   permission is about.
+/// - **Each keeps the file to this body**, which is the same [`surrenders`] the
+///   rest of this walk reads.
+/// - **Each is a jump naming zero registers, or a branch comparing this very
+///   cell against an immediate that fits a doubleword.** This is the narrow
+///   part, and it is narrow because the question underneath it is a machine's:
+///   *does the instruction this becomes write the register the machine forms
+///   its answers in?* A jump with zero operands spells one transfer. A branch
+///   that compares a cell against a doubleword immediate spells the comparison
+///   against the cell's own address in the file and reads zero values into a
+///   register, which is what the five instructions this whole extension exists
+///   for do, and it is why the counter's cell survives the comparison that
+///   stands between its store and the branch. A branch naming a second
+///   register, or one whose immediate is wider than the comparison spells, is a
+///   value a machine forms somewhere first, and this stops both in place of
+///   guessing where.
 fn running(named: Running<'_>) -> Result<bool> {
     let Running {
         bodies,
@@ -3880,6 +3778,42 @@ fn running(named: Running<'_>) -> Result<bool> {
     Ok(true)
 }
 
+/// Answers, position by position, whether a step sits on a chain some loop
+/// carries around its own back edge.
+///
+/// Two additions that compute the same number are two different instructions
+/// to this host. A three-operand form spells the sum with zero copies ahead of
+/// it, where a two-operand one needs a copy, so it is one instruction where the
+/// pair is two; it is also longer in latency and narrower in the ports it
+/// issues on, while the copy it removes is the kind this host's renamer
+/// answers at zero execution cost. Which of the two is cheaper is therefore a
+/// property of what the addition's answer is waited on by, apart from the
+/// addition itself: a sum whose own operand is the previous turn's sum is a
+/// distance every turn of the loop pays, and a sum every turn leaves unwaited
+/// is paid for in instructions alone.
+///
+/// So the question this answers is which sums the loop waits a turn for. A
+/// register a loop *carries* is one that is live where the loop is arrived at
+/// and written somewhere inside it: the turn reads what the previous turn
+/// left, which is the definition of going round. A step whose written register
+/// is carried and whose read registers include a carried one is a link of that
+/// cycle. A step that reads a carried register and writes one the next turn
+/// leaves unread hangs off the cycle, and a step that writes a carried
+/// register out of uncarried values begins the value afresh every turn; the
+/// cycle waits on neither.
+///
+/// A back edge is an edge to a position at or before the one it leaves, which
+/// this plan's own numbering makes exact: [`plan`] holds the surviving steps
+/// in the order the record spells them and [`successors`] answers a transfer
+/// in that same numbering, so an edge that stays put or goes back is an edge
+/// that goes round. The span between the two ends is taken as the loop, which
+/// names more positions than the loop holds wherever a body sits between the
+/// header and the back edge outside the loop's reach. Every such position
+/// adds registers to the carried set alone, and a register carried in excess
+/// moves a step onto a chain alone, which is the machine's default answer.
+///
+/// A width wider than one bit per register answers every position chained,
+/// which leaves the machine at its default.
 fn chained(named: Chaining<'_, '_>) -> Result<()> {
     let Chaining {
         walking:
@@ -3979,25 +3913,25 @@ fn chained(named: Chaining<'_, '_>) -> Result<()> {
 /// Answers what one record asks of whatever runs it.
 ///
 /// Every field is read off the steps that survived the passes, so what comes
-/// back describes the body a machine would actually be handed and not the one
-/// the frontend wrote. This is the half of a placement that belongs to the
-/// program; the other half is what each machine says of itself, and only a
-/// [`::polytime_core::placement::Placement`] sees both.
+/// back describes the body a machine would actually be handed, apart from the
+/// one the frontend wrote. This is the half of a placement that belongs to the
+/// program; the other half is what each machine says of itself, and a
+/// [`::polytime_core::placement::Placement`] alone sees both.
 ///
-/// Two of the fields are not read off the steps and they are the two that say
+/// Two of the fields come from beside the steps, and they are the two that say
 /// where an attribute came from. `requested` is what the image claimed, which
-/// is worth nothing on its own (an image is bytes and whoever holds the file
-/// wrote them), and `plugin` answers what something that walked the IR is
-/// prepared to state. A build that assembled no plugin states nothing, so no
-/// machine demanding a condition takes any record, which is why turning checks
-/// off turns offloading off rather than turning verification off.
+/// carries zero weight on its own (an image is bytes and whoever holds the file
+/// wrote them), and `plugin` answers what something that walked the IR states.
+/// A build that assembled zero plugins states the empty set, so every machine
+/// demanding a condition declines every record, which is why turning checks off
+/// turns offloading off along with them.
 ///
 /// Every register file is named where the needs are read. This asked "is any
 /// slot a vector" and then "is any slot a float", which is two answers for
 /// three files: a fourth would have set neither need, and a record wanting a
 /// unit no machine was told about goes to whichever machine takes it. Named,
 /// a file added to the registry is a compile error here. The vector answer
-/// still wins over the float one, which is what the two tests said in the
+/// still wins over the float one, which is what the two checks said in the
 /// order they were written, so nothing about the answer moves.
 ///
 /// The divide need is [`::polyasm_format::fault::fault`]'s answer and no
@@ -4083,23 +4017,22 @@ where
     answer
 }
 
-/// Stops a step naming a register the machine's file does not carry.
+/// Stops a step naming a register outside the machine's file.
 ///
 /// PolyASM names thirty-two registers and a machine says how many ordinary
-/// cells it holds, and nothing before this compared the two. A machine with a
-/// narrower file handed a step that names past its end reaches off the end of
-/// an array whose length is the whole point of `REGISTERS` being on the trait.
-/// The distinguished integer [`STACK_POINTER`] is not an ordinary cell: an
-/// emitter maps it to its machine's frame state, so a narrow file must still
-/// admit it as an address base.
+/// cells it holds, and this compares the two. A machine with a narrower file
+/// handed a step that names past its end would reach off the end of an array
+/// whose length is the whole point of `REGISTERS` being on the trait. The
+/// distinguished integer [`STACK_POINTER`] is apart from the ordinary cells: an
+/// emitter maps it to its machine's frame state, so a narrow file still admits
+/// it as an address base.
 ///
-/// Which slots hold a register is [`Banks`]'s answer and not a count. A
+/// Which slots hold a register is [`Banks`]'s answer, apart from a count. A
 /// `PackedU6` shift keeps its amount in the third slot as a number up to
-/// sixty-three, and the registry says so by leaving that slot unnamed; a check
-/// that read all six slots as registers stopped every one of those shifts for
-/// naming register sixty-three, which no step of them does. An unnamed slot
-/// decodes as zero and is skipped here rather than compared, so the only
-/// numbers this reaches are the ones the format calls registers.
+/// sixty-three, and the registry says so by leaving that slot unnamed, so every
+/// one of those shifts passes. An unnamed slot decodes as zero and is skipped
+/// here, so the numbers this reaches are exactly the ones the format calls
+/// registers.
 fn held<G>(named: &Holding<'_, G>) -> Result<()>
 where
     G: Guard + ?Sized,
@@ -4142,11 +4075,9 @@ where
 
 /// Everything [`held`] reads.
 ///
-/// `registers` and `record` are both plain counts and stood beside one another
-/// as bare parameters, so a call with the two the other way round held the
-/// step's registers against a record number and stopped, or admitted, whatever
-/// that comparison happened to say. Named, neither can arrive where the other
-/// belongs.
+/// `registers` and `record` are both plain counts, so each is named: each
+/// arrives in its own field, and the step's registers are held against the
+/// file's width.
 struct Holding<'a, G>
 where
     G: Guard + ?Sized,
@@ -4157,19 +4088,18 @@ where
     registers: usize,
     /// The record the step belongs to, for a stop to name its site.
     record: u32,
-    /// What is told which step named a register the file has not got.
+    /// What is told which step named a register outside the file.
     plugin: &'a G,
 }
 
 /// The per-step answers every pass over a plan wrote, read at one position.
 ///
 /// Each of these is filled to `plan.len()` by the pass that answers it, so a
-/// position the plan holds is a position every one of them holds. Reading them
-/// through `get` and substituting a value where the answer is missing said the
-/// opposite: it turned a pass that had answered for fewer steps than the plan
-/// carries into a machine directed with `EVERY_REGISTER` live, an unwritten
-/// count of zero, and a step off the chain — six decisions invented at the one
-/// place that could have said the passes and the plan had come apart.
+/// position the plan holds is a position every one of them holds. Each is read
+/// by index, and a mismatch between a pass and the plan is a stop at this one
+/// place, apart from a substituted default: a substituted `EVERY_REGISTER`, an
+/// unwritten count of zero or a step off the chain would be six decisions
+/// invented where the passes and the plan part.
 struct Parallel<'a> {
     /// What is live where each step is arrived at.
     arriving: &'a [u32],
@@ -4179,13 +4109,13 @@ struct Parallel<'a> {
     joined: &'a [bool],
     /// The narrowed register set each landing is counted with.
     narrow: &'a [u32],
-    /// Whether each step addresses a cell the walk proved.
+    /// Whether each step addresses a cell the walk established.
     at_cell: &'a [bool],
     /// Whether each step sits on a chain a loop carries round.
     chained: &'a [bool],
     /// Whether each step's address is formed from a register a load wrote.
     loaded: &'a [bool],
-    /// The cell each step may read out of a host register, where one forwards.
+    /// The cell each step reads out of a host register, where one forwards.
     forwarded: &'a [Option<Forwarding>],
     /// The row each step is directed as instead of its own, where one is.
     turned: &'a [Option<Turned>],
@@ -4209,13 +4139,13 @@ struct Beside {
     joined: bool,
     /// The narrowed register set this landing is counted with.
     narrow: u32,
-    /// Whether this step addresses a cell the walk proved.
+    /// Whether this step addresses a cell the walk established.
     at_cell: bool,
     /// Whether this step sits on a chain a loop carries round.
     chained: bool,
     /// Whether this step's address is formed from a register a load wrote.
     loaded: bool,
-    /// The cell this step may read out of a host register, where one forwards.
+    /// The cell this step reads out of a host register, where one forwards.
     forwarded: Option<Forwarding>,
     /// The row this step is directed as instead of its own, where one is.
     turned: Option<Turned>,
@@ -4259,7 +4189,7 @@ impl Beside {
 /// hand.
 #[derive(Copy, Clone, Debug)]
 pub struct Counting {
-    /// What the machine being counted for can spell.
+    /// What the machine being counted for spells.
     pub capabilities: Capabilities,
     /// How many directives are counted so far.
     pub directives: u32,
@@ -4278,12 +4208,10 @@ pub struct Counting {
 impl Default for Counting {
     /// A counter that has counted nothing, for a machine that spells nothing.
     ///
-    /// Written out rather than derived because the register file is wider
-    /// than the array lengths `Default` is written for. Every field is named,
-    /// which is the whole of why this stands where a `new` did: a caller
-    /// choosing what its counter can spell writes that field and nothing
-    /// else, and the fields it does not write are the ones a counter starts
-    /// empty of.
+    /// Written out by hand because the register file is wider than the array
+    /// lengths `Default` is written for. Every field is named, which is why
+    /// this stands in place of a `new`: a caller choosing what its counter
+    /// spells writes that field alone, and every other field starts empty.
     #[inline]
     fn default() -> Self {
         Self {
@@ -4350,12 +4278,12 @@ impl Environment for Counting {
 
 /// Every row of the registry, counted as one directive.
 ///
-/// The method names are the registry's own spelling behind `emit_`, which is
-/// not snake case and is not meant to be: reading `emit_Xadd32` as the row
-/// `Xadd32` is the one way to read it.
+/// The method names are the registry's own spelling behind `emit_`, outside
+/// snake case by design: reading `emit_Xadd32` as the row `Xadd32` is the one
+/// way to read it.
 #[allow(non_snake_case)]
 impl Emitter for Counting {
-    /// Nothing, because this machine has not been given a selection yet.
+    /// The unit, because this machine holds its selection empty.
     ///
     /// The unit type is the truthful answer while [`Machine::select`] and
     /// [`Machine::finish`] are the stopping defaults: naming a real
@@ -4366,6870 +4294,12 @@ impl Emitter for Counting {
 
     /// The PolyASM register set, because a counter stops nothing.
     ///
-    /// The spec's own width, so counting a walk never declines a step a real
-    /// machine would have taken; a narrower file here would make the count
-    /// depend on this type rather than on the program being counted.
+    /// The spec's own width, so counting a walk admits every step a real
+    /// machine takes; a narrower file here would make the count depend on this
+    /// type in place of the program being counted.
     const REGISTERS: usize = REGISTER_SET_WIDTH;
 
-    #[inline]
-    fn emit_Nop(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Nop<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Ret(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ret<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Call(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Call1(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call1<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Call2(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call2<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Call3(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call3<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Call4(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Call4<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_CallIndirect(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::CallIndirect<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Jump(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Jump<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIf(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIf<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfNot(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfNot<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXeq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXneq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslt32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgt32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::BrIfXsgt32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgteq32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::BrIfXsgteq32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugt32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::BrIfXugt32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugteq32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::BrIfXugteq32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgt64(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::BrIfXsgt64<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgteq64(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::BrIfXsgteq64<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugt64(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::BrIfXugt64<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugteq64(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::BrIfXugteq64<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslteq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXult32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXulteq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXeq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXneq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslt64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslteq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXult64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXulteq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXeq32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq32I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXeq32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq32I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXneq32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq32I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXneq32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq32I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslt32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt32I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslt32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt32I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgt32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt32I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgt32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt32I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslteq32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq32I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslteq32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq32I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgteq32I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq32I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgteq32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq32I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXult32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult32U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXult32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult32U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXulteq32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq32U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXulteq32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq32U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugt32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt32U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugt32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt32U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugteq32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq32U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugteq32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq32U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXeq64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq64I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXeq64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXeq64I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXneq64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq64I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXneq64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXneq64I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslt64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt64I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslt64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslt64I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgt64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt64I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgt64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgt64I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslteq64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq64I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXslteq64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXslteq64I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgteq64I8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq64I8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXsgteq64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXsgteq64I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXult64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult64U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXult64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXult64U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXulteq64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq64U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXulteq64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXulteq64U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugt64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt64U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugt64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugt64U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugteq64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq64U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrIfXugteq64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrIfXugteq64U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BrTable32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BrTable32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XSpill64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XSpill64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XRestore64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XRestore64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmov(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmov<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xzero(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xzero<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xone(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xone<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xconst8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xconst8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xconst16(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xconst16<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xconst32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xconst32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xconst64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xconst64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xadd32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xadd32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xadd32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xadd32U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xadd32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xadd32U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xadd64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xadd64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xadd64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xadd64U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xadd64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xadd64U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmadd32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmadd32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmadd64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmadd64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsub32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xsub32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsub32U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xsub32U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsub32U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xsub32U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsub64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xsub64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsub64U8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xsub64U8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsub64U32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xsub64U32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XMul32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XMul32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmul32S8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmul32S8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmul32S32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmul32S32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XMul64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XMul64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmul64S8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmul64S8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmul64S32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmul64S32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xctz32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xctz32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xctz64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xctz64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xclz32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xclz32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xclz64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xclz64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xpopcnt32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xpopcnt32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xpopcnt64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xpopcnt64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xlowbits32U6(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xlowbits32U6<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xlowbits64U6(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xlowbits64U6<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    /// Adds an unsigned constant into the cell it reads it out of.
-    #[inline]
-    fn emit_Xacc32U32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xacc32U32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    /// Adds an unsigned constant into the whole cell it reads it out of.
-    #[inline]
-    fn emit_Xacc64U32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xacc64U32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    /// Masks the cell it reads it out of with an unsigned constant.
-    #[inline]
-    fn emit_Xand32U32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xand32U32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    /// Masks the whole cell it reads it out of with an unsigned constant.
-    #[inline]
-    fn emit_Xand64U32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xand64U32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XaddBrIfXneq32I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XaddBrIfXneq32I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XaddBrIfXneq64I32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XaddBrIfXneq64I32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xrotl32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xrotl32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xrotl64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xrotl64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xrotr32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xrotr32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xrotr64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xrotr64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshl32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshl32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshr32S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshr32S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshr32U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshr32U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshl64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshl64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshr64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshr64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshr64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshr64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshl32U6(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshl32U6<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshr32SU6(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshr32SU6<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshr32UU6(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshr32UU6<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshl64U6(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshl64U6<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshr64SU6(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshr64SU6<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xshr64UU6(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xshr64UU6<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xneg32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xneg32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xneg64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xneg64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xeq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xeq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xneq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xneq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xslt64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xslt64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xslteq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xslteq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xult64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xult64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xulteq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xulteq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xeq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xeq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xneq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xneq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xslt32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xslt32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsgt32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xsgt32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsgteq32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xsgteq32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xugt32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xugt32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xugteq32(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xugteq32<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsgt64(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xsgt64<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsgteq64(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xsgteq64<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xugt64(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xugt64<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xugteq64(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::Xugteq64<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xslteq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xslteq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xult32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xult32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xulteq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xulteq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8U32O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8U32O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8S32O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8S32O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeU32O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeU32O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeS32O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeS32O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad64LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore8O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore8O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore16LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore16LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore32LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore32LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore64LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8U32Z(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8U32Z<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8S32Z(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8S32Z<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeU32Z(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeU32Z<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeS32Z(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeS32Z<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad64LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore8Z(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore8Z<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore16LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore16LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore32LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore32LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore64LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8U32G32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8U32G32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8S32G32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8S32G32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeU32G32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeU32G32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeS32G32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeS32G32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad64LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore8G32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore8G32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore16LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore16LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore32LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore32LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore64LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8U32G32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8U32G32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8S32G32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8S32G32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeU32G32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeU32G32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeS32G32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeS32G32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeG32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeG32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad64LeG32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64LeG32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore8G32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore8G32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore16LeG32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore16LeG32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore32LeG32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore32LeG32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore64LeG32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64LeG32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PushFrame(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::PushFrame<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PopFrame(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::PopFrame<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PushFrameSave(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::PushFrameSave<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PopFrameRestore(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::PopFrameRestore<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_StackAlloc32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::StackAlloc32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_StackFree32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::StackFree32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Zext8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Zext8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Zext16(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Zext16<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Zext32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Zext32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Sext8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Sext8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Sext16(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Sext16<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Sext32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Sext32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XAbs32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XAbs32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XAbs64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XAbs64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XDiv32S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XDiv32S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XDiv64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XDiv64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XDiv32U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XDiv32U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XDiv64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XDiv64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XRem32S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XRem32S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XRem64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XRem64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XRem32U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XRem32U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XRem64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XRem64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XBand32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XBand32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xband32S8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xband32S8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xband32S32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xband32S32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XBand64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XBand64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xband64S8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xband64S8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xband64S32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xband64S32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XBor32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XBor32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbor32S8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbor32S8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbor32S32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbor32S32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XBor64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XBor64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbor64S8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbor64S8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbor64S32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbor64S32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XBxor32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XBxor32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbxor32S8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbxor32S8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbxor32S32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbxor32S32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XBxor64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XBxor64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbxor64S8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbxor64S8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbxor64S32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbxor64S32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XBnot32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XBnot32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XBnot64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XBnot64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmin32U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmin32U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmin32S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmin32S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmax32U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmax32U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmax32S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmax32S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmin64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmin64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmin64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmin64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmax64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmax64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xmax64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xmax64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XSelect32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XSelect32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XSelect64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XSelect64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Trap(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Trap<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_CallIndirectHost(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::CallIndirectHost<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_EpipeRunHost(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::EpipeRunHost<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_RuntimeWorkRead(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::RuntimeWorkRead<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_RuntimeWorkAbort(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::RuntimeWorkAbort<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_RuntimeWorkWake(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::RuntimeWorkWake<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_RuntimeWorkWakeCurrent(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::RuntimeWorkWakeCurrent<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xpcadd(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xpcadd<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XmovFp(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XmovFp<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XmovLr(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XmovLr<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Bswap16(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Bswap16<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Bswap32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Bswap32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Bswap64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Bswap64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xadd32UoverflowTrap(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xadd32UoverflowTrap<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xadd64UoverflowTrap(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xadd64UoverflowTrap<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XMulHi64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XMulHi64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XMulHi64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XMulHi64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbmask32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbmask32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xbmask64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xbmask64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16BeU32O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16BeU32O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16BeS32O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16BeS32O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32BeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32BeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad64BeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64BeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore16BeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore16BeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore32BeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore32BeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore64BeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64BeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload32BeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload32BeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload64BeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload64BeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore32BeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore32BeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore64BeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore64BeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload32LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload32LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload64LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload64LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore32LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore32LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore64LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore64LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload32LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload32LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload64LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload64LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore32LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore32LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore64LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore64LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload32LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload32LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload64LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload64LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore32LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore32LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore64LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore64LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload32LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload32LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fload64LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fload64LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore32LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore32LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fstore64LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fstore64LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VLoad128O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VLoad128O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Vstore128LeO32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Vstore128LeO32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VLoad128Z(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VLoad128Z<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Vstore128LeZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Vstore128LeZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VLoad128G32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VLoad128G32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Vstore128LeG32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Vstore128LeG32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fmov(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fmov<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Vmov(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Vmov<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BitcastIntFromFloat32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BitcastIntFromFloat32<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BitcastIntFromFloat64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BitcastIntFromFloat64<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BitcastFloatFromInt32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BitcastFloatFromInt32<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_BitcastFloatFromInt64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::BitcastFloatFromInt64<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_FConst32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::FConst32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_FConst64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::FConst64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Feq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Feq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fneq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fneq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Flt32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Flt32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Flteq32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Flteq32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Feq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Feq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fneq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fneq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Flt64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Flt64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Flteq64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Flteq64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_FSelect32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::FSelect32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_FSelect64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::FSelect64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F32FromF64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F32FromF64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F64FromF32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F64FromF32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F32FromX32S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F32FromX32S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F32FromX32U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F32FromX32U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F32FromX64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F32FromX64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F32FromX64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F32FromX64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F64FromX32S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F64FromX32S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F64FromX32U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F64FromX32U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F64FromX64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F64FromX64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F64FromX64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F64FromX64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X32FromF32S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X32FromF32S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X32FromF32U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X32FromF32U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X32FromF64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X32FromF64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X32FromF64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X32FromF64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X64FromF32S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X64FromF32S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X64FromF32U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X64FromF32U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X64FromF64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X64FromF64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X64FromF64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X64FromF64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X32FromF32SSat(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X32FromF32SSat<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X32FromF32USat(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X32FromF32USat<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X32FromF64SSat(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X32FromF64SSat<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X32FromF64USat(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X32FromF64USat<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X64FromF32SSat(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X64FromF32SSat<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X64FromF32USat(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X64FromF32USat<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X64FromF64SSat(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X64FromF64SSat<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_X64FromF64USat(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::X64FromF64USat<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_FCopySign32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::FCopySign32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_FCopySign64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::FCopySign64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fadd32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fadd32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fsub32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fsub32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fmul32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fmul32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fdiv32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fdiv32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fmaximum32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fmaximum32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fminimum32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fminimum32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Ftrunc32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ftrunc32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Ffloor32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ffloor32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fceil32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fceil32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fnearest32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fnearest32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fsqrt32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fsqrt32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fexp32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fexp32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fexp64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fexp64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Flog32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Flog32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Flog64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Flog64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fsin32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fsin32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fsin64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fsin64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fcos32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fcos32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fcos64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fcos64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Ftanh32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ftanh32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Ftanh64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ftanh64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Ferf32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ferf32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Ferf64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ferf64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fround32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fround32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fround64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fround64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fpow32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fpow32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fpow64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fpow64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F32FromF16(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F32FromF16<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F32FromBf16(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F32FromBf16<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F32FromF8E4m3(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F32FromF8E4m3<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F32FromF8E5m2(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F32FromF8E5m2<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F16FromF32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F16FromF32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Bf16FromF32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Bf16FromF32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F8E4m3FromF32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F8E4m3FromF32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_F8E5m2FromF32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::F8E5m2FromF32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fneg32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fneg32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fabs32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fabs32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fadd64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fadd64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fsub64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fsub64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fmul64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fmul64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fdiv64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fdiv64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fmaximum64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fmaximum64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fminimum64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fminimum64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Ftrunc64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ftrunc64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Ffloor64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Ffloor64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fceil64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fceil64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fnearest64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fnearest64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fsqrt64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fsqrt64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fneg64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fneg64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Fabs64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Fabs64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Vconst128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Vconst128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VLoad8x8SZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VLoad8x8SZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VLoad8x8UZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VLoad8x8UZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VLoad16x4LeSZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VLoad16x4LeSZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VLoad16x4LeUZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VLoad16x4LeUZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VLoad32x2LeSZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VLoad32x2LeSZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VLoad32x2LeUZ(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VLoad32x2LeUZ<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XExtractV8x16(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XExtractV8x16<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XExtractV16x8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XExtractV16x8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XExtractV32x4(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XExtractV32x4<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XExtractV64x2(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XExtractV64x2<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_FExtractV32x4(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::FExtractV32x4<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_FExtractV64x2(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::FExtractV64x2<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VInsertX8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VInsertX8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VInsertX16(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VInsertX16<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VInsertX32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VInsertX32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VInsertX64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VInsertX64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VInsertF32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VInsertF32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VInsertF64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VInsertF64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VShuffle(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VShuffle<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xadd128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xadd128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xsub128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xsub128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xwidemul64S(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xwidemul64S<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_Xwidemul64U(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::Xwidemul64U<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI16Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI16Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI32Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI32Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI64Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicLoadI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicLoadI64Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI16Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI16Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI32Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI32Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI64Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicStoreI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicStoreI64Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI8<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicCompareAndSwapI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicCompareAndSwapI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAddI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAddI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI16Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAddI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI16Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAddI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI32Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAddI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI32Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAddI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI64Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAddI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAddI64Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSubI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSubI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI16Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSubI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI16Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSubI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI32Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSubI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI32Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSubI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI64Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSubI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSubI64Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAndI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAndI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI16Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAndI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI16Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAndI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI32Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAndI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI32Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAndI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI64Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicAndI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicAndI64Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicNandI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicNandI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI16Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicNandI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI16Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicNandI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI32Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicNandI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI32Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicNandI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI64Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicNandI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicNandI64Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicOrI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicOrI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI16Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicOrI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI16Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicOrI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI32Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicOrI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI32Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicOrI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI64Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicOrI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicOrI64Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicXorI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicXorI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI16Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicXorI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI16Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicXorI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI32Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicXorI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI32Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicXorI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI64Little<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicXorI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicXorI64Big<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI16Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI32Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI64Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicExchangeI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicExchangeI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMinI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMinI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicSignedMaxI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicSignedMaxI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMinI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMinI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI16Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI16Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI16Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI32Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI32Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI32Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI64Little(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Little<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicUnsignedMaxI64Big(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicUnsignedMaxI64Big<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_AtomicFence(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::AtomicFence<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorSplat8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorSplat8X128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorLoadX128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorLoadX128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorStoreX128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorStoreX128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorCompareEq8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorCompareEq8X128<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorAndX128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorAndX128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorOrX128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorOrX128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorBitmask8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorBitmask8X128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorSwizzle8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorSwizzle8X128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShiftLeft8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShiftLeft8X128<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShiftRightUnsigned8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X128<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShiftRightSigned8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X128<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShuffle8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShuffle8X128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorCompareSlt8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorCompareSlt8X128<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorCompareSlteq8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorCompareSlteq8X128<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorCompareUlt8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorCompareUlt8X128<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorCompareUlteq8X128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorCompareUlteq8X128<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorSplat8X256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorSplat8X256<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorLoadX256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorLoadX256<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorStoreX256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorStoreX256<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorCompareEq8X256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorCompareEq8X256<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorAndX256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorAndX256<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorOrX256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorOrX256<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorBitmask8X256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorBitmask8X256<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorSwizzle8X256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorSwizzle8X256<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShiftLeft8X256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShiftLeft8X256<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShiftRightUnsigned8X256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X256<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShiftRightSigned8X256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X256<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShuffle8X256(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShuffle8X256<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorSplat8X512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorSplat8X512<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorLoadX512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorLoadX512<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorStoreX512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorStoreX512<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorCompareEq8X512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorCompareEq8X512<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorAndX512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorAndX512<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorOrX512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorOrX512<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorBitmask8X512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorBitmask8X512<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorSwizzle8X512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorSwizzle8X512<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShiftLeft8X512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShiftLeft8X512<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShiftRightUnsigned8X512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShiftRightUnsigned8X512<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShiftRightSigned8X512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShiftRightSigned8X512<
-            '_,
-        >,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorShuffle8X512(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorShuffle8X512<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8U32O64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8U32O64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8S32O64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8S32O64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeU32O64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeU32O64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeS32O64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeS32O64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad64LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore8O64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore8O64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore16LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore16LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore32LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore32LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore64LeO64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64LeO64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8U32G64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8U32G64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8S32G64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8S32G64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeU32G64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeU32G64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeS32G64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeS32G64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeG64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeG64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad64LeG64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64LeG64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore8G64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore8G64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore16LeG64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore16LeG64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore32LeG64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore32LeG64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore64LeG64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64LeG64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeS64O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeS64O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeS64Z(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeS64Z<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeS64G32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeS64G32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeS64G32Bne(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeS64G32Bne<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeS64O64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeS64O64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeS64G64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeS64G64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32BeS64O32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32BeS64O32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_VectorXorX128(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::VectorXorX128<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8U32X32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8U32X32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8S32X32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8S32X32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeU32X32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeU32X32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeS32X32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeS32X32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeX32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeX32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad64LeX32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64LeX32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeS64X32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeS64X32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore8X32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore8X32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore16LeX32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore16LeX32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore32LeX32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore32LeX32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore64LeX32(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64LeX32<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8U32X64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8U32X64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad8S32X64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad8S32X64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeU32X64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeU32X64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad16LeS32X64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad16LeS32X64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeX64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeX64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad64LeX64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad64LeX64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XLoad32LeS64X64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XLoad32LeS64X64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore8X64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore8X64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore16LeX64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore16LeX64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore32LeX64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore32LeX64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_XStore64LeX64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::XStore64LeX64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_MemoryCopy(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::MemoryCopy<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_MemoryMove(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::MemoryMove<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_MemorySet(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::MemorySet<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_MemoryCompare(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::MemoryCompare<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_MemoryCopy8(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::MemoryCopy8<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_MemoryCopy64(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::MemoryCopy64<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_DataAddress(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::DataAddress<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_FunctionAddress(
-        &mut self,
-        operands: &::polyasm_format::operands::carried::FunctionAddress<'_>,
-    ) -> Result<()> {
-        let _ = operands;
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
+    ::polyasm_format::opcode_registry!(counted_rows);
 
     #[inline]
     fn open(&mut self, _record: u32) -> Result<()> {
@@ -11246,241 +4316,11 @@ impl Emitter for Counting {
         Ok(self.opened.to_usize())
     }
 
-    #[inline]
-    fn emit_PacketDataLoad8Abs(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Abs<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketDataLoad16BeAbs(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeAbs<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketDataLoad32BeAbs(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeAbs<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketDataLoad8Ind(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad8Ind<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketDataLoad16BeInd(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad16BeInd<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketDataLoad32BeInd(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataLoad32BeInd<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketMacLoad8Abs(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Abs<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketMacLoad16BeAbs(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeAbs<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketMacLoad32BeAbs(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeAbs<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketMacLoad8Ind(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad8Ind<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketMacLoad16BeInd(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad16BeInd<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketMacLoad32BeInd(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketMacLoad32BeInd<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketNetworkLoad8Abs(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Abs<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketNetworkLoad16BeAbs(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeAbs<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketNetworkLoad32BeAbs(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeAbs<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketNetworkLoad8Ind(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad8Ind<
-            '_,
-        >,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketNetworkLoad16BeInd(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad16BeInd<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketNetworkLoad32BeInd(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketNetworkLoad32BeInd<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketDataStart(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataStart<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketDataEnd(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataEnd<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
-    #[inline]
-    fn emit_PacketDataRange(
-        &mut self,
-        _operands: &::polyasm_format::operands::carried::PacketDataRange<'_>,
-    ) -> Result<()> {
-        self.directives = self.directives.saturating_add(1);
-        self.opened = self.opened.saturating_add(1);
-        Ok(())
-    }
-
     /// Stops, because a counter selects no instruction.
     ///
-    /// The walk this counts issues directives and never asks for a selection,
-    /// so nothing reaches here; a body answering a count would say
-    /// instructions come out of a machine that writes none.
+    /// The walk this counts issues directives alone, so a selection stops here;
+    /// a counter answering one would say instructions come out of a machine
+    /// that writes zero bytes.
     #[inline]
     fn select(
         &self,
@@ -11521,15 +4361,15 @@ impl Emitter for Counting {
     }
 }
 
-/// What one guest register holds, wherever a walk can name it.
+/// What one guest register holds, wherever a walk names it.
 ///
-/// Three answers and not a lattice: a walk needs to know which registers form
-/// an address inside the record's own frame, and the only arithmetic that
+/// Three answers, apart from a lattice: a walk needs to know which registers
+/// form an address inside the record's own frame, and the one arithmetic that
 /// forms one is the stack pointer plus a number. Anything else is
-/// [`Known::Nothing`], which is the answer that promotes nothing.
+/// [`Known::Nothing`], which is the answer that promotes zero cells.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Known {
-    /// Nothing this walk can name.
+    /// A value outside this walk's naming.
     Nothing,
     /// This number, and no address.
     Number(i64),
@@ -11540,10 +4380,11 @@ enum Known {
 /// Answers whether one step hands the guest's memory to somebody else.
 ///
 /// A call, a computed call, a generic host operation, an ePipe host run, an
-/// indivisible access and a fence all reach memory this walk cannot name, so a
-/// cell a host register stands for is written back before one and read again
-/// after it. The four runtime work-lifecycle rows reach runtime state but no
-/// guest memory, so each is explicitly answered `false`.
+/// indivisible access and a fence all reach memory outside this walk's naming,
+/// so a cell a host register stands for is written back before one and read
+/// again after it. The four runtime work-lifecycle rows reach runtime state
+/// alone, leaving guest memory as it stands, so each is explicitly answered
+/// `false`.
 const fn foreign(shape: &Shape) -> bool {
     match shape {
         Shape::Atomic
@@ -11591,13 +4432,12 @@ const fn foreign(shape: &Shape) -> bool {
 
 /// One directed step of a plan, held against every body the program carries.
 ///
-/// The two halves a divergence question needs, and neither is derivable from
-/// the other: the step names a record and only the arena knows which body
-/// that record is and which of its steps survived. They are a `&Bodies` and a
-/// [`Directed`] and so cannot be handed over the wrong way round, and they
-/// stand named because the shape has to travel with the step — the answer is
-/// about a *direct* call and nothing else, and a step alone does not say what
-/// the walk directed it as.
+/// The two halves a divergence question needs, each underivable from the other:
+/// the step names a record and the arena alone knows which body that record is
+/// and which of its steps survived. They are a `&Bodies` and a [`Directed`],
+/// two distinct types, and they stand named because the shape travels with the
+/// step: the answer is about a *direct* call alone, and the walk's shape is
+/// what says the step was directed as one.
 #[derive(Copy, Clone, Debug)]
 struct Entering<'a> {
     /// Every body of the program, and the arenas they name.
@@ -11606,32 +4446,31 @@ struct Entering<'a> {
     directed: Directed<'a>,
 }
 
-/// Answers whether the body one step enters can arrive back after it.
+/// Answers whether the body one step enters arrives back after it.
 ///
-/// A call that never comes back cannot hand this record's frame address to
-/// anything this record goes on to do, because this record goes on to do
-/// nothing: every step below the call is unreachable through it, and the cell
-/// a register stands for is written back before the call is entered, so the
-/// callee reads what the body last wrote and whatever it does with the
-/// address afterwards is written into memory nobody here reads again. So a
-/// divergent call is not an escape, and counting it as one is what stopped
-/// two thirds of every record this walk was asked about.
+/// A call that leaves for good hands this record's frame address to zero later
+/// steps of this record, because this record goes on to do nothing: every step
+/// below the call is unreachable through it, and the cell a register stands for
+/// is written back before the call is entered, so the callee reads what the
+/// body last wrote and whatever it does with the address afterwards is written
+/// into memory this record leaves unread. So a divergent call is apart from an
+/// escape, and that keeps two thirds of the records this walk is asked about
+/// open.
 ///
-/// Divergence is read off the callee's own steps and **not** off
-/// [`Body::answers`], which is the count of registers a return occupies and
-/// is `None` wherever the image declared none — a body that returns nothing
-/// and a body that never returns answer that field the same way. What tells
-/// them apart is whether the body spells a return at all, and
-/// [`Opcode::Ret`] is the one row that does:
-/// [`::polyasm_format::transfer::onward`] answers `Leaves` for it by name,
-/// every other row that leaves reaches a target inside its own body, and a body
-/// with no return in it therefore has no road back to its caller.
+/// Divergence is read off the callee's own steps, apart from [`Body::answers`],
+/// which is the count of registers a return occupies and is `None` wherever the
+/// image declared none: a body that returns zero registers and a body that
+/// leaves for good answer that field the same way. What tells them apart is
+/// whether the body spells a return, and [`Opcode::Ret`] is the one row that
+/// does: [`::polyasm_format::transfer::onward`] answers `Leaves` for it by
+/// name, every other row that leaves reaches a target inside its own body, and
+/// a body with zero returns in it holds zero roads back to its caller.
 ///
-/// Every answer this cannot reach is `true`, which is the reading that
-/// escapes: a shape that is not a direct call, a call whose record no body
-/// claims, and a body that kept no live step at all are all answered as
-/// coming back. Only a body that stands there with steps in it and no return
-/// among them is answered as leaving for good.
+/// Every answer outside this reading is `true`, which is the reading that
+/// escapes: a shape apart from a direct call, a call whose record every body
+/// leaves unclaimed, and a body whose steps all died are all answered as coming
+/// back. A body that stands there with steps in it and zero returns among them
+/// alone is answered as leaving for good.
 fn comes_back(named: &Entering<'_>) -> bool {
     let &Entering {
         bodies,
@@ -11662,11 +4501,11 @@ fn comes_back(named: &Entering<'_>) -> bool {
 
 /// Answers the integer registers one step reads, for the escape question.
 ///
-/// Apart from [`traffic`] because that answers `EVERY_REGISTER` wherever it
-/// cannot name a shape's operands, and a set that names every register would
-/// call every frame address escaped. The shapes it cannot name each read a
-/// bounded list, and a frame opening or closing reads the stack pointer
-/// without letting it out, which is why those two answer nothing at all.
+/// Apart from [`traffic`] because that answers `EVERY_REGISTER` wherever a
+/// shape's operands stay unnamed, and a set that names every register would
+/// call every frame address escaped. The shapes it leaves unnamed each read a
+/// bounded list, and a frame opening or closing reads the stack pointer and
+/// keeps it in, which is why those two answer the empty set.
 fn escapes_through(named: &Moving<'_>) -> u32 {
     let &Moving {
         directed: Directed { shape, step },
@@ -11744,27 +4583,25 @@ fn escapes_through(named: &Moving<'_>) -> u32 {
     }
 }
 
-/// Answers the integer registers one step can hand an address through.
+/// Answers the integer registers one step hands an address through.
 ///
 /// [`escapes_through`] answers what a step *reads*, which is the question a
 /// value leaking into arithmetic asks. This one asks something else: which
-/// registers a body entered from here can still see. The two part company at
-/// every call, because `Call1` through `Call4` are a call *and* the moves
-/// before it — the registers they name are the **sources** of those moves,
-/// and what the entered body reads are the destinations, which the
-/// convention fixes at the first
-/// [`::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS`] of the file.
-/// A plain `Call` names no register and moves nothing, which is what a caller
-/// that already placed its arguments in those same registers writes. So the
-/// answer at a call is that window together with whatever the step names
-/// beside it, and it is never the whole file.
+/// registers a body entered from here still sees. The two part company at every
+/// call, because `Call1` through `Call4` are a call *and* the moves before it:
+/// the registers they name are the **sources** of those moves, and what the
+/// entered body reads are the destinations, which the convention fixes at the
+/// first [`::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS`] of the
+/// file. A plain `Call` names zero registers and moves zero values, which is
+/// what a caller writes once it has placed its arguments in those same
+/// registers. So the answer at a call is that window together with whatever the
+/// step names beside it, a bounded part of the file.
 ///
-/// [`INTEGER_ARGUMENT_REGISTERS`] is the bytecode specification's own number
-/// and not this crate's reading of one: a caller and a callee compiled by
-/// different engines place the same argument in the same register, so a body
-/// this walk never sees still reads its arguments there. An argument past the
-/// window arrives as an address in the last register of it, which is inside
-/// the window and answered by it.
+/// [`INTEGER_ARGUMENT_REGISTERS`] is the bytecode specification's own number: a
+/// caller and a callee compiled by different engines place the same argument in
+/// the same register, so a body outside this walk still reads its arguments
+/// there. An argument past the window arrives as an address in the last
+/// register of it, which is inside the window and answered by it.
 ///
 /// What this takes out is the stack pointer. It carries `Known::Stack(0)`
 /// from the frame opening to the end of the body, so an answer that counted
@@ -11774,12 +4611,12 @@ fn escapes_through(named: &Moving<'_>) -> u32 {
 /// where this one ends, so the address it is handed there reaches nothing
 /// this record owns.
 ///
-/// [`Shape::Atomic`] and [`Shape::Fence`] enter no body and hand nothing to
-/// anybody, but neither is placed as an access and both reach memory this
-/// walk has no model of, so every register they could form an address out of
-/// is answered as one they may reach. Every shape that stays inside the body
-/// hands nothing over at all, and the escape a value makes through one of
-/// those is [`escapes_through`]'s answer and not this one's.
+/// [`Shape::Atomic`] and [`Shape::Fence`] enter zero bodies and hand nothing to
+/// anybody, but each stands apart from the placed accesses and both reach
+/// memory outside this walk's model, so every register they form an address out
+/// of is answered as one they reach. Every shape that stays inside the body
+/// hands nothing over, and the escape a value makes through one of those is
+/// [`escapes_through`]'s answer.
 fn hands_an_address(named: &Moving<'_>) -> u32 {
     let &Moving {
         directed: Directed { shape, step },
@@ -11849,12 +4686,11 @@ fn hands_an_address(named: &Moving<'_>) -> u32 {
     }
 }
 
-/// Answers the integer registers one step writes, where the walk can name
-/// them.
+/// Answers the integer registers one step writes, where the walk names them.
 ///
-/// A shape [`foreign`] answers for is left out: what it writes is the
-/// callee's answer, and no promoted access is reachable from one, so nothing
-/// a promotion rests on can read what it left.
+/// A shape [`foreign`] answers for is left out: what it writes is the callee's
+/// answer, and every promoted access stays unreachable from one, so every
+/// promotion rests on values it leaves alone.
 fn writes_of(named: &Moving<'_>) -> u32 {
     let &Moving {
         directed: Directed { shape, step },
@@ -11922,20 +4758,19 @@ fn writes_of(named: &Moving<'_>) -> u32 {
     }
 }
 
-/// Answers which positions one step can reach.
+/// Answers which positions one step reaches.
 ///
-/// The successors are the walk's own, not the guest's: a transfer names a
-/// step index and this answers the position that index was planned at, so a
+/// The successors are the walk's own, apart from the guest's: a transfer names
+/// a step index and this answers the position that index was planned at, so a
 /// reachability question is asked in the same numbering everything else here
 /// uses.
 ///
-/// Every shape is named and there is no `_` arm, for the reason [`traffic`]
-/// has none and a sharper one: a catch-all here says "reaches the next step
-/// and nowhere else", which is the one answer a shape that *transfers* must
-/// not be given. A transferring shape added tomorrow would take that answer
-/// silently, and every set built on top of it — reachability, liveness, the
-/// registers a machine is told it may use — would be built on a graph missing
-/// an edge.
+/// Every shape is named, with zero `_` arms, for the reason [`traffic`] names
+/// every shape and a sharper one: a catch-all here says "reaches the next step
+/// alone", which is the one answer a shape that *transfers* must keep away
+/// from. A transferring shape added later would take that answer silently, and
+/// every set built on top of it (reachability, liveness, the registers a
+/// machine is told it uses) would be built on a graph missing an edge.
 fn successors(named: Successors<'_, '_>) -> Result<()> {
     let Successors {
         bodies,
@@ -12036,18 +4871,17 @@ fn successors(named: Successors<'_, '_>) -> Result<()> {
 /// about one step's shape and its target, and [`successors`] already answers
 /// both.
 ///
-/// A position no edge reaches is answered as reached by one. Zero edges means
-/// the position is unreachable, and code nothing reaches is emitted whatever
-/// is said about it; answering it as joined would cost a write-back in a body
-/// that never runs.
+/// A position zero edges reach is answered as reached by one. Zero edges means
+/// the position is unreachable, and unreachable code is emitted whatever is
+/// said about it; answering it as joined would cost a write-back in a body that
+/// stays idle.
 ///
 /// Every transfer this backend plans names a step of the same record, so the
-/// count is exact rather than a lower bound. A shape whose target this walk
-/// could not resolve contributes no edge, which would make a landing look
-/// less joined than it is, so an unresolved target is stopped rather than
-/// dropped: [`successors`] answers `Shape::Jump` and `Shape::Branch` with no
-/// target only where the plan holds no such step, and that is a body this
-/// backend already stops at.
+/// count is exact. A shape whose target stays unresolved would contribute zero
+/// edges and make a landing look less joined than it is, so an unresolved
+/// target is stopped, apart from dropped: [`successors`] answers `Shape::Jump`
+/// and `Shape::Branch` with zero targets only where the plan lacks such a step,
+/// and that is a body this backend stops at.
 fn arrivals(named: Arrivals<'_, '_>) -> Result<()> {
     let Arrivals {
         bodies,
@@ -12106,20 +4940,19 @@ fn widening(named: &Directed<'_>) -> bool {
 /// position agrees are already counted narrow.
 ///
 /// A machine that holds "this register's upper half is zero" holds it for as
-/// long as it walked every instruction that could have written the register.
-/// At a landing it did not, so the whole set is dropped there, and a machine
-/// that walked no landing yet has counted nothing.
+/// long as it walked every instruction that writes the register. At a landing
+/// another edge brings its own instructions, so the whole set is dropped there,
+/// and a machine that has walked zero landings counts from what it walked.
 ///
-/// This answers what the edges agree on, so the drop takes only what they
-/// disagree about. On `wasm-direct-example-polyasm-bench-guest` that is worth
+/// This answers what the edges agree on, so the drop takes what they disagree
+/// about alone. On `wasm-direct-example-polyasm-bench-guest` that is worth
 /// **exactly zero bytes**: the image emitted with this answer read is
 /// byte-identical to the one emitted without it, across 5,582 records. The
 /// guest's 35,784 truncations whose operand and answer are one host register
-/// are redundant because of the arithmetic *above* them, not because of
-/// anything on the other side of a landing, and the machine reads that off its
-/// own operand size. The zero is kept and not deleted because it is the
-/// measurement: it says the run boundary is not what this guest's truncations
-/// are waiting on.
+/// are redundant because of the arithmetic *above* them, and the machine reads
+/// that off its own operand size. The zero is kept because it is the
+/// measurement: it says the run boundary is outside what this guest's
+/// truncations wait on.
 ///
 /// Each position carries the set every path into it
 /// agrees on: an unreached position takes the first answer that arrives, and a
@@ -12130,11 +4963,11 @@ fn widening(named: &Directed<'_>) -> bool {
 ///
 /// A step [`widening`] names puts its written register in; every other write
 /// takes its register out; and a step that [`surrenders`] the file empties the
-/// set outright, because whoever the file is handed to may write any of it and
-/// this walk has no plan of what they do.
+/// set outright, because whoever the file is handed to writes any of it,
+/// outside this walk's plan.
 ///
-/// A width this walk cannot spell one bit per register for answers the empty
-/// set everywhere, which leaves the machine exactly where it was.
+/// A width wider than one bit per register answers the empty set everywhere,
+/// which leaves the machine at its default.
 fn narrowed(named: Narrowing<'_, '_>) -> Result<()> {
     let Narrowing {
         walking:
@@ -12225,11 +5058,10 @@ fn narrowed(named: Narrowing<'_, '_>) -> Result<()> {
 /// Answers which positions are reachable from a set of starting ones.
 ///
 /// A plain worklist, because a record is a few hundred positions and the
-/// question is asked three times. `blocked` is the position a path may not
-/// pass through, which is what turns reachability into the domination
-/// question a promotion rests on: a definition dominates every use exactly
-/// when no use is reachable from the record's first position without passing
-/// it.
+/// question is asked three times. `blocked` is the position a path stops at,
+/// which is what turns reachability into the domination question a promotion
+/// rests on: a definition dominates every use exactly when every use reachable
+/// from the record's first position passes it.
 fn reaches(named: Reaching<'_, '_>) -> Result<()> {
     let Reaching {
         bodies,
@@ -12288,9 +5120,9 @@ struct Reached {
     position: usize,
     /// The guest register that carries the address.
     ///
-    /// A [`Register`] and not a number: a slot naming no register decoded as
-    /// zero, and an access reached through nothing was answered as an access
-    /// through `R0`.
+    /// A [`Register`]: a slot naming zero registers would decode as zero, and
+    /// an access reached through no register would read as an access through
+    /// `R0`.
     base: Register,
     /// The displacement the access carries.
     displacement: i64,
@@ -12314,25 +5146,19 @@ struct Reached {
 /// because the two readings have to agree; two would be two chances to
 /// disagree.
 ///
-/// **`known` is a file and not a register set.** It is indexed by integer
-/// register, and the slot reading below asks
-/// [`::polyasm_format::bank::banks`] which file each slot names before it
-/// indexes — exactly as [`integer_bit`] does, and for the reason that reading
-/// was the one that survived: a slot naming a vector register, a float
-/// register, or no register at all decodes as a small number that is a
-/// perfectly good index into this array. Without the question, a float move's
-/// second slot answered whatever the *integer* register of that number was
-/// holding, and a one-register row answered integer register zero's value for
-/// a slot it never named.
+/// **`known` is a file, apart from a register set.** It is indexed by integer
+/// register, and the slot reading below asks [`::polyasm_format::bank::banks`]
+/// which file each slot names before it indexes, exactly as [`integer_bit`]
+/// does: a slot naming a vector register, a float register, or zero registers
+/// decodes as a small number that is a perfectly good index into this array, so
+/// the bank is what keeps a float move's second slot and a one-register row's
+/// unnamed slot away from the integer values.
 ///
-/// **Every shape is named and there is no catch-all**, which is
-/// [`traffic`]'s rule and was not this one's. The two answer the same
-/// question from two sides — what a step reads and writes, and what it leaves
-/// behind — and only one of them was arranged so that a shape joining the
-/// enum is a compile error. `Shape::ReturnAddress` is the proof it mattered: a
-/// catch-all here would have taken it silently and answered `Known::Nothing`,
-/// which is the right answer, and nobody would have been asked. The next
-/// shape's right answer will not be the one nothing chose.
+/// **Every shape is named, with zero catch-alls**, which is [`traffic`]'s rule
+/// as well. The two answer the same question from two sides (what a step reads
+/// and writes, and what it leaves behind), and both are arranged so that a
+/// shape joining the enum is a compile error: `Shape::ReturnAddress` reached
+/// this match by name and answers `Known::Nothing` by decision.
 fn carries(named: &Carrying<'_>) -> Known {
     let &Carrying {
         directed: Directed { shape, step },
@@ -12457,24 +5283,24 @@ fn carries(named: &Carrying<'_>) -> Known {
     }
 }
 
-/// Answers what every register holds at every point a record can reach.
+/// Answers what every register holds at every point a record reaches.
 ///
-/// A single sweep down the plan would answer it only where a register is
-/// written once, because a second write it has not read yet would make the
-/// first answer a lie further down. The guest writes the address of its own
-/// local into whichever register was free, over and over, so that restriction
-/// throws away almost every address there is.
+/// A single sweep down the plan would answer it where a register is written
+/// once alone, because a second write it has yet to read would make the first
+/// answer wrong further down. The guest writes the address of its own local
+/// into whichever register is free, over and over, so that restriction would
+/// throw away almost every address there is.
 ///
-/// A fixed point asks instead. Each position carries the answer every path
+/// A fixed point asks in its place. Each position carries the answer every path
 /// into it agrees on: an unreached position takes the first answer that
-/// arrives, and a reached one keeps a register's value where the arriving
-/// path agrees and forgets it where it does not. Forgetting is the only
-/// direction a value moves after the first arrival, so a register changes at
-/// most once per position and the worklist empties.
+/// arrives, and a reached one keeps a register's value where the arriving path
+/// agrees and forgets it where it disagrees. Forgetting is the one direction a
+/// value moves after the first arrival, so a register changes at most once per
+/// position and the worklist empties.
 ///
-/// `visited` answers which positions a path reaches at all. A position no
-/// path reaches executes never, and reading an access off one would promote
-/// on the strength of a step nothing runs.
+/// `visited` answers which positions a path reaches. A position every path
+/// leaves unreached stays idle, and reading an access off one would promote on
+/// the strength of an idle step.
 fn settles(named: Settling<'_, '_>) -> Result<()> {
     let Settling {
         walking:
@@ -12578,18 +5404,17 @@ fn settles(named: Settling<'_, '_>) -> Result<()> {
 /// Answers how many distinct guest registers one record names.
 ///
 /// The union of what [`traffic`] says every step reads and writes, counted
-/// once. It bounds how many host registers a record can usefully hold guest
-/// ones in: a slot standing for a register the record never names holds
-/// nothing, and a machine that buys its widest slots with a save at the head
-/// of a record and a restore at each of its exits pays for those slots
-/// whether or not anything fills them.
+/// once. It bounds how many host registers a record usefully holds guest ones
+/// in: a slot standing for a register the record leaves unnamed holds an idle
+/// value, and a machine that buys its widest slots with a save at the head of a
+/// record and a restore at each of its exits pays for those slots whatever
+/// fills them.
 ///
-/// A step that surrenders the file is left out, exactly as [`residents`]
-/// leaves it out and for the same reason: the set it is answered with is
-/// every register, which is a statement about what a caller may read and not
-/// about what this record names. Leaving it out can only make the answer
-/// smaller, and a smaller answer buys a narrower bank, which is the bank
-/// every record had before there was a wider one to buy.
+/// A step that surrenders the file is left out, exactly as [`residents`] leaves
+/// it out and for the same reason: the set it is answered with is every
+/// register, which is a statement about what a caller reads, apart from what
+/// this record names. Leaving it out keeps the answer small, and a smaller
+/// answer buys a narrower bank, the base bank every record holds.
 fn touching(named: &Walking<'_>) -> Result<u32> {
     let &Walking {
         bodies,
@@ -12618,17 +5443,16 @@ fn touching(named: &Walking<'_>) -> Result<u32> {
 
 /// Says what one record's walk settled, once per record.
 ///
-/// A census and not a decision: nothing here is read back by anything the
-/// walk emits, and the whole of it stands behind the `tracing` feature, which
-/// no measured build carries.
+/// A census, apart from a decision: everything the walk emits reads past it,
+/// and the whole of it stands behind the `tracing` feature, which every
+/// measured build leaves off.
 ///
-/// What it names is the denominator every later claim about this record has
-/// to be held against — how many positions were planned, how many of them
-/// were handed a permission and at which standing, how many were handed none,
-/// what the record offered a machine to keep resident, and whether one cell
-/// of its frame may be held. A count without its denominator has caught this
-/// seat out more than twenty times, and the record's own name travels with it
-/// so a reader names the body the way the guest names it.
+/// What it names is the denominator every later claim about this record is held
+/// against: how many positions were planned, how many of them were handed a
+/// permission and at which standing, how many were handed none, what the record
+/// offered a machine to keep resident, and whether one cell of its frame is
+/// held. A count is read against its denominator, and the record's own name
+/// travels with it so a reader names the body the way the guest names it.
 fn counted(named: &Censusing<'_>) {
     let &Censusing {
         bodies,
@@ -12684,56 +5508,51 @@ fn counted(named: &Censusing<'_>) {
 /// Answers whether one row writes an integer register at less than a word of
 /// the low half.
 ///
-/// # Why the line is drawn under thirty-two and not under sixty-four
+/// # Why the line is drawn under thirty-two
 ///
 /// A cell of the file is eight bytes and a host register is eight bytes, and
 /// the two disagree about what a *partial* write leaves above it. A cell
 /// written at four bytes keeps whatever the earlier write put in the four
 /// above; a host register written at four bytes has them cleared. That
-/// difference is not a fault here, because
-/// [`::polyasm_format::width::Width::Low`] states that a low row's answer is
-/// **filled from a zero above bit thirty-one** — the guest's own meaning of a
-/// thirty-two bit write is that the half above becomes zero, which is exactly
-/// what the register does. A machine spelling such a row against a seated
-/// register is spelling the guest's meaning, not losing it.
+/// difference is harmless here, because [`::polyasm_format::width::Width::Low`]
+/// states that a low row's answer is **filled from a zero above bit
+/// thirty-one**: the guest's own meaning of a thirty-two bit write is that the
+/// half above becomes zero, which is exactly what the register does. A machine
+/// spelling such a row against a seated register spells the guest's meaning.
 ///
 /// Below thirty-two the two part company for real. A row that defines eight
-/// or sixteen bits leaves the rest of the cell holding what was there, and no
-/// register can hold that, so a cell any row writes at those widths is a cell
-/// no register may stand for. This is the whole of the disqualification, and
-/// the seven cells this used to close over — `0x10`, `0x18`, `0x20`, `0x28`,
-/// `0x30`, `0x38` and `0xe8`, together a third of the two hot bodies'
-/// instructions — are written at thirty-two and open.
+/// or sixteen bits leaves the rest of the cell holding what was there, and a
+/// register clears it, so a cell any row writes at those widths stays out of
+/// every seat. This is the whole of the disqualification, and the cells
+/// `0x10`, `0x18`, `0x20`, `0x28`, `0x30`, `0x38` and `0xe8`, together a third
+/// of the two hot bodies' instructions, are written at thirty-two and open.
 ///
 /// [`::polyasm_format::width::seated`] states how many bits a row defines,
 /// folding an extension row, a narrow load, a narrow constant and a low row
 /// of the scalar table into one answer, and the width it carries is compared
-/// against the low half's own. No count of bits is written here.
-/// # What this asked and could not answer
+/// against the low half's own, so the count of bits is the format's.
 ///
-/// It stood in front of the seat filter and no longer does, because the
-/// question it asks is not the question a seat needs answered.
+/// # How a row seats its value
+///
 /// [`::polyasm_format::width::seated`] says how a row **seats the value** it
-/// leaves in a register — the fill it lays above the bits it read — and every
-/// [`::polyasm_format::width::Extension`] it can answer carries a fill, zero
-/// or sign, because `Extension::narrower` is the only constructor and it
-/// takes the signedness as a parameter. There is no reading of that type
-/// meaning *"the bits above hold what was there"*, which is the only thing
-/// that ever disqualified a seat.
+/// leaves in a register (the fill it lays above the bits it read), and every
+/// [`::polyasm_format::width::Extension`] it answers carries a fill, zero or
+/// sign, because `Extension::narrower` is the one constructor and it takes the
+/// signedness as a parameter. So the fill is always stated, and the width
+/// alone decides a seat.
 ///
-/// `Dlmalloc::malloc` is where the difference is worth counting. Its
-/// `narrowed` was `56` — R3, R4 and R5 — and the four steps behind it are
-/// `328804`, `328808`, `328812` and `329376`, every one of them
-/// `XLoad8U32O32`: a byte read from memory, zero filled into a thirty-two bit
-/// answer, which on this host is `movzbl` and clears every bit above the byte
-/// including the half above thirty-two. Not one eight or sixteen bit write
-/// into R4 or R5 stands anywhere in that body. R4 is touched 762 times and R5
-/// 680, the second and third hottest registers the record has, and they were
-/// held out of the seats by a row that defines them completely.
+/// `Dlmalloc::malloc` is where the difference is worth counting. Its narrowed
+/// census names R3, R4 and R5, and the four steps behind it are `328804`,
+/// `328808`, `328812` and `329376`, every one of them `XLoad8U32O32`: a byte
+/// read from memory, zero filled into a thirty-two bit answer, which on this
+/// host is `movzbl` and clears every bit above the byte including the half
+/// above thirty-two. R4 and R5 are written at thirty-two bits or more
+/// throughout that body; R4 is touched 762 times and R5 680, the second and
+/// third hottest registers the record has, and both take seats.
 ///
-/// It stays, and it stays a census: the mask it builds is carried to the
-/// trace beside the steps that built it, so the day a row does write a strict
-/// sub-register the number says so before anything reads it as a permission.
+/// The census stays: the mask it builds is carried to the trace beside the
+/// steps that built it, so a row that writes a strict sub-register shows in
+/// the number before anything reads it as a permission.
 fn writes_narrowly(opcode: Opcode) -> bool {
     ::polyasm_format::width::seated(opcode)
         .is_some_and(|carried| carried.bits() < Width::Low.bits())
@@ -12741,15 +5560,15 @@ fn writes_narrowly(opcode: Opcode) -> bool {
 
 /// Answers whether any row one directed step issues writes narrowly.
 ///
-/// The step's own opcode is not always the row the machine is handed. Four
-/// shapes carry a *different* row in the shape itself — the narrow form an
+/// The step's own opcode differs at times from the row the machine is handed.
+/// Four shapes carry a *different* row in the shape itself (the narrow form an
 /// accumulate is spelled as, the widened form a materialised constant is
-/// spelled as, and the two halves a fused multiply-add becomes — and the
-/// carried row is the one emitted. Asking the step's opcode alone therefore
-/// answers about a row nobody writes: an accumulate spelled wide in the
+/// spelled as, and the two halves a fused multiply-add becomes), and the
+/// carried row is the one emitted. Asking the step's opcode alone would
+/// therefore answer about an unwritten row: an accumulate spelled wide in the
 /// guest and issued as its thirty-two bit narrow form reads whole here and
-/// clears the half above the cell there. Every row the shape can issue is
-/// asked, and one narrow row among them is enough.
+/// clears the half above the cell there. Every row the shape issues is asked,
+/// and one narrow row among them is enough.
 fn issues_a_narrow_write(named: &Directed<'_>) -> bool {
     let &Directed { shape, step } = named;
     if self::writes_narrowly(step.opcode) {
@@ -12807,32 +5626,32 @@ fn issues_a_narrow_write(named: &Directed<'_>) -> bool {
 
 /// Answers whether one shape is the record's own opening or its own ending.
 ///
-/// The two rows that take the frame and give it back, and they are the whole
-/// of the exception a residence makes. Every other write of a cell stands
-/// somewhere a road can arrive at, so a seat has to be dropped at it and read
-/// back after it. These two do not: the opening is the first thing the record
+/// The two rows that take the frame and give it back, and they are the whole of
+/// the exception a residence makes. Every other write of a cell stands
+/// somewhere a road arrives at, so a seat is dropped at it and read back after
+/// it. These two stand at the edges: the opening is the first thing the record
 /// does and the ending the last, so a write at either lies outside every
 /// landing and every call the body carries between them. A machine that reads
 /// its seats where the record opens and writes them back where it ends spells
-/// both of these against the register it already holds, and no road through
-/// the body can see a stale copy — there is no road before the first row or
-/// after the last one.
+/// both of these against the register it holds, and every road through the body
+/// sees the fresh copy, because every road lies between the first row and the
+/// last.
 ///
-/// It is not a nicety. `Dlmalloc::free` writes cell `0xf0` exactly twice and
-/// both writes are these two rows, so counting them made the one cell that
-/// body reads two hundred and thirty-four times look like a cell that
-/// changes, and the body took no seat at all.
+/// This carries real weight. `Dlmalloc::free` writes cell `0xf0` exactly twice
+/// and both writes are these two rows, so counting them would make the one cell
+/// that body reads two hundred and thirty-four times look like a cell that
+/// changes, and the body would take zero seats.
 const fn opens_or_ends_the_record(shape: &Shape) -> bool {
     matches!(shape, Shape::FrameOpen(_) | Shape::FrameClose(_))
 }
 
 /// Answers the register one step forms the address of its access from.
 ///
-/// Nothing for every step that is not an access, and nothing for an access
-/// whose address is a constant: [`passes::access`] directs an offset access
-/// and a zero-based one as the same shape, so the family has to be asked
-/// rather than read off the shape, and a zero-based access has no register
-/// for anything here to be a statement about.
+/// `None` for every step apart from an access, and `None` for an access whose
+/// address is a constant: [`passes::access`] directs an offset access and a
+/// zero-based one as the same shape, so the family is asked of the registry,
+/// and a zero-based access holds zero registers for anything here to be a
+/// statement about.
 ///
 /// The slot is the one [`promotable`] reads for the same purpose, and the
 /// registry's own [`::polyasm_format::cell::touching`] reads the same pair in
@@ -12851,17 +5670,17 @@ fn addressed(named: &Directed<'_>) -> Option<Register> {
 
 /// Answers whether one row's answer came out of the guest's linear memory.
 ///
-/// The registry's own reading and no list of opcodes: a row that carries an
-/// access reading memory is a load whatever it is spelled, and a row that
-/// carries none is not one however much its name looks like one.
+/// The registry's own reading: a row that carries an access reading memory is a
+/// load whatever it is spelled, and a row that carries none stays apart from
+/// the loads whatever its name.
 #[inline]
 fn reads_memory(opcode: Opcode) -> bool {
     ::polyasm_format::access::access(opcode)
         .is_some_and(|access| matches!(access.direction, Direction::Read))
 }
 
-/// Answers the guest registers a machine may keep in host ones for the whole
-/// of this record.
+/// Answers the guest registers a machine keeps in host ones for the whole of
+/// this record.
 ///
 /// The write-back a landing costs is the largest single thing in what this
 /// crate emits, and it is there for one reason: a host register standing for
@@ -12870,56 +5689,52 @@ fn reads_memory(opcode: Opcode) -> bool {
 /// A landing therefore writes the file and empties the cache, and the loop
 /// behind it reads every value it carries back out of memory once a turn.
 ///
-/// A register held for the whole record has no such point. The assignment is
-/// the record's, so every edge into every landing agrees about it by
-/// construction, and that is the fixpoint: not one computed over the edges,
-/// but one made true by holding the placement fixed. What it costs is
-/// a load where the record begins and a write-back wherever the file is
-/// handed to somebody else, which is a call, a host operation, a return and a
-/// trap, and the machine already stands at every one of those.
+/// A register held for the whole record keeps one placement at every point. The
+/// assignment is the record's, so every edge into every landing agrees about it
+/// by construction, and that is the fixpoint: one made true by holding the
+/// placement fixed, apart from one computed over the edges. What it costs is a
+/// load where the record begins and a write-back wherever the file is handed to
+/// somebody else, which is a call, a host operation, a return and a trap, and
+/// the machine stands at every one of those already.
 ///
-/// So the only question left is *which* registers pay for that, and the
-/// answer is the ones a record touches most. A count over the plan answers
-/// it: [`traffic`] names the integer registers each step reads and writes,
-/// and the steps it cannot name are left out of the count rather than
-/// answered as every register, because a step that surrenders the file is one
-/// of the points a resident register is written back at and never a reason to
-/// hold one.
+/// So the one question left is *which* registers pay for that, and the answer
+/// is the ones a record touches most. A count over the plan answers it:
+/// [`traffic`] names the integer registers each step reads and writes, and the
+/// steps it leaves unnamed are left out of the count in place of being answered
+/// as every register, because a step that surrenders the file is one of the
+/// points a resident register is written back at, apart from a reason to hold
+/// one.
 ///
-/// Two things disqualify a record outright. One with no landing carries
-/// nothing around a loop, so residency would buy a write-back it never had.
-/// And an entry is what residency is *paid* for: every one of them writes the
-/// whole bank back and reads it again, which is two instructions per resident
-/// register per entry, so a register has to be touched more than four times
-/// an entry before holding it is cheaper than not. Measuring the weaker
-/// answer, twice an entry, put 25,615 more file reads into the emitted image
-/// than it took out, against 40,831 fewer writes, and grew it by 191,666
-/// bytes: the reads a bank owes at an entry are the whole cost and the count
-/// has to clear them.
+/// Two things disqualify a record outright. One with zero landings carries
+/// nothing around a loop, so residency would buy a write-back alone. And an
+/// entry is what residency is *paid* for: every one of them writes the whole
+/// bank back and reads it again, which is two instructions per resident
+/// register per entry, so a register is touched more than four times an entry
+/// before holding it is cheaper than leaving it. Measuring the weaker answer,
+/// twice an entry, put 25,615 more file reads into the emitted image than it
+/// took out, against 40,831 fewer writes, and grew it by 191,666 bytes: the
+/// reads a bank owes at an entry are the whole cost and the count clears them.
 ///
-/// # A register written narrowly is never offered
+/// # A register written narrowly stays out of every offer
 ///
 /// A cell of the file is one machine word and a register is one machine
 /// register, and the two disagree about exactly one thing: a write of fewer
 /// than sixty-four bits leaves the bits above it holding whatever an earlier
 /// write put in the cell, while the same write into a host register clears
-/// them. So a machine that holds the register authoritative cannot spell a
-/// narrow write of a seated cell at all, and a machine that holds the *cell*
-/// authoritative and the register a copy can — but then every read still
-/// spells the cell and the residence buys nothing. Offering such a register
-/// is therefore offering a machine a choice between stopping the bake and
-/// paying for a copy it cannot use, and this crate is where that offer is
-/// withdrawn.
+/// them. So a machine that holds the register authoritative would misspell a
+/// narrow write of a seated cell, and a machine that holds the *cell*
+/// authoritative and the register a copy still spells every read against the
+/// cell, so the residence buys zero. Offering such a register would offer a
+/// machine a choice between stopping the bake and paying for an idle copy, so
+/// this crate withholds the offer.
 ///
-/// Which rows those are is [`::polyasm_format::width::seated`]'s answer and
-/// no reading of an opcode's name here. That call is the format's one
-/// statement of the four it used to spell separately — an extension row, a
-/// narrow load, a low row of the scalar table and a narrow constant — and it
-/// answers `Some` for every row that leaves fewer than sixty-four defined
-/// bits in an integer register and `None` for every row that defines the
-/// whole of one. A judgement written here instead would be a fifth spelling
-/// of a notion the registry already carries, and it would be the spelling
-/// that goes stale.
+/// Which rows those are is [`::polyasm_format::width::seated`]'s answer,
+/// apart from any reading of an opcode's name here. That call is the format's
+/// one statement of four row kinds (an extension row, a narrow load, a low row
+/// of the scalar table and a narrow constant), and it answers `Some` for every
+/// row that leaves fewer than sixty-four defined bits in an integer register
+/// and `None` for every row that defines the whole of one, so the registry
+/// carries the one spelling of the notion.
 fn residents(named: Residing<'_, '_>) -> Result<(Vec<Seat>, Vec<Seat>)> {
     let Residing {
         walking:
@@ -13243,12 +6058,12 @@ fn residents(named: Residing<'_, '_>) -> Result<(Vec<Seat>, Vec<Seat>)> {
     Ok((seats, floating))
 }
 
-/// Answers the one cell of this record's frame a host register may stand for.
+/// Answers the one cell of this record's frame a host register stands for.
 ///
-/// The whole of the reasoning is here rather than in the machine, because a
-/// machine emits one step at a time and cannot rewind: whether a cell may be
-/// held is a fact about the record as a whole, and it has to be settled
-/// before the first instruction of the body is written.
+/// The whole of the reasoning is here, ahead of the machine, because a machine
+/// emits one step at a time and moves forward alone: whether a cell is held is
+/// a fact about the record as a whole, and it is settled before the first
+/// instruction of the body is written.
 ///
 /// Four things are asked, and every one of them has to answer yes.
 ///
@@ -13259,47 +6074,44 @@ fn residents(named: Residing<'_, '_>) -> Result<(Vec<Seat>, Vec<Seat>)> {
 /// path agrees on, so an access reads the cell exactly where the answer at
 /// its own point says so, whatever the register holds elsewhere.
 ///
-/// Which points those are is what `at_cell` carries out, because the point
-/// and not the register is what the machine has to recognise: the same
-/// register addresses the cell here and something else three steps down.
+/// Which points those are is what `at_cell` carries out, because the point is
+/// what the machine recognises: the same register addresses the cell here and
+/// something else three steps down.
 ///
-/// Nothing derived from the stack pointer may leave. A frame address that
-/// reaches a store's value or any arithmetic beyond the addition that formed
-/// it is an address somebody else may hold, and a cell somebody else may
-/// reach is a cell a register cannot stand for. Where nothing leaves, the
-/// frame this record opened is younger than every pointer that arrived in it,
-/// so no access this walk cannot name can reach it.
+/// Every value derived from the stack pointer stays inside. A frame address
+/// that reaches a store's value or any arithmetic beyond the addition that
+/// formed it is an address somebody else holds, and a cell somebody else
+/// reaches stays out of every register. Where every such value stays inside,
+/// the frame this record opened is younger than every pointer that arrived in
+/// it, so every access that reaches it is one this walk names.
 ///
-/// A call counts the frame addresses the body it enters can still see, which
-/// is [`hands_an_address`]'s answer and not the whole file. Counting every
-/// register that held one was right without reading a convention and cost
-/// the stack pointer at every call: it carries `Known::Stack(0)` from the
-/// frame opening onward, so every record that opened a frame and called
-/// anything at all answered that its frame had escaped. What replaces it
-/// reads one number the bytecode specification states —
-/// [`::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS`], which a
-/// caller and a callee compiled by different engines both have to place
-/// arguments by — so a call that spells no register at all still answers the
-/// window those arguments stand in, and the registers a step names beside it
-/// are added rather than substituted.
+/// A call counts the frame addresses the body it enters still sees, which is
+/// [`hands_an_address`]'s answer, a bounded part of the file. Counting every
+/// register that held one would cost the stack pointer at every call: it
+/// carries `Known::Stack(0)` from the frame opening onward, so every record
+/// that opened a frame and called anything would answer that its frame had
+/// escaped. So the count reads one number the bytecode specification states,
+/// [`::polyasm_format::executable::INTEGER_ARGUMENT_REGISTERS`], which a caller
+/// and a callee compiled by different engines both place arguments by, so a
+/// call that spells zero registers still answers the window those arguments
+/// stand in, and the registers a step names beside it are added to that window.
 ///
-/// What is *not* asked is whether a promoted access is reachable from a call.
-/// The machine writes the cell back before entering one and reads it again
-/// after, so a callee that reads the cell reads what the body last wrote and
-/// one that writes it is seen; the value crosses a call already. What a call
-/// can still do is keep the address, and that is the escape above, not a
-/// reachability question. A frame *close* is a different matter and stays: it
-/// gives the window back to the guest stack, so a cell reached after one is a
-/// cell the record no longer owns.
+/// Whether a promoted access is reachable from a call stays out of this
+/// question. The machine writes the cell back before entering one and reads it
+/// again after, so a callee that reads the cell reads what the body last wrote
+/// and one that writes it is seen; the value crosses a call intact. What a call
+/// still does is keep the address, and that is the escape above. A frame
+/// *close* is a different matter and stays: it gives the window back to the
+/// guest stack, so a cell reached after one is a cell outside the record's
+/// ownership.
 ///
-/// What a frame preserves is *not* asked here. A frame that saves registers
-/// writes them into a window of its own storage, and where that window sits
-/// is the machine's layout and nothing a walk can compute: this one knows the
-/// frame's width and the cell's place in it, and neither says which end the
-/// preserved bank grows from. So the width and the saved set travel down in
-/// [`Promoted`] and the machine answers, which is the same division
-/// `at_cell` already draws between what the walk proves and what the machine
-/// recognises.
+/// What a frame preserves stays out of this question. A frame that saves
+/// registers writes them into a window of its own storage, and where that
+/// window sits is the machine's layout: this walk knows the frame's width and
+/// the cell's place in it, and the machine knows which end the preserved bank
+/// grows from. So the width and the saved set travel down in [`Promoted`] and
+/// the machine answers, which is the same division `at_cell` draws between what
+/// the walk establishes and what the machine recognises.
 fn promotable(named: Promoting<'_, '_>) -> Result<Option<Promoted>> {
     let Promoting { walking, at_cell } = named;
     let Walking {

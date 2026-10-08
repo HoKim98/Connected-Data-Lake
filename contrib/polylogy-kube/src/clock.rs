@@ -2,12 +2,13 @@
 //! object uids from the runtime's random source.
 
 use alloc::{format, string::String};
+use core::fmt::Write;
 
 pub(crate) use crate::consts::clock::ALPHABET;
 use wasm_direct_core::{builtins, result::Result};
 
 /// One instant in Unix milliseconds.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Instant(pub i64);
 
 impl Instant {
@@ -131,7 +132,7 @@ pub async fn uid() -> Result<String> {
         if matches!(index, 4 | 6 | 8 | 10) {
             text.push('-');
         }
-        text.push_str(&format!("{byte:02x}"));
+        let _ = write!(text, "{byte:02x}");
     }
     Ok(text)
 }

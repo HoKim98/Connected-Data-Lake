@@ -24,7 +24,7 @@ cfg_select! {
                 $output
             };
         }
-    },
+    }
     _ => {
         /// Spells what an architecture selection answers: a result, because
         /// a host build has no compiler selection to settle the side.
@@ -33,7 +33,7 @@ cfg_select! {
                 Result<$output>
             };
         }
-    },
+    }
 }
 
 /// A runtime observation of `ticks / clock_hz` seconds.
@@ -98,17 +98,7 @@ where
     /// at compile time: a board record with a zero clock stops the build that
     /// names it rather than reaching a caller who could not repair it.
     pub(super) fn from_compiler(function: F) -> Self {
-        let schedule = const {
-            match NonZeroU64::new(Arch::CLOCK_HZ) {
-                Some(clock_hz) => ClockSchedule {
-                    clock_hz,
-                    cycles: CYCLES,
-                },
-                None => panic!(
-                    "compiler evidence never permits a zero-frequency static clock"
-                ),
-            }
-        };
+        let schedule = const { registered(Arch::CLOCK_HZ, CYCLES) };
         // SAFETY: This constructor is private to the compiler-bound marker
         // whose lang-item obligations prove this exact callable and schedule.
         let property = unsafe { Proof::<StaticClock, Arch>::new_unchecked() };
@@ -318,34 +308,35 @@ where
     RhsArch: StaticClockArchitecture,
 {
     let lhs_is_faster = const {
-        let Some(lhs_clock_hz) = NonZeroU64::new(LhsArch::CLOCK_HZ) else {
-            panic!(
-                "StaticCallable cannot carry a zero-frequency clock schedule"
-            )
-        };
-        let lhs_schedule = ClockSchedule {
-            clock_hz: lhs_clock_hz,
-            cycles: LHS_CYCLES,
-        };
-        let Some(rhs_clock_hz) = NonZeroU64::new(RhsArch::CLOCK_HZ) else {
-            panic!(
-                "StaticCallable cannot carry a zero-frequency clock schedule"
-            )
-        };
-        let rhs_schedule = ClockSchedule {
-            clock_hz: rhs_clock_hz,
-            cycles: RHS_CYCLES,
-        };
-        let Some((ordering, _)) = compare_schedules(lhs_schedule, rhs_schedule)
-        else {
-            panic!("registered static-clock schedules are exact")
-        };
-        matches!(ordering, Ordering::Less | Ordering::Equal)
+        left_is_faster(
+            registered(LhsArch::CLOCK_HZ, LHS_CYCLES),
+            registered(RhsArch::CLOCK_HZ, RHS_CYCLES),
+        )
     };
     if lhs_is_faster {
         (lhs.function)()
     } else {
         (rhs.function)()
+    }
+}
+
+/// Builds the schedule of `cycles` on one registered board clock during const
+/// evaluation, and stops the build on a zero-frequency clock.
+const fn registered(clock_hz: u64, cycles: u64) -> ClockSchedule {
+    match NonZeroU64::new(clock_hz) {
+        Some(clock_hz) => ClockSchedule { clock_hz, cycles },
+        None => panic!("a registered static clock runs at a nonzero frequency"),
+    }
+}
+
+/// Answers whether the left of two registered schedules finishes no later
+/// than the right, during const evaluation.
+const fn left_is_faster(lhs: ClockSchedule, rhs: ClockSchedule) -> bool {
+    match compare_schedules(lhs, rhs) {
+        Some((ordering, _)) => {
+            matches!(ordering, Ordering::Less | Ordering::Equal)
+        }
+        None => panic!("registered static-clock schedules are exact"),
     }
 }
 
@@ -383,25 +374,10 @@ where
     RhsArch: StaticClockArchitecture,
 {
     let lhs_is_faster = const {
-        let Some(lhs_clock_hz) = NonZeroU64::new(LhsArch::CLOCK_HZ) else {
-            panic!("compiler evidence cannot carry a zero-frequency clock")
-        };
-        let lhs_schedule = ClockSchedule {
-            clock_hz: lhs_clock_hz,
-            cycles: LHS_CYCLES,
-        };
-        let Some(rhs_clock_hz) = NonZeroU64::new(RhsArch::CLOCK_HZ) else {
-            panic!("compiler evidence cannot carry a zero-frequency clock")
-        };
-        let rhs_schedule = ClockSchedule {
-            clock_hz: rhs_clock_hz,
-            cycles: RHS_CYCLES,
-        };
-        let Some((ordering, _)) = compare_schedules(lhs_schedule, rhs_schedule)
-        else {
-            panic!("registered static-clock schedules are exact")
-        };
-        matches!(ordering, Ordering::Less | Ordering::Equal)
+        left_is_faster(
+            registered(LhsArch::CLOCK_HZ, LHS_CYCLES),
+            registered(RhsArch::CLOCK_HZ, RHS_CYCLES),
+        )
     };
     if lhs_is_faster { lhs() } else { rhs() }
 }
@@ -442,12 +418,8 @@ where
     Arch: Architecture,
 {
     cfg_select! {
-        target_abi = "polyasm" => {
-            loop {}
-        },
-        _ => {
-            Err(Error::module(ErrorKind::InvalidProof))
-        }
+        target_abi = "polyasm" => loop {},
+        _ => Err(Error::module(ErrorKind::InvalidProof)),
     }
 }
 

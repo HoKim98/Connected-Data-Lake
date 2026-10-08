@@ -19,3 +19,17 @@ pub use crate::consts::{
     NO_REGISTER, NO_RESULT_TYPE, NO_SCOPE_SITE, NO_SOURCE,
     RECORD_FUNCTION_HEADER_BYTES, SOURCE_HEADER_SIZE,
 };
+
+/// The capability bits an `Always` scope report carries.
+///
+/// One bit per lane a body may be lowered onto, the vocabulary both the
+/// compiler's evidence checks and its semantic-graph closure read, so a
+/// capability a source requires and one a body is derived to have are one
+/// number. Every bit lies below [`ALWAYS_CAPABILITY_MASK`].
+pub mod always {
+    pub use crate::consts::always::{
+        ACCELERATOR, CUDA, DPA, EBPF, HARDWARE, LINUX_SAFE, LLVM_BRIDGE,
+        NAMED, NATIVE, P4, POINTER_ACCELERATORS, PTX, RUST, STATIC_CLOCK,
+        STATIC_MEMORY, STATIC_MEMORY_UPPER, VERILOG, WASM, XDP,
+    };
+}

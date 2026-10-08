@@ -5,10 +5,10 @@
 //! flattened in here rather than restated, so two backends in one binary name
 //! the same flag for the same decision. What is left is this backend's alone.
 //!
-//! No ceiling is among them. How many steps a run may take and how deep a
-//! call may go are checks, so they belong to a
-//! [`::polytime_core::plugin::Plugin`], which no measurement assembles; a
-//! backend that carried one would be carrying a check into every run.
+//! Every ceiling stays outside them. How many steps a run takes and how deep a
+//! call goes are checks, so they belong to a
+//! [`::polytime_core::plugin::Plugin`], which a measurement leaves unassembled;
+//! a backend that carried one would carry a check into every run.
 
 extern crate alloc;
 

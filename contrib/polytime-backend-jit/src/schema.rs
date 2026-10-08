@@ -5,27 +5,28 @@
 //! is the three-register form a vector step takes, whether it combines a
 //! register with a constant, whether it is a byte shuffle, whether it carries
 //! a hundred-and-twenty-eight-bit mask, and whether its word is two halves.
-//! Each of them stood as a `matches!` naming the schemas it wanted.
+//! Each of them is asked here, in place of a `matches!` naming the schemas it
+//! wants.
 //!
 //! **A `matches!` over a schema is exactly as silent as a `_` arm.** One falls
-//! to a default and the other falls to `false`, and neither is written down
-//! anywhere a compiler can hold it. That is not an argument: `polyasm-format`
-//! split `Atomic` into `Atomic`, `AtomicLoad` and `AtomicStore`, the
-//! exhaustive `match` in [`crate::analysis::passes`] would not compile until
-//! all three were named, and the `matches!(layout, Atomic)` in
-//! [`crate::walk`] went quietly false and took three of this guest's bodies
-//! out of the count with it — one atomic load and two atomic stores, three
-//! bodies, six directives, and every number matched.
+//! to a default and the other falls to `false`, and a compiler holds neither.
+//! What happened here shows it: `polyasm-format` split `Atomic` into `Atomic`,
+//! `AtomicLoad` and `AtomicStore`, the exhaustive `match` in
+//! [`crate::analysis::passes`] stopped compiling until all three were named,
+//! and the `matches!(layout, Atomic)` in [`crate::walk`] went quietly false and
+//! took three of this guest's bodies out of the count with it: one atomic load
+//! and two atomic stores, three bodies, six directives, and every number
+//! matched.
 //!
 //! So every one of them is asked of [`Schema`], which is one exhaustive
 //! `match` over every variant the registry declares. A schema that splits
 //! breaks this file and nothing else, and it breaks it at compile time rather
 //! than in a count somebody happens to be comparing that day.
 //!
-//! The bank a slot names is **not** here. That is a second column of the
-//! registry and it answers for itself, so a reader wanting both asks this for
-//! the shape and `polyasm_format::bank` for the file, and neither restates
-//! the other.
+//! The bank a slot names lives in a second column of the registry, and that
+//! column answers for itself, so a reader wanting both asks this for the shape
+//! and `polyasm_format::bank` for the file, and each states its own answer
+//! once.
 
 use crate::consts::schema::NOTHING;
 use ::polyasm_format::executable::{Opcode, OperandLayout};
@@ -33,13 +34,11 @@ use ::polyasm_format::executable::{Opcode, OperandLayout};
 /// Which field of a step the constant its row names is read out of.
 ///
 /// A row's constant lives in one of two places on a decoded step, and which
-/// one is the operand schema's answer. It stood as a `match` with a `_` arm
-/// in [`crate::walk::immediate_of`], and that arm said "the immediate field"
-/// for every schema nobody had thought about — including a schema added
-/// afterwards that puts its constant in the auxiliary word, which would have
-/// been read as whatever the immediate field happened to hold. Named here, a
-/// schema that joins the registry has to be placed in the one exhaustive
-/// match this module is.
+/// one is the operand schema's answer. A `match` with a `_` arm would say "the
+/// immediate field" for every unplaced schema, so a schema that puts its
+/// constant in the auxiliary word would read whatever the immediate field held.
+/// Named here, a schema that joins the registry is placed in the one
+/// exhaustive match this module is.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Constant {
     /// The step's own signed immediate field.
@@ -47,9 +46,9 @@ pub enum Constant {
 
     /// The auxiliary word, read as the registry's immediate column says.
     ///
-    /// The column answers signed or unsigned, and a row that answers neither
-    /// is read unsigned, because a word with no sign column is a width and
-    /// not a value that can be negative.
+    /// The column answers signed or unsigned, and a row that answers neither is
+    /// read unsigned, because a word without a sign column is a width, and a
+    /// width is always zero or more.
     Auxiliary,
 
     /// The auxiliary word, read as the six packed bits a shift amount is.
@@ -58,21 +57,20 @@ pub enum Constant {
 
 /// What one operand schema is, as far as this backend's questions of it go.
 ///
-/// A record of answers and not a flag anything branches on: every field is
-/// read by exactly one caller, which asks the question it names and nothing
-/// else. A caller handed the whole record and choosing among its fields would
-/// be the schema match written a second time, inside the caller.
+/// A record of answers, apart from any flag something branches on: every field
+/// is read by exactly one caller, which asks the question it names alone. A
+/// caller handed the whole record and choosing among its fields would be the
+/// schema match written a second time, inside the caller.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Schema {
     /// One register read and another written, with no immediate beside them.
     ///
-    /// The schema alone does not answer it. Seventy-seven rows carry two
-    /// registers and seventy-five of them write the first; `MemoryCopy8` and
+    /// The schema alone leaves it open. Seventy-seven rows carry two registers
+    /// and seventy-five of them write the first; `MemoryCopy8` and
     /// `MemoryCopy64` hold two addresses and write the guest's memory, so
     /// stating the whole schema unary states something false of those two.
-    /// It stood as `true` for all seventy-seven and survived only because
     /// [`crate::walk`] asks the registry's run column first, which is a fact
-    /// about one caller's order and not about the schema.
+    /// about one caller's order, apart from the schema.
     /// [`::polyasm_format::written::writes_a_register`] is the registry's own
     /// answer and is what parts them here.
     pub unary: bool,
@@ -81,10 +79,10 @@ pub struct Schema {
     /// Two registers read and a third written, in either three-register form.
     ///
     /// Both the packed spelling and the plain one, because the difference
-    /// between them is how the wire packs three slots and never what the row
+    /// between them is how the wire packs three slots, apart from what the row
     /// computes. [`Self::three_registers`] is the narrower question a vector
-    /// step asks, and the two are separate fields because a reader wanting
-    /// one must not be handed the other.
+    /// step asks, and the two are separate fields so a reader wanting one
+    /// receives that one.
     pub combines: bool,
     /// A register combined with a constant the row carries.
     pub combines_constant: bool,
@@ -96,70 +94,67 @@ pub struct Schema {
     pub halved_word: bool,
     /// Four registers, three read and the fourth chosen between the two.
     ///
-    /// The select. It shared `FourRegisters` with the fused multiply-add
-    /// until the registry told them apart, and while it did, four opcode
-    /// names stood here saying what the schema now says.
+    /// The select, which the registry tells apart from the fused multiply-add
+    /// by its own schema.
     pub selects: bool,
     /// Four registers, two multiplied and a third added into the fourth.
     ///
-    /// The fused multiply-add, told apart from the select by the registry
-    /// rather than by the two names this crate used to carry.
+    /// The fused multiply-add, told apart from the select by the registry's
+    /// schema.
     pub accumulates: bool,
     /// Two registers multiplied into a pair of registers.
     ///
-    /// The wide multiply, which the registry now tells apart from every other
-    /// four-register form. Two opcode names stood here for it.
+    /// The wide multiply, which the registry tells apart from every other
+    /// four-register form.
     pub wide_multiply: bool,
     /// A register compared against a constant, with a landing beside it.
     ///
     /// The forty branch rows a hand-written inverse table left out, asked as
-    /// the schema they share rather than as the names they are. It is here
-    /// and not written as a `matches!` at the one site that asks it, because
-    /// a `matches!` at that site is the shape this whole file exists to
-    /// stop — including when the person writing it had just proved so.
+    /// the schema they share in place of the names they are. It is here, apart
+    /// from a `matches!` at the one site that asks it, because a `matches!` at
+    /// that site is the shape this whole file exists to stop.
     pub compares_immediate: bool,
     /// The row's operands name a landing: a step of this record, or the
     /// record a direct call enters.
     ///
-    /// Both sources and not one, because the question this answers is
-    /// whether the number may be left unstated, and neither may. Fifty-two
-    /// rows say yes — forty-seven name a step and five name a record — and
-    /// the other four hundred and seventy-six say no.
+    /// Both sources, because the question this answers is whether the number
+    /// is required to be stated, and both require it. Fifty-two rows say
+    /// yes (forty-seven name a step and five name a record), and the other
+    /// four hundred and seventy-six say no.
     ///
     /// It exists because [`::polyasm_format::decode::Fields`] carries one
-    /// plain `u32` for both, so a reader with no landing to give has to hand
-    /// over *some* number. For a row that reads it, any number is a
-    /// destination, and the one nothing chose is step zero of the record —
-    /// which every record has. So a door that cannot resolve a landing has to
-    /// stop, and this is what tells it whether it is about to.
+    /// plain `u32` for both, so a reader with an absent landing hands over
+    /// *some* number. For a row that reads it, every number is a
+    /// destination, and the default one is step zero of the record, which
+    /// every record has. So a door that leaves a landing unresolved stops,
+    /// and this is what tells it whether it is about to.
     ///
     /// **`RegisterDisplacement` reads `(target)` and answers `false` here**,
     /// and that is the one place this and the registry's source column part.
     /// The number that row carries is a **relocated address**: `polytime-core`
-    /// resolves no step index for it and leaves the linked address where the
-    /// linker put it, which is why the schema is its own and not `Target`.
-    /// Answering `true` for it would stop every program that takes a
+    /// resolves zero step indices for it and leaves the linked address where
+    /// the linker put it, which is why the schema is its own, apart from
+    /// `Target`. Answering `true` for it would stop every program that takes a
     /// record's address, and reading its operand as a landing would give it a
     /// transfer to the first step of its own record.
     pub names_a_landing: bool,
     /// The row's trailing operand names a **record** the step enters.
     ///
-    /// The five direct-call schemas and nothing else. It is a narrower
-    /// question than [`Self::names_a_landing`], which nine schemas answer:
-    /// that one asks whether a number may be left unstated, this one asks
-    /// whether the step is an entry, and a reader wanting the second is not
-    /// served by the first.
+    /// The five direct-call schemas alone. It is a narrower question than
+    /// [`Self::names_a_landing`], which nine schemas answer: that one asks
+    /// whether a number is required to be stated, this one asks whether the
+    /// step is an entry, and a reader wanting the second asks this one.
     ///
-    /// It is here rather than as a `matches!` at the site that asks, because
-    /// the site that asks reads the **argument count** off the bank column
-    /// and a schema it failed to name would answer no arguments — a silent
-    /// zero, which is the loss the module note above describes and not a
-    /// stop anybody would see.
+    /// It is here, apart from a `matches!` at the site that asks, because the
+    /// site that asks reads the **argument count** off the bank column and a
+    /// schema left unnamed there would answer zero arguments: a silent zero,
+    /// which is the loss the module note above describes, invisible to every
+    /// stop.
     pub enters_a_record: bool,
     /// Which field of a step this row's constant is read out of.
     ///
-    /// Not a `bool`, because the question has three answers and a pair of
-    /// flags would let a row claim two of them at once.
+    /// A three-valued answer, because the question has three answers and a
+    /// pair of flags would let a row claim two of them at once.
     pub constant: Constant,
 }
 

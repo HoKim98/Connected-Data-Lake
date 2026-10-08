@@ -1,200 +1,224 @@
-//! File adapters for real caller-supplied relations and delta batches. No
-//! timing.
-use crate::{
-    durable::DurableReplica,
-    engine::{self, Change, Delta, Row, Store, Table},
-};
+//! Files: exclusive publication, fresh directories, observation sinks,
+//! runner reports and the tab-separated relation and change formats.
+//!
+//! [`publish`] writes a new file under a pending name, syncs it, links it to
+//! its final name and syncs the directory, so a published file is complete
+//! and an existing one keeps its bytes. A publication that stops halfway
+//! leaves its pending file for inspection.
+//!
+//! A relation file holds one row per line: `id`, `key` or `NULL`, `value`,
+//! tab-separated. A change file holds one change per line: `upsert`, `left`
+//! or `right`, `id`, `key` or `NULL`, `value`; or `delete`, `left` or
+//! `right`, `id`.
+
+use alloc::{boxed::Box, format, vec::Vec};
 use std::{
-    fs::{File, OpenOptions},
-    io::{self, BufRead, BufReader, BufWriter, Write},
-    path::Path,
+    fs::{self, File},
+    io::{self, BufRead, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    process,
+    str::FromStr,
+    sync::atomic::{AtomicU64, Ordering},
 };
-fn invalid(s: impl ToString) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, s.to_string())
+
+use ::wasm_direct_core::{error::bail, result::Result};
+
+use crate::{
+    consts::files::{PENDING_SUFFIX, STREAM_BUFFER},
+    engine::{self, Change, Delta, Joined, Row, Side, Table},
+};
+
+/// The counter that keeps pending names of one process apart.
+static NEXT: AtomicU64 = AtomicU64::new(0);
+
+/// Answers a fresh pending path inside `directory`.
+pub fn pending(directory: &Path, label: &str) -> PathBuf {
+    directory.join(format!(
+        "{label}-{}-{}{PENDING_SUFFIX}",
+        process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed),
+    ))
 }
-fn number<T: std::str::FromStr>(s: &str) -> io::Result<T> {
-    s.parse().map_err(|_| invalid("invalid integer"))
+
+/// Syncs the entries of one directory.
+pub fn sync_directory(directory: &Path) -> Result<()> {
+    File::open(directory)?.sync_all()?;
+    Ok(())
 }
-fn key(s: &str) -> io::Result<Option<u64>> {
-    if s == "NULL" {
+
+/// Answers the directory holding `path`.
+pub fn parent(path: &Path) -> &Path {
+    path.parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or(Path::new("."))
+}
+
+/// Publishes a new file at `path` with the bytes `write` produces.
+///
+/// The file reaches `path` complete and synced, and an existing file at
+/// `path` keeps its bytes while the publication answers an error.
+pub fn publish<T>(
+    path: &Path,
+    write: impl FnOnce(&mut BufWriter<File>) -> Result<T>,
+) -> Result<T> {
+    let directory = parent(path);
+    let Some(name) = path.file_name() else {
+        bail!(InvalidFilename, "{} names a directory", path.display())
+    };
+    let pending = pending(directory, &name.to_string_lossy());
+    let file = File::create_new(&pending)?;
+    let mut file = BufWriter::with_capacity(STREAM_BUFFER, file);
+    let answer = write(&mut file)?;
+    file.flush()?;
+    file.get_ref().sync_all()?;
+    drop(file);
+    fs::hard_link(&pending, path)?;
+    sync_directory(directory)?;
+    fs::remove_file(&pending)?;
+    sync_directory(directory)?;
+    Ok(answer)
+}
+
+/// Creates a fresh directory `<root>/<label>-<process>-<n>` and answers it.
+pub fn fresh_directory(root: &Path, label: &str) -> Result<PathBuf> {
+    fs::create_dir_all(root)?;
+    loop {
+        let path = root.join(format!(
+            "{label}-{}-{}",
+            process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed),
+        ));
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Answers the sink of one measurement: a new file at `path`, or `fallback`.
+pub fn observations<'a>(
+    path: Option<&Path>,
+    fallback: &'a mut dyn Write,
+) -> Result<Box<dyn Write + 'a>> {
+    Ok(match path {
+        Some(path) => {
+            fs::create_dir_all(parent(path))?;
+            Box::new(BufWriter::new(File::create_new(path)?))
+        }
+        None => Box::new(fallback),
+    })
+}
+
+/// Opens the report of one runner: the file at `path`, created where it is
+/// absent and appended to, behind one buffer; `/dev/stdout` names standard
+/// output.
+pub fn report(path: &Path) -> Result<BufWriter<File>> {
+    let file = File::options().append(true).create(true).open(path)?;
+    Ok(BufWriter::with_capacity(STREAM_BUFFER, file))
+}
+
+/// Reads one file of at most `limit` bytes.
+pub fn read_limited(path: &Path, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut bytes)?;
+    if u64::try_from(bytes.len()).unwrap_or(u64::MAX) > limit {
+        bail!(FileTooLarge, "{} holds over {limit} bytes", path.display())
+    }
+    Ok(bytes)
+}
+
+/// Reads one encoded delta of at most `limit` bytes.
+pub fn read_delta(path: &Path, limit: u64) -> Result<Delta> {
+    engine::decode(&read_limited(path, limit)?)
+}
+
+/// Parses one field.
+fn field<T: FromStr>(text: &str, line: usize) -> Result<T> {
+    text.parse()
+        .or_else(|_| bail!(InvalidData, "line {line}: field {text:?}"))
+}
+
+/// Parses one key field, `NULL` included.
+fn key(text: &str, line: usize) -> Result<Option<u64>> {
+    if text == "NULL" {
         Ok(None)
     } else {
-        number(s).map(Some)
+        field(text, line).map(Some)
     }
 }
-pub fn relation(reader: impl BufRead) -> io::Result<Table> {
-    let mut t = Table::new();
-    for (i, line) in reader.lines().enumerate() {
+
+/// Parses one relation name.
+fn side(text: &str, line: usize) -> Result<Side> {
+    match text {
+        "left" => Ok(Side::Left),
+        "right" => Ok(Side::Right),
+        _ => bail!(InvalidData, "line {line}: relation {text:?}"),
+    }
+}
+
+/// Reads one relation file.
+pub fn relation(reader: impl BufRead) -> Result<Table> {
+    let mut table = Table::new();
+    for (index, line) in reader.lines().enumerate() {
         let line = line?;
-        let fields: Vec<_> = line.split('\t').collect();
-        if fields.len() != 3 {
-            return Err(invalid(format!(
-                "relation line {} requires id, key or NULL, signed value",
-                i + 1
-            )));
-        }
+        let number = index.saturating_add(1);
+        let [id, key_text, value] = *line.split('\t').collect::<Vec<_>>()
+        else {
+            bail!(InvalidData, "line {number}: id, key or NULL, value")
+        };
         let row = Row {
-            id: number(fields[0])?,
-            key: key(fields[1])?,
-            value: number(fields[2])?,
+            id: field(id, number)?,
+            key: key(key_text, number)?,
+            value: field(value, number)?,
         };
-        if t.rows.contains_key(&row.id) {
-            return Err(invalid(format!(
-                "duplicate row identity on line {}",
-                i + 1
-            )));
+        if table.get(row.id).is_some() {
+            bail!(InvalidData, "line {number}: row {} repeats", row.id)
         }
-        t.put(row);
+        table.put(row);
     }
-    Ok(t)
+    Ok(table)
 }
-pub fn changes(reader: impl BufRead) -> io::Result<Vec<Change>> {
-    let mut out = Vec::new();
-    for line in reader.lines() {
+
+/// Reads one change file.
+pub fn changes(reader: impl BufRead) -> Result<Vec<Change>> {
+    let mut changes = Vec::new();
+    for (index, line) in reader.lines().enumerate() {
         let line = line?;
-        let f: Vec<_> = line.split('\t').collect();
-        if f.len() < 3 {
-            return Err(invalid("delta line requires operation, table, id"));
-        }
-        let right = match f[1] {
-            "left" => false,
-            "right" => true,
-            _ => return Err(invalid("table must be left or right")),
-        };
-        let id = number(f[2])?;
-        out.push(match (f[0], f.len()) {
-            ("upsert", 5) => Change::Upsert {
-                right,
+        let number = index.saturating_add(1);
+        let change = match *line.split('\t').collect::<Vec<_>>() {
+            ["upsert", relation, id, key_text, value] => Change::Upsert {
+                side: side(relation, number)?,
                 row: Row {
-                    id,
-                    key: key(f[3])?,
-                    value: number(f[4])?,
+                    id: field(id, number)?,
+                    key: key(key_text, number)?,
+                    value: field(value, number)?,
                 },
             },
-            ("delete", 3) => Change::Delete { right, id },
-            _ => {
-                return Err(invalid(
-                    "upsert requires five fields; delete requires three",
-                ));
-            }
-        });
+            ["delete", relation, id] => Change::Delete {
+                side: side(relation, number)?,
+                id: field(id, number)?,
+            },
+            _ => bail!(
+                InvalidData,
+                "line {number}: upsert with five fields or delete with three",
+            ),
+        };
+        changes.push(change);
     }
-    Ok(out)
+    Ok(changes)
 }
-fn write_new(path: &str, bytes: &[u8]) -> io::Result<()> {
-    let mut f = OpenOptions::new().write(true).create_new(true).open(path)?;
-    f.write_all(bytes)?;
-    f.sync_all()
-}
-pub fn command(args: &[String]) -> io::Result<bool> {
-    match args.get(1).map(String::as_str) {
-        Some("import-tsv") => {
-            if args.len() != 5 {
-                return Err(invalid(
-                    "import-tsv LEFT.tsv RIGHT.tsv SNAPSHOT.pcd",
-                ));
-            }
-            let mut s = Store::new();
-            s.left = relation(BufReader::new(File::open(&args[2])?))?;
-            s.right = relation(BufReader::new(File::open(&args[3])?))?;
-            write_new(&args[4], &engine::encode(&s.snapshot()))?;
-            println!(
-                "imported {} left rows and {} right rows",
-                s.left.rows.len(),
-                s.right.rows.len()
-            );
-        }
-        Some("make-delta") => {
-            if args.len() != 7 {
-                return Err(invalid(
-                    "make-delta SEQUENCE PIPELINE MINIMUM CHANGES.tsv DELTA.pcd",
-                ));
-            }
-            let d = Delta {
-                sequence: number(&args[2])?,
-                pipeline: number(&args[3])?,
-                minimum: number(&args[4])?,
-                changes: changes(BufReader::new(File::open(&args[5])?))?,
-            };
-            write_new(&args[6], &engine::encode(&d))?;
-        }
-        Some("init-store") => {
-            if args.len() != 4 {
-                return Err(invalid("init-store SNAPSHOT.pcd STORE_DIR"));
-            }
-            let bytes = std::fs::read(&args[2])?;
-            let s =
-                Store::from_snapshot(&engine::decode(&bytes).map_err(invalid)?)
-                    .map_err(invalid)?;
-            let r = DurableReplica::open(Path::new(&args[3]), Some(&s))?;
-            println!("store sequence {}", r.state.sequence);
-        }
-        Some("apply-delta") => {
-            if args.len() != 4 {
-                return Err(invalid("apply-delta DELTA.pcd STORE_DIR"));
-            }
-            let d =
-                engine::decode(&std::fs::read(&args[2])?).map_err(invalid)?;
-            let mut r = DurableReplica::open(Path::new(&args[3]), None)?;
-            let changed = r.commit(&d)?;
-            println!("store sequence {}; applied={changed}", r.state.sequence);
-        }
-        Some("query-store") => {
-            if args.len() != 5 {
-                return Err(invalid(
-                    "query-store STORE_DIR OUTPUT.tsv BATCH_ROWS",
-                ));
-            }
-            let r = DurableReplica::open(Path::new(&args[2]), None)?;
-            let f = OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&args[3])?;
-            let mut out = BufWriter::new(f);
-            let count = r
-                .state
-                .join(number(&args[4])?, |batch| -> io::Result<()> {
-                    for row in batch {
-                        writeln!(
-                            out,
-                            "{}\t{}\t{}\t{}",
-                            row.left_id, row.right_id, row.key, row.value
-                        )?;
-                    }
-                    Ok(())
-                })
-                .map_err(|e| invalid(format!("join failed: {e:?}")))?;
-            out.flush()?;
-            out.get_ref().sync_all()?;
-            println!("returned {count} rows; pipeline {}", r.state.pipeline);
-        }
-        _ => return Ok(false),
+
+/// Writes joined rows as tab-separated lines: left id, right id, key, value.
+pub fn write_rows(out: &mut impl Write, rows: &[Joined]) -> Result<()> {
+    for row in rows {
+        writeln!(
+            out,
+            "{}\t{}\t{}\t{}",
+            row.left_id, row.right_id, row.key, row.value,
+        )?;
     }
-    Ok(true)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn actual_bytes_define_the_relation() {
-        let t = relation(&b"1\t7\t-2\n2\tNULL\t3\n"[..]).unwrap();
-        assert_eq!(t.rows[&1].value, -2);
-        assert_eq!(t.rows[&2].key, None);
-        assert!(relation(&b"1\t7\t2\n1\t9\t3\n"[..]).is_err());
-        assert!(relation(&b"1\t7\t2\textra\n"[..]).is_err());
-    }
-    #[test]
-    fn changes_preserve_order_and_reject_ambiguous_table() {
-        let x = changes(&b"delete\tleft\t1\nupsert\tright\t8\tNULL\t-3\n"[..])
-            .unwrap();
-        assert!(matches!(
-            x[0],
-            Change::Delete {
-                right: false,
-                id: 1
-            }
-        ));
-        assert!(changes(&b"delete\tother\t1\n"[..]).is_err());
-        assert!(changes(&b"delete\tleft\t1\textra\n"[..]).is_err());
-    }
+    Ok(())
 }

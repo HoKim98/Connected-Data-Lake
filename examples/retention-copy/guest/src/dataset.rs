@@ -1,121 +1,140 @@
+//! The relational dataset measurement: actual TPC-H rows filtered, projected
+//! to three retained columns, sorted per batch and written out.
+
 use std::{
-    alloc::{Layout, alloc_zeroed, dealloc},
     cmp::Reverse,
     collections::BinaryHeap,
-    env,
     fs::{self, File},
-    io::{self, BufReader, BufWriter, Read, Write},
-    mem::MaybeUninit,
-    path::PathBuf,
+    io::{BufReader, BufWriter, Read, Write},
+    path::Path,
     time::Instant,
 };
+
 use wasm_direct_core::{
     buf::{Buf, BufDyn},
-    epipe::{EPipeBuf, EPipeBufQueue},
+    epipe::EPipeBuf,
 };
-type E = Box<dyn std::error::Error + Send + Sync>;
-fn bad(s: impl ToString) -> io::Error {
-    io::Error::other(s.to_string())
-}
-const ROW: usize = 26;
-const ROWS: usize = 2500;
-struct Region {
-    ptr: *mut u8,
-    layout: Layout,
-}
-impl Region {
-    fn new() -> Result<Self, E> {
-        let layout = Layout::from_size_align(2097152, 65536)?;
-        let ptr = unsafe { alloc_zeroed(layout) };
-        if ptr.is_null() {
-            return Err(bad("source allocation").into());
-        }
-        Ok(Self { ptr, layout })
-    }
-}
-impl Drop for Region {
-    fn drop(&mut self) {
-        unsafe { dealloc(self.ptr, self.layout) }
-    }
-}
+
+use crate::{
+    consts::{
+        dataset::{
+            AMPLE_RESERVE, BATCHES, COLUMN, COPY_PER_ROW, IO_BUFFER, MODES,
+            POLICIES, ROW, ROWS,
+        },
+        experiment::REGION_BYTES,
+    },
+    experiment::{E, Region, Request, bad},
+};
+
+/// Bytes one projected column reads.
 enum Column {
+    /// A shared reference into a pool slot and the column's offset in a row.
     Shared(EPipeBuf, usize),
+    /// A private copy of the selected rows' values.
     Owned(Box<[u8]>),
 }
+
 impl Column {
-    fn bytes<'a>(&'a self, source_row: usize, index: usize) -> &'a [u8] {
-        match self {
-            Self::Shared(b, offset) => &b.as_slice()
-                [source_row * ROW + offset..source_row * ROW + offset + 8],
-            Self::Owned(b) => &b[index * 8..index * 8 + 8],
-        }
+    /// The value of selected row `index`, source row `source_row`.
+    fn bytes(&self, source_row: usize, index: usize) -> &[u8] {
+        let (bytes, start) = match self {
+            Self::Shared(buffer, offset) => {
+                (buffer.as_slice(), source_row * ROW + offset)
+            }
+            Self::Owned(bytes) => (&bytes[..], index * COLUMN),
+        };
+        &bytes[start..start + COLUMN]
+    }
+
+    /// The value of selected row `index`, source row `source_row`, as eight
+    /// little-endian bytes.
+    fn value(&self, source_row: usize, index: usize) -> [u8; COLUMN] {
+        let mut value = [0; COLUMN];
+        value.copy_from_slice(self.bytes(source_row, index));
+        value
     }
 }
+
+/// The selected rows of one source block and their three columns.
 struct Block {
+    /// Source rows the filter selected.
     rows: Vec<u16>,
+    /// Order key, price and row identity.
     columns: [Column; 3],
 }
+
 impl Block {
+    /// Order key, price and row identity of selected row `index`.
     fn tuple(&self, index: usize) -> (u64, i64, u64) {
-        let row = self.rows[index] as usize;
+        let row = usize::from(self.rows[index]);
+        let [key, price, id] =
+            [0, 1, 2].map(|column| self.columns[column].value(row, index));
         (
-            u64::from_le_bytes(
-                self.columns[0].bytes(row, index).try_into().unwrap(),
-            ),
-            i64::from_le_bytes(
-                self.columns[1].bytes(row, index).try_into().unwrap(),
-            ),
-            u64::from_le_bytes(
-                self.columns[2].bytes(row, index).try_into().unwrap(),
-            ),
+            u64::from_le_bytes(key),
+            i64::from_le_bytes(price),
+            u64::from_le_bytes(id),
         )
     }
 
-    fn materialize(&mut self) -> [Box<[u8]>; 3] {
-        std::array::from_fn(|column| {
-            let mut out = Vec::with_capacity(self.rows.len() * 8);
+    /// Copies every column's selected values.
+    fn materialize(&self) -> [Box<[u8]>; 3] {
+        ::core::array::from_fn(|column| {
+            let mut out = Vec::with_capacity(self.rows.len() * COLUMN);
             for (index, &row) in self.rows.iter().enumerate() {
                 out.extend_from_slice(
-                    self.columns[column].bytes(row as usize, index),
+                    self.columns[column].bytes(usize::from(row), index),
                 );
             }
             out.into_boxed_slice()
         })
     }
 }
+
+/// The blocks of the open batch and the copies they own.
+#[derive(Default)]
 struct Queue {
+    /// Blocks of the open batch.
     blocks: Vec<Block>,
+    /// Blocks by copy cost: cost, block index.
     heap: BinaryHeap<Reverse<(usize, usize)>>,
+    /// Copied bytes the open batch owns.
     owned: usize,
+    /// Most copied bytes any batch owned.
     peak: usize,
+    /// Copied bytes of the whole stream.
     copied: usize,
+    /// Rows the consumer wrote.
     selected: usize,
 }
+
 impl Queue {
-    fn copy(&mut self, index: usize, reserve: usize) -> Result<bool, E> {
-        let cost = self.blocks[index].rows.len() * 24;
+    /// Copies block `index` when the reserve holds its bytes.
+    fn copy(&mut self, index: usize, reserve: usize) -> bool {
+        let cost = self.blocks[index].rows.len() * COPY_PER_ROW;
         if cost > reserve.saturating_sub(self.owned) {
-            return Ok(false);
+            return false;
         }
         let copies = self.blocks[index].materialize();
         self.owned += cost;
         self.peak = self.peak.max(self.owned);
         self.copied += cost;
         self.blocks[index].columns = copies.map(Column::Owned);
-        Ok(true)
+        true
     }
 
-    fn reclaim(&mut self, reserve: usize) -> Result<bool, E> {
+    /// Copies the cheapest block when the reserve holds it.
+    fn reclaim(&mut self, reserve: usize) -> bool {
         let Some(Reverse((cost, index))) = self.heap.peek().copied() else {
-            return Ok(false);
+            return false;
         };
         if cost > reserve.saturating_sub(self.owned) {
-            return Ok(false);
+            return false;
         }
         self.heap.pop();
         self.copy(index, reserve)
     }
 
+    /// Sorts the batch's rows, writes them and releases the batch.
     fn consume(&mut self, out: &mut impl Write) -> Result<(), E> {
         let mut order: Vec<_> = self
             .blocks
@@ -139,108 +158,92 @@ impl Queue {
         Ok(())
     }
 }
-fn price(row: &[u8]) -> i64 {
-    i64::from_le_bytes(row[18..26].try_into().unwrap())
-}
+
+/// Selects the rows of one source block whose price reaches `minimum`.
 fn select(bytes: &[u8], minimum: i64) -> Result<Vec<u16>, E> {
     let mut selected = Vec::new();
-    for (i, row) in bytes.chunks_exact(ROW).enumerate() {
+    for (i, row) in bytes.as_chunks::<ROW>().0.iter().enumerate() {
         if row[0] != 0 || row[9] != 1 {
             return Err(bad("left relation format").into());
         }
-        if price(row) >= minimum {
-            selected.push(i as u16);
+        let mut price = [0; COLUMN];
+        price.copy_from_slice(&row[18..ROW]);
+        if i64::from_le_bytes(price) >= minimum {
+            selected.push(u16::try_from(i)?);
         }
     }
     Ok(selected)
 }
+
+/// Bytes of the input file.
+fn input_len(file: &File) -> Result<usize, E> {
+    Ok(usize::try_from(file.metadata()?.len())?)
+}
+
+/// Scans the input and answers its source blocks, the exact copy reserve of
+/// `slots` pool slots and the copied bytes that reserve leads to.
 fn bounds(
-    path: &PathBuf,
+    path: &Path,
     minimum: i64,
     batch: usize,
     slots: usize,
 ) -> Result<(usize, usize, usize), E> {
-    let mut r = BufReader::new(File::open(path)?);
-    let total = r.get_ref().metadata()?.len() as usize;
-    if total % ROW != 0 {
+    let mut reader = BufReader::new(File::open(path)?);
+    let total = input_len(reader.get_ref())?;
+    if !total.is_multiple_of(ROW) {
         return Err(bad("input row alignment").into());
     }
     let frames = total.div_ceil(ROWS * ROW);
-    let mut buffer = [0u8; ROWS * ROW];
+    let mut buffer = [0; ROWS * ROW];
     let mut sizes = Vec::new();
     for frame in 0..frames {
         let len = (total - frame * ROWS * ROW).min(ROWS * ROW);
-        r.read_exact(&mut buffer[..len])?;
-        sizes.push(select(&buffer[..len], minimum)?.len() * 24);
+        reader.read_exact(&mut buffer[..len])?;
+        sizes.push(select(&buffer[..len], minimum)?.len() * COPY_PER_ROW);
     }
     let mut peak = 0;
     let mut copied = 0;
     for chunk in sizes.chunks(batch) {
         let mut prefix = chunk[..chunk.len() - 1].to_vec();
         prefix.sort_unstable();
-        let c: usize =
+        let cost: usize =
             prefix.iter().take(chunk.len().saturating_sub(slots)).sum();
-        peak = peak.max(c);
-        copied += c;
+        peak = peak.max(cost);
+        copied += cost;
     }
     Ok((frames, peak, copied))
 }
-pub fn run() -> Result<(), E> {
-    let root = PathBuf::from(env::var("RETENTION_OUTPUT")?);
-    fs::create_dir(&root)?;
-    let result = execute(&root);
-    if let Err(e) = &result {
-        fs::write(root.join("failure.txt"), e.to_string())?;
-    }
-    result
-}
-fn execute(root: &std::path::Path) -> Result<(), E> {
-    let input = PathBuf::from(env::var("RETENTION_INPUT")?);
-    let policy = env::var("RETENTION_POLICY")?;
-    let batch: usize = env::var("RETENTION_BATCH")?.parse()?;
-    let minimum: i64 = env::var("RETENTION_MINIMUM")?.parse()?;
-    let mode = env::var("RETENTION_RESERVE_MODE")?;
-    if !["zero", "eager", "group", "headroom"].contains(&policy.as_str())
-        || ![32, 64].contains(&batch)
-        || !["exact", "ample"].contains(&mode.as_str())
+
+/// Measures one pass over the left relation and writes `rows.csv` and
+/// `result.csv`.
+pub(crate) fn execute(root: &Path, request: &Request) -> Result<(), E> {
+    let input = Path::new(request.get("input")?);
+    let policy = request.get("policy")?;
+    let batch: usize = request.parse("batch")?;
+    let minimum: i64 = request.parse("minimum")?;
+    let mode = request.get("mode")?;
+    if !POLICIES.contains(&policy)
+        || !BATCHES.contains(&batch)
+        || !MODES.contains(&mode)
     {
         return Err(bad("dataset protocol").into());
     }
     let region = Region::new()?;
-    let mut pool = unsafe {
-        EPipeBufQueue::create_in(
-            region.ptr.cast::<MaybeUninit<u8>>(),
-            region.layout.size(),
-            65536,
-            16,
-        )
-    }
-    .map_err(bad)?;
-    let mut probes = Vec::new();
-    while let Ok(b) = pool.try_alloc() {
-        probes.push(b)
-    }
-    let capacity = probes.len();
-    drop(probes);
-    let (frames, bound, copy_bound) = bounds(&input, minimum, batch, capacity)?;
+    let (mut pool, capacity) = region.pool()?;
+    let (frames, bound, copy_bound) = bounds(input, minimum, batch, capacity)?;
     let reserve = if mode == "exact" {
         bound
     } else {
-        8 * 1024 * 1024
+        AMPLE_RESERVE
     };
-    let mut reader = BufReader::with_capacity(65536, File::open(&input)?);
-    let input_bytes = reader.get_ref().metadata()?.len() as usize;
-    let mut writer =
-        BufWriter::with_capacity(65536, File::create(root.join("rows.csv"))?);
-    let mut scratch = [0u8; ROWS * ROW];
-    let mut queue = Queue {
-        blocks: Vec::new(),
-        heap: BinaryHeap::new(),
-        owned: 0,
-        peak: 0,
-        copied: 0,
-        selected: 0,
-    };
+    let mut reader = BufReader::with_capacity(IO_BUFFER, File::open(input)?);
+    let input_bytes = input_len(reader.get_ref())?;
+    let mut writer = BufWriter::with_capacity(
+        IO_BUFFER,
+        File::create(root.join("rows.csv"))?,
+    );
+    let mut scratch = [0; ROWS * ROW];
+    let mut queue = Queue::default();
     let mut produced = 0;
     let mut consumed = 0;
     let mut retained = 0;
@@ -248,16 +251,14 @@ fn execute(root: &std::path::Path) -> Result<(), E> {
     let start = Instant::now();
     'stream: for frame in 0..frames {
         let mut buffer = loop {
-            match pool.try_alloc() {
-                Ok(b) => break b,
-                Err(_) => {
-                    if policy == "group" && queue.reclaim(reserve)? {
-                        continue;
-                    }
-                    outcome = "blocked";
-                    break 'stream;
-                }
+            if let Ok(buffer) = pool.try_alloc() {
+                break buffer;
             }
+            if policy == "group" && queue.reclaim(reserve) {
+                continue;
+            }
+            outcome = "blocked";
+            break 'stream;
         };
         let len = (input_bytes - frame * ROWS * ROW).min(ROWS * ROW);
         reader.read_exact(&mut scratch[..len])?;
@@ -271,7 +272,7 @@ fn execute(root: &std::path::Path) -> Result<(), E> {
             let id = buffer
                 .try_clone()
                 .ok_or_else(|| bad("identity reference"))?;
-            let cost = rows.len() * 24;
+            let cost = rows.len() * COPY_PER_ROW;
             let index = queue.blocks.len();
             queue.blocks.push(Block {
                 rows,
@@ -281,23 +282,21 @@ fn execute(root: &std::path::Path) -> Result<(), E> {
                     Column::Shared(id, 1),
                 ],
             });
-            drop(buffer);
             if policy == "group" {
                 queue.heap.push(Reverse((cost, index)));
             }
             if policy == "eager"
                 || policy == "headroom" && retained >= capacity - 1
             {
-                if !queue.copy(index, reserve)? {
+                if !queue.copy(index, reserve) {
                     outcome = "copy-budget-exhausted";
                     break;
                 }
             } else {
                 retained += 1;
             }
-        } else {
-            drop(buffer);
         }
+        drop(buffer);
         produced += 1;
         if produced % batch == 0 || produced == frames {
             queue.consume(&mut writer)?;
@@ -313,16 +312,23 @@ fn execute(root: &std::path::Path) -> Result<(), E> {
     if queue.peak > reserve {
         return Err(bad("copy reserve exceeded").into());
     }
-    let result = format!(
-        "policy,batch,minimum,mode,slots,source_bytes,reserve_bytes,frames,produced,consumed,elapsed_ns,copied_bytes,peak_copy_bytes,selected_rows,outcome,exact_reserve,exact_copy_bytes,input_bytes\n{policy},{batch},{minimum},{mode},{capacity},{},{reserve},{frames},{produced},{consumed},{elapsed},{},{},{},{outcome},{bound},{copy_bound},{input_bytes}\n",
-        region.layout.size(),
-        queue.copied,
-        queue.peak,
-        queue.selected
-    );
-    fs::write(root.join("result.csv"), result)?;
-    drop(queue);
-    drop(pool);
-    drop(region);
+    let Queue {
+        copied,
+        peak,
+        selected,
+        ..
+    } = queue;
+    fs::write(
+        root.join("result.csv"),
+        format!(
+            "policy,batch,minimum,mode,slots,source_bytes,reserve_bytes,\
+             frames,produced,consumed,elapsed_ns,copied_bytes,\
+             peak_copy_bytes,selected_rows,outcome,exact_reserve,\
+             exact_copy_bytes,input_bytes\n\
+             {policy},{batch},{minimum},{mode},{capacity},{REGION_BYTES},\
+             {reserve},{frames},{produced},{consumed},{elapsed},{copied},\
+             {peak},{selected},{outcome},{bound},{copy_bound},{input_bytes}\n",
+        ),
+    )?;
     Ok(())
 }

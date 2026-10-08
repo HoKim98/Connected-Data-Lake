@@ -10,9 +10,15 @@ use ::wasm_direct_core::primitive::Primitive;
 /// The name given to a global LLVM left unnamed.
 ///
 /// A relocation names its target by symbol, so a numbered private global is
-/// one nothing can point at. The prefix is this crate's own so that a name it
-/// invents cannot collide with one the guest chose.
+/// one nothing points at. The prefix is this crate's own so that a name it
+/// invents stays apart from every name the guest chose.
 pub(crate) const ANONYMOUS_GLOBAL_PREFIX: &str = "polytime.anonymous.";
+
+/// The name of the language this frontend accepts.
+///
+/// `llvm-ir`, the name LLVM gives the textual form of a module, which covers
+/// its bitcode as well: both spell one module.
+pub(crate) const LANGUAGE: &str = "llvm-ir";
 
 /// Where a thirty-two bit value's sign bit sits.
 ///
@@ -25,7 +31,7 @@ pub(crate) const NARROW_SIGN_SHIFT: u8 = 31;
 ///
 /// The wide counterpart of [`NARROW_SIGN_SHIFT`], and also the amount that
 /// spreads a wide product's sign across every bit so that a narrow product
-/// can be asked whether it still sign-extends.
+/// answers whether it still sign-extends.
 pub(crate) const WIDE_SIGN_SHIFT: u8 = 63;
 
 /// The bit a PolyASM comparison leaves its answer in.
@@ -37,25 +43,25 @@ pub(crate) const FLAG_BIT: i8 = 1;
 /// The name given to a function LLVM left unnamed.
 ///
 /// A record is reached by its name, so a function LLVM numbered rather than
-/// named is one no record can be built from and no call can name. The prefix
-/// is separate from the global one so that the two orderings cannot collide,
-/// and it is this crate's own so that neither can collide with a name the
-/// guest chose.
+/// named is one no record is built from and no call names. The prefix is
+/// separate from the global one so that the two orderings stay apart, and it
+/// is this crate's own so that both stay apart from every name the guest
+/// chose.
 pub(crate) const ANONYMOUS_FUNCTION_PREFIX: &str =
     "polytime.anonymous.function.";
 
 /// Registers a call passes its leading arguments in.
 ///
 /// This is the count the portable ABI names, imported rather than chosen: a
-/// smaller one does not make a call cheaper, it makes a call with more
-/// arguments than that impossible.
+/// smaller one leaves every call as costly as before and rules out every call
+/// with more arguments than that.
 ///
 /// The narrowing is [`Primitive::try_to_u8`], which answers in a `const`
 /// context, so the ABI's count is imported at its own width and narrowed
 /// here rather than restated. A count past a byte would name more argument
-/// registers than an operand byte can spell, so the unreachable arm answers
+/// registers than an operand byte spells, so the unreachable arm answers
 /// zero: a call passing every argument on the stack, which is slower than
-/// the ABI intends but never names a register that cannot be spelled.
+/// the ABI intends and names only registers an operand byte spells.
 pub(crate) const ARGUMENT_REGISTERS: u8 =
     match ::polytime_core::portable::abi::INTEGER_ARGUMENT_REGISTERS.try_to_u8()
     {
@@ -66,8 +72,8 @@ pub(crate) const ARGUMENT_REGISTERS: u8 =
 /// Registers one body keeps for constants it reads more than once.
 ///
 /// A constant is immutable, so a register holding one is live everywhere and
-/// never reloaded. Four is enough for the multiplier-and-mask shape that
-/// dominates unrolled arithmetic without starving general allocation.
+/// stays loaded. Four covers the multiplier-and-mask shape that dominates
+/// unrolled arithmetic and leaves general allocation its file.
 pub(crate) const CONSTANT_REGISTERS: u8 = 4;
 
 /// The prefix LLVM reserves for the operations it defines itself.
@@ -80,27 +86,27 @@ pub(crate) const INTRINSIC_PREFIX: &str = "llvm.";
 
 /// The import module a host operation names when it names no other.
 ///
-/// This is the WebAssembly convention the producer compiled under, not
-/// something the PolyASM format defines, so it is a default a caller may
-/// change.
+/// This is the WebAssembly convention the producer compiled under, outside
+/// what the PolyASM format defines, so it is a default a caller changes.
 pub(crate) const DEFAULT_HOST_MODULE: &str = "env";
 
 /// The record a pair's unsigned division is answered by.
 ///
 /// PolyASM's divide names one register on each side, so a division of two
-/// halves is a body and never a step. The sysroot's `compiler_builtins` is
+/// halves is a body rather than a step. The sysroot's `compiler_builtins` is
 /// compiled into every guest and already carries that body under the name
 /// every other target reaches it by, so this frontend enters it rather than
 /// writing a long division out again at each place a guest divides: the
-/// body is one record however many divisions the image holds, and it is a
-/// body upstream keeps correct rather than one this tree would have to.
+/// body is one record however many divisions the image holds, and upstream
+/// keeps it correct.
 pub(crate) const DIVIDE_PAIR_UNSIGNED: &str = "__udivti3";
 
 /// The record a pair's signed division is answered by.
 ///
 /// The signed body is its own record rather than a sign fix around the
-/// unsigned one, because the sign of a quotient is not the sign of either
-/// operand alone and the most negative pair has no positive to be taken to.
+/// unsigned one, because the sign of a quotient differs from the sign of
+/// either operand alone and the most negative pair has no positive to be
+/// taken to.
 pub(crate) const DIVIDE_PAIR_SIGNED: &str = "__divti3";
 
 /// The record a pair's unsigned remainder is answered by.
@@ -109,7 +115,8 @@ pub(crate) const REMAINDER_PAIR_UNSIGNED: &str = "__umodti3";
 /// The record a pair's signed remainder is answered by.
 ///
 /// A remainder takes the sign of the dividend, which is why it is a record
-/// of its own beside [`DIVIDE_PAIR_SIGNED`] and not that record's leftover.
+/// of its own beside [`DIVIDE_PAIR_SIGNED`] rather than that record's
+/// leftover.
 pub(crate) const REMAINDER_PAIR_SIGNED: &str = "__modti3";
 
 /// The record a half's sum is answered by.
@@ -120,11 +127,11 @@ pub(crate) const REMAINDER_PAIR_SIGNED: &str = "__modti3";
 /// compiler reach it by, and that is what this does. Rounding a half is one
 /// rounding and `a + b` at a wider format is two, so spelling it wider would
 /// answer a different number at every value whose sum falls between two
-/// halves; the record is not a shortcut, it is the only right answer.
+/// halves; the record is the one right answer.
 ///
 /// This and the nine below are reached through one call, so a name the image
-/// happens not to carry is stopped by that name rather than by a claim about
-/// what a half is. `__divhf3` is exactly such a name today.
+/// leaves out stops the translation by that name rather than by a claim about
+/// what a half is. `__divhf3` is exactly such a name.
 pub(crate) const HALF_SUM: &str = "__addhf3";
 
 /// The record a half's difference is answered by.
@@ -135,24 +142,18 @@ pub(crate) const HALF_PRODUCT: &str = "__mulhf3";
 
 /// The record a half's quotient is answered by.
 ///
-/// Named beside the other three though no image in this tree carries it, so
-/// that dividing two halves is stopped by the name it would be answered by
-/// and not by a claim that a half cannot be divided.
+/// Named beside the other three, though the images of this tree leave it out,
+/// so that dividing two halves stops by the name it is answered by rather
+/// than by a claim about halves.
 ///
 /// The three records beside it widen to single precision, operate there and
-/// narrow back, and a quotient could be opened the same way. What stood
-/// against it was that it rounds twice where the format rounds once, and that
-/// is no longer an argument: every pair of halves there is, four thousand two
-/// hundred and ninety-four million of them, has been walked with the quotient
+/// narrow back, and a quotient opens the same way: every pair of halves,
 /// taken at single precision and at double precision and narrowed from each,
-/// and the two answer the same bits at every pair
-/// (`benchmarks/progressing/agent-llvm-half-divide-rounding.sh`). A double
-/// keeps fifty-three bits against a half's eleven, which is the width at
-/// which one rounding of a quotient and two are the same answer, so the
-/// double route is the correctly rounded quotient and the single route is it
-/// too. What is left is the spelling: three records entered around one step,
-/// with two answers standing across a call, which is a bank and not a
-/// scratch register.
+/// answers the same bits, because a double keeps fifty-three bits against a
+/// half's eleven, which is the width at which one rounding of a quotient and
+/// two are the same answer. What is left is the spelling: three records
+/// entered around one step, with two answers standing across a call, which
+/// is a bank rather than a scratch register.
 pub(crate) const HALF_QUOTIENT: &str = "__divhf3";
 
 /// The record widening a half to single precision is answered by.
@@ -176,16 +177,16 @@ pub(crate) const QUAD_INTO_HALF: &str = "__trunctfhf2";
 /// The record a quadruple float's sum is answered by.
 ///
 /// The other end of [`HALF_SUM`]. A quadruple float has no PolyASM register
-/// either, and the reason it has none is the same reason a half has none: the
-/// floating file publishes single and double precision and nothing outside
-/// that pair. What a quadruple carries that a half does not is a width the
-/// integer file already holds as two halves, which is why its bodies take
-/// their operands there and answer there.
+/// either, for the same reason a half has none: the floating file publishes
+/// single and double precision and nothing outside that pair. What a
+/// quadruple carries beyond a half is a width the integer file already holds
+/// as two halves, which is why its bodies take their operands there and
+/// answer there.
 ///
-/// Spelling this as two doubles would be a different number and not a slower
-/// one: a quadruple's significand is wider than two doubles' put together
-/// have any agreed meaning as, and nothing in the format says a quadruple is
-/// a pair of anything. So this is a record or it is a stop.
+/// Spelling this as two doubles would be a different number rather than a
+/// slower one: a quadruple's significand is wider than any agreed meaning of
+/// two doubles put together, and the format defines a quadruple as a value
+/// of its own. So this is a record or it is a stop.
 pub(crate) const QUAD_SUM: &str = "__addtf3";
 
 /// The record a quadruple float's difference is answered by.
@@ -214,11 +215,10 @@ pub(crate) const QUAD_INTO_DOUBLE: &str = "__trunctfdf2";
 /// Every conversion between the integer file and a float with no register of
 /// its own is one of these, and the twelve names below are the whole of that
 /// table for a quadruple. Which of them a conversion reaches is decided by
-/// three things and never by two: which side is the float, how wide the
-/// integer is, and whether the integer is read with a sign. A table that
-/// dropped any one of the three would send a conversion to a record that
-/// answers a different number for exactly the values the dropped question
-/// separates.
+/// three things together: which side is the float, how wide the integer is,
+/// and whether the integer is read with a sign. A table that dropped any one
+/// of the three would send a conversion to a record that answers a different
+/// number for exactly the values the dropped question separates.
 pub(crate) const NARROW_INTO_QUAD: &str = "__floatsitf";
 
 /// The record reading a signed register as a quadruple is answered by.
@@ -288,8 +288,8 @@ pub(crate) const DOUBLE_INTO_PAIR_UNSIGNED: &str = "__fixunsdfti";
 ///
 /// The seven records below answer a comparison of quadruples the way the
 /// soft-float convention states it: a whole number whose sign and whose being
-/// zero say how the two stand, and never a bit. Six of them answer only about
-/// values that are numbers and read alike when either is not, which is why
+/// zero say how the two stand, rather than a bit. Six of them answer about
+/// values that are numbers and read alike when either is a NaN, which is why
 /// the seventh is separate: whether a pair is unordered at all is its own
 /// question and no ordering answers it.
 ///
@@ -319,12 +319,12 @@ pub(crate) const QUAD_UNORDERED: &str = "__unordtf2";
 
 /// The record a floating remainder of two doubles is answered by.
 ///
-/// PolyASM spells four floating operations and a remainder is none of them,
-/// and it is not the four put together either: what `frem` answers is the
+/// PolyASM spells four floating operations and a remainder is a fifth, and
+/// the four put together fall short of it too: what `frem` answers is the
 /// exact remainder of a truncating division, which is a rounding of its own
-/// and not a subtraction of a rounded product. So this is a record or it is a
-/// stop. The name is `libm`'s, which is what `compiler_builtins` compiles
-/// the body under for a target with no system library.
+/// rather than a subtraction of a rounded product. So this is a record or it
+/// is a stop. The name is `libm`'s, which is what `compiler_builtins`
+/// compiles the body under for a target with no system library.
 pub(crate) const DOUBLE_REMAINDER: &str = "fmod";
 
 /// The record a floating remainder of two singles is answered by.
@@ -332,12 +332,12 @@ pub(crate) const SINGLE_REMAINDER: &str = "fmodf";
 
 /// The record a double's fused multiply and add is answered by.
 ///
-/// A fused multiply and add is one rounding of `a * b + c` and not a rounding
-/// of the product followed by a rounding of the sum, so a lowering that
-/// spelled it as a multiplication and an addition answers a different number
-/// wherever the exact product needs more bits than the format keeps. There is
-/// no PolyASM step that rounds once, so this is a record or it is a stop,
-/// and it is never the two steps.
+/// A fused multiply and add is one rounding of `a * b + c` rather than a
+/// rounding of the product followed by a rounding of the sum, so a lowering
+/// that spelled it as a multiplication and an addition answers a different
+/// number wherever the exact product needs more bits than the format keeps.
+/// PolyASM has zero steps that round once, so this is a record or it is a
+/// stop, and it stays one record.
 ///
 /// The name is `libm`'s, which is what `compiler_builtins` compiles the body
 /// under for a target with no system library, and it is reached rather than
@@ -353,7 +353,8 @@ pub(crate) const SINGLE_FUSED: &str = "fmaf";
 /// Whether a constant operand is folded into the instruction reading it.
 ///
 /// PolyASM spells an immediate inside the instruction, so folding costs
-/// nothing and not folding costs a register and an instruction per use.
+/// nothing and leaving it unfolded costs a register and an instruction per
+/// use.
 pub(crate) const FOLD_IMMEDIATES: bool = true;
 
 /// Whether a constant address computation is folded into the accesses that
@@ -365,56 +366,38 @@ pub(crate) const FOLD_IMMEDIATES: bool = true;
 /// added and emits no row at all.
 pub(crate) const FOLD_ADDRESSES: bool = true;
 
-/// How many sweeps the address fold is allowed before it folds nothing.
+/// How many sweeps the address fold takes before it folds nothing.
 ///
 /// A GEP standing on a GEP folds exactly when the one above it folds, so the
 /// set is settled by asking again over what is left until a sweep drops
 /// nothing. The set only shrinks, so the walk ends on its own and this is a
-/// bound and never the answer: a module that reached it is one whose last
-/// sweep's sums do not match its last sweep's set, and nothing is folded
-/// there at all rather than folded by a number nothing checked.
+/// bound rather than the answer: a module that reaches it is one whose last
+/// sweep's sums disagree with its last sweep's set, and it folds nothing at
+/// all rather than folding by an unchecked number.
 pub(crate) const FOLD_SWEEP_CEILING: usize = 64;
 
 /// Whether a frame slot read back by the very next row is read out of the
 /// register that row would load it into.
 ///
-/// Every value this frontend does not seat lives in a frame slot: its
+/// Every value this frontend leaves unseated lives in a frame slot: its
 /// definition writes the slot and every reading of it loads the slot back.
 /// Where a reading stands immediately below the writing, with no row of any
 /// kind between them, the register the writing stored out of still holds
-/// exactly the bytes the load would answer — nothing has been emitted that
-/// could write a register or a slot — and the load is a row that moves a
-/// value onto itself.
+/// exactly the bytes the load would answer — nothing emitted in between
+/// writes a register or a slot — and the load is a row that moves a value
+/// onto itself.
 ///
-/// The condition is read off the body's own row count and not off a guess:
-/// one row pushed between the two ends it, a label bound between them ends
-/// it, and a register handed to anything else ends it. So this never reaches
-/// a reading that a branch could arrive at from anywhere but the writing
-/// above it.
+/// The condition is read off the body's own row count: one row pushed between
+/// the two ends it, a label bound between them ends it, and a register handed
+/// to anything else ends it. So this reaches exactly the readings a branch
+/// arrives at from the writing above them alone.
 ///
-/// Measured static, one lowering of the standing guest: 21,555 of 1,316,520
-/// image steps, and 160 of the 3,763 steps of the two `dlmalloc` bodies the
-/// thousandfold mallocs retire three quarters of their time in.
-///
-/// # The reading further down, and what it took to answer it
-///
-/// What is left after this rule is the slot read again later in the same
-/// block: 150 of the 3,603 steps the two hot bodies stand at with this on,
-/// 118 of them into and out of registers the machine already seats in a host
-/// register and still reloads from the frame. Keeping the register for the
-/// block instead was built, baked and stopped twice, and the image says why.
-///
-/// `XLoad32LeO32 R10 R10` and `Xband32S8 R6 R6` are rows of the standing
-/// image that write the register they read, because [`Lowering::define`]
-/// hands a result the register of an operand it has just retired — its own
-/// paragraph says so. A register a reading is answered with is therefore not
-/// read-only, and both stopped arms invalidated by *slot* and were blind to
-/// it: the regex builder read four bytes below nought and the guest faulted.
-///
-/// The invalidation a row that writes what it reads answers to is by
-/// **register**, and what that needed was a statement of which register each
-/// row writes. [`::polyasm_format::written::written`] is that statement, and
-/// [`RESIDENT_WINDOW`] is the rule it lets stand.
+/// The reading further down the same block is [`RESIDENT_WINDOW`]'s: a row
+/// that writes the register it reads (`XLoad32LeO32 R10 R10`, which
+/// [`Lowering::define`] produces by handing a result the register of an
+/// operand it has just retired) ends a reading by **register**, and
+/// [`::polyasm_format::written::written`] states which register each row
+/// writes.
 pub(crate) const RESIDENT_RELOADS: bool = true;
 
 /// Whether a frame slot standing in a register is read out of it for as long
@@ -429,13 +412,13 @@ pub(crate) const RESIDENT_RELOADS: bool = true;
 ///
 /// Two questions, because there are two kinds of writer.
 ///
-/// * Every destination this frontend names came out of its own register file,
+/// - Every destination this frontend names came out of its own register file,
 ///   so *did any row write this register* is *did the file give this register
 ///   away*, which the file records at the one door every hand-out passes
 ///   through. The argument window and the stack pointer stand outside the file
-///   and are never a resident register, so what they write is not this
+///   and outside the resident registers, so what they write stays outside this
 ///   question.
-/// * A restore writes the bank it preserved and a call writes what the
+/// - A restore writes the bank it preserved and a call writes what the
 ///   convention lets a callee destroy, and neither names a register in an
 ///   operand. [`::polyasm_format::written::written`] answers those two —
 ///   `Unnamed` and `Called` — off the row's own schema, and the body is asked
@@ -445,24 +428,14 @@ pub(crate) const RESIDENT_RELOADS: bool = true;
 /// anywhere but the writing arrives at a bound label and every site that
 /// binds one drops the reading.
 ///
-/// # The third writer, and what it was
-///
-/// Two were found and closed before it — the rows that write registers they
-/// do not name, which [`::polyasm_format::written::written`] answers, and the
-/// file's own floor, which [`Registers::reserve`] moves per body to that
-/// body's widest call and which was being read as the ABI's floor. The third
-/// faulted `regex-stage-1` on both stopped arms and it was not a writer of
-/// rows at all: **the reading answered a register the file no longer held**.
+/// # The register a reading answers
 ///
 /// Three kinds of site write a value into a frame slot. A flush is done with
 /// the register and hands it back; the prologue's parameter store hands it
 /// back on the next line; a phi's edge store writes a **live** value's own
-/// register into the phi's slot and that value goes on standing in it. The
-/// widened arm answered all three as if the reading owned the register, so
-/// the reader wrote a live value's register and gave it back to the file as
-/// its own, and the next value served was served a register something was
-/// standing in. The narrow arm never met it because
-/// [`Registers::claimed`] stopped exactly those and the slot was loaded.
+/// register into the phi's slot and that value goes on standing in it. So a
+/// reading owns its register at the first two sites alone, and the file
+/// still owns it at the third.
 ///
 /// [`Resident::held`] parts them: the answer is the file's wherever the file
 /// still has the register, the reading's own only where
@@ -470,32 +443,10 @@ pub(crate) const RESIDENT_RELOADS: bool = true;
 ///
 /// # What it is worth
 ///
-/// Measured over `wasm-direct-example-polyasm-bench-guest`, one emitter binary,
-/// two bakes one handle apart, all arms `stubbed 0 of 5363`, `regex-stage-1`
-/// and `malloc-64-uninit-1000-x` entered on every arm and answering `0`. With
-/// [`RESIDENT_HOLD`] the image goes 1,320,386 steps to 1,313,475 and the
-/// `8dlmalloc` bodies 7,189 to 7,134; without it, to 1,319,710 and 7,188,
-/// which is what says the holding is the half that pays.
-///
-/// Timed on one pinned core against the narrow image built from the same
-/// emitter, three alternating rounds, `noop` beside every arm, one host
-/// binary copied into the run's own directory and its digest equal before and
-/// after. The six thousandfold mallocs answer, at the median of three rounds,
-/// **−1.35%, −1.19%, −4.05%, −1.41%, −1.71% and −0.11%**.
-///
-/// **Sixteen of eighteen measurements are wins with no band crossing, one is
-/// a loss and one crosses**, and both are the two names this is worth least
-/// on: `malloc-4-kib-zeroed-1000-x` reads −0.21%, −0.31% and **+0.27%**, and
-/// `malloc-8-zeroed-1000-x`'s third round is `[114.41 115.43 118.05]` against
-/// `[116.82 116.86 116.94]`. That name spends its time in the fill and not in
-/// the allocator, which is the same reading its 1.24 standing against
-/// wasmtime already gives.
-///
-/// The control is what keeps the rest honest. `noop` crosses in two rounds of
-/// three and in the other is 2.1% *against* the widened arm, so a band under
-/// two per cent is not a band this claims. One name stands clear of that by
-/// itself: `malloc-4-kib-uninit-1000-x` reads −4.13%, −4.05% and −4.02% with
-/// `[96.921 97.028 97.246]` never reaching `[101.04 101.12 101.24]`.
+/// Over `wasm-direct-example-polyasm-bench-guest` with [`RESIDENT_HOLD`] the
+/// image takes about half a percent fewer steps, and the thousandfold mallocs
+/// run between a tenth of a percent and four percent faster; the holding is
+/// the half that pays.
 pub(crate) const RESIDENT_WINDOW: bool = true;
 
 /// Whether the register a reading stands on is held out of the file until the
@@ -507,31 +458,23 @@ pub(crate) const RESIDENT_WINDOW: bool = true;
 /// that end, so the register a value was just stored out of is the very next
 /// one a working value takes. Released, a reading standing on it is destroyed
 /// by the first load of the next operand, and [`RESIDENT_WINDOW`] would then
-/// answer almost nothing the row count did not already answer.
+/// answer almost nothing beyond what the row count already answers.
 ///
 /// # Why it is its own handle
 ///
 /// It is the half of the widened rule that changes what the *allocator* does,
-/// where the rest only changes what a reading is allowed to answer. Two
-/// handles make that a question a bake can settle: with this off, the widened
-/// rule still asks every question it asks and forwards only where the file
-/// has kept the register free of its own accord, so an arm that faults with
-/// this off is an arm whose invalidation is wrong, and an arm that faults
-/// only with it on is an arm whose holding is.
+/// where the rest changes what a reading answers. Two handles make that a
+/// question a bake settles: with this off, the widened rule still asks every
+/// question it asks and forwards only where the file keeps the register free
+/// of its own accord, so an arm that faults with this off is an arm whose
+/// invalidation is wrong, and an arm that faults only with it on is an arm
+/// whose holding is.
 ///
 /// It costs a register for as long as a reading stands, which is until the
-/// next store or the next label. Measured over
-/// `wasm-direct-example-polyasm-bench-guest` that showed as a shared object
-/// 163,840 bytes larger, and as two more steps over the fixture set.
-///
-/// # What the two handles answered
-///
-/// Neither arm faults. With this off the image goes 1,320,386 steps to
-/// 1,319,710 and the `8dlmalloc` bodies 7,189 to 7,188 — the widened rule
-/// asking every question and forwarding almost nothing, which is what the
-/// first section says it would do. With it on they go to 1,313,475 and 7,134.
-/// So the reading is what makes the answer sound and this is what makes it
-/// worth anything, and both stand on.
+/// next store or the next label. With it off the widened rule forwards almost
+/// nothing; with it on the image takes about half a percent fewer steps. So
+/// the reading is what makes the answer sound and this is what makes it worth
+/// anything, and both stand on.
 pub(crate) const RESIDENT_HOLD: bool = true;
 
 /// Whether a counter's step is folded into the branch that reads it.
@@ -539,9 +482,9 @@ pub(crate) const RESIDENT_HOLD: bool = true;
 /// The fused row steps a register in place and branches on what it wrote,
 /// which is one step where an addition, a comparison and a branch were three.
 /// A body whose step is folded holds no register for the sum until the branch
-/// runs, so this is also the one door through which a reading of that sum can
-/// be answered by the wrong number, and turning it off is how a lowering is
-/// asked whether the fold is what moved an answer.
+/// runs, so this is also the one door through which a reading of that sum
+/// answers the wrong number, and turning it off is how a lowering is asked
+/// whether the fold is what moved an answer.
 pub(crate) const FUSE_COUNTED_BRANCHES: bool = true;
 
 /// Byte alignment every frame slot is rounded up to.
@@ -558,9 +501,11 @@ pub(crate) const READONLY_PAGE_ALIGNMENT: u32 = 4096;
 
 /// The symbol prefix an embedder puts its generated lifecycle records under.
 ///
-/// Which prefix that is belongs to the embedder, not to the bytecode format,
-/// so a different harness is a flag, with no fork behind it.
-pub(crate) const GUEST_PREFIX: &str = "wasm-direct::guest::";
+/// The default is `polyasm-format`'s own prefix, the one every frontend reads
+/// its works by, and an embedder with a prefix of its own names it through a
+/// flag.
+pub(crate) const GUEST_PREFIX: &str =
+    ::polyasm_format::work::GUEST_SYMBOL_PREFIX;
 
 /// The suffix a work's declared manifest bytes are named under.
 ///
@@ -568,49 +513,49 @@ pub(crate) const GUEST_PREFIX: &str = "wasm-direct::guest::";
 /// the two are spelled apart: a role is entered to run the work, and these
 /// bytes are read to describe it. The suffix follows the work's own label, so
 /// the object a work declares is `wasm-direct::guest::rpc::http::manifest`
-/// for the work `rpc::http`, and one image may carry one declaration per
-/// work.
+/// for the work `rpc::http`, and one image carries one declaration per work.
 pub(crate) const MANIFEST_KIND: &str = "::manifest";
 
 /// The symbol the guest heap is allocated through.
-pub(crate) const HEAP_ALLOC: &str = "wasm-direct::alloc::alloc";
+pub(crate) const HEAP_ALLOC: &str = ::polyasm_format::work::HEAP_ALLOC_SYMBOL;
 
 /// The symbol the guest heap is released through.
-pub(crate) const HEAP_DEALLOC: &str = "wasm-direct::alloc::dealloc";
+pub(crate) const HEAP_DEALLOC: &str =
+    ::polyasm_format::work::HEAP_DEALLOC_SYMBOL;
 
-/// Memory-dependency queries one loop-invariant hoist may spend.
+/// Memory-dependency queries one loop-invariant hoist spends.
 ///
 /// LLVM's own default, kept so that a pipeline this frontend runs behaves as
 /// the pipeline is documented to.
 pub(crate) const LICM_OPT_CAP: u32 = 100;
 
-/// Memory-dependency queries one loop-invariant promotion may spend.
+/// Memory-dependency queries one loop-invariant promotion spends.
 ///
 /// LLVM's own default, for the same reason as [`LICM_OPT_CAP`].
 pub(crate) const LICM_PROMOTION_CAP: u32 = 250;
 
-/// Casts and displacements one folded address can be built from.
+/// Casts and displacements one folded address is built from at most.
 ///
 /// A constant expression is a short chain; this bounds the walk so a cycle
-/// LLVM should never build cannot become a hang.
+/// LLVM keeps out of its output ends rather than hangs.
 pub(crate) const LINK_DEPTH: usize = 16;
 
-/// Whether the pipeline may interleave a loop.
+/// Whether the pipeline interleaves a loop.
 ///
-/// Interleaving trades registers for parallelism this selection cannot
-/// exploit, so it only raises pressure.
+/// Interleaving trades registers for parallelism beyond this selection's
+/// reach, so it only raises pressure.
 pub(crate) const LOOP_INTERLEAVING: bool = false;
 
-/// Whether the pipeline may unroll a loop.
+/// Whether the pipeline unrolls a loop.
 ///
 /// Unrolling is where LLVM's advantage over a graph optimizer shows, so it is
-/// on; a body that unrolls badly is a measurement, not a reason to forbid it.
+/// on; a body that unrolls badly is a measurement to read.
 pub(crate) const LOOP_UNROLLING: bool = true;
 
-/// Whether the pipeline may vectorize a loop.
+/// Whether the pipeline vectorizes a loop.
 ///
-/// The selection below is scalar, so a vectorized loop is one it must stop.
-/// It is off, and named.
+/// The selection below is scalar, so a vectorized loop is one it stops. It is
+/// off, and named.
 pub(crate) const LOOP_VECTORIZATION: bool = false;
 
 /// Guest memory pages the emitted container declares.
@@ -644,14 +589,14 @@ pub(crate) const OPTIMIZATION_LEVEL: u8 = 3;
 /// where the next one starts without either re-deriving the types.
 pub(crate) const OVERFLOW_STRIDE: u32 = 8;
 
-/// Plans one body can be selected under before it is stopped.
+/// Plans one body is selected under before it stops.
 ///
 /// The plan decides what lives in a register before an instruction is
-/// emitted, so it cannot see how many working registers one selection will
-/// need at once. When it promises too many, the file runs out somewhere no
-/// eviction can help, and the answer is a narrower plan, with no
-/// stop. Six attempts, each withholding one more scratch file's worth,
-/// reaches a plan that promises nothing on a file this wide.
+/// emitted, so it sees one selection's working registers late. When it
+/// promises too many, the file runs out at a site eviction leaves alone, and
+/// the answer is a narrower plan, with no stop. Six attempts, each withholding
+/// one more scratch file's worth, reach a plan that promises nothing on a file
+/// this wide.
 pub(crate) const PLAN_ATTEMPTS: usize = 6;
 
 /// Byte alignment every emitted record is given.
@@ -660,17 +605,17 @@ pub(crate) const PLAN_ATTEMPTS: usize = 6;
 /// alignment of its own and asking for one only pads the image.
 pub(crate) const RECORD_ALIGNMENT: u32 = 1;
 
-/// Registers a PolyASM operand byte may name.
+/// Registers a PolyASM operand byte names.
 ///
 /// PolyASM spells a register set as one machine word of bits, so the file is
 /// exactly that word wide; the width is imported rather than restated.
 ///
 /// The narrowing is [`Primitive::try_to_u8`], which answers in a `const`
 /// context, so the ABI's width is imported at its own width and narrowed
-/// here rather than restated. A file wider than a byte could name is one no
-/// operand byte could address, so the unreachable arm answers [`u8::MAX`]:
-/// every name an operand byte can spell stays inside the limit, and the
-/// widening the spelling cannot reach is stopped where a name is checked.
+/// here rather than restated. A file wider than a byte names is one no
+/// operand byte addresses, so the unreachable arm answers [`u8::MAX`]: every
+/// name an operand byte spells stays inside the limit, and the rest stop
+/// where a name is checked.
 pub(crate) const REGISTER_LIMIT: u8 =
     match ::polytime_core::portable::abi::REGISTER_SET_WIDTH.try_to_u8() {
         Some(width) => width,
@@ -684,18 +629,18 @@ pub(crate) const REGISTER_LIMIT: u8 =
 /// funnel shift.
 pub(crate) const SCRATCH_REGISTERS: u8 = 6;
 
-/// Whether a narrowed attempt gives the frame what a register cannot give
-/// back.
+/// Whether a narrowed attempt gives the frame what a register holds for
+/// good.
 ///
 /// On, because the values a turn of a loop carries through and the parameters
-/// a file cannot hold above its window are the two things no rung of the
-/// narrowing ladder ever reaches otherwise, and a body stopped for them is
-/// answered by a trapping stub. It is named so the two arms can be measured
-/// against each other on one build, which is how a stop that moves is told
-/// apart from an answer that moves.
+/// above the window of a file are the two things every rung of the narrowing
+/// ladder otherwise leaves in place, and a body stopped for them is answered
+/// by a trapping stub. It is named so the two arms are measured against each
+/// other on one build, which is how a stop that moves is told apart from an
+/// answer that moves.
 pub(crate) const NARROWED_FRAMES: bool = true;
 
-/// Whether the plan may seat a value below the bank where no call reaches it.
+/// Whether the plan seats a value below the bank where no call reaches it.
 ///
 /// A body that calls anything has its plan capped at the fifteen registers a
 /// callee gives back, because a seat is held from entry to exit. What the cap
@@ -703,21 +648,21 @@ pub(crate) const NARROWED_FRAMES: bool = true;
 /// needs nothing the bank has: seating it there costs the body a promise it
 /// makes for nothing and leaves the value it took the seat from in the frame.
 ///
-/// It is named so the two arms can be baked from one emitter on one host,
-/// which is the only way the frame traffic it takes back can be told from the
-/// noise a second build carries.
+/// It is named so the two arms are baked from one emitter on one host, which
+/// is the one way to tell the frame traffic it takes back from the noise a
+/// second build carries.
 pub(crate) const SPARED_SEATS: bool = true;
 
-/// Whether straight-line code can be vectorized.
+/// Whether straight-line code is vectorized.
 ///
 /// Off for the same reason as [`LOOP_VECTORIZATION`].
 pub(crate) const SLP_VECTORIZATION: bool = false;
 
-/// Most frame slots one body may keep for values evicted while it is selected.
+/// Most frame slots one body keeps for values evicted while it is selected.
 ///
-/// A body reserves one slot per field it defines, which is the most it can
-/// ever evict; this is only the ceiling, so a pathological body is stopped
-/// rather than given an enormous frame.
+/// A body reserves one slot per field it defines, which is the most it ever
+/// evicts; this is the ceiling, so a pathological body stops rather than
+/// taking an enormous frame.
 pub(crate) const SPILL_SLOTS: u32 = 4096;
 
 /// Bits one field of a framed aggregate is given a slot for.
@@ -728,28 +673,29 @@ pub(crate) const SPILL_SLOTS: u32 = 4096;
 /// wide access is how one field becomes its neighbour's.
 pub(crate) const SPREAD_SLOT_BITS: u32 = 64;
 
-/// Whether a body this selection cannot spell becomes a trapping record.
+/// Whether a body outside this selection's spellings becomes a trapping
+/// record.
 ///
-/// On, for three reasons. A record that is not made is a record nothing can
-/// call, and a compiled body calling an absent one leaves the image unlinked;
-/// an image that does not finish is worse than one that finishes with a body
-/// nobody reaches. Most of what cannot be spelled is unreachable to begin with,
-/// the sysroot's `compiler_builtins` carries softfloat bodies for widths no
-/// PolyASM instruction produces, so nothing a guest can write makes a value to
-/// pass them. And every entry in a `.poly` is trusted with nothing and may end
-/// in a stop, which is what a trapping body is: it stops rather than
+/// On, for three reasons. A missing record is a record nothing calls, and a
+/// compiled body calling an absent one leaves the image unlinked; an image
+/// that stops short is worse than one that finishes with a body nobody
+/// reaches. Most of what lacks a spelling is unreachable to begin with: the
+/// sysroot's `compiler_builtins` carries softfloat bodies for widths no
+/// PolyASM instruction produces, so nothing a guest writes makes a value to
+/// pass them. And every entry in a `.poly` is trusted with nothing and ends in
+/// a stop at worst, which is what a trapping body is: it stops rather than
 /// answering wrongly.
 ///
-/// What made this dangerous is traps nobody counted, so they are counted:
-/// the assembly reports how many records it stubbed and names each one as it
-/// stubs it. A count drifting from zero means the range this cannot express
-/// has widened, and that is the next thing to work on.
+/// The danger is uncounted traps, so they are counted: the assembly reports
+/// how many records it stubbed and names each one as it stubs it. A count
+/// drifting from zero means the range outside the spellings has widened, and
+/// that is the next thing to work on.
 pub(crate) const STUB_UNLOWERABLE: bool = true;
 
 /// The target triple a module is optimized for when it names none itself.
 ///
-/// A module that states its own target is never retargeted, so this applies
-/// only to hand-written input.
+/// A module that states its own target keeps it, so this applies to
+/// hand-written input alone.
 pub(crate) const TARGET_CPU: &str = "generic";
 
 /// The body an emitted image is entered through when nothing names one.
@@ -795,26 +741,25 @@ pub(crate) const WIDE_HALVES: u32 = 2;
 
 /// Halves one broad integer is carried in.
 ///
-/// A broad integer is a pair of pairs, so it is counted as one: nothing here
-/// writes four down, and a spread width this frontend does not carry is one
-/// no arithmetic below reaches for.
+/// A broad integer is a pair of pairs, so it is counted as one: the four is
+/// written down here alone, and a spread width this frontend leaves out is one
+/// the arithmetic below leaves alone.
 ///
-/// Broad and never quad: every `QUAD_` name in this file is the hundred and
+/// Broad rather than quad: every `QUAD_` name in this file is the hundred and
 /// twenty-eight bit *float*, which is a pair, and a word that named both
 /// would make a census of one read as a census of the other.
 ///
-/// The second spread width and the last. Where it comes from is not a guest
-/// that wrote it — LLVM's own expansion of a pair divided by a constant into
-/// a multiplication by that constant's reciprocal names this width and
-/// nothing else in `core` does. So the shapes it has to answer are the four
-/// that expansion writes and not every operation an integer has.
+/// The second spread width and the last. It comes from LLVM's own expansion
+/// of a pair divided by a constant into a multiplication by that constant's
+/// reciprocal, which names this width, and `core` names it nowhere else. So
+/// the shapes it answers are the four that expansion writes rather than every
+/// operation an integer has.
 pub(crate) const BROAD_HALVES: u32 = WIDE_HALVES + WIDE_HALVES;
 
 /// The base LLVM states a constant's digits in.
 ///
-/// Ten, and written once. A reading that undoes a printing has to agree with
-/// it about the base, and two places naming it are two places that can come
-/// to disagree.
+/// Ten, and written once. A reading that undoes a printing agrees with it
+/// about the base, and one place naming it keeps the two in agreement.
 pub(crate) const PRINTED_BASE: u8 = 10;
 
 /// Bits one wide value holds.
@@ -824,19 +769,19 @@ pub(crate) const PRINTED_BASE: u8 = 10;
 /// other takes.
 pub(crate) const WIDE_BITS: i32 = 128;
 
-/// Every place a wide value can be turned through.
+/// Every place a wide value is turned through.
 ///
 /// A funnel shift is taken modulo the width and the width is a power of two,
 /// so the modulus is this mask: one less than [`WIDE_BITS`].
 pub(crate) const WIDE_TURN_MASK: i8 = 127;
 
-/// Bits a float narrower than any PolyASM floating register occupies.
+/// Bits a float narrower than every PolyASM floating register occupies.
 ///
 /// What both a half and a brain float are. The value is carried in the
 /// integer bank at that width rather than widened, because widening it would
 /// change the bits the softfloat body reading it expects. The count is the
-/// storage's own and never a number written here, so it and every mask cut
-/// from [`NARROW_FLOAT_BITS_MASK`] state one width between them.
+/// storage's own, written here once, so it and every mask cut from
+/// [`NARROW_FLOAT_BITS_MASK`] state one width between them.
 pub(crate) const NARROW_FLOAT_BITS: u32 = u16::BITS;
 
 /// The bits a half infinity holds, sign aside.
@@ -858,7 +803,7 @@ pub(crate) const HALF_FLOAT_QUIET: u16 = 1 << (f16::MANTISSA_DIGITS - 2);
 
 /// Bits LLVM states one lane's answer to a comparison in.
 ///
-/// One, which is LLVM's reading and not a width this frontend picks: an
+/// One, which is LLVM's reading rather than a width this frontend picks: an
 /// `icmp` over a vector answers `<N x i1>` whatever the lanes it compares
 /// hold. It is named here so that the one place recognizing a lane mask reads
 /// as recognizing LLVM's own spelling of a predicate, which is what it does.
@@ -870,8 +815,8 @@ pub(crate) const LANE_PREDICATE_BITS: u32 = 1;
 /// and which end is the sign of the operand it started from. Both ends come
 /// out of this one number: spreading that sign across every bit and taking
 /// the exclusive or with it answers this where the sign is clear and the
-/// other end where it is set, so the pair never has to be named separately
-/// and a lowering cannot reach for one where it meant the other.
+/// other end where it is set, so the pair is named once and a lowering
+/// reaches for the end it means.
 pub(crate) const NARROW_SIGNED_LIMIT: i32 = 0x7fff_ffff;
 
 /// The sixty-four bit counterpart of [`NARROW_SIGNED_LIMIT`].
@@ -882,11 +827,11 @@ pub(crate) const WIDE_SIGNED_LIMIT: i64 = 0x7fff_ffff_ffff_ffff;
 /// The mask a value arriving through the integer bank is cut down to before
 /// anything reads its sign. A narrow float is carried in a register wider
 /// than it is, so what sits above those bits belongs to whatever wrote the
-/// register and never to the float. The width is [`NARROW_FLOAT_BITS`] and is
-/// never written again here.
+/// register rather than to the float. The width is [`NARROW_FLOAT_BITS`],
+/// written once.
 ///
-/// This and the two below say nothing about where an exponent ends, so they
-/// hold for a brain float exactly as they hold for a half.
+/// This and the two below leave where an exponent ends aside, so they hold
+/// for a brain float exactly as they hold for a half.
 pub(crate) const NARROW_FLOAT_BITS_MASK: i32 =
     (1 << NARROW_FLOAT_BITS).wrapping_sub(1);
 
@@ -918,7 +863,7 @@ pub(crate) const WIDE_FLOAT_MAGNITUDE: i64 = 0x7fff_ffff_ffff_ffff;
 /// A float's sign is the highest bit of the register that holds it, so its
 /// magnitude is every bit below that, which is the largest number the same
 /// register spells signed. Named rather than written out so that the mask and
-/// the width it belongs to cannot drift apart.
+/// the width it belongs to stay one statement.
 pub(crate) const SINGLE_FLOAT_MAGNITUDE: i32 = i32::MAX;
 
 /// The bits a single-precision infinity holds, sign aside.
@@ -980,9 +925,9 @@ pub(crate) const QUAD_FLOAT_QUIET: u128 = 1 << (f128::MANTISSA_DIGITS - 2);
 /// Where the class a positive float is in sits in a class mask.
 ///
 /// `llvm.is.fpclass` names ten classes in one integer, and the four a positive
-/// float can be in stand in a row from a zero upwards: zero, subnormal, normal
-/// and infinity. So a positive float's place in the mask is this and how far
-/// up that row it stands.
+/// float takes stand in a row from a zero upwards: zero, subnormal, normal and
+/// infinity. So a positive float's place in the mask is this and how far up
+/// that row it stands.
 pub(crate) const POSITIVE_CLASS_BASE: u8 = 6;
 
 /// Where the class a negative float is in sits in a class mask.

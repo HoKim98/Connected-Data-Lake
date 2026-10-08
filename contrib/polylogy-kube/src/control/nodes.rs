@@ -101,7 +101,7 @@ pub async fn run(store: &mut Store, ctx: Ctx<'_>) -> ApiResult<()> {
                     }
                 }
             }
-            lost.push((name.clone(), since.plus_secs(grace)));
+            lost.push((name, since.plus_secs(grace)));
         }
         let wanted: Vec<(&str, &str)> = match (stale, ready.as_deref()) {
             (true, _) => alloc::vec![

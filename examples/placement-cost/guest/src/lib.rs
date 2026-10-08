@@ -1,83 +1,55 @@
-#![feature(type_alias_impl_trait)]
-#![cfg_attr(not(feature = "std"), no_std)]
+//! The cost of a placement decision: running a join next to its data, or
+//! moving the data next to the join.
+//!
+//! Two keyed relations change through committed deltas, and one query joins
+//! them after every change. The query either runs at the source and returns
+//! its rows (offload), or runs at a replica that receives the full snapshot
+//! (pull) or the snapshot once and the deltas after it (sync). The memory,
+//! durable and disk media keep both ends, so one measurement shows what each
+//! placement costs over each medium.
+//!
+//! [`engine`] holds the join, the transactional deltas and their PCD1
+//! encoding, and [`workload`] the generated relations and mutation cycles;
+//! both build on every lane, PolyASM included. With `std`, [`files`],
+//! [`snapshot`], [`durable`], [`disk_store`], [`spill`], [`link`],
+//! [`service`] and [`medium`] carry the stores, the streamed snapshots and
+//! the TCP service, [`measure`] the measurement itself, and [`benchmarker`]
+//! one work run through `wasm-direct bench`. With `stdio`,
+//! [`stdio`] reads standard input and writes standard output through the
+//! wasm-direct-core pipes, and with `works`, the works this guest publishes
+//! read their requests from standard input.
+
+#![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
+#![no_std]
+
 extern crate alloc;
-use wasm_direct_core as _;
+#[cfg(feature = "std")]
+extern crate std;
+
+#[cfg(feature = "std")]
+pub mod benchmarker;
+mod consts;
+#[cfg(feature = "std")]
+pub mod disk_store;
+#[cfg(feature = "std")]
+pub mod durable;
 pub mod engine;
-
 #[cfg(feature = "std")]
-#[path = "transport.rs"]
-mod transport;
-
-/// Native wasm-direct lane: executes the complete source/replica/query/return
-/// path over actual TCP sockets. Other lanes need a guest transport adapter.
+pub mod files;
 #[cfg(feature = "std")]
-#[wasm_direct_core::export(namespace = "placement", name = "join-update")]
-pub async fn join_update() -> wasm_direct_core::result::Result<()> {
-    transport::run_from_environment().map_err(|_| {
-        wasm_direct_core::error::Error::InvalidData(format_args!(
-            "placement-cost run failed; inspect stderr"
-        ))
-    })
-}
-
+pub mod link;
 #[cfg(feature = "std")]
-#[path = "durable.rs"]
-mod durable;
+pub mod measure;
 #[cfg(feature = "std")]
-#[path = "durable_bench.rs"]
-mod durable_bench;
+pub mod medium;
 #[cfg(feature = "std")]
-#[path = "service.rs"]
-mod service;
+pub mod service;
 #[cfg(feature = "std")]
-#[wasm_direct_core::export(
-    namespace = "placement",
-    name = "durable-join-update"
-)]
-pub async fn durable_join_update() -> wasm_direct_core::result::Result<()> {
-    durable_bench::run_from_environment().map_err(|_| {
-        wasm_direct_core::error::Error::InvalidData(format_args!(
-            "durable placement run failed; inspect raw status and stderr"
-        ))
-    })
-}
-
+pub mod snapshot;
 #[cfg(feature = "std")]
-#[path = "spill.rs"]
-mod spill;
-#[cfg(feature = "std")]
-#[path = "spill_bench.rs"]
-mod spill_bench;
-#[cfg(feature = "std")]
-#[wasm_direct_core::export(namespace = "placement", name = "spill-join")]
-pub async fn spill_join() -> wasm_direct_core::result::Result<()> {
-    spill_bench::run_from_environment().map_err(|e| {
-        eprintln!("spill join: {e}");
-        wasm_direct_core::error::Error::InvalidData(format_args!(
-            "spill run failed; inspect preserved result and stderr"
-        ))
-    })
-}
-
-#[cfg(feature = "std")]
-#[path = "disk_bench.rs"]
-mod disk_bench;
-#[cfg(feature = "std")]
-#[path = "disk_service.rs"]
-mod disk_service;
-#[cfg(feature = "std")]
-#[path = "disk_store.rs"]
-mod disk_store;
-#[cfg(feature = "std")]
-#[path = "snapshot_stream.rs"]
-mod snapshot_stream;
-#[cfg(feature = "std")]
-#[wasm_direct_core::export(namespace = "placement", name = "disk-join-update")]
-pub async fn disk_join_update() -> wasm_direct_core::result::Result<()> {
-    disk_bench::run_from_environment().map_err(|e| {
-        eprintln!("disk join update: {e}");
-        wasm_direct_core::error::Error::InvalidData(format_args!(
-            "disk measurement failed; inspect preserved raw output"
-        ))
-    })
-}
+pub mod spill;
+#[cfg(feature = "stdio")]
+pub mod stdio;
+#[cfg(feature = "works")]
+pub mod work;
+pub mod workload;

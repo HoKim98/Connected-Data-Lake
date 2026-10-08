@@ -31,6 +31,9 @@ pub(crate) mod namespace {
     /// The label naming the holder Pod of a claim on a writable cluster.
     pub const HOLDER_POD_LABEL: &str = "polylogy.io/holder-pod";
 
+    /// The API status of a delete whose holder Pod is already gone.
+    pub(crate) const NOT_FOUND: u16 = 404;
+
     /// The tool a claim dropped inside a module the runtime loads runs with
     /// `--return`.
     pub const RELEASE_TOOL: &str = "polylogy-claim";

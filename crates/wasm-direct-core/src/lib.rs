@@ -1,18 +1,3 @@
-#![expect(
-    incomplete_features,
-    reason = "`adt_const_params`, `generic_const_exprs` and `specialization` carry \
-the compiler's unfinished mark; typed rings and specialized tensor access \
-use these features"
-)]
-#![cfg_attr(
-    all(not(feature = "std"), not(feature = "sys")),
-    expect(
-        internal_features,
-        reason = "the same gate turns on `core_intrinsics`, whose \
-compiler-private surface carries this lint, and a build that reaches \
-either `std` or `sys` leaves both alone"
-    )
-)]
 #![cfg_attr(all(feature = "alloc", feature = "runtime"), feature(fn_traits))]
 #![cfg_attr(
     all(
@@ -26,12 +11,21 @@ either `std` or `sys` leaves both alone"
 #![cfg_attr(all(feature = "nvme", unix), feature(ptr_cast_array))]
 #![cfg_attr(all(feature = "pci", unix), feature(int_from_ascii))]
 #![cfg_attr(feature = "runtime", feature(thread_local))]
-#![cfg_attr(feature = "alloc", feature(allocator_api))]
 #![cfg_attr(feature = "alloc", feature(slice_ptr_get))]
 #![cfg_attr(feature = "compiler", feature(sync_unsafe_cell))]
 #![cfg_attr(feature = "epipe-runtime", feature(type_alias_impl_trait))]
 #![cfg_attr(feature = "std", feature(raw_os_error_ty))]
 #![cfg_attr(target_arch = "nvptx64", feature(stdarch_nvptx))]
+#![expect(
+    incomplete_features,
+    reason = "`adt_const_params`, `generic_const_exprs` and `specialization` carry \
+the compiler's unfinished mark; typed rings and specialized tensor access \
+use these features"
+)]
+#![expect(
+    internal_features,
+    reason = "the same gate turns on `core_intrinsics`"
+)]
 #![feature(adt_const_params)]
 #![feature(associated_type_defaults)]
 #![feature(async_fn_traits)]
@@ -55,13 +49,11 @@ either `std` or `sys` leaves both alone"
 #![feature(derive_const)]
 #![feature(generic_const_exprs)]
 #![feature(macro_attr)]
-#![feature(never_type)]
 #![feature(pin_coerce_unsized_trait)]
 #![feature(specialization)]
 #![feature(step_trait)]
 #![feature(tuple_trait)]
 #![feature(unboxed_closures)]
-#![feature(unsafe_cell_access)]
 #![feature(unsize)]
 #![no_std]
 
@@ -139,10 +131,9 @@ cfg_select! {
         // Re-exports
         pub use wasm_direct_bindgen::{
             attribute_interface as wasm_direct_interface,
-            attribute_main as main,
-            attribute_sandbox_export as export,
+            attribute_main as main, attribute_sandbox_export as export,
         };
-    },
+    }
     _ => {
         mod print;
     }
@@ -191,9 +182,9 @@ where
         feature = "panic" => {
             let options = Default::default();
             self::panic::set_hook_and_catch_unwind(options, main).unwrap_or(
-                101  // normal Rust `panic` return code
+                101, // normal Rust `panic` return code
             )
-        },
+        }
         _ => main(),
     }
 }
@@ -239,13 +230,15 @@ impl RuntimeBuilder {
     {
         match self.try_block_on(future) {
             Ok(output) => output,
-            Err(error) => cfg_select! {
-                feature = "tracing" => {{
-                    ::tracing::error!("{error}");
-                    crate::intrinsics::abort()
-                }},
-                _ => panic!("{error}"),
-            },
+            Err(error) => {
+                cfg_select! {
+                    feature = "tracing" => {
+                        ::tracing::error!("{error}");
+                        crate::intrinsics::abort()
+                    }
+                    _ => panic!("{error}"),
+                }
+            }
         }
     }
 

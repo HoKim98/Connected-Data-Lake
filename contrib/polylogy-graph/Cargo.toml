@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -21,13 +20,21 @@ workspace = true
 
 [features]
 default = []
-std = ["serde/std", "serde-json/std", "wasm-direct-core/std"]
+std = [
+    "polytime-core/std",
+    "serde/std",
+    "serde-json/std",
+    "wasm-direct-core/std",
+]
+tracing = ["polytime-core/tracing", "wasm-direct-core/tracing"]
 # The model works (merge, place, domain) read one JSON request from standard
 # input and answer on standard output; a cdylib build of the library carries
 # them (`cargo rustc --crate-type cdylib --features works`).
 works = ["wasm-direct-core/builtins-pipe", "wasm-direct-core/macros"]
 
 [dependencies]
+polyasm-format = { workspace = true }
+polytime-core = { workspace = true }
 serde = { workspace = true, features = ["alloc", "derive"] }
 serde-json = { workspace = true, features = ["alloc"] }
 wasm-direct-core = { workspace = true, features = ["alloc", "serde-json"] }

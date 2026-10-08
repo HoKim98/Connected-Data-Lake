@@ -5,11 +5,16 @@
 //! comes from [`::polyasm_format::executable::Opcode`]: the bytecode spec owns
 //! the registry and this crate imports it rather than restating a tag.
 //!
+//! The classes a board schedule names too are its own: an opcode the board's
+//! [`InstructionClass`] classes is priced through
+//! [`CostClass::of_instruction`], so the cost table and the board schedule read
+//! one opcode taxonomy.
+//!
 //! Every opcode is named explicitly. Adding one to the registry therefore
 //! makes this table fail to compile until the new instruction is assigned its
 //! own class, instead of silently pricing unfamiliar work as a scalar.
 
-use ::polyasm_format::executable::Opcode;
+use ::polyasm_format::{board::InstructionClass, executable::Opcode};
 
 /// The class one instruction is priced under.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -45,23 +50,34 @@ pub enum CostClass {
 }
 
 impl CostClass {
-    /// Names this class, so a refusal can say what is being priced.
+    /// Answers the class one instruction class of a board schedule is priced
+    /// under.
+    ///
+    /// The two taxonomies name the same work wherever a board schedule names
+    /// it: a constant, an integer operation and a comparison are each one
+    /// register operation, and memory, float, atomic, control and call work
+    /// keep their names. [`CostClass::of_opcode`] reads an opcode through
+    /// this for every class the two share, so an opcode has one class in
+    /// both.
     #[inline]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Scalar => "scalar",
-            Self::Memory => "memory",
-            Self::Float => "float",
-            Self::Division => "division",
-            Self::Atomic => "atomic",
-            Self::Vector => "vector",
-            Self::Call => "call",
-            Self::Operator => "operator",
-            Self::Control => "control",
+    pub const fn of_instruction(class: InstructionClass) -> Self {
+        match class {
+            InstructionClass::Constant
+            | InstructionClass::Integer
+            | InstructionClass::Compare => Self::Scalar,
+            InstructionClass::Memory => Self::Memory,
+            InstructionClass::Float => Self::Float,
+            InstructionClass::Atomic => Self::Atomic,
+            InstructionClass::Control => Self::Control,
+            InstructionClass::Call => Self::Call,
         }
     }
 
     /// Answers the class one decoded instruction is priced under.
+    ///
+    /// An instruction a board schedule classes is priced through
+    /// [`CostClass::of_instruction`]; division, vector work and operator
+    /// rows are this table's own classes, priced apart from the board's.
     #[inline]
     pub const fn of_opcode(opcode: Opcode) -> Self {
         match opcode {
@@ -71,15 +87,16 @@ impl CostClass {
             | Opcode::Call3
             | Opcode::Call4
             | Opcode::CallIndirect
-            | Opcode::CallIndirectHost => CostClass::Call,
+            | Opcode::CallIndirectHost
+            | Opcode::EpipeRunHost
+            | Opcode::RuntimeWorkRead
+            | Opcode::RuntimeWorkAbort
+            | Opcode::RuntimeWorkWake
+            | Opcode::RuntimeWorkWakeCurrent => {
+                Self::of_instruction(InstructionClass::Call)
+            }
 
-            ::polyasm_format::operator_rows!() => CostClass::Operator,
-
-            Opcode::EpipeRunHost => CostClass::Call,
-            Opcode::RuntimeWorkRead => CostClass::Call,
-            Opcode::RuntimeWorkAbort => CostClass::Call,
-            Opcode::RuntimeWorkWake => CostClass::Call,
-            Opcode::RuntimeWorkWakeCurrent => CostClass::Call,
+            ::polyasm_format::operator_rows!() => Self::Operator,
 
             Opcode::Ret
             | Opcode::Jump
@@ -148,7 +165,7 @@ impl CostClass {
             | Opcode::XaddBrIfXneq32I32
             | Opcode::XaddBrIfXneq64I32
             | Opcode::BrTable32
-            | Opcode::Trap => CostClass::Control,
+            | Opcode::Trap => Self::of_instruction(InstructionClass::Control),
 
             Opcode::XLoad8U32O32
             | Opcode::XSpill64
@@ -331,7 +348,9 @@ impl CostClass {
             | Opcode::VectorLoadX256
             | Opcode::VectorStoreX256
             | Opcode::VectorLoadX512
-            | Opcode::VectorStoreX512 => CostClass::Memory,
+            | Opcode::VectorStoreX512 => {
+                Self::of_instruction(InstructionClass::Memory)
+            }
 
             Opcode::XDiv32S
             | Opcode::XDiv64S
@@ -342,7 +361,7 @@ impl CostClass {
             | Opcode::XRem32U
             | Opcode::XRem64U
             | Opcode::Fdiv32
-            | Opcode::Fdiv64 => CostClass::Division,
+            | Opcode::Fdiv64 => Self::Division,
 
             Opcode::AtomicCompareAndSwapI8
             | Opcode::AtomicCompareAndSwapI16Little
@@ -428,7 +447,9 @@ impl CostClass {
             | Opcode::AtomicUnsignedMaxI32Big
             | Opcode::AtomicUnsignedMaxI64Little
             | Opcode::AtomicUnsignedMaxI64Big
-            | Opcode::AtomicFence => CostClass::Atomic,
+            | Opcode::AtomicFence => {
+                Self::of_instruction(InstructionClass::Atomic)
+            }
 
             Opcode::Vmov
             | Opcode::Vconst128
@@ -479,7 +500,7 @@ impl CostClass {
             | Opcode::VectorShiftLeft8X512
             | Opcode::VectorShiftRightUnsigned8X512
             | Opcode::VectorShiftRightSigned8X512
-            | Opcode::VectorShuffle8X512 => CostClass::Vector,
+            | Opcode::VectorShuffle8X512 => Self::Vector,
 
             Opcode::Fmov
             | Opcode::BitcastIntFromFloat32
@@ -573,16 +594,42 @@ impl CostClass {
             | Opcode::Fnearest64
             | Opcode::Fsqrt64
             | Opcode::Fneg64
-            | Opcode::Fabs64 => CostClass::Float,
+            | Opcode::Fabs64 => Self::of_instruction(InstructionClass::Float),
 
-            Opcode::Nop
-            | Opcode::Xmov
-            | Opcode::Xzero
+            Opcode::Xzero
             | Opcode::Xone
             | Opcode::Xconst8
             | Opcode::Xconst16
             | Opcode::Xconst32
-            | Opcode::Xconst64
+            | Opcode::Xconst64 => {
+                Self::of_instruction(InstructionClass::Constant)
+            }
+
+            Opcode::Xeq64
+            | Opcode::Xneq64
+            | Opcode::Xslt64
+            | Opcode::Xslteq64
+            | Opcode::Xult64
+            | Opcode::Xulteq64
+            | Opcode::Xeq32
+            | Opcode::Xneq32
+            | Opcode::Xslt32
+            | Opcode::Xslteq32
+            | Opcode::Xult32
+            | Opcode::Xulteq32
+            | Opcode::Xsgt32
+            | Opcode::Xsgteq32
+            | Opcode::Xugt32
+            | Opcode::Xugteq32
+            | Opcode::Xsgt64
+            | Opcode::Xsgteq64
+            | Opcode::Xugt64
+            | Opcode::Xugteq64 => {
+                Self::of_instruction(InstructionClass::Compare)
+            }
+
+            Opcode::Nop
+            | Opcode::Xmov
             | Opcode::Xadd32
             | Opcode::Xadd32U8
             | Opcode::Xadd32U32
@@ -627,18 +674,6 @@ impl CostClass {
             | Opcode::Xshr64UU6
             | Opcode::Xneg32
             | Opcode::Xneg64
-            | Opcode::Xeq64
-            | Opcode::Xneq64
-            | Opcode::Xslt64
-            | Opcode::Xslteq64
-            | Opcode::Xult64
-            | Opcode::Xulteq64
-            | Opcode::Xeq32
-            | Opcode::Xneq32
-            | Opcode::Xslt32
-            | Opcode::Xslteq32
-            | Opcode::Xult32
-            | Opcode::Xulteq32
             | Opcode::Zext8
             | Opcode::Zext16
             | Opcode::Zext32
@@ -694,14 +729,6 @@ impl CostClass {
             | Opcode::Xsub128
             | Opcode::Xwidemul64S
             | Opcode::Xwidemul64U
-            | Opcode::Xsgt32
-            | Opcode::Xsgteq32
-            | Opcode::Xugt32
-            | Opcode::Xugteq32
-            | Opcode::Xsgt64
-            | Opcode::Xsgteq64
-            | Opcode::Xugt64
-            | Opcode::Xugteq64
             | Opcode::DataAddress
             | Opcode::FunctionAddress
             | Opcode::Xlowbits32U6
@@ -709,14 +736,16 @@ impl CostClass {
             | Opcode::Xacc32U32
             | Opcode::Xacc64U32
             | Opcode::Xand32U32
-            | Opcode::Xand64U32 => CostClass::Scalar,
+            | Opcode::Xand64U32 => {
+                Self::of_instruction(InstructionClass::Integer)
+            }
         }
     }
 
     /// Answers the class one wire tag is priced under.
     ///
-    /// `None` is an opcode the spec does not name, which is not a thing this
-    /// check knows a price for and so is refused rather than charged.
+    /// `None` is an opcode the spec leaves unnamed, which has no price here
+    /// and so is stopped rather than charged.
     #[inline]
     pub fn of_tag(tag: u32) -> Option<Self> {
         let tag = u16::try_from(tag).ok()?;

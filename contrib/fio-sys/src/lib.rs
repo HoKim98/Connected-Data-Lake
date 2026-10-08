@@ -24,9 +24,10 @@ mod bindings {
 #[cfg(feature = "ioengine")]
 pub use self::bindings::*;
 
+/// Gives each C struct an all-zero [`Default`].
 #[cfg(feature = "ioengine")]
 macro_rules! derive_default_zeroed {
-    ( $ty:ty ) => {
+    ( $( $ty:ty ),* $(,)? ) => { $(
         /// An all-zero value, the way `fio`'s C engines start one.
         const impl Default for $ty {
             fn default() -> Self {
@@ -35,12 +36,8 @@ macro_rules! derive_default_zeroed {
                 unsafe { s.assume_init() }
             }
         }
-    };
+    )* };
 }
 
 #[cfg(feature = "ioengine")]
-derive_default_zeroed!(fio_option);
-#[cfg(feature = "ioengine")]
-derive_default_zeroed!(flist_head);
-#[cfg(feature = "ioengine")]
-derive_default_zeroed!(ioengine_ops);
+derive_default_zeroed!(fio_option, flist_head, ioengine_ops);

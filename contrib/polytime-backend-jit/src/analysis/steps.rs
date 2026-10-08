@@ -1,10 +1,10 @@
 //! The one form every pass in this crate reads and rewrites.
 //!
 //! A program arrives as container bytes and is opened exactly once: linked so
-//! that every record has a program counter, then decoded so that every
-//! transfer names an instruction and never an address. What the passes see
-//! is one flat array of steps and one array of bodies naming ranges over it,
-//! so a rewrite is an index assignment and nothing is moved until emission.
+//! that every record has a program counter, then decoded so that every transfer
+//! names an instruction, apart from an address. What the passes see is one flat
+//! array of steps and one array of bodies naming ranges over it, so a rewrite
+//! is an index assignment and every step stays in place until emission.
 
 extern crate alloc;
 
@@ -27,11 +27,10 @@ use ::wasm_direct_core::{
 
 /// Answers whether one opcode carries a wide immediate.
 ///
-/// Read off the operand schema the registry publishes and never off a list of
-/// the shuffles written here, so a row that gains one is carried by this
-/// without a word. Two schemas name a hundred and twenty-eight bits: the
-/// three byte shuffles carry theirs beside three registers, and the vector
-/// constant carries the same width beside one.
+/// Read off the operand schema the registry publishes, so a row that gains one
+/// is carried by this with this file unchanged. Two schemas name a hundred and
+/// twenty-eight bits: the three byte shuffles carry theirs beside three
+/// registers, and the vector constant carries the same width beside one.
 #[inline]
 pub(crate) fn carries_mask(opcode: Opcode) -> bool {
     crate::schema::schema(opcode).wide_constant
@@ -39,52 +38,49 @@ pub(crate) fn carries_mask(opcode: Opcode) -> bool {
 
 /// What one step becomes when a pass rewrites it.
 ///
-/// Every operand field of a step, so that [`Bodies::rewrite`] cannot carry
-/// some of them and leave the rest behind. A pass naming a new row has to
-/// answer what that row reads out of each field, and the type is what makes
-/// it answer: there is no way to spell "this opcode, and whatever was in the
-/// immediate before".
+/// Every operand field of a step, so that [`Bodies::rewrite`] carries all of
+/// them together. A pass naming a new row answers what that row reads out of
+/// each field, and the type is what makes it answer: every rewrite spells every
+/// field.
 ///
-/// The transfer a step reaches is not here. A landing is a position in the
-/// body rather than an operand of the row, every pass that rewrites a step
-/// sets it separately, and one carried here would be a second place to say
-/// where a branch goes.
+/// The transfer a step reaches lives apart from this record. A landing is a
+/// position in the body, apart from an operand of the row, and every pass that
+/// rewrites a step sets it separately, so one place says where a branch goes.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rewritten {
     /// The registry row this step becomes.
     pub opcode: Opcode,
     /// The registers that row names, in schema order.
     ///
-    /// A slot the row's schema leaves unnamed is `None` and never register
+    /// A slot the row's schema leaves unnamed is `None`, apart from register
     /// zero, which is the format's own reading: `Register` names the
-    /// thirty-two the specification declares, and a slot carrying no register
-    /// carries no number either.
+    /// thirty-two the specification declares, and an empty slot carries
+    /// zero numbers.
     pub regs: [Option<Register>; SCHEMA_SLOTS],
     /// The signed immediate that row names, where it names one.
     ///
-    /// A row whose schema names none leaves the field the decoder would have
-    /// left, which is not a sentinel because no reading of such a row looks
-    /// at it.
+    /// A row whose schema names none leaves the field the decoder left, which
+    /// is a plain value, because every reading of such a row leaves it unread.
     pub immediate: i64,
     /// The unsigned word that row names, where it names one.
     pub aux: u32,
     /// The record a relocation names, where that row's schema names one.
     ///
-    /// A relocation says a record and a distance into it rather than a
-    /// resolved address, because nothing knows the address until the records
-    /// are laid down. A row naming no relocation never reads this.
+    /// A relocation says a record and a distance into it, apart from a
+    /// resolved address, because the address is known once the records are
+    /// laid down. A row naming a relocation is the one that reads this.
     pub target_index: u32,
     /// The distance into that record the relocation names, in bytes from the
     /// record's own start.
     pub target_offset: u32,
-    /// The amount a stepped branch adds to its register before it tests it.
+    /// The amount a stepped branch adds to its register before it compares it.
     ///
-    /// Its own field and never folded into [`Self::immediate`] or
-    /// [`Self::aux`]. `XaddBrIfXneq32I32` carries three constants — the step,
-    /// the value it compares the sum against and the landing — and those two
-    /// fields already hold two of them, so a step written into either would
-    /// be read back as the comparand or as the landing and the turn would end
-    /// on the wrong pass with nothing stopping.
+    /// Its own field, apart from [`Self::immediate`] and [`Self::aux`].
+    /// `XaddBrIfXneq32I32` carries three constants (the step, the value it
+    /// compares the sum against and the landing), and those two fields hold
+    /// two of them, so this third field keeps the step from being read
+    /// back as the comparand or as the landing, which would end the turn
+    /// on the wrong pass silently.
     pub step: i32,
 }
 
@@ -95,10 +91,9 @@ pub struct Step {
     pub opcode: Opcode,
     /// The registers the operand schema named, in schema order.
     ///
-    /// A slot the schema leaves unnamed is `None`. It stood as a `u8` array
-    /// where an unnamed slot decoded as zero, which is register zero's own
-    /// number, so every reader that counted registers counted a slot that
-    /// names none as naming `R0`.
+    /// A slot the schema leaves unnamed is `None`, apart from zero, which is
+    /// register zero's own number, so every reader that counts registers
+    /// counts the named slots alone.
     pub regs: [Option<Register>; SCHEMA_SLOTS],
     /// The signed immediate the operand schema named.
     pub immediate: i64,
@@ -106,19 +101,19 @@ pub struct Step {
     pub aux: u32,
     /// The record a relocation named, where the operand schema names one.
     ///
-    /// A relocation is a record and a distance into it and not a resolved
-    /// address, because the address is not known until the records are laid
-    /// down. A step whose schema names no relocation never reads this.
+    /// A relocation is a record and a distance into it, apart from a resolved
+    /// address, because the address is known once the records are laid down. A
+    /// step whose schema names a relocation is the one that reads this.
     pub target_index: u32,
     /// The distance into that record the relocation named, in bytes from the
     /// record's own start.
     pub target_offset: u32,
-    /// The amount a stepped branch adds to its register before it tests it.
+    /// The amount a stepped branch adds to its register before it compares it.
     ///
     /// The reason it is a field of its own is [`Rewritten::step`]'s.
     pub step: i32,
     /// Index of the step this transfer names, absent where this step names
-    /// no transfer or where the decoder could not resolve one.
+    /// zero transfers or where the decoder left the transfer unresolved.
     ///
     /// An `Option`, because a pass that rewrites
     /// a target computes it, and one addition on a reserved index would hand
@@ -126,21 +121,21 @@ pub struct Step {
     pub target: Option<u32>,
     /// The image address a relocation resolved for this step.
     ///
-    /// A field of its own and not the one above, which is what
+    /// A field of its own, apart from the one above, which is what
     /// [`::polyasm_format::decode::Fields`] and
     /// [`::polytime_core::portable::decode`] both split it into first. The two
-    /// numbers are spelled in the same four wire bytes and are not the same
-    /// number: a target is a displacement from the step that carries it, and
-    /// this is a place in the linked image. Held together, `Xpcadd` was a row
-    /// with two statements — every reader that rebased the field against the
-    /// record turned a record's address into a step of the body making the
-    /// reference, and every pass that scrubbed the field for a row naming no
-    /// landing scrubbed the address.
+    /// numbers are spelled in the same four wire bytes and are two different
+    /// numbers: a target is a displacement from the step that carries it, and
+    /// this is a place in the linked image. Held apart, `Xpcadd` keeps one
+    /// statement per field: a reader rebasing a target leaves a record's
+    /// address as it stands, and a pass scrubbing the landing of a row that
+    /// names none keeps the address.
     ///
-    /// Not an `Option`, for the reason `Fields` states: nothing resolves this,
-    /// the decoder read the bytes the linker wrote the way it read an
-    /// immediate. A row that names no address never looks, exactly as a row
-    /// carrying no wide immediate never looks at [`Step::mask`].
+    /// A plain value, for the reason `Fields` states: the decoder read the
+    /// bytes the linker wrote the way it reads an immediate, with zero
+    /// resolution. A row that names zero addresses leaves it unread, exactly
+    /// as a row carrying zero wide immediates leaves [`Step::mask`]
+    /// unread.
     pub address: u32,
     /// Whether the linked address is available, including address zero.
     pub address_resolved: bool,
@@ -150,12 +145,12 @@ pub struct Step {
     pub table_len: u32,
     /// Where this step's wide immediate sits in the mask arena.
     ///
-    /// An index and not the value, because the value is one hundred and
+    /// An index, apart from the value, because the value is one hundred and
     /// twenty-eight bits and four opcodes out of six hundred and eighty-five
     /// carry one; holding it here would cost every other step the space. Which
-    /// steps carry one is the registry's answer and not a flag kept beside
-    /// this index, so a step whose opcode names no wide immediate is never
-    /// read through it and what this holds for one of those is the arena's
+    /// steps carry one is the registry's answer, apart from any flag kept
+    /// beside this index, so a step whose opcode names zero wide immediates is
+    /// read apart from it, and what this holds for one of those is the arena's
     /// length at the moment it was pushed.
     pub mask: u32,
     /// Whether emission still writes this step.
@@ -164,9 +159,9 @@ pub struct Step {
     pub landed: bool,
     /// The program counter the guest's own image gave this step.
     ///
-    /// This is the counter the guest is written against, not one anything
-    /// here assigns: a stop names the site a guest can be shown, and a
-    /// pass that drops the steps around this one does not move it.
+    /// This is the counter the guest is written against, apart from any
+    /// counter assigned here: a stop names the site a guest is shown, and
+    /// a pass that drops the steps around this one leaves it in place.
     pub pc: u32,
 }
 
@@ -177,28 +172,29 @@ impl Step {
         matches!(self.opcode, Opcode::Ret | Opcode::Jump | Opcode::Trap)
     }
 
-    /// Answers whether this step may reach somewhere other than the next one.
+    /// Answers whether this step reaches somewhere besides the next one.
     ///
-    /// The stepped branch is asked by its **layout** and not by
+    /// The stepped branch is asked by its **layout**, apart from
     /// [`::polyasm_format::transfer::branches`], which names the four layouts
-    /// whose whole content is a test and a landing. `SteppedTarget` is not one
-    /// of them — it carries an addition as well — so the registry answers `no`
-    /// for it, correctly, to the question that function asks.
+    /// whose whole content is a comparison and a landing. `SteppedTarget`
+    /// stands outside them (it carries an addition as well), so the
+    /// registry answers `no` for it, correctly, to the question that
+    /// function asks.
     ///
-    /// The question here is the other one: can this step reach somewhere other
-    /// than the next. It can, and a row that carried a landing while this
-    /// answered `false` would be a transfer no reachability walk followed and
-    /// no pass treated as ending a straight run.
+    /// The question here is the other one: does this step reach somewhere
+    /// besides the next. It does, and a row that carried a landing while this
+    /// answered `false` would be a transfer every reachability walk skipped and
+    /// every pass took for part of a straight run.
     ///
-    /// Dedicated ePipe and runtime lifecycle rows enter host code and return
-    /// to the next guest step. They therefore split a straight run like the
-    /// generic host call, but [`Self::reads_target`] records independently
-    /// that none of them carries a guest landing. Packet observations also
-    /// split straight runs: an invalid load can end the entire program, and
-    /// boundaries must retain their context identity across mutations. A
-    /// range predicate carries a proof tied to its original pointers, so it
-    /// also separates the runs even though both outcomes continue. None has
-    /// a local landing; valid observations continue at the next step.
+    /// Dedicated ePipe and runtime lifecycle rows enter host code and return to
+    /// the next guest step. They therefore split a straight run like the
+    /// generic host call, and [`Self::reads_target`] records independently that
+    /// each of them carries zero guest landings. Packet observations also split
+    /// straight runs: an invalid load ends the entire program, and boundaries
+    /// keep their context identity across mutations. A range predicate carries
+    /// a bound tied to its original pointers, so it also separates the runs
+    /// while both outcomes continue. Each continues at the next step, with zero
+    /// local landings.
     pub const fn transfers(&self) -> bool {
         ::polyasm_format::packet::effects(self.opcode).is_some()
             || ::polyasm_format::spill::effect(self.opcode).is_some()
@@ -222,13 +218,13 @@ impl Step {
 
     /// Answers whether this step reads the frame the body stands in.
     ///
-    /// Two spellings reach one frame and both are asked here. `XmovFp` and
-    /// its three neighbours read the frame pointer, which is the reading a
-    /// producer that never names the stack pointer does. A producer that lays
-    /// its slots out against the register the ABI names as the stack pointer
+    /// Two spellings reach one frame and both are asked here. `XmovFp` and its
+    /// three neighbours read the frame pointer, which is the reading a producer
+    /// that leaves the stack pointer unnamed uses. A producer that lays its
+    /// slots out against the register the ABI names as the stack pointer
     /// reaches the same window with ordinary arithmetic and an ordinary
-    /// address, and a body of that shape carries no frame opcode among the
-    /// steps that touch it at all.
+    /// address, and a body of that shape carries zero frame opcodes among the
+    /// steps that touch it.
     ///
     /// Asking only the first spelling is what let a body's reservation be
     /// dropped while its stores still stood at the stack pointer plus a
@@ -252,10 +248,9 @@ impl Step {
     /// Answers whether any slot of this step names the ABI's stack pointer.
     ///
     /// Slot by slot, so that a row naming an integer condition beside three
-    /// floats answers for the condition and not for the floats. A slot the
-    /// registry leaves unnamed answers nothing and is stepped over, and a slot
-    /// the decoder never filled holds [`NO_REGISTER`], which the stack pointer
-    /// is not.
+    /// floats answers for the condition alone. A slot the registry leaves
+    /// unnamed answers `None` and is stepped over, and a slot the decoder left
+    /// empty holds [`NO_REGISTER`], which differs from the stack pointer.
     ///
     /// [`NO_REGISTER`]: ::polytime_core::consts::NO_REGISTER
     fn names_stack_pointer(&self) -> bool {
@@ -278,22 +273,20 @@ impl Step {
     /// or drops one, drops that move with it, so the count is what says
     /// whether reaching past is a saving or a lost argument.
     ///
-    /// The **number** is still read off the registry and is not written here.
-    /// The schemas used to be one `RegistersTarget(u8)` carrying their own
-    /// arity and are now five names, so the arity is no longer a payload to
-    /// read; how many registers each of them names is
-    /// [`::polyasm_format::bank::banks`]'s answer, exactly as it was.
+    /// The **number** is read off the registry, apart from this file. The
+    /// schemas are five names, each carrying its arity by name, so how many
+    /// registers each of them names is [`::polyasm_format::bank::banks`]'s
+    /// answer.
     ///
-    /// **Which** schemas those are is [`crate::schema::Schema`]'s answer and
-    /// not a `matches!` here. A `matches!` over a schema falls to `false` for
-    /// a schema it failed to name, and falling to `false` here is an entry
-    /// answering that it carries no argument at all — a pass reaching past it
-    /// would drop the moves and nothing would stop. That module is one
-    /// exhaustive match, so a schema that splits breaks the build there
-    /// instead of going quiet here.
+    /// **Which** schemas those are is [`crate::schema::Schema`]'s answer, apart
+    /// from a `matches!` here. A `matches!` over a schema falls to `false` for
+    /// a schema it left unnamed, and falling to `false` here is an entry
+    /// answering that it carries zero arguments, so a pass reaching past it
+    /// would drop the moves silently. That module is one exhaustive match, so a
+    /// schema that splits breaks the build there, loudly.
     ///
-    /// Zero for everything that is not an entry, which is what makes it safe
-    /// to ask of any step: no registers named is no move to lose.
+    /// Zero for every step apart from an entry, which is what makes it safe to
+    /// ask of any step: zero registers named is zero moves to lose.
     pub const fn call_arguments(&self) -> usize {
         if !crate::schema::schema(self.opcode).enters_a_record {
             return 0;
@@ -343,10 +336,10 @@ pub struct Body {
     /// states no count.
     ///
     /// Read off the linked function's declared returns through
-    /// [`::polyasm_format::answer::answered`] and never counted here. The
-    /// image carried the declaration all along and this arena dropped it at
-    /// the boundary, which is why a machine reaching a `Ret` had nothing to
-    /// read and wrote back everything it held.
+    /// [`::polyasm_format::answer::answered`], apart from any count made here.
+    /// The image carries the declaration, and this arena keeps it across the
+    /// boundary, so a machine reaching a `Ret` reads how many registers it
+    /// writes back.
     pub answers: Option<u32>,
 }
 
@@ -377,8 +370,7 @@ pub struct Bodies {
 }
 
 impl Bodies {
-    /// Input provenance at original sites; this does not describe later
-    /// rewrites.
+    /// Input provenance at original sites; later rewrites keep their own.
     #[inline]
     pub fn address_relocations(&self) -> &[AddressRelocation] {
         &self.address_relocations
@@ -386,24 +378,20 @@ impl Bodies {
 
     /// Opens one container's records into the form the passes read.
     ///
-    /// The envelope is read through [`container::decode`] and not by taking
+    /// The envelope is read through [`container::decode`], apart from taking
     /// the payload and looking for a section table in it. A container carries
     /// its payload one of two ways: a source-language artifact writes its
-    /// domain records ahead of the section table, and only a transitional
-    /// artifact with no domain records begins with the table itself. Reading
-    /// the table directly could therefore open the second kind and nothing
-    /// else, so every guest a real compilation produces was stopped here as
-    /// `InvalidData` while the emitter, which reads the envelope both ways,
-    /// opened the same bytes without complaint. Two readers of one format
-    /// disagreed, and the one nothing measured is the one that was wrong.
+    /// domain records ahead of the section table, and a transitional artifact
+    /// with zero domain records begins with the table itself. Reading the table
+    /// directly opens the second kind alone, so this door reads the envelope
+    /// both ways, as the emitter does, and the two readers of one format agree.
     ///
-    /// It happened a second time, one argument further along. The heap's end
-    /// was `None` here, and `None` is a stop and not a permissive default:
-    /// an image carrying either heap boundary record is turned away with
-    /// `InvalidModule`, and every guest whose allocator is reached carries
-    /// both. So this door stopped exactly the images it exists to open, while
-    /// the emitter opened the same bytes, for the same shape of reason as the
-    /// envelope above.
+    /// The heap's end is handed in here for the same shape of reason. `None`
+    /// there is a stop, apart from a permissive default: an image carrying
+    /// either heap boundary record is turned away with `InvalidModule`, and
+    /// every guest whose allocator is reached carries both. So this door hands
+    /// the heap's end over and opens exactly the images it exists to open, the
+    /// same bytes the emitter opens.
     ///
     /// The host lends memory according to the executable's pointer width.
     /// [`::polytime_core::geometry::stack_base_for`] supplies the lowest
@@ -416,24 +404,19 @@ impl Bodies {
     ///
     /// # Why each door reads the stop it was handed
     ///
-    /// The three passes below stop in some forty places between them and
-    /// every one of those stops carries a source coordinate as a **value**:
+    /// The three passes below stop in some forty places between them and every
+    /// one of those stops carries a source coordinate as a **value**:
     /// [`::polytime_core::portable::error::Error`] holds a
     /// [`::core::panic::Location`] its `Display` writes out, which is the one
-    /// thing that says which of the forty answered. That value reached this
-    /// door and did not leave it. The envelope was matched with `let Ok(..)
-    /// else` and the other two with `?`, and both spellings drop the whole
-    /// error: the `else` never binds it, and the `From` that `?` runs answers
-    /// `Error::from_kind`, which carries a category and writes nothing. So a
-    /// guest that would not open said `invalid data` and named this line,
-    /// which is the line that says a door stopped and never which stop it
-    /// was — one coordinate replacing another and telling a reader less.
+    /// thing that says which of the forty answered. A `let Ok(..) else` drops
+    /// that value unbound, and the `From` that `?` runs answers
+    /// `Error::from_kind`, which carries a category alone, so both spellings
+    /// would hand a reader this line in place of the stop that answered.
     ///
-    /// Each door now reads the stop it was handed into its own words, so
-    /// the upstream coordinate travels in the message the log carries. The
-    /// category narrows to `InvalidData` at all three because that is what a
-    /// door onto an image answers, and no caller of this reads a kind off it;
-    /// what was missing was never the category but the place.
+    /// Each door reads the stop it is handed into its own words, so the
+    /// upstream coordinate travels in the message the log carries. The category
+    /// narrows to `InvalidData` at all three because that is what a door onto
+    /// an image answers, and callers of this read the place from the message.
     #[::wasm_direct_core::tracing::instrument(
         name = "open_bodies",
         level = Level::INFO,
@@ -669,8 +652,7 @@ impl Bodies {
     /// Opens a program with no record in it yet.
     ///
     /// What [`crate::analysis::ir`] fills, one record at a time, when a program
-    /// arrives as an [`::polyasm_format::ir::PolyasmIr`] and never as
-    /// bytes.
+    /// arrives as an [`::polyasm_format::ir::PolyasmIr`] in place of bytes.
     pub(crate) fn empty(named: Opening<'_>) -> Self {
         let Opening { entry, data } = named;
         Self {
@@ -695,16 +677,16 @@ impl Bodies {
 
     /// Adds one body, which must name steps this arena holds.
     ///
-    /// Stops at the numbering limit so that [`Bodies::records`] may answer
-    /// its count without a fallible conversion: the stop here is what
-    /// proves the length fits, and it is the only place that can prove it.
+    /// Stops at the numbering limit so that [`Bodies::records`] answers its
+    /// count with an infallible conversion: the stop here is what bounds the
+    /// length, and this is the one place positioned to bound it.
     ///
     /// Stops a body that begins at or before the one before it, which is
     /// what [`Bodies::owning`] searches on. Both doors push a body's steps
     /// and then the body, so `first` is the arena's length at the moment the
     /// record was opened and rises with every record — and a search that
     /// rests on that has to be able to say so. This is where it is said: an
-    /// order nothing proved is an order a binary search silently reads the
+    /// order nothing established is an order a binary search silently reads the
     /// wrong body out of.
     #[inline]
     pub(crate) fn push_body(&mut self, body: Body) -> Result<()> {
@@ -811,23 +793,21 @@ impl Bodies {
     /// Answers one step's jump table, as indices **into the record that holds
     /// it**.
     ///
-    /// Record-local and not program-wide, which is the numbering every other
-    /// landing in [`::polyasm_format::ir`] is stated in: a transfer's target
-    /// and a table's arms are one kind of number, and an arena holding them
-    /// in two numberings makes one row carry two. It is also the only
-    /// numbering [`Program::at`] can lend, because a row borrows its arms
-    /// straight out of this arena and `&self` has nowhere to put rebased
-    /// copies.
+    /// Record-local, which is the numbering every other landing in
+    /// [`::polyasm_format::ir`] is stated in: a transfer's target and a table's
+    /// arms are one kind of number, and an arena holding them in one numbering
+    /// keeps one row to one numbering. It is also the one numbering
+    /// [`Program::at`] lends, because a row borrows its arms straight out of
+    /// this arena and `&self` keeps them where they are.
     ///
     /// A reader that wants the flat index asks [`Bodies::owning`] for the
     /// record's window and rebases through [`program_target`]. That is one
-    /// function called at each of them and not the same sum written out
-    /// again.
+    /// function called at each of them, the same sum stated once.
     ///
-    /// A step whose recorded span does not sit inside the arena answers no
-    /// arms rather than reaching past it: the span is written by
-    /// [`Bodies::push_table`] and read back here, and a table that names
-    /// arms nothing wrote is a switch with no cases, not a fault.
+    /// A step whose recorded span sits partly outside the arena answers zero
+    /// arms in place of reaching past it: the span is written by
+    /// [`Bodies::push_table`] and read back here, and a table naming arms the
+    /// arena lacks is a switch with zero cases, apart from a fault.
     ///
     /// [`Program::at`]: ::polyasm_format::ir::Program::at
     #[inline]
@@ -841,13 +821,14 @@ impl Bodies {
     /// Answers the wide immediate one step carries, and nothing where the
     /// step carries none.
     ///
-    /// Zero is a wide immediate a shuffle can name, so zero cannot also be
-    /// the word for a row that names no wide immediate at all. Both absences
-    /// answer `None` and they are one statement to a reader: a step whose
-    /// opcode the registry says carries none, and a step whose recorded index
-    /// fell outside the arena, are each a step with no wide immediate to
-    /// give. The second is stopped rather than reached past for the reason
-    /// [`Bodies::table`] answers no arms — the span is this crate's own.
+    /// Zero is a wide immediate a shuffle names, so zero stays a value and
+    /// `None` is the word for a row that names zero wide immediates. Both
+    /// absences answer `None` and they are one statement to a reader: a step
+    /// whose opcode the registry says carries none, and a step whose recorded
+    /// index fell outside the arena, are each a step with zero wide immediates
+    /// to give. The second is stopped, apart from being reached past, for the
+    /// reason [`Bodies::table`] answers zero arms: the span is this crate's
+    /// own.
     ///
     /// A caller that needs one asks and is answered, and a caller handed
     /// `None` for a row whose schema names a wide constant stops there
@@ -886,21 +867,20 @@ impl Bodies {
 
     /// Answers where the record holding one step sits in the flat array.
     ///
-    /// A search over the bodies and not arithmetic on the index, because
-    /// nothing here says the arena is covered without gaps and a body whose
-    /// extent outran the arena covers no step at all. A step no body claims
-    /// answers `None`, and every reader of a record-local landing is then
-    /// stopping rather than rebasing against whichever record happened to be
+    /// A search over the bodies, apart from arithmetic on the index, because
+    /// the arena is covered by bodies wherever they reach, and a body whose
+    /// extent outran the arena covers zero steps. A step every body leaves
+    /// unclaimed answers `None`, and every reader of a record-local landing
+    /// then stops in place of rebasing against whichever record happened to be
     /// first.
     ///
-    /// A binary search and not a walk, because [`Bodies::live_within`] asks
-    /// this of every transfer of every body and a walk over five thousand
-    /// records at each of them is the pass rather than a step in it. What
-    /// makes the search legal is the stop in [`Bodies::push_body`]: bodies
-    /// rise by `first`, and a search resting on an order nothing proved reads
-    /// the wrong record out of a arena that arrived some other way.
+    /// A binary search, because [`Bodies::live_within`] asks this of every
+    /// transfer of every body and a walk over five thousand records at each of
+    /// them would be the pass itself. What makes the search legal is the stop
+    /// in [`Bodies::push_body`]: bodies rise by `first`, and that established
+    /// order is what the search rests on.
     ///
-    /// The containment is still tested after the search. `partition_point`
+    /// The containment is still checked after the search. `partition_point`
     /// answers the last record beginning at or before the index, which is the
     /// only candidate; whether the index is inside its extent is a second
     /// question, and a record whose extent ended earlier holds nothing here.
@@ -918,9 +898,9 @@ impl Bodies {
     /// Answers the steps one body owns, and nothing where its extent is past
     /// the arena.
     ///
-    /// The extent is proven here, once for the body, so a pass that walks it
+    /// The extent is checked here, once for the body, so a pass that walks it
     /// reads a slice whose length is its own and indexes nothing. A pass that
-    /// read the arena per step would test the same extent again on every step
+    /// read the arena per step would check the same extent again on every step
     /// of every body, and this is a compiled path.
     #[inline]
     pub fn window(&self, body: &Body) -> &[Step] {
@@ -929,7 +909,7 @@ impl Bodies {
 
     /// Answers the steps one body owns, for a pass that rewrites them.
     ///
-    /// The mutable half of [`Self::window`], proving the extent once for the
+    /// The mutable half of [`Self::window`], checking the extent once for the
     /// same reason.
     #[inline]
     pub fn window_mut(&mut self, body: &Body) -> &mut [Step] {
@@ -946,15 +926,11 @@ impl Bodies {
     /// pass moved a transfer, which an earlier pass did.
     ///
     /// **Every operand field moves, and that is the whole of why this takes a
-    /// [`Rewritten`] rather than an opcode and registers.** This replaced two
-    /// fields and left `immediate` and `aux` holding whatever the row being
-    /// overwritten had put there, which is a step claiming to be one row while
-    /// carrying another's comparand. It survived because the one pass that
-    /// rewrote a branch could only reach the fourteen spellings that compare
-    /// two registers and read no immediate at all — so the gap was invisible
-    /// for exactly as long as a hand-written table kept the other thirty-two
-    /// out of reach. A row is its operands; handing over half of them is
-    /// handing over a different row.
+    /// [`Rewritten`] in place of an opcode and registers.** A rewrite that
+    /// replaced two fields and left `immediate` and `aux` holding whatever the
+    /// row being overwritten had put there would make a step claim to be one
+    /// row while carrying another's comparand. A row is its operands; handing
+    /// over half of them is handing over a different row.
     pub fn rewrite(&mut self, named: &Rewriting) {
         let &Rewriting { index, into } = named;
         let Some(step) = self.steps.get_mut(index) else {
@@ -977,20 +953,19 @@ impl Bodies {
     /// Answers the first live step at or after `index` **without leaving the
     /// record that holds it**.
     ///
-    /// `None` where `index` names no step, where no record claims it, or
-    /// where every step from it to the end of its record is dead. Takes and
-    /// answers an `Option` so that a caller threading one target into another
-    /// never has to invent a spelling for the absent case.
+    /// `None` where `index` names an absent step, where every record leaves it
+    /// unclaimed, or where every step from it to the end of its record is dead.
+    /// Takes and answers an `Option` so that a caller threading one target into
+    /// another spells the absent case as `None`.
     ///
-    /// **The bound is the whole of it.** This walked the flat array, so a
-    /// transfer whose landing and every step after it in its own record were
-    /// dropped resolved to the first live step of *the next record* — and
-    /// [`crate::analysis::passes::thread_jumps`] then wrote that back as the
-    /// transfer's target. A jump may not leave the body it sits in, so the
-    /// arena held a transfer that no reading of it can be right about: the
-    /// walk resolves a landing against the ordinals of the body it is
-    /// directing and finds none, and the trait states a landing within a
-    /// record and has no number for one outside.
+    /// **The bound is the whole of it.** A walk over the flat array would
+    /// resolve a transfer whose landing and every step after it in its own
+    /// record were dropped to the first live step of *the next record*, and
+    /// [`crate::analysis::passes::thread_jumps`] would write that back as the
+    /// transfer's target. A jump stays inside the body it sits in, so the
+    /// search stays inside the record: the walk resolves a landing against the
+    /// ordinals of the body it is directing, and the trait states a landing
+    /// within a record.
     ///
     /// It was invisible for as long as the door that reads the arena back
     /// answered `None` for the whole row. It is visible now because that door
@@ -1013,25 +988,23 @@ impl Bodies {
 
     /// Answers the record one call step enters, or why it enters none.
     ///
-    /// The body is found by the **range** the target sits inside and never by
+    /// The body is found by the **range** the target sits inside, apart from
     /// matching a first step, and then the target is held against that body's
-    /// first *live* step. Both halves are needed and each covers what the
-    /// other cannot: a body whose own first step a pass dropped is entered at
-    /// the first step that survived, so matching `first` answers nothing for
-    /// it; and an empty body's first live step is the next body's, so
-    /// matching on the live step alone answers whichever body the search
-    /// reached first.
+    /// first *live* step. Both halves are needed and each covers what the other
+    /// leaves open: a body whose own first step a pass dropped is entered at
+    /// the first step that survived, so matching `first` answers `None` for it;
+    /// and an empty body's first live step is the next body's, so matching on
+    /// the live step alone answers whichever body the search reached first.
     ///
-    /// It stands here and not beside either caller because it had two
-    /// readings. The walk read it this way and the door that answers
-    /// [`::polyasm_format::ir::Program::callee`] read it by matching `first`,
-    /// so a call that a pass had retargeted onto the first surviving step of
-    /// its callee was a call the walk directed and the door stopped — one
-    /// program, one call, two answers.
+    /// It stands here, beside neither caller, so the walk and the door that
+    /// answers [`::polyasm_format::ir::Program::callee`] read it one way: a
+    /// call that a pass retargeted onto the first surviving step of its callee
+    /// is a call both the walk and the door resolve, one program, one call, one
+    /// answer.
     ///
-    /// A step that is no direct call is the caller's question and not this
-    /// one's: this answers where a call goes, and asking it of a row that
-    /// makes no call is asking the wrong thing.
+    /// A step that makes zero direct calls is the caller's question, apart from
+    /// this one's: this answers where a call goes, and asking it of a row that
+    /// makes zero calls asks the wrong thing.
     pub fn entered(&self, step: &Step) -> Result<u32> {
         let Some(target) = self.live_within(step.target) else {
             bail!(InvalidData, "a call names nothing that survived")
@@ -1099,10 +1072,10 @@ impl Bodies {
 /// word. Both readings below take this rather than two numbers, so there is
 /// one place the pair is built and the compiler holds every caller to it.
 ///
-/// It stands here, beside the arena, and not beside the one door that used to
-/// rebase: the flat numbering is this file's, and a jump table's arms are
-/// held record-local, so the two readings are what every reader of a landing
-/// goes through and not one module's private arithmetic.
+/// It stands here, beside the arena: the flat numbering is this file's, and a
+/// jump table's arms are held record-local, so the two readings are what every
+/// reader of a landing goes through, apart from one module's private
+/// arithmetic.
 #[derive(Copy, Clone, Debug)]
 pub struct Window {
     /// The index this record's first step sits at.
@@ -1120,11 +1093,10 @@ pub struct Window {
 /// that follows a branch through the trait follows it somewhere else
 /// entirely.
 ///
-/// Anything that cannot be rebased answers `None`: no index at all, one below
+/// Every index outside the record answers `None`: an absent index, one below
 /// the record's start, or one at or past its last step. Those are the same
-/// three stops `polytime-core` makes when it builds its own view of a
-/// program, and the two have to agree or one program read two ways would
-/// disagree with itself.
+/// three stops `polytime-core` makes when it builds its own view of a program,
+/// and the two agree so one program reads one way.
 #[inline]
 pub fn local_target(named: Rebasing) -> Option<u32> {
     let Rebasing { index, window } = named;
@@ -1172,7 +1144,7 @@ pub(crate) struct Masking {
 /// This is immutable source provenance. Rewrites and allocation consume the
 /// effective symbolic operands, whose unsigned distance includes the addend.
 /// The linker bounds both data and function relocations to their named record,
-/// so every accepted effective distance fits the existing operand contract.
+/// so every accepted effective distance fits the existing operand width.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AddressRelocation {
     /// Original function record and instruction ordinal.
@@ -1193,7 +1165,7 @@ struct Relocated {
 
 /// One step of the arena, and the row it is being rewritten into.
 ///
-/// A whole row and not an opcode beside some registers, for the reason
+/// A whole row, apart from an opcode beside some registers, for the reason
 /// [`Rewritten`] states: half a row handed over is a different row.
 #[derive(Copy, Clone, Debug)]
 pub struct Rewriting {
@@ -1205,11 +1177,10 @@ pub struct Rewriting {
 
 /// One step index, and the record's span it is rebased against.
 ///
-/// Both [`local_target`] and [`program_target`] read exactly this, and both
-/// took it as an `Option<u32>` beside a [`Window`]. Named, a caller cannot
-/// hand one record's window to another record's index without writing the
-/// wrong field, and the direction the rebasing goes is the function's name
-/// rather than something the argument order has to carry.
+/// Both [`local_target`] and [`program_target`] read exactly this. Named, a
+/// caller hands one record's window to that record's index by writing the field
+/// names, and the direction the rebasing goes is the function's name, apart
+/// from the argument order.
 #[derive(Copy, Clone, Debug)]
 pub struct Rebasing {
     /// The index being rebased, absent where nothing resolved one.

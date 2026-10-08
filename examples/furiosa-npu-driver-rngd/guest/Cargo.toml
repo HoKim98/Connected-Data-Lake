@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -21,6 +20,7 @@ workspace = true
 # host target, and the runner asks the same sources for a `staticlib` against
 # `x86_64-unknown-none`, folds that archive into one relocatable object with
 # `ld -r` and hands the object to kbuild beside `src/kmod/`.
+
 [lib]
 crate-type = ["rlib"]
 

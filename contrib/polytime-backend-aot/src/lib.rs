@@ -1,39 +1,58 @@
 //! Backend that compiles every record before any is entered.
 //!
-//! The one backend that names another. An ahead-of-time image is nothing but
-//! the just-in-time compilation of every record, taken at once, so this is
-//! built on a lazy [`Backend`] rather than beside it: each record is handed to
-//! that backend on its own, exactly as it would be seen on first entry, and the
-//! results are laid down together. That is the whole of what makes this backend
-//! the one it is, and it is why the type parameter is a boundary and not a
-//! name, nothing here reads the lazy backend's internals.
+//! The one backend that names another. An ahead-of-time image is the
+//! just-in-time compilation of every record, taken at once, so this backend
+//! stands on the lazy [`JitBackend`]: the program is shaped once under that
+//! backend's policy, a placement is settled over that shape, and each record
+//! is opened by that backend exactly as on first entry. That is the whole of
+//! what makes this backend the one it is.
 //!
 //! Taking the records together is what earns the difference. A lazy backend
-//! cannot reach a callee it has not compiled yet, so it leaves a trampoline at
-//! every call site; here every callee is already present, so a call naming a
-//! record in this image is bound straight to it and the trampoline is gone.
-//! [`object`] is where that is written down, so what is eliminated can be
-//! read back rather than timed.
+//! reaches a callee once that callee is compiled, so it leaves a trampoline at
+//! every call site; here every callee stands in the image, so a call naming a
+//! record in this image binds straight to it and the trampoline goes away.
+//! [`object`] is where that is written down, so a reader reads back what is
+//! eliminated.
+//!
+//! [`lay`] is the walk itself, and every caller that compiles a whole program
+//! reaches it: one shape, every record it names directed into one machine
+//! under the [`options::Stopping`] policy, a throwaway [`lay::Trial`] machine
+//! where a caller lends one, and a [`lay::Keeping`] the caller reads where the
+//! machine put each record through.
 //!
 //! It is **hardware-neutral**. The walk is this backend's and the object is
-//! the machine's: nothing here spells an instruction, and every byte a record
-//! becomes is written by whichever [`::polytime_core::machine::Machine`] the
-//! caller handed over. What this crate answers is a machine that is driven,
-//! never an artifact of its own devising.
+//! the machine's: every instruction and every byte a record becomes is
+//! written by whichever [`::polytime_core::machine::Machine`] the caller
+//! handed over. What this crate answers is a machine that is driven.
+
+#![feature(macro_attr)]
+#![recursion_limit = "512"]
+
+extern crate alloc;
 
 mod consts;
 mod global;
+pub mod lay;
 pub mod object;
 pub mod options;
+
+use ::alloc::{vec, vec::Vec};
 
 use ::polyasm_format::{
     Header, SectionKind,
     executable::{
         Image, Linkage, RelocationTarget, decode as decode_executable,
     },
-    ir::Program,
+    ir::{Program, Site},
 };
 pub use ::polytime_backend_jit::JitBackend;
+use ::polytime_backend_jit::{
+    Settling,
+    analysis::{Bodies, steps::Body},
+    settle,
+    walk::Shape,
+};
+use ::polytime_core::machine::{WrittenThrough, written_through};
 pub use ::polytime_core::{
     Result,
     backend::{
@@ -41,7 +60,7 @@ pub use ::polytime_core::{
     },
     capability::Capabilities,
     environment::Environment,
-    machine::{Directed, Emitter, Machine, Machines},
+    machine::{Emitter, Machine, Machines, Member},
     placement::{Placed as PlacedOn, Placement},
     plugin::Guard,
 };
@@ -50,23 +69,40 @@ use ::wasm_direct_core::{
     primitive::{Primitive, ShortPrimitive},
 };
 
+pub use self::lay::{
+    Keeping, Laid, Laying, Measuring, Reaching, Records, Trial,
+};
+use self::{
+    lay::Keep,
+    object::{Edge, Placed},
+    options::AotBackendOptions,
+};
+
 /// The ahead-of-time backend over the generator it is built on.
 ///
 /// Naming it here is what the crate is for: an image compiled ahead of time
-/// is the same generator's work, asked for every record instead of one.
+/// is the same generator's work, asked for every record at once.
 pub type AheadOfTime = AotBackend<JitBackend>;
-
-use self::{object::Edge, options::AotBackendOptions};
 
 /// The ahead-of-time implementation of the PolyASM-to-runnable boundary.
 ///
-/// `J` is the just-in-time backend every record's body comes from. It is a
-/// parameter, so that this crate depends on the lazy backend's boundary and
-/// not on its internals.
+/// `J` is the just-in-time backend every record's body comes from.
 #[derive(Clone, Debug, Default)]
 pub struct AotBackend<J> {
     jit: J,
     options: AotBackendOptions,
+}
+
+/// What one ahead-of-time compilation answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Compiled {
+    /// The object: its index names every record a machine takes whole, its
+    /// call graph names every call site, and the bytes those records become
+    /// follow.
+    pub object: Vec<u8>,
+    /// Every record directed step by step, and every cause a record is left
+    /// out for.
+    pub laid: Laid,
 }
 
 impl<J> AotBackend<J> {
@@ -90,52 +126,23 @@ impl<J> AotBackend<J> {
 
     /// Answers the target triple the records are compiled for.
     ///
-    /// Not a method of [`Backend`], and deliberately: a backend is
-    /// hardware-neutral and has no target to name. This is what the emitted
-    /// object is stamped with so a reader can stop one it cannot load, and
-    /// it is asked of the concrete backend rather than of the boundary.
+    /// A method of the concrete backend, because a backend is
+    /// hardware-neutral and the boundary names a policy. This is what the
+    /// emitted object is stamped with, so a reader stops at an object built
+    /// for another target.
     #[inline]
     pub fn triple(&self) -> &str {
         self.options.triple.as_str()
-    }
-
-    /// Answers every record this image defines, in image order.
-    ///
-    /// An imported record has no body to compile, so it is left out here
-    /// rather than being stopped later by whatever is asked to open it.
-    pub fn defined(&self, image: &Image) -> Result<Vec<u32>> {
-        let mut defined = Vec::new();
-        for (record, function) in image.functions().iter().enumerate() {
-            if function.linkage() == Linkage::Import {
-                continue;
-            }
-            let Some(ordinal) = u32::try_from_usize(record) else {
-                bail!(
-                    StorageFull,
-                    "the image names more records than an ordinal can count"
-                )
-            };
-            defined.push(ordinal);
-        }
-        if defined.len() > self.options.record_capacity.to_usize() {
-            bail!(
-                StorageFull,
-                "the image names {} records and {} are allowed",
-                defined.len(),
-                self.options.record_capacity
-            );
-        }
-        Ok(defined)
     }
 
     /// Answers every call site in the image and what it binds to.
     ///
     /// A call naming a record this image defines binds straight to it, which
     /// is the whole difference from compiling one record at a time. A generic
-    /// syscall relocation cannot be bound at all and stays a trampoline.
-    /// Dedicated ePipe and runtime instructions carry their named registers in
-    /// the body itself, so they create no syscall edge here and are handed
-    /// unchanged to the machine that emits that one operation.
+    /// syscall relocation stays a trampoline. Dedicated ePipe and runtime
+    /// instructions carry their named registers in the body itself, so they
+    /// add zero syscall edges here and reach the machine that emits that one
+    /// operation unchanged.
     pub fn edges(&self, image: &Image) -> Result<Vec<Edge>> {
         let mut edges = Vec::new();
         for (record, function) in image.functions().iter().enumerate() {
@@ -170,22 +177,86 @@ impl<J> AotBackend<J> {
         }
         Ok(edges)
     }
+
+    /// Answers every call site of a program that is an IR, and what it binds
+    /// to.
+    ///
+    /// A program that carries its bytes is read through its relocations,
+    /// which is [`Self::edges`]. One built as an IR alone is read through
+    /// [`Program::callee`], which names exactly the direct calls, at the
+    /// program counter the step stands at.
+    pub fn edges_ir<P>(&self, program: &P) -> Result<Vec<Edge>>
+    where
+        P: Program + ?Sized,
+    {
+        if let Some(encoded) = program.encoded() {
+            return self.edges(&decode_image(encoded)?);
+        }
+        let mut edges = Vec::new();
+        for record in 0..program.records() {
+            for index in 0..program.length(record) {
+                let site = Site { record, index };
+                let Some(callee) = program.callee(site) else {
+                    continue;
+                };
+                edges.push(Edge {
+                    caller: record,
+                    callee: self.options.bind_direct_calls.then_some(callee),
+                    site: program.counter(site).unwrap_or(index),
+                });
+            }
+        }
+        Ok(edges)
+    }
 }
 
-impl<J> Reacher for AotBackend<J>
-where
-    J: Reacher,
-{
-    /// The bytes of every record, laid down together.
-    ///
-    /// An ahead-of-time compilation is bytes and nothing else, which is why
-    /// this backend is the first consumer of [`Backend::Machines`]: what a
-    /// machine set answers through
-    /// [`::polytime_core::machine::Machines::region`] is already what this
-    /// artifact is made of.
-    type Artifact = Vec<u8>;
+impl<M, L> AotBackend<JitBackend<M, L>> {
+    /// Opens every record of a shaped program on the default machine.
+    fn opened<G, D>(&self, opened: Opened<'_, G, D>) -> Result<usize>
+    where
+        G: Guard + ?Sized,
+        D: Machine + ?Sized,
+    {
+        let Opened {
+            bodies,
+            plugin,
+            machine,
+        } = opened;
+        let placed = self.jit.placed()?;
+        let laid = self.lay(Laying {
+            bodies,
+            records: Records::Every,
+            plugin,
+            machine,
+            trial: &mut (),
+            keeping: &mut (),
+            placed: &placed,
+            here: ::polytime_core::consts::DEFAULT_MACHINE.to_usize(),
+        })?;
+        ::wasm_direct_core::tracing::debug!(
+            opened = laid.kept.len(),
+            stopped = ?laid.stopped,
+            "every record of a program is opened"
+        );
+        Ok(laid.kept.len())
+    }
+}
 
-    /// Names how this backend reaches a body, not what it reaches it on.
+/// One shaped program, laid into one machine.
+struct Opened<'a, G: ?Sized, D: ?Sized> {
+    /// The program, shaped once.
+    bodies: &'a Bodies,
+    /// The composed plugin.
+    plugin: &'a G,
+    /// The machine every record is directed into.
+    machine: &'a mut D,
+}
+
+impl<M, L> Reacher for AotBackend<JitBackend<M, L>> {
+    /// Every record laid down, and the object that indexes them.
+    type Artifact = Compiled;
+
+    /// Names how this backend reaches a body.
     #[inline]
     fn name(&self) -> &str {
         self.options.name.as_str()
@@ -193,9 +264,8 @@ where
 
     /// Answers exactly what [`Self::reach`] would ask of a machine.
     ///
-    /// The sum over every record, because that is what the walk opens. The
-    /// widest is a maximum: a caller sizing one record's scratch needs the
-    /// largest body and not the total.
+    /// One shape and one count over every record. The widest is a maximum: a
+    /// caller sizing one record's scratch needs the largest body.
     #[::wasm_direct_core::tracing::instrument(
         name = "aot_extent",
         level = Level::INFO,
@@ -212,33 +282,22 @@ where
             plugin,
             capabilities,
         } = extending;
-        let mut total = Extent::default();
         if !matches!(reach, Reach::Loaded) {
-            return Ok(total);
+            return Ok(Extent::default());
         }
-        let image = decode_image(program)?;
-        for record in self.defined(&image)? {
-            let extent = self.jit.extent(Extending {
-                capabilities,
-                plugin,
-                program,
-                reach: Reach::Entered(record),
-            })?;
-            total.records = total.records.saturating_add(extent.records);
-            total.directives =
-                total.directives.saturating_add(extent.directives);
-            total.widest = Ord::max(total.widest, extent.widest);
-        }
-        Ok(total)
+        self.measure(Measuring {
+            bodies: &self.jit.shape(program)?,
+            plugin,
+            capabilities,
+        })
     }
 
     /// Opens every record before any is entered.
     ///
     /// `Reach::Loaded` is the whole of what this backend does, and
-    /// `Reach::Entered` opens nothing because nothing is left to open. That
-    /// asymmetry is the definition of eagerness:
-    /// a caller that enters a record after this ran finds a body already
-    /// there.
+    /// `Reach::Entered` opens zero records because the load opened them all.
+    /// That asymmetry is the definition of eagerness: a caller that enters a
+    /// record after this runs finds its body in place.
     #[::wasm_direct_core::tracing::instrument(
         name = "aot_reach",
         level = Level::INFO,
@@ -259,89 +318,100 @@ where
         if !matches!(reach, Reach::Loaded) {
             return Ok(0);
         }
-        let image = decode_image(program)?;
-        let mut opened = 0;
-        for record in self.defined(&image)? {
-            opened += self.jit.reach(Directing {
-                machine,
-                plugin,
-                program,
-                reach: Reach::Entered(record),
-            })?;
-        }
-        ::wasm_direct_core::tracing::debug!(
-            opened,
-            "every record of an image is opened"
-        );
-        Ok(opened)
+        self.opened(Opened {
+            bodies: &self.jit.shape(program)?,
+            plugin,
+            machine,
+        })
     }
 }
 
 /// This backend lays down every record of the program it is handed.
-impl<P, J> Backend<P> for AotBackend<J>
+impl<P, M, L> Backend<P> for AotBackend<JitBackend<M, L>>
 where
     P: Program + ?Sized,
-    J: Backend<P>,
+    M: Machines<P>,
+    L: Placement<P>,
 {
     /// The set the backend underneath drives, because this one drives it.
-    type Machines = J::Machines;
+    type Machines = M;
     /// The policy the backend underneath places by, for the same reason.
-    type Placement = J::Placement;
+    type Placement = L;
 
     /// Writes every record of one program, each on the machine it is placed
     /// on.
     ///
-    /// The placement is settled first and for every record, because where a
-    /// record goes has to be known before any is written: a call becomes one
-    /// thing where the callee is on this machine and another where it is not,
-    /// and the first record written may call the last. It is settled in call
-    /// order from the entry, so each record is asked with the machine its
-    /// caller landed on.
+    /// The program is shaped once under the lazy backend's policy and the
+    /// placement is settled over that shape for every record and kept there,
+    /// because where a record goes is known before any is written: a call
+    /// becomes one thing where the callee is on this machine and another
+    /// where the callee stands elsewhere, and the first record written calls
+    /// the last as readily as the next. It is settled in call order from the
+    /// entry, so each record is asked with the machine its caller landed
+    /// on.
     ///
-    /// A record the placement left to the interpreter contributes no bytes.
-    /// That is not a stop: an interpreter needs no compiled body, and
-    /// writing an empty one would claim the record is compiled.
+    /// A record the placement leaves to the interpreter adds zero bytes, and
+    /// the compilation goes on: an interpreter steps the record as it stands,
+    /// and an empty body would claim the record is compiled. A record placed
+    /// on a machine outside the set stands on the machine a later reach hands
+    /// over, and that reach lays it.
     ///
-    /// Each record is lent [`options::AotBackendOptions::record_scratch`]
-    /// bytes. The machine answers how much room its *selection* needs and
-    /// [`::polytime_core::machine::Machines::region`] lends exactly that, but
-    /// how many bytes those emits become is the encoding's answer and not a
-    /// number anything can give beforehand, so the byte ceiling is the
-    /// caller's to state.
+    /// A member that takes a record whole is handed it as one region and lent
+    /// [`options::AotBackendOptions::record_scratch`] bytes for it, and the
+    /// bytes it writes are laid into the object at
+    /// [`options::AotBackendOptions::code_align`]. Every other member is
+    /// directed step by step under the [`options::Stopping`] policy, and its
+    /// bytes stay in the machine that wrote them.
     #[::wasm_direct_core::tracing::instrument(
         name = "aot_compile",
         level = Level::INFO,
         err(Display),
     )]
-    fn compile(
+    fn compile<G>(
         &self,
-        compiling: Compiling<'_, P, Self>,
-    ) -> Result<Self::Artifact> {
+        compiling: Compiling<'_, P, G, Self>,
+    ) -> Result<Self::Artifact>
+    where
+        G: Guard + ?Sized,
+    {
         let Compiling {
             program,
+            plugin,
             machines,
             placement,
         } = compiling;
+        let bodies = self.jit.shape_ir(program)?;
+        let count = bodies.bodies().len();
+        if count > self.options.record_capacity.to_usize() {
+            bail!(
+                StorageFull,
+                "the program names {count} records and {} are allowed",
+                self.options.record_capacity
+            );
+        }
         let mut placed =
             vec![PlacedOn::Interpreted; program.records().to_usize()];
-        ::polytime_backend_jit::settle(::polytime_backend_jit::Settled {
-            shape: &self.options.shape,
+        settle(Settling {
+            bodies: &bodies,
             program,
-            machines,
+            machines: &*machines,
             placement,
+            plugin,
             into: &mut placed,
         })?;
-        let mut object = Vec::new();
-        let mut compiled = 0_usize;
-        let mut scratch = vec![0_u8; self.options.record_scratch];
-        for record in self.ordinals(program)? {
-            let Some(cell) = placed.get(record.to_usize()) else {
-                bail!(
-                    InvalidData,
-                    "record {record} is never placed, and every record is"
-                )
-            };
-            let Some(here) = cell.machine() else {
+        let mut whole = Whole {
+            code: Vec::new(),
+            index: Vec::new(),
+            align: self.options.code_align.to_usize().max(1),
+            scratch: vec![0_u8; self.options.record_scratch],
+        };
+        let mut scratch = Vec::new();
+        let mut laid = Laid::default();
+        for body in bodies.bodies() {
+            let Some(here) = placed
+                .get(body.record.to_usize())
+                .and_then(PlacedOn::machine)
+            else {
                 continue;
             };
             let Some(index) = u16::try_from_usize(here) else {
@@ -351,32 +421,45 @@ where
                      machine index"
                 )
             };
-            let written = machines.region(Directed {
+            if index >= M::COUNT {
+                continue;
+            }
+            machines.direct(
                 index,
-                into: &mut scratch,
-                program,
-                record,
-            })?;
-            let Some(body) = scratch.get(..written) else {
-                bail!(
-                    InvalidData,
-                    "record {record} reported {written} bytes into the {} it \
-                     is lent",
-                    scratch.len()
-                )
-            };
-            object.extend_from_slice(body);
-            compiled += 1;
+                Handed {
+                    backend: self,
+                    bodies: &bodies,
+                    body,
+                    program,
+                    plugin,
+                    placed: &placed,
+                    here,
+                    scratch: &mut scratch,
+                    laid: &mut laid,
+                    whole: &mut whole,
+                },
+            )?;
         }
-
+        laid.settle();
+        let Some(mut settled) = self.jit.settled.try_write() else {
+            bail!(
+                ResourceBusy,
+                "a placement is settled while a reach reads the last one"
+            )
+        };
+        *settled = placed;
+        let object = whole.object(&Objecting {
+            edges: &self.edges_ir(program)?,
+            version: self.options.object_version,
+        })?;
         ::wasm_direct_core::tracing::debug!(
             records = program.records(),
-            compiled,
-            interpreted = program.records().saturating_sub(compiled),
+            directed = laid.kept.len(),
+            whole = whole.index.len(),
             bytes = object.len(),
             "an image is laid down"
         );
-        Ok(object)
+        Ok(Compiled { object, laid })
     }
 
     /// Answers what [`Self::reach_ir`] would ask of a machine.
@@ -396,30 +479,21 @@ where
             plugin,
             capabilities,
         } = extending;
-        let mut total = Extent::default();
         if !matches!(reach, Reach::Loaded) {
-            return Ok(total);
+            return Ok(Extent::default());
         }
-        for ordinal in self.ordinals(program)? {
-            let extent = self.jit.extent_ir(Extending {
-                capabilities,
-                plugin,
-                program,
-                reach: Reach::Entered(ordinal),
-            })?;
-            total.records = total.records.saturating_add(extent.records);
-            total.directives =
-                total.directives.saturating_add(extent.directives);
-            total.widest = Ord::max(total.widest, extent.widest);
-        }
-        Ok(total)
+        self.measure(Measuring {
+            bodies: &self.jit.shape_ir(program)?,
+            plugin,
+            capabilities,
+        })
     }
 
-    /// Opens every record of a program that is an IR rather than bytes.
+    /// Opens every record of a program handed over as an IR.
     ///
-    /// The path a frontend that never encoded anything takes. What the walk
-    /// does is the same walk `Reach` names above; only where the records are
-    /// read from differs, and this backend cannot tell the two apart.
+    /// The path a frontend takes when it hands over an IR alone. The walk is
+    /// the same walk `Reach` names above; only where the records are read
+    /// from differs, and this backend walks both the same way.
     #[::wasm_direct_core::tracing::instrument(
         name = "aot_reach_ir",
         level = Level::INFO,
@@ -440,46 +514,177 @@ where
         if !matches!(reach, Reach::Loaded) {
             return Ok(0);
         }
-        let mut opened = 0;
-        for ordinal in self.ordinals(program)? {
-            opened += self.jit.reach_ir(Directing {
-                machine,
-                plugin,
-                program,
-                reach: Reach::Entered(ordinal),
-            })?;
-        }
-        ::wasm_direct_core::tracing::debug!(
-            opened,
-            "every record of an IR is opened"
-        );
-        Ok(opened)
+        self.opened(Opened {
+            bodies: &self.jit.shape_ir(program)?,
+            plugin,
+            machine,
+        })
     }
 }
 
-impl<J> AotBackend<J> {
-    /// Answers every record an IR defines, in ordinal order.
-    ///
-    /// Read through the trait and nowhere else, so a frontend that numbers
-    /// its records sparsely is walked correctly: an ordinal naming no body is
-    /// skipped rather than opened.
-    fn ordinals(&self, program: &(impl Program + ?Sized)) -> Result<Vec<u32>> {
-        let mut ordinals = Vec::new();
-        for ordinal in 0..program.records() {
-            if program.record(ordinal).is_none() {
-                continue;
-            }
-            ordinals.push(ordinal);
-        }
-        if ordinals.len() > self.options.record_capacity.to_usize() {
+/// The records a compilation hands whole to a machine that takes them so,
+/// and the bytes they become.
+struct Whole {
+    /// The bytes, each record at an aligned offset from the first.
+    code: Vec<u8>,
+    /// Where each record's bytes sit in [`Self::code`].
+    index: Vec<Placed>,
+    /// The alignment each record's bytes begin at.
+    align: usize,
+    /// The room one record is written into.
+    scratch: Vec<u8>,
+}
+
+/// What the object around the bytes carries.
+struct Objecting<'a> {
+    /// Every call site and what it binds to.
+    edges: &'a [Edge],
+    /// The version the object is stamped with.
+    version: u16,
+}
+
+impl Whole {
+    /// Lays one record's bytes down at the next aligned offset.
+    fn push(&mut self, record: u32, written: usize) -> Result<()> {
+        let Some(body) = self.scratch.get(..written) else {
+            bail!(
+                InvalidData,
+                "record {record} reported {written} bytes into the {} it is \
+                 lent",
+                self.scratch.len()
+            )
+        };
+        let start = self.code.len().next_multiple_of(self.align);
+        self.code.resize(start, 0);
+        self.code.extend_from_slice(body);
+        let (Some(offset), Some(length)) =
+            (u32::try_from_usize(start), u32::try_from_usize(written))
+        else {
             bail!(
                 StorageFull,
-                "the program names {} records and {} are allowed",
-                ordinals.len(),
-                self.options.record_capacity
-            );
+                "record {record} is laid past the bytes an object addresses"
+            )
+        };
+        self.index.push(Placed {
+            length,
+            offset,
+            record,
+        });
+        Ok(())
+    }
+
+    /// Writes the object: header, index, call graph, then the bytes.
+    ///
+    /// The index is written with offsets from the start of the object, so the
+    /// bytes are placed at an aligned start past the call graph and every
+    /// recorded offset is moved by that start.
+    fn object(&self, objecting: &Objecting<'_>) -> Result<Vec<u8>> {
+        let &Objecting { edges, version } = objecting;
+        let table = object::HEADER_BYTES
+            .saturating_add(
+                self.index.len().saturating_mul(object::RECORD_BYTES),
+            )
+            .saturating_add(edges.len().saturating_mul(object::EDGE_BYTES));
+        let start = table.next_multiple_of(self.align);
+        let (Some(code_start), Some(code_bytes)) = (
+            u32::try_from_usize(start),
+            u32::try_from_usize(self.code.len()),
+        ) else {
+            bail!(StorageFull, "the object outgrows the bytes it addresses")
+        };
+        let mut index = Vec::with_capacity(self.index.len());
+        for entry in &self.index {
+            let Some(offset) = entry.offset.checked_add(code_start) else {
+                bail!(StorageFull, "the object outgrows the bytes it addresses")
+            };
+            index.push(Placed { offset, ..*entry });
         }
-        Ok(ordinals)
+        let mut object = vec![0_u8; start];
+        object::write(
+            version,
+            &index,
+            edges,
+            code_start,
+            code_bytes,
+            &mut object,
+        )?;
+        object.extend_from_slice(&self.code);
+        Ok(object)
+    }
+}
+
+/// One record handed to the member a placement chose for it.
+struct Handed<'a, 'p, M, L, P: ?Sized, G: ?Sized> {
+    /// The backend whose policy lays the record.
+    backend: &'a AotBackend<JitBackend<M, L>>,
+    /// The program, shaped once.
+    bodies: &'a Bodies,
+    /// The record being laid.
+    body: &'a Body,
+    /// The program the record belongs to.
+    program: &'a P,
+    /// The composed plugin.
+    plugin: &'a G,
+    /// Where every record of the program stands.
+    placed: &'a [PlacedOn],
+    /// Which member of the placement the record goes to.
+    here: usize,
+    /// Where the plan is built.
+    scratch: &'p mut Vec<(u32, Shape)>,
+    /// Where a record left out is counted.
+    laid: &'p mut Laid,
+    /// The records laid whole and their bytes.
+    whole: &'p mut Whole,
+}
+
+impl<M, L, P, G> Member<P> for Handed<'_, '_, M, L, P, G>
+where
+    P: Program + ?Sized,
+    G: Guard + ?Sized,
+{
+    /// The unit, because the lay writes down what the record becomes on the
+    /// way.
+    type Answer = ();
+
+    /// Lays the record into the member the set lends.
+    fn with<D>(self, machine: &mut D) -> Result<Self::Answer>
+    where
+        D: Machine<P>,
+    {
+        let Self {
+            backend,
+            bodies,
+            body,
+            program,
+            plugin,
+            placed,
+            here,
+            scratch,
+            laid,
+            whole,
+        } = self;
+        if D::WHOLE {
+            let written = written_through(WrittenThrough {
+                into: &mut whole.scratch,
+                machine: &*machine,
+                program,
+                record: body.record,
+            })?;
+            return whole.push(body.record, written);
+        }
+        backend.keep(Keep {
+            bodies,
+            body,
+            plugin,
+            machine,
+            trial: &mut (),
+            keeping: &mut (),
+            scratch,
+            placed,
+            here,
+            laid,
+        })?;
+        Ok(())
     }
 }
 
@@ -496,9 +701,7 @@ pub fn decode_image(program: &[u8]) -> Result<Image> {
 /// The envelope is read through the loader's own reader. Taking the payload
 /// and looking for a section table in it opens only a container whose payload
 /// begins with that table, and a source-language artifact writes its domain
-/// records ahead of it, so every guest a real compilation produced was
-/// stopped here while the loader opened the same bytes. Two readers of one
-/// format disagreed and the one nothing measured was the one that was wrong.
+/// records ahead of it, so the two readers of one format would disagree.
 pub fn decode_program(program: &[u8]) -> Result<(Header, Image)> {
     let Ok(::polytime_core::portable::container::ExecutableContainer {
         header,

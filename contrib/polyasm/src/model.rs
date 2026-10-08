@@ -1,4 +1,5 @@
-extern crate alloc;
+//! The in-memory PolyASM module: functions, sources, debug records and
+//! sections.
 
 use alloc::{string::String, vec::Vec};
 
@@ -110,9 +111,7 @@ pub struct DebugVariable {
     /// The scalar virtual register, when the place has one.
     ///
     /// The same [`Register`] an instruction operand names, because it is the
-    /// same register table. It was an `Option<u16>` beside operands that were
-    /// bare `u16`s, so a debug variable's slot and an instruction's slot were
-    /// assignable to one another and to a length, an index and a count.
+    /// same register table.
     pub register: Option<Register>,
 
     /// The lexical source-scope index.
@@ -128,12 +127,10 @@ pub struct DebugVariable {
 pub struct AlwaysScope {
     /// The normalized graph block this scope sits in, absent for a root.
     ///
-    /// An `Option` and not a reserved number: a root scope covers the whole
-    /// callable and there is no block it sits in, while block zero is a real
-    /// block every function has. The wire form does spell the absent case as
-    /// [`polyasm_format::record::NO_SCOPE_SITE`], because a fixed-width
-    /// field has to
-    /// carry something, and that spelling stops at the decoder.
+    /// An `Option`, because a root scope covers the whole callable while
+    /// block zero is a real block every function has. The wire form spells
+    /// the absent case as [`polyasm_format::record::NO_SCOPE_SITE`], and that
+    /// spelling stops at the decoder.
     pub block: Option<u32>,
 
     /// The capability bits reported when the artifact is produced.
@@ -189,15 +186,11 @@ pub struct Function {
 
 /// What one typed function is defined out of.
 ///
-/// Five fields and not five arguments. `params` and `registers` are both
-/// `Vec<ValueType>` and stood next to each other in a positional call, so a
-/// caller that transposed them declared a function whose signature is its
-/// register file — a well-formed module that verifies against the wrong
-/// arity. Named, the compiler holds the caller to which is which.
+/// Five named fields: `params` and `registers` are both `Vec<ValueType>`, and
+/// the names hold every caller to which is which.
 ///
-/// The debug columns, the hints and the scopes are not here: a function is
-/// defined with none of them and they are pushed afterwards through the
-/// mutators, which is what keeps a definition to what a producer always has.
+/// A definition holds what a producer always has. The debug columns, the
+/// hints and the scopes start empty and arrive through the mutators.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Definition {
     /// The instruction stream the body runs.
@@ -387,10 +380,8 @@ pub struct Module {
     /// The function a run begins at, absent where this module names no entry
     /// and is a library.
     ///
-    /// An [`Option`] rather than the container's reserved ordinal: every
-    /// reader of this indexes [`Module::functions`] by what it answers, and a
-    /// reserved ordinal handed to one of them is a lookup past the end of
-    /// that table.
+    /// An [`Option`], because every reader of this indexes
+    /// [`Module::functions`] by what it answers.
     ///
     /// A caller states it, so every module carries exactly the entry its
     /// caller chose.
@@ -414,15 +405,11 @@ impl Module {
     /// Appends a function and returns its stable index.
     ///
     /// Answers `None` where the module holds as many functions as an
-    /// index can name. An index that wrapped would name a function that
-    /// exists, and every call and every source reference is spelled by index.
+    /// index names, so every index stays unique: every call and every source
+    /// reference is spelled by index.
     #[inline]
     pub fn push_function(&mut self, function: Function) -> Option<u32> {
-        let Ok(index) = u32::try_from(self.functions.len()) else {
-            return None;
-        };
-        self.functions.push(function);
-        Some(index)
+        push(&mut self.functions, function)
     }
 
     /// Appends an executable or metadata section.
@@ -430,11 +417,7 @@ impl Module {
     /// Answers `None` for the same reason [`Module::push_function`] does.
     #[inline]
     pub fn push_section(&mut self, section: Section) -> Option<u32> {
-        let Ok(index) = u32::try_from(self.sections.len()) else {
-            return None;
-        };
-        self.sections.push(section);
-        Some(index)
+        push(&mut self.sections, section)
     }
 
     /// Appends source debug information and returns its stable index.
@@ -442,10 +425,14 @@ impl Module {
     /// Answers `None` for the same reason [`Module::push_function`] does.
     #[inline]
     pub fn push_source(&mut self, source: Source) -> Option<u32> {
-        let Ok(index) = u32::try_from(self.sources.len()) else {
-            return None;
-        };
-        self.sources.push(source);
-        Some(index)
+        push(&mut self.sources, source)
     }
+}
+
+/// Appends one item to a module table and answers its index, or `None` where
+/// the table holds as many items as a `u32` index names.
+fn push<T>(table: &mut Vec<T>, item: T) -> Option<u32> {
+    let index = u32::try_from(table.len()).ok()?;
+    table.push(item);
+    Some(index)
 }

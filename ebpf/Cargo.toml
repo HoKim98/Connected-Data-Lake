@@ -16,13 +16,12 @@ authors = ["Ho Kim <ho.kim@ulagbulag.io>"]
 description = "Connected Data Lake"
 documentation = "https://github.com/SmartX-Team/Connected-Data-Lake"
 edition = "2024"
-homepage = "https://github.com/SmartX-Team/Connected-Data-Lake"
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = ["connected-data-lake", "kubernetes", "object-store"]
 license = "GPL-3.0-or-later WITH Classpath-exception-2.0"
 readme = "../README.md"
 repository = "https://github.com/SmartX-Team/Connected-Data-Lake"
-rust-version = "1.98"
+rust-version = "1.101"
 
 version = "0.0.0" # A placeholder
 
@@ -42,7 +41,6 @@ which = { version = "=8.0", default-features = false, features = [
 # `programs::SkReuseportContext`, `programs::SK_PASS` and `programs::SK_DROP`
 # from it.
 #
-# The patch lives here because the fork serves the eBPF side alone; the
-# host-side `aya` of the outer workspace keeps its registry pin.
+# The patch lives here because the fork serves the eBPF programs alone.
 [patch.crates-io]
 aya-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }

@@ -5,13 +5,13 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
 repository = { workspace = true }
-rust-version = { workspace = true }
+# The compiler's bootstrap builds this crate with its stage0 rustc.
+rust-version = "1.98"
 version = { workspace = true }
 
 [lints]
@@ -25,8 +25,12 @@ default = []
 # `alloc` only. It is forwarded to `polyasm-format` so that a consumer turning
 # `std` on gets one `std` across the tree.
 std = ["polyasm-format/std"]
+# Brings the spans of `::wasm_direct_core::tracing` over the codec. The
+# compiler links this crate without it, since its stage0 rustc builds
+# `polyasm-format` and this crate alone.
+tracing = ["dep:wasm-direct-core", "wasm-direct-core/tracing"]
 
 [dependencies]
 num_enum = { workspace = true }
 polyasm-format = { workspace = true }
-wasm-direct-core = { workspace = true }
+wasm-direct-core = { workspace = true, optional = true }

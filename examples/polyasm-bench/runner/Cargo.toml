@@ -1,12 +1,10 @@
 [package]
 name = "wasm-direct-example-polyasm-bench"
-default-run = "wasm-direct-example-polyasm-bench"
 
 authors = { workspace = true }
-description = "The three-lane PolyASM measurement, as one process rather than a shell script"
+description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -18,27 +16,32 @@ version = { workspace = true }
 [lints]
 workspace = true
 
-# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+[features]
+default = ["tracing"]
+tracing = ["dep:tracing-subscriber", "wasm-direct-core/tracing"]
 
 [dependencies]
-wasm-direct-example-base = { workspace = true }
-# `numactl` is what the shell called to pin a measured run, and a pin that
-# reaches the measured process is a property of the child rather than of a
-# command line: the affinity and the memory policy are set between `fork` and
-# `exec`, which is `libc` and nothing else.
-libc = { workspace = true, features = ["std"] }
-
 clap = { workspace = true, features = [
-    "color",
     "derive",
     "env",
     "error-context",
     "help",
     "std",
-    "suggestions",
-    "unicode",
     "usage",
 ] }
-
+libc = { workspace = true, features = ["std"] }
 polyasm-format = { workspace = true }
+polytime = { workspace = true }
 polytime-core = { workspace = true }
+polytime-frontend-polyasm = { workspace = true }
+polytime-plugin-cost = { workspace = true, features = ["std"] }
+serde = { workspace = true, features = ["derive", "std"] }
+serde-json = { workspace = true, features = ["std"] }
+tracing-subscriber = { workspace = true, optional = true, features = [
+    "fmt",
+    "std",
+] }
+wasm-direct-core = { workspace = true }
+wasm-direct-example-polyasm-bench-guest = { workspace = true, features = [
+    "std",
+] }

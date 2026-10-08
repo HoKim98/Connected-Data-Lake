@@ -1,15 +1,32 @@
 [package]
 name = "wasm-direct-example-placement-cost-parquet-guest"
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
-version.workspace = true
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
 
 [lints]
 workspace = true
 
-[lib]
-crate-type = ["rlib"]
+[features]
+default = []
+tracing = [
+    "wasm-direct-core/tracing",
+    "wasm-direct-example-placement-cost-guest/tracing",
+]
 
 [dependencies]
-wasm-direct-core = { workspace = true }
+arrow-array = { workspace = true }
+arrow-schema = { workspace = true }
+parquet = { workspace = true, features = ["arrow", "flate2-zlib-rs", "snap", "std", "zstd"] }
+serde = { workspace = true, features = ["derive", "std"] }
+wasm-direct-core = { workspace = true, features = ["std"] }
+wasm-direct-example-placement-cost-guest = { workspace = true, features = ["std"] }

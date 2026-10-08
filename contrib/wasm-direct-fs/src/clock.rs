@@ -9,7 +9,8 @@ pub(crate) async fn micros() -> Result<i64> {
     Ok(builtins::clock::wall_clock_now().await?.as_microsecond())
 }
 
-pub(crate) fn hex(bytes: &[u8]) -> String {
+/// Writes bytes as lowercase hex.
+pub fn hex(bytes: &[u8]) -> String {
     let mut output = String::with_capacity(bytes.len() * 2);
     for byte in bytes {
         let _ = write!(output, "{byte:02x}");

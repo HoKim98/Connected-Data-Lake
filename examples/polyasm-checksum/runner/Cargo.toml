@@ -1,13 +1,31 @@
 [package]
 name = "wasm-direct-example-polyasm-checksum"
-edition.workspace = true
-license.workspace = true
-rust-version.workspace = true
-version.workspace = true
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
 
 [lints]
 workspace = true
 
+[features]
+default = []
+tracing = [
+    "wasm-direct-core/clap",
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/opentelemetry",
+    "wasm-direct-core/tracing",
+]
+
 [dependencies]
 clap = { workspace = true, features = ["derive", "env", "error-context", "help", "std", "usage"] }
+wasm-direct-core = { workspace = true }
 wasm-direct-example-polyasm-checksum-guest = { workspace = true, features = ["std"] }

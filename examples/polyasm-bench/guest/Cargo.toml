@@ -2,10 +2,9 @@
 name = "wasm-direct-example-polyasm-bench-guest"
 
 authors = { workspace = true }
-description = "The three-lane PolyASM measurement"
+description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -21,18 +20,23 @@ workspace = true
 crate-type = ["cdylib", "rlib", "staticlib"]
 
 [features]
-default = []
+default = ["export"]
+# Publishes every measured work. A host that links this crate for its inputs
+# and kernels alone leaves it off, because every work imports the host
+# interface the benchmarker supplies.
+export = [
+    "dep:regex",
+    "wasm-direct-core/alloc",
+    "wasm-direct-core/builtins-epipe",
+    "wasm-direct-core/builtins-time",
+    "wasm-direct-core/epipe-parser",
+    "wasm-direct-core/macros",
+    "wasm-direct-core/regex",
+]
 std = ["wasm-direct-core/std"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
-wasm-direct-core = { workspace = true, features = [
-    "alloc",
-    "builtins-epipe",
-    "builtins-time",
-    "epipe-parser",
-    "macros",
-    "regex",
-] }
+wasm-direct-core = { workspace = true }
 
-regex = { workspace = true, features = ["perf", "perf-dfa-full"] }
+regex = { workspace = true, optional = true }

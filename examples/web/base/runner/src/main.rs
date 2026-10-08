@@ -1,9 +1,6 @@
 //! Serves the shared web example library's ready page on a loopback address.
 
-use std::{
-    io::{self, Write},
-    net::{SocketAddr, TcpListener},
-};
+use std::net::{SocketAddr, TcpListener};
 
 use clap::Parser;
 
@@ -16,14 +13,20 @@ struct Args {
     listen: SocketAddr,
 }
 
-/// Writes the server URL to stdout and answers every request.
+/// Reports the server URL and answers every request.
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // Print every event to the terminal
+    ::wasm_direct_example_web::init();
+
     let args = Args::parse();
     if !args.listen.ip().is_loopback() {
         return Err("loopback address required".into());
     }
     let listener = TcpListener::bind(args.listen)?;
-    writeln!(io::stdout(), "http://{}", listener.local_addr()?)?;
+    ::wasm_direct_core::tracing::info!(
+        url = %format_args!("http://{}", listener.local_addr()?),
+        "the server listens"
+    );
     for stream in listener.incoming() {
         let mut stream = stream?;
         let request = wasm_direct_example_web::Request::read(&mut stream)?;

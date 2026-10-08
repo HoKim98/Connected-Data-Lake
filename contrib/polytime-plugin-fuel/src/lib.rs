@@ -1,55 +1,59 @@
 //! The check that charges a body for the turn it takes.
 //!
-//! Fuel is a turn, not a price. What this crate decides is whether a body
-//! runs charged at all, and how deep a call may go and still be the one turn
-//! that charge paid for. It never asks what an instruction is worth, it reads
-//! no opcode, and it holds no table keyed by one. It also accumulates
-//! nothing, so [`Guard::settled`] is left as the trait wrote it: a total
-//! is a number, and a number about instructions is a price. Pricing is a
-//! different question, answered by a different crate.
+//! Fuel is a turn, and a price is a separate question. What this crate
+//! decides is whether a body runs charged at all, and how deep a call goes
+//! and still stays the one turn that charge paid for. It leaves the worth of
+//! an instruction to the pricing crate: it reads no opcode and holds no table
+//! keyed by one. It also accumulates nothing, so [`Guard::settled`] is left
+//! as the trait wrote it: a total is a number, and a number about
+//! instructions is a price, which a different crate answers.
 //!
-//! Metering is a decision about the image, so whichever record a site names
-//! does not narrow it: every body in a charged image is charged. A check
-//! that wanted to answer it per body would have to
-//! carry state across the boundary the trait draws, and this one carries
-//! none, which is why a lowering may hold and copy it freely.
+//! Metering is a decision about the image, so it holds for every record a
+//! site names: every body in a charged image is charged. A check answering it
+//! per body would carry state across the boundary the trait draws, and this
+//! one carries none, which is why a lowering holds and copies it freely.
 //!
 //! Two guards in the native lowering are what this stands for. `guard-fuel`
-//! is the charge itself, which is why a charged body may not be opened into
-//! its caller: an opened body never reaches the charge that would be
-//! its own. `guard-call-depth` is the other end of the same turn, since a
-//! recursion that never returns spends one turn forever.
+//! is the charge itself, which is why a charged body keeps its own frame
+//! rather than opening into its caller: an opened body skips the charge that
+//! would be its own.
+//! `guard-call-depth` is the other end of the same turn, since a recursion
+//! that keeps calling spends one turn forever.
 //!
-//! Reached through [`Guard`] and not through
-//! [`::polytime_core::plugin::Plugin`], because nothing here rewrites the IR:
-//! a record ordinal and a call depth are numbers the asking site already
-//! holds, and naming the write half would have made this crate carry an IR
-//! type parameter that every one of its methods ignored. A runtime turns this
-//! on by naming [`FuelPlugin`] in a
-//! [`::polytime_core::plugin::ChainPlugin`] pair rather than by asking
-//! with a `cfg` whether the check exists.
+//! [`FuelPlugin`] is a [`Plugin`] over every IR, with the default
+//! [`Plugin::transform`]: the IR stays as the frontend wrote it, and a record
+//! ordinal, a call depth and a step count are numbers the asking site already
+//! holds. So the check is the `G` of a `polytime::Runtime` on its own, or one
+//! link of a [`::polytime_core::plugin::ChainPlugin`] pair, and a runtime
+//! turns it on by naming it there rather than by asking with a `cfg` whether
+//! the check exists. [`FuelPlugin::step_limited`] is the turn that only
+//! bounds how many steps a run takes, which is what a reference run stepped
+//! under a ceiling asks for.
 //!
-//! Never linked into a benchmark, in any form. No bench target may name this
-//! crate, no `benches` directory may reference it, and it must stay out of
-//! `benchmarks/progressing` entirely. A measurement that carries a check is
-//! measuring the check.
+//! Linked outside every benchmark, in every form: bench targets, `benches`
+//! directories and `benchmarks/progressing` all stay clear of this crate. A
+//! measurement that carries a check is measuring the check.
 
+#![feature(macro_attr)]
 #![no_std]
 
 extern crate std;
 
+mod consts;
+mod global;
+
 use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
+use ::polyasm_format::ir::Program;
 use ::polytime_core::Result;
-pub use ::polytime_core::plugin::{Guard, Stop, Stopped};
+pub use ::polytime_core::plugin::{Guard, Plugin, Stop, Stopped};
 use ::std::string::String;
 use ::wasm_direct_core::error::bail;
 
 /// The turn a body is charged for.
 ///
-/// One type is both the declaration of what can be tuned and the check that
-/// reads it, so there is no second place a default could drift to. Every
-/// field is a decision the build makes rather than one a guest may make for
-/// itself.
+/// One type is both the declaration of what is tunable and the check that
+/// reads it, so a default lives in one place alone. Every field is a decision
+/// the build makes, and the guest takes each one as given.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
 #[command(next_help_heading = "PolyASM fuel")]
 pub struct FuelPlugin {
@@ -74,42 +78,41 @@ pub struct FuelPlugin {
     /// The call depth at which a turn stops being one turn.
     ///
     /// A call reaching this depth is stopped, so the charge a turn is given
-    /// cannot be spent by a recursion that never returns. Absence of a limit
-    /// is [`None`] rather than the widest value, because the widest value is
-    /// a depth a body can genuinely reach and reading it as "no limit" makes
-    /// that one real depth unrepresentable.
+    /// stays out of reach of a recursion that keeps calling. Absence of a
+    /// limit is [`None`] rather than the widest value, because the widest
+    /// value is a depth a body genuinely reaches and reading it as "no limit"
+    /// would leave that one real depth unwritable.
     #[arg(
         long = "fuel-turn-depth-limit",
         env = "POLYTIME_FUEL_TURN_DEPTH_LIMIT"
     )]
     pub turn_depth_limit: Option<u32>,
 
-    /// How many steps a run may take and still be the one turn it is charged
+    /// How many steps a run takes and still stays the one turn it is charged
     /// for.
     ///
-    /// A run reaching this count is stopped, so a body that never leaves its
+    /// A run reaching this count is stopped, so a body that keeps taking its
     /// own jump is stopped rather than stepped forever. Absence is [`None`]
     /// rather than the widest value, for the same reason the depth is: the
-    /// widest value is a count a run can genuinely reach, and reading it as
-    /// "no limit" makes that one real count unrepresentable.
+    /// widest value is a count a run genuinely reaches, and reading it as "no
+    /// limit" would leave that one real count unwritable.
     ///
     /// A backend asks through [`Guard::admits_steps`], which every build that
     /// assembles no check answers `true` to without a comparison. So a run
     /// under no plugin pays nothing for this, which is why a ceiling belongs
-    /// here and never in the backend that steps.
+    /// here and stays out of the backend that steps.
     #[arg(
         long = "fuel-turn-step-limit",
         env = "POLYTIME_FUEL_TURN_STEP_LIMIT"
     )]
     pub turn_step_limit: Option<u64>,
 
-    /// Whether a charged body may still be opened into its caller.
+    /// Whether a charged body still opens into its caller.
     ///
-    /// A body opened into its caller does not reach the charge that would
-    /// are its own, so metering stops the opening by default. Naming
-    /// this says the caller's charge is accepted as standing for both, which
-    /// is a choice about where a turn is charged, leaving what a body costs
-    /// untouched.
+    /// A body opened into its caller skips the charge that would be its own,
+    /// so metering stops the opening by default. Naming this says the
+    /// caller's charge is accepted as standing for both, which is a choice
+    /// about where a turn is charged, leaving what a body costs untouched.
     #[arg(
         long = "fuel-inline-metered",
         env = "POLYTIME_FUEL_INLINE_METERED",
@@ -136,33 +139,39 @@ impl Default for FuelPlugin {
 }
 
 impl FuelPlugin {
-    /// Reads the turn out of the environment the build is started under.
-    #[::wasm_direct_core::tracing::instrument(
-        name = "fuel_from_env",
-        level = Level::INFO,
-    )]
+    /// Answers the turn that admits `limit` steps of a run and stops the
+    /// next one.
+    ///
+    /// Every other field keeps its default: a body runs unmetered, a call
+    /// enters at every depth and a charged body still opens into its caller.
+    /// [`Guard::admits_steps`] then answers `taken < limit`.
     #[inline]
-    pub fn from_env() -> Self {
-        <Self as Parser>::parse_from([env!("CARGO_PKG_NAME")])
+    pub const fn step_limited(limit: u64) -> Self {
+        Self {
+            metered: false,
+            turn_depth_limit: None,
+            turn_step_limit: Some(limit),
+            inline_metered: false,
+        }
     }
 
-    /// Whether a body can be opened into its caller.
+    /// Whether a body opens into its caller.
     ///
-    /// Not a [`Guard`] method, because the trait carries no question about
-    /// where a body is placed and inlining is exactly that question. It is
-    /// still this check's to answer: an opened body is one that will never be
-    /// charged separately.
+    /// An inherent method beside [`Guard`], because the trait carries no
+    /// question about where a body is placed and inlining is exactly that
+    /// question. It is still this check's to answer: an opened body is one
+    /// that skips its own separate charge.
     #[inline]
     pub const fn admits_inline(&self) -> bool {
         !self.metered || self.inline_metered
     }
 
-    /// Whether one call can be entered at the depth it would reach.
+    /// Whether one call enters at the depth it would reach.
     ///
     /// The inherent spelling of [`Guard::admits_depth`]. The trait method and
     /// [`FuelPlugin::stopped_depths`] both read it, so what this turn stops
-    /// cannot come to mean two things, and neither of them has to name an IR
-    /// type to ask a question that does not depend on one.
+    /// keeps one meaning, and each of them asks an IR-free question without
+    /// naming an IR type.
     #[inline]
     const fn depth_admitted(&self, depth: u32) -> bool {
         match self.turn_depth_limit {
@@ -254,5 +263,6 @@ impl Guard for FuelPlugin {
     }
 }
 
-mod consts;
-mod global;
+/// The check rewrites nothing, so the IR reaches the backend as the
+/// frontend wrote it and this answers every question through [`Guard`].
+impl<Ir: Program + ?Sized> Plugin<Ir> for FuelPlugin {}

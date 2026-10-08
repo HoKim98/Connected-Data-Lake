@@ -5,8 +5,9 @@
 //! classifies, with the exact categories of that data.
 //! Format: <https://www.unicode.org/reports/tr44/>.
 
-use crate::{consts::*, pretoken::Class};
 use wasm_direct_core::math::consts::{ONE, ZERO};
+
+use crate::{consts::*, pretoken::Class};
 
 /// One inclusive scalar range, with a letter or number category.
 #[derive(Copy, Clone, Debug)]
@@ -57,8 +58,8 @@ impl<B: AsRef<[Option<Range>]>> Categories<B> {
 
 impl<B: AsRef<[Option<Range>]> + AsMut<[Option<Range>]>> Categories<B> {
     /// Parses letter and number ranges and stops on overlap, inverted or
-    /// out-of-range bounds and a short capacity. Storage is reset first and may
-    /// retain a parsed prefix on failure. Other category records are
+    /// out-of-range bounds and a short capacity. Storage is reset first and
+    /// keeps the parsed prefix on failure. Other category records are
     /// ignored.
     pub fn new(document: &str, mut ranges: B) -> Option<Self> {
         ranges.as_mut().fill(None);

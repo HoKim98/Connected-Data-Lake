@@ -7,6 +7,7 @@ rustflags = [
     "--check-cfg=cfg(target_pointer_width, values(\"128\"))",
     "-Zexport-executable-symbols",
     "-Zhigher-ranked-assumptions",
+    "-Znext-solver=coherence",
 ]
 target-dir = "/mnt/build/connected-data-lake/target"
 
@@ -22,6 +23,7 @@ rustflags = [
     "--cfg=portable_atomic_unsafe_assume_single_core",
     "-Cdebuginfo=2",
     "-Clink-arg=--btf",
+    "-Clink-arg=--log-level=error",
     "-Cpanic=abort",
 ]
 

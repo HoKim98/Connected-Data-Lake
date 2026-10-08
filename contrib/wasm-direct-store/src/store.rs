@@ -10,14 +10,10 @@ use wasm_direct_core::{
     futures::{StreamExt, TryStreamExt},
     result::Result,
 };
-use wasm_direct_fs::Filesystem;
+use wasm_direct_fs::{Filesystem, missing};
 
 use crate::consts::store::{ATTEMPTS, HEAD, PAGE, PARALLEL, WHOLE};
 use crate::{Volume, check_key};
-
-fn missing(error: &Error) -> bool {
-    *error.kind() == ErrorKind::NotFound
-}
 
 fn busy(error: &Error) -> bool {
     *error.kind() == ErrorKind::ResourceBusy

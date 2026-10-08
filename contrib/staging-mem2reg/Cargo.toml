@@ -1,11 +1,13 @@
 [package]
 name = "staging-mem2reg"
+
 categories = ["compilers"]
 description = "Promotion of non-escaping Cranelift stack slots to SSA values"
 edition = "2024"
 include = ["Cargo.toml", "src/**/*.rs"]
 keywords = ["compiler", "cranelift", "mem2reg", "sroa", "ssa"]
 license = "Apache-2.0 WITH LLVM-exception"
+# The compiler's bootstrap builds this crate with its stage0 rustc.
 rust-version = "1.98"
 version = "0.1.0"
 
@@ -13,4 +15,5 @@ version = "0.1.0"
 as_conversions = "warn"
 
 [dependencies]
-cranelift-codegen = { workspace = true, features = ["std"] }
+# The Cranelift the compiler lane vendors, whose `Function` this pass rewrites.
+cranelift-codegen-rustc = { workspace = true, features = ["std"] }

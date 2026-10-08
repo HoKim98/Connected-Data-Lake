@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -24,16 +23,10 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["unwind"]
-std = ["serde/std", "wasm-direct-core/std", "wasm-direct-http/std"]
+std = ["wasm-direct-core/std", "wasm-direct-http/std"]
 tracing = ["wasm-direct-core/tracing", "wasm-direct-http/tracing"]
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["macros"] }
-wasm-direct-http = { workspace = true, features = [
-    "macros",
-    "serde-urlencoded",
-] }
-
-# Serde
-serde = { workspace = true, features = ["derive"] }
+wasm-direct-http = { workspace = true, features = ["macros"] }

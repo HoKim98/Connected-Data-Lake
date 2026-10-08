@@ -1,17 +1,25 @@
-# Tensor foundation
+# Tensor kernels and Qwen3 layers
 
 ```sh
 just example tensor
 ```
 
-추가 인자 없이 기본 예제를 실행합니다. 옵션은 `--help`로 확인합니다.
+The default command, `bench`, measures the five tensor kernels, a residual
+SwiGLU classifier and cached grouped-query attention natively and writes one
+JSON line per measurement. `--help` lists every command; `--output FILE`
+sends a command's result to `FILE`, `/dev/stdout` by default.
 
+The example has two crates:
 
-`wasm_direct_core::math` provides allocation-free tensor operations over
-caller-owned storage. Numeric code uses `core`; filesystem access, timing
-and runtime entrypoints belong to the examples.
+| Crate                                        | Role                                                                                                                                                         |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`wasm-direct-example-tensor-guest`](guest/) | The kernels, the checkpoint projection and the portable transcendentals, as one `no_std` library and one PolyASM image                                       |
+| [`wasm-direct-example-tensor`](runner/)      | The runner: native measurements, checkpoint import, Qwen3 layer and tokenizer commands, and the guest image on Polytime, a GPU machine and an RTL simulation |
 
-## Types
+## Tensor types
+
+`wasm_direct_core::math` holds allocation-free tensor operations over
+caller-owned storage.
 
 ```rust
 use wasm_direct_core::math::{
@@ -20,182 +28,234 @@ use wasm_direct_core::math::{
 };
 
 type Shape = Matrix<Static<2>, Runtime>;
-let input = Tensor::<2, _, _, Shape>::new([1u32; 6], &[2, 3]).unwrap();
-assert_eq!(input.get(&[1, 2]), Some(&1));
+let input = Tensor::<2, _, _, Shape>::new([1u32; 6], &[2, 3]);
 ```
 
-`Tensor<R, T, B, S>` separates rank capacity, element type, storage and shape.
-Storage implements `AsRef<[T]>`, plus `AsMut<[T]>` for writes.
+`Tensor<R, T, B, S>` separates rank capacity, element type, storage and
+shape. Storage implements `AsRef<[T]>`, and `AsMut<[T]>` for writes.
 
-| Type | Constraint |
-| --- | --- |
-| `Static<N>` | Compile-time axis extent |
-| `Runtime` | Runtime axis extent, represented by `None` in the type descriptor |
-| `Dynamic<R>` | Fixed rank with runtime extents |
-| `Bounded` | Runtime rank up to the tensor's const rank capacity |
-| `Axis<D, Tail>` | Recursive list of independently constrained axes |
-| `Matrix<M, N>` | Two axes |
-| `Hypercube<D>` | Equal extents on every axis |
-| `Cube<N, T, B>` | Rank three with a static edge |
-| `Tile<R, N, T, S>` | Owned array of `N` elements |
+| Type               | Axis rule                                        |
+| ------------------ | ------------------------------------------------ |
+| `Static<N>`        | Compile-time extent                              |
+| `Runtime`          | Runtime extent                                   |
+| `Dynamic<R>`       | Fixed rank, runtime extents                      |
+| `Bounded`          | Runtime rank up to the rank capacity             |
+| `Axis<D, Tail>`    | Recursive list of independently constrained axes |
+| `Matrix<M, N>`     | Two axes                                         |
+| `Hypercube<D>`     | Equal extents on every axis                      |
+| `Cube<N, T, B>`    | Rank three with a static edge                    |
+| `Tile<R, N, T, S>` | Owned array of `N` elements                      |
 
-Use `Option<T>` for missing elements. `element::Value` provides runtime
-numeric variants; mixed variants and overflowing integer arithmetic fail.
-Zero extents are empty dimensions; rank zero contains one scalar.
-Constructors check storage length, shape, cardinality and stride overflow.
+`map_into` and `zip_into` apply caller-defined fused arithmetic, `zip_into`
+with right-aligned singleton broadcasting. `permute` and `reshape` answer
+borrowed views. `fold`, `dot` and `reduce_into` reduce with explicit initial
+values. `Matmul<TILE>` multiplies through const-sized accumulator tiles and
+handles partial edges; `typed` fixes compatible matrix axes at compile time.
+Input, accumulation and output types are independent, and every operation
+keeps its documented reduction order.
 
-## Operations and specialization
+`math` also holds encoded linear projection, embeddings, RMSNorm, split-half
+RoPE, grouped-query attention with KV caches, SwiGLU, residual decoder
+blocks, greedy sampling, and `math::learning` with softmax cross entropy,
+linear-layer gradients and SGD. `decoder::Math` selects the transcendentals
+of a target; `elementary::Portable` computes them with core arithmetic, and
+the guest's `elementary` module publishes that policy.
 
-- `map_into` and `zip_into`: caller-defined fused arithmetic; zip supports
-  right-aligned singleton-axis broadcasting.
-- `permute` and `reshape`: borrowed views; reshape requires contiguous data.
-- `fold`, `dot` and `reduce_into`: reductions with explicit initial values.
-- `Matmul<TILE>`: const-sized accumulator tiles with partial-edge handling.
-  `typed` enforces compatible matrix axes at compile time.
-- `Contract<K>`: arbitrary paired-axis contraction; zero contracted axes
-  produce an outer product.
-
-Input, accumulation and output types are independent. Operations preserve
-their documented reduction order. Constants live in `math/consts.rs`.
-
-Nightly specialization selects linear indexing for storage types that can
-only acquire contiguous layouts through checked constructors. Permuted views
-and custom buffers use stride-based indexing. The specialization is private.
-
-## Benchmarks and tests
-
-Run commands from the repository root:
+## Native measurements
 
 ```sh
-cargo test -p wasm-direct-example-tensor --no-default-features --offline
-cargo build -p wasm-direct-example-tensor --bin wasm-direct-example-tensor --profile nostd \
-  --features example-runtime --target x86_64-unknown-linux-gnu \
-  -Zbuild-std=core,alloc --offline
-target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor
+just example tensor bench --iterations 1000
 ```
 
-The benchmark covers fused arithmetic, dot product, tiled matrix
-multiplication, cube reduction and permuted hypercube reduction. Setup is
-outside the timed region, inputs are supplied at runtime, and results are
-checked. The host also runs SwiGLU and cached-attention fixtures.
+| Measurement                | Workload                                                             |
+| -------------------------- | -------------------------------------------------------------------- |
+| `fused`                    | `left * scale + right` over an 8x8 matrix                            |
+| `dot`                      | Dot product of two 8x8 matrices                                      |
+| `matmul`                   | Tiled 8x8 matrix product                                             |
+| `cube-reduce`              | Sum of an 8x8x8 cube                                                 |
+| `hypercube-permute-reduce` | Sum of a reversed-axis 8x8x8x8 hypercube                             |
+| `swiglu`                   | Residual SwiGLU block and classification head over generated weights |
+| `cached-attention`         | One grouped-query decode step over 32 cached tokens                  |
 
-`foreign-lang-items` assigns panic-handler ownership to the test harness.
-The standalone host uses the core Linux allocator and blocking eDMA.
-`-Zbuild-std=core,alloc` rebuilds those crates with the profile's panic
-behavior; it does not enable `std`. Logging requires `tracing`;
-detailed logging requires `tracing-debug`.
+Each line carries `iterations` and `elapsed_nanoseconds`; a kernel line
+carries the `value` of its seeded workload, the SwiGLU line its `logits` and
+`class`, the attention line the `sum` of its output. Inputs reach the timed
+region through `black_box`, and setup stands outside it.
 
-## PolyASM execution
-
-Set `POLYASM_TOOLCHAIN` to a Rust toolchain with the PolyASM target and
-Cranelift backend, and `GUEST_DIR` to a Cargo output directory.
+## Checkpoint import
 
 ```sh
-rustup run "$POLYASM_TOOLCHAIN" cargo rustc -p wasm-direct-example-tensor-guest --lib \
-  --crate-type cdylib --profile nostd --target polyasm64-unknown-unknown \
-  --config 'build.rustflags=["-Zcodegen-backend=cranelift"]' \
-  --target-dir "$GUEST_DIR" --offline
-cargo build -p wasm-direct-example-tensor --bin wasm-direct-example-tensor --profile nostd \
-  --features example-polytime --target x86_64-unknown-linux-gnu \
-  -Zbuild-std=core,alloc --offline
+just example tensor import "$CHECKPOINT" "$FEATURES"
 ```
 
-The guest depends on `wasm-direct-core` and publishes each kernel as an
-`#[export]` work: `tensor-matmul`, `tensor-fused`, `tensor-dot`,
-`tensor-cube` and `tensor-hypercube`. Its compiler-selected `polyasm_entry`
-runs the combined kernel check.
+`import` reads `gate.weight`, `up.weight`, `down.weight` and `head.weight`
+in output-major shapes `[32,16]`, `[32,16]`, `[16,32]` and `[4,16]` from a
+`.safetensors` file, a GGUF file (by its magic bytes) or an `.onnx` graph.
+`FEATURES` holds 16 whitespace-separated floats. External ONNX data takes
+`--external LOCATION=PATH`, one flag per file. Weights stay encoded; the
+classifier decodes them block by block. The result line carries the logits,
+the class and the timing.
 
-Use `polyasm32-unknown-unknown` when the backend requires 32-bit addresses.
-Set `GUEST` to the emitted image
-(`$GUEST_DIR/polyasm64-unknown-unknown/nostd/wasm_direct_example_tensor_guest.poly`), `MEMORY`
-to the desired initial-memory output, and `INSPECT` to the desired
-inspection output:
+[`dynmodel`](../../contrib/dynmodel/README.md) describes the formats.
+
+## Qwen3-0.6B
+
+The model commands read `--model-dir`, which defaults to
+`AI_INFERENCE_MODEL_DIR` and to `./data/ai-inference/Qwen3-0.6B`. The
+`just _ai-inference-model` recipe fills that directory with the weights,
+vocabulary, merges and Unicode category data.
+
+| Command                 | Result                                                  |
+| ----------------------- | ------------------------------------------------------- |
+| `layer --index I`       | The 1024 output floats of one pretrained decoder layer  |
+| `decode TOKEN...`       | Raw token bytes, incomplete UTF-8 included              |
+| `encode PIECE...`       | Token ids of caller-split pieces as little-endian u64   |
+| `encode --text TEXT...` | Token ids of ordinary text after Qwen3 pre-tokenization |
 
 ```sh
-target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor \
-  polytime "$GUEST" 10 "$MEMORY"
-target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor \
-  polytime-inspect "$GUEST" "$INSPECT"
+just example tensor --output layer.f32 layer --index 0
+just example tensor decode 358 2776
+just example tensor --output ids.u64 encode --text 'Hello, world!'
 ```
 
-The runner instantiates each kernel work through the work ABI `#[export]`
-publishes, checks it with both benchmark seeds and returns measurements.
-These timings describe the selected interpreter and include the work
-lifecycle calls.
-The memory snapshot contains linked data and working space before execution.
+`layer` binds one decoder layer through `dynmodel::qwen3::layer` and runs
+one step of it over a generated input and a one-position KV cache. Served
+chat inference lives in one `services/ai-inference/<model>` crate per model
+on the model crate `models/ai-inference`
+([AI inference service](../../services/ai-inference/README.md)).
 
-Read the `polyasm_entry` record number from the inspection output and assign
-it to `RECORD`. This entry checks all five kernels with both seeds and
-returns `BENCH_VERIFIED` (42) only when every comparison succeeds:
+Encoding indexes the vocabulary and the merge table for binary search over
+caller-owned slots. `pretoken::Pieces` applies the Qwen3 split rules with
+`unicode::Categories` classifying characters from the supplied Unicode
+data, and `bpe::merge` merges inside each piece. Special-token spellings in
+ordinary text stay ordinary text.
+
+## The PolyASM guest
 
 ```sh
-target/debug/wasm-direct run --machine rv64 --machine-record "$RECORD" \
-  --machine-expect-exit 42 "$GUEST"
+just example tensor guest --toolchain polyasm-stage1-llvm
 ```
 
-Record numbers and memory images belong to a particular compilation.
-Never reuse either with a different guest image.
+`guest` compiles the guest library with the named PolyASM toolchain
+(`POLYASM_TOOLCHAIN` sets the default) for `polyasm64-unknown-unknown` and
+writes `target/tensor-guest/wasm_direct_example_tensor_guest.poly`.
+`--target polyasm32-unknown-unknown` selects 32-bit addresses, and
+`--backend cranelift` the Cranelift code generator. The toolchain's `rustc`
+matches the workspace `rust-version` and the language features
+`wasm-direct-core` uses.
 
-## RTL simulation
+The image publishes these works through `#[export]`:
 
-Set `CIRCUIT`, `TESTBENCH`, `MEMORY_HEX` and `SIMULATION` to output
-paths, and use a 32-bit guest with its matching `MEMORY` and `RECORD`.
+| Work                | Arguments                                   | Answer                                                  |
+| ------------------- | ------------------------------------------- | ------------------------------------------------------- |
+| `tensor-matmul`     | seed                                        | Total of the tiled matrix product                       |
+| `tensor-fused`      | seed                                        | Total of the fused arithmetic                           |
+| `tensor-dot`        | seed                                        | Dot product                                             |
+| `tensor-cube`       | seed                                        | Cube reduction                                          |
+| `tensor-hypercube`  | seed                                        | Permuted hypercube reduction                            |
+| `tensor-elementary` | f32 bits                                    | Bits of `exp + pow + sin + cos + sqrt` at that argument |
+| `tensor-project`    | checkpoint, length, input, output addresses | Count of projected floats                               |
+
+Its compiler-selected `polyasm_entry` answers `kernels::combined()`, the
+sum of all five kernel workloads over both benchmark seeds, so a CPU
+machine, an RTL simulation and a GPU launch each reach the whole workload
+through one record.
+
+### Polytime
+
+```sh
+just example tensor polytime --samples 10 --memory target/tensor-guest/memory.bin
+just example tensor elementary --value 1
+just example tensor project "$CHECKPOINT"
+just example tensor inspect
+```
+
+`polytime` decodes the image as a `polytime::RuntimeWorkModule`,
+instantiates each kernel work through the typed work ABI and calls it with
+both seeds. Each line carries the work, its numeric id, the seed, the sample
+count, the elapsed nanoseconds, the `polytime` answer and the `native`
+answer of the same function from the linked library. The timing describes
+the interpreter lane and includes the work lifecycle calls. `--memory`
+writes the linked data image at its offsets inside a 1 MiB linear memory
+whose upper half is the stack window.
+
+`project` places the checkpoint, the input `1, 2, ..., 16` and the output
+in guest memory through the guest's own allocator and calls
+`tensor-project`; the checkpoint holds a `[4,16]` matrix named `weight` in
+Safetensors or GGUF (F32, F16, BF16, Q4_0 or Q8_0). `inspect` writes the
+entry record and every record with its name and decoded instructions. A
+record number and a memory image belong to one compilation of the guest.
+
+### GPU
+
+```sh
+just example tensor gpu
+just example tensor gpu --launcher "$LAUNCHER" --device 0
+```
+
+`gpu` composes `polytime::Runtime<PolyasmFrontend, (), AheadOfTime, ()>`
+and runs the image on a `polytime_machine_gpu::GpuMachine`, which lays every
+record down as PTX and writes the launch entry. The stack pointer starts at
+the aligned top of the linear memory. The command writes the PTX, the
+memory image, the entry's launch ordinal and the native value of
+`kernels::combined()`. `--architecture sm_MM`, `--frame-bytes`, and the
+flattened `--polyasm-*` and `--aot-*` options shape the emission.
+
+With `--launcher`, `polytime-machine-device` assembles the PTX with `ptxas`,
+reads the device inventory through `nvidia-smi`, and runs the launcher with
+`--device N --module CUBIN --entry polytime_entry -- MEMORY ORDINAL`. The
+launcher's output follows the emission line.
+
+### RTL simulation
 
 ```sh
 target/debug/wasm-direct build --machine verilog \
-  --machine-memory "$MEMORY" --machine-record "$RECORD" \
-  --machine-output "$CIRCUIT" "$GUEST"
-target/x86_64-unknown-linux-gnu/nostd/wasm-direct-example-tensor rtl-prepare \
-  "$MEMORY" "$TESTBENCH" "$MEMORY_HEX" "$RECORD" 0 42
-iverilog -g2012 -s bench -o "$SIMULATION" "$CIRCUIT" "$TESTBENCH"
-vvp "$SIMULATION"
+  --machine-memory target/tensor-guest/memory.bin --machine-record "$RECORD" \
+  --machine-output target/tensor-guest/circuit.v \
+  target/tensor-guest/wasm_direct_example_tensor_guest.poly
+just example tensor rtl target/tensor-guest/memory.bin "$RECORD"
+iverilog -g2012 -s bench -o target/tensor-guest/simulation \
+  target/tensor-guest/circuit.v target/tensor-guest/bench.v
+vvp target/tensor-guest/simulation
 ```
 
-The generated testbench checks the result, rejects host calls and enforces
-`BENCH_RTL_CYCLES`. Icarus is optional validation tooling. Simulation does
-not establish execution on a physical FPGA.
+`RECORD` is the `polyasm_entry` record `inspect` lists, from a
+`--target polyasm32-unknown-unknown` image: the circuit's memory port takes
+32-bit addresses. `rtl` writes `bench.v` and its `memory.hex`. The bench
+serves the circuit's memory port from the image, runs the record within
+`--cycles` clock cycles and prints `done`, `trapped`, `trap_kind`, the
+`status` the record answers and the cycle count; the `rtl` line carries the
+native value of the same workload.
 
-## Architecture coverage and current runtime limits
+### Toolchain bootstrap
 
-The tensor API has no architecture-specific intrinsics or allocator
-requirements. Backend admission still depends on operations and working-set
-bounds; a tensor type alone does not establish an `Always` proof.
+A PolyASM toolchain with the Cranelift code generator builds from the
+PolyASM Rust tree with this `bootstrap.toml`:
 
-| Target | Execution considerations |
-| --- | --- |
-| Rust / x86_64 / AArch64 / RISC-V | Native code or the selected Polytime CPU backend; emulation timings are not hardware timings |
-| Wasm | Requires a compatible runtime and any builtins used by the caller |
-| eBPF / XDP | Bounded integer kernels; userspace BPF execution does not establish kernel verifier acceptance |
-| Verilog / FPGA | Board-specific admission and clock model; the memory port uses 32-bit addresses |
-| CUDA / PTX | CUDA driver and matching emitted PTX; see [GPU validation](GPU.md) |
-| DPA / DPU / P4 | Device-specific admission and execution; full tensor integration is incomplete |
+```toml
+profile = "dist"
+change-id = "ignore"
 
-End-to-end coverage across every target, automatic heterogeneous placement,
-physical FPGA execution and parallel GPU throughput remain incomplete.
+[build]
+build-dir = "build"
+target = [
+    "polyasm-unknown-unknown",
+    "polyasm32-unknown-unknown",
+    "polyasm64-unknown-unknown",
+    "x86_64-unknown-linux-gnu",
+]
 
-## Neural networks and checkpoints
-
-`math` contains encoded linear projection, embeddings, RMSNorm, split-half
-RoPE, grouped-query attention, KV caches, SwiGLU, residual decoder blocks and
-greedy token generation. Geometry and scratch capacities use const parameters;
-weights and caches can use caller-owned storage.
-
-`math::learning` provides softmax cross entropy, linear-layer gradients, SGD
-and classification-head training. SwiGLU supports backward propagation.
-Full attention and decoder backpropagation are not implemented.
-
-`decoder::Math` selects transcendental operations for the target.
-`elementary::Portable` implements these operations using core arithmetic;
-the host example uses this policy.
-
-- [Checkpoint import and formats](../../contrib/dynmodel/README.md)
-- [Qwen3 token inference and encoding](QWEN3.md)
-- [Inference service](../../services/ai-inference/README.md)
+[rust]
+codegen-backends = ["cranelift"]
+lld = false
+llvm-tools = false
+llvm-bitcode-linker = false
+```
 
 ## Architecture references
 
-Storage, compute tiles, mixed static/runtime shapes and accumulator types
-follow concepts described in [cuTile Rust: Tensors and Tiles](https://nvlabs.github.io/cutile-rs/main/guide/tensors-and-tiles.html).
-The separation of arithmetic and backend execution also draws on
+Storage, compute tiles, mixed static and runtime shapes and accumulator
+types follow [cuTile Rust: Tensors and Tiles](https://nvlabs.github.io/cutile-rs/main/guide/tensors-and-tiles.html).
+The separation of arithmetic and backend execution draws on
 [furiosa-opt's virtual ISA library](https://github.com/furiosa-ai/furiosa-opt/blob/main/furiosa-opt-std/src/lib.rs).
-Neither project is a dependency.
+Both projects stand outside the dependency graph.

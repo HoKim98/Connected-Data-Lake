@@ -10,18 +10,18 @@
 /// `polyasm_format::bank`'s
 /// `an_access_names_its_value_in_the_file_the_value_belongs_to` is where that
 /// is held true for all eighty-nine of them, and it is what makes this a
-/// reading of the registry, and no number this crate settled on its own. A
-/// guarded access names its bound and its guest address in the two slots after
-/// this one; the base stays here, so a reader never has to know which family it
-/// is holding to find it.
+/// reading of the registry, apart from a number this crate settled on its own.
+/// A guarded access names its bound and its guest address in the two slots
+/// after this one; the base stays here, so a reader finds it here whichever
+/// family it holds.
 pub const ADDRESS_SLOT: usize = 1;
 
 /// How many registers the widest call that carries its own arguments names.
 ///
-/// Four, which is the widest `RegistersTarget` the format spells for a call.
-/// It is a ceiling on a fixed array and not a count of anything: how many
-/// registers one call names is read off that call's own operand schema, and
-/// this only says how many the array holding them has room for.
+/// Four, which is the widest `RegistersTarget` the format spells for a call. It
+/// is the length of a fixed array: how many registers one call names is read
+/// off that call's own operand schema, and this says how many the array holding
+/// them has room for.
 pub const ARGUMENT_WINDOW: usize = 4;
 
 /// Which slot of an atomic access names the value it folds into memory.
@@ -61,7 +61,7 @@ pub const VALUE_SLOT: usize = 0;
 /// performed where it stands.
 pub const NAME: &str = "stepped";
 
-/// How many arguments one host call may carry at once.
+/// The most arguments one host call carries at once.
 ///
 /// Sixteen, which is past what any calling convention in this tree passes in
 /// registers. It bounds a buffer on the stack so that a host call allocates
@@ -71,10 +71,9 @@ pub const WIDEST_HOST_CALL: usize = 16;
 /// Where a thirty-two bit float keeps its sign.
 ///
 /// The top bit, which is what a negation flips and a magnitude clears. It is
-/// spelled as a mask rather than reached through arithmetic because a sign is
-/// one bit: flipping it is exact for every value a register can hold, and a
-/// subtraction from zero answers the wrong thing at a negative zero and at
-/// every NaN.
+/// spelled as a mask because a sign is one bit: flipping it is exact for every
+/// value a register holds, and a subtraction from zero answers the wrong thing
+/// at a negative zero and at every NaN.
 pub const NARROW_FLOAT_SIGN: u64 = 0x8000_0000;
 
 /// Where a sixty-four bit float keeps its sign.

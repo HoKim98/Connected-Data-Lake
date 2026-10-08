@@ -2,28 +2,22 @@
 //!
 //! This crate's target is the instruction set its input is expressed in, so
 //! the pairing of a PolyASM frontend with this machine is the one case where
-//! a compilation has nothing to do. The design names that case as the test of
-//! whether the IR boundary carries the whole program and no summary of
-//! it: if the identity pairing has to destructure every instruction and
-//! rebuild it, something is lost on the way in.
+//! a compilation has nothing to do. The design names that case as the measure
+//! of whether the IR boundary carries the whole program and no summary of
+//! it: the identity pairing passes every instruction through as it came.
 //!
 //! [`::polyasm_format::ir::Program::encoded`] is the whole of the escape
 //! hatch, and [`identity`] is the whole of the road it opens: bytes in, the
-//! same bytes out, no record walked and no instruction spelled.
+//! same bytes out, zero records walked and zero instructions spelled.
 //!
-//! # Why this is a function and not a `Machine` method
+//! # The road inside the machine
 //!
-//! It cannot be one. [`::polytime_core::machine::Machine`] as this tree spells
-//! it is directed one instruction at a time (`open`, a family of `emit_*`,
-//! `close`), and no method on it is handed the program. A machine therefore
-//! cannot ask whether the thing being compiled still has its bytes, and the
-//! identity path cannot be taken from inside one. Whoever holds the
-//! [`::polyasm_format::ir::Program`] takes it, which is the backend, and this
-//! is the function it calls.
-//!
-//! That is worth stating plainly rather than working around: the design's
-//! `Machine` hands the program to the machine and this one does not, and the
-//! identity path is exactly where the difference shows.
+//! [`::polytime_core::machine::Machine::region`] takes the program, so the
+//! machine takes the road from inside: [`crate::emit::PolyasmMachine`]
+//! overrides `region` and, for a program that [`passes_through`], selects
+//! each step as the instruction its own operands spell, keeping the spelling
+//! its frontend chose. [`identity`] is the same road for a caller holding
+//! the program and a byte buffer: it copies the container whole.
 
 use ::polyasm_format::ir::Program;
 use ::polytime_core::Result;
@@ -31,11 +25,11 @@ use ::wasm_direct_core::error::bail;
 
 /// Copies one program's canonical container through, unchanged.
 ///
-/// Answers how many bytes are written. A program that has no bytes (one built
-/// from a syntax tree, or one a plugin rewrote and nothing re-encoded) ends
-/// with an error here, because a caller reaching for the identity path asks
-/// for the bytes themselves: only the bytes are byte-for-byte what the
-/// frontend produced.
+/// Answers how many bytes are written. A program without bytes (one built
+/// from a syntax tree, or one a plugin rewrote and left unencoded) ends with
+/// an error here, because a caller reaching for the identity path asks for
+/// the bytes themselves: the bytes alone are byte-for-byte what the frontend
+/// produced.
 #[::wasm_direct_core::tracing::instrument(
     name = "polyasm_identity",
     level = Level::INFO,
@@ -64,12 +58,11 @@ where
     Ok(encoded.len())
 }
 
-/// Answers whether one program can be passed through unchanged.
+/// Answers whether one program passes through unchanged.
 ///
-/// Asked before a walk is planned rather than discovered when the copy is
-/// attempted, so a caller chooses a road instead of trying one and falling
-/// back. It is a question about the program and not about this machine, which
-/// is why it takes no machine.
+/// Asked before a walk is planned, so a caller chooses a road up front. It is
+/// a question about the program alone, which is why it takes the program
+/// alone.
 #[inline]
 pub fn passes_through<P>(program: &P) -> bool
 where

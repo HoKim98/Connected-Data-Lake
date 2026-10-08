@@ -1,27 +1,28 @@
 //! The emitter `rustc_codegen_llvm` reaches the PolyASM lowering through.
 //!
-//! # Why this is a process and not a call
+//! # Why this is a process
 //!
 //! `rustc` links its own LLVM, and this crate links the system's, in whichever
 //! way `llvm-sys` resolves it; the workspace's other consumer of that crate
-//! settles that question for both of them (see `Cargo.toml`). What matters
-//! here is that two copies stand, and which kind of library each side links
-//! leaves that untouched. Two copies of LLVM in one address space share neither
-//! their command-line registry nor their type tables, and the second one to
-//! register an option aborts the process. So the lowering cannot be a
-//! function the backend calls; it is a program the backend runs, and the
-//! boundary between them is a bitcode file and a `.poly` file.
+//! settles that question for both of them (see `Cargo.toml`). Two copies of
+//! LLVM in one address space share neither their command-line registry nor
+//! their type tables, and the second one to register an option aborts the
+//! process. So the lowering is a program the backend runs, and the boundary
+//! between them is a bitcode file and a `.poly` file.
 //!
-//! That also means the backend needs nothing from this crate at build time:
-//! it needs only a path, which is what keeps the vendored compiler free of a
-//! dependency on the outer workspace's LLVM bindings.
+//! The backend therefore names this program by its path alone, which keeps
+//! the vendored compiler free of a dependency on the outer workspace's LLVM
+//! bindings.
 //!
 //! # What it accepts
 //!
-//! One or more LLVM modules, textual or bitcode, which are linked into one
-//! before anything is lowered, a record's callee has to be in the same module
-//! as its caller for the image to name it, so a crate graph reaches here
-//! merged, which is what fat LTO leaves behind.
+//! One or more LLVM modules, textual or bitcode, linked into one before
+//! anything is lowered. A record's callee stands in the same module as its
+//! caller for the image to name it, so a crate graph reaches here merged,
+//! which is what fat LTO leaves behind.
+//!
+//! The lowering is [`LlvmFrontend`]'s [`Frontend::translate`], and the file
+//! this writes is the container the translated program carries.
 
 use ::std::{
     fmt::{Debug, Write as _},
@@ -37,11 +38,12 @@ use ::inkwell::{
     targets::TargetData,
 };
 use ::polyasm_format::{
-    port::{self, Port},
+    ir::Program as _,
+    port::{self, Companion, Port},
     syscall::PointerWidth,
 };
 use ::polytime_frontend_llvm::{
-    LlvmFrontend, Result, options::LlvmFrontendOptions,
+    Frontend as _, LlvmFrontend, Result, options::LlvmFrontendOptions,
 };
 use ::wasm_direct_core::error::bail;
 use ::wasm_direct_core::tracing::{
@@ -56,11 +58,10 @@ use crate::consts::ONLY_SPAN;
 
 /// Where what the lowering says goes.
 ///
-/// A compiler backend runs this as a program and reads its exit status, so a
-/// stop that said nothing would be a stop nobody could act on. `tracing`
-/// says nothing without a subscriber, so this is that subscriber: it writes
-/// each event to the error stream the backend inherits, which is
-/// where a person running `rustc` is looking.
+/// A compiler backend runs this as a program and reads its exit status, and a
+/// stop carries its reason to the person running `rustc`. `tracing` speaks
+/// through a subscriber, so this is that subscriber: it writes each event to
+/// the error stream the backend inherits.
 struct Report {
     quiet: bool,
 }
@@ -86,13 +87,13 @@ impl Subscriber for Report {
         Id::from_u64(ONLY_SPAN)
     }
 
-    /// Records nothing: no span here carries a value anything asks for.
+    /// Keeps the span values out: a run asks for its events alone.
     fn record(&self, _: &Id, _: &Record<'_>) {}
 
-    /// Records no causal link, for the same reason.
+    /// Keeps the causal links out, for the same reason.
     fn record_follows_from(&self, _: &Id, _: &Id) {}
 
-    /// Writes one event where the caller will see it.
+    /// Writes one event where the caller sees it.
     fn event(&self, event: &Event<'_>) {
         let mut line = Line(String::new());
         event.record(&mut line);
@@ -102,10 +103,10 @@ impl Subscriber for Report {
         let _flushed = stream.flush();
     }
 
-    /// Enters nothing.
+    /// Enters the one span identity, which holds no state.
     fn enter(&self, _: &Id) {}
 
-    /// Leaves nothing.
+    /// Leaves the one span identity, which holds no state.
     fn exit(&self, _: &Id) {}
 }
 
@@ -138,16 +139,15 @@ struct Arguments {
 
 /// Links every named module into one and answers its bytes.
 ///
-/// A single module is handed through untouched rather than round-tripped,
-/// because re-serializing it is work that answers nothing: the one case this
-/// path exists for is fat LTO, which leaves one module behind.
+/// A single module passes through untouched: fat LTO leaves one module
+/// behind, and its bytes are already the answer.
 fn merged(context: &Context, modules: &[PathBuf]) -> Result<Vec<u8>> {
     let Some((first, rest)) = modules.split_first() else {
         bail!(InvalidInput, "no module is named");
     };
     let bytes = match fs::read(first) {
         Err(error) => {
-            bail!(NotFound, "{} does not read: {error}", first.display())
+            bail!(NotFound, "{} reads with {error}", first.display())
         }
         Ok(bytes) => bytes,
     };
@@ -158,13 +158,13 @@ fn merged(context: &Context, modules: &[PathBuf]) -> Result<Vec<u8>> {
     for path in rest {
         let bytes = match fs::read(path) {
             Err(error) => {
-                bail!(NotFound, "{} does not read: {error}", path.display())
+                bail!(NotFound, "{} reads with {error}", path.display())
             }
             Ok(bytes) => bytes,
         };
         let next = parsed(context, &bytes, path)?;
         if let Err(error) = joined.link_in_module(next) {
-            bail!(InvalidData, "{} does not link: {error}", path.display());
+            bail!(InvalidData, "{} links with {error}", path.display());
         }
     }
     Ok(joined.write_bitcode_to_memory().as_slice().to_vec())
@@ -213,35 +213,31 @@ fn own_width(
     }
 }
 
-/// Bundles this lowering with the image named by `port` (`<bits>=<path>`).
+/// Bundles this lowering with the companion image `port` names
+/// (`<bits>=<path>`), through `polyasm-format`'s one companion bundling.
 fn bundled(image: &[u8], width: PointerWidth, port: &str) -> Result<Vec<u8>> {
-    let Some((bits, path)) = port.split_once('=') else {
-        bail!(InvalidInput, "--port takes <bits>=<path>, and reads {port}");
-    };
-    let Some(other) = bits
-        .parse::<u8>()
-        .ok()
-        .and_then(|bits| PointerWidth::try_from(bits).ok())
-    else {
+    let Some(companion) = Companion::named(port) else {
         bail!(
             InvalidInput,
-            "--port names the PolyASM widths 32 and 64, and reads {bits}"
+            "--port takes <bits>=<path> over the PolyASM widths 32 and 64, \
+             and reads {port}"
         );
     };
-    let companion = match fs::read(path) {
-        Err(error) => bail!(NotFound, "{path} does not read: {error}"),
+    let other = match fs::read(companion.path) {
+        Err(error) => bail!(NotFound, "{} reads with {error}", companion.path),
         Ok(bytes) => bytes,
     };
-    match port::bundle(&[
+    match port::paired(
         Port { width, image },
         Port {
-            width: other,
-            image: &companion,
+            width: companion.width,
+            image: &other,
         },
-    ]) {
+    ) {
         Err(error) => bail!(
             InvalidData,
-            "the ports of {path} bundle with a stop: {error}"
+            "the ports of {} bundle with a stop: {error}",
+            companion.path
         ),
         Ok(bundle) => Ok(bundle),
     }
@@ -252,13 +248,16 @@ fn emit(arguments: &Arguments) -> Result<usize> {
     let context = Context::create();
     let bytes = merged(&context, &arguments.modules)?;
     let frontend = LlvmFrontend::new(arguments.options.clone());
-    let image = frontend.image(&bytes)?;
+    let program = frontend.translate(&bytes)?;
+    let Some(image) = program.encoded() else {
+        bail!(InvalidData, "the translated program carries its container")
+    };
     let image = match &arguments.port {
         Some(port) => {
             let path = arguments.modules.first().cloned().unwrap_or_default();
-            bundled(&image, own_width(&context, &bytes, &path)?, port)?
+            bundled(image, own_width(&context, &bytes, &path)?, port)?
         }
-        None => image,
+        None => image.to_vec(),
     };
     if let Some(parent) = arguments.output.parent()
         && !parent.as_os_str().is_empty()
@@ -266,14 +265,14 @@ fn emit(arguments: &Arguments) -> Result<usize> {
     {
         bail!(
             PermissionDenied,
-            "{} cannot be made: {error}",
+            "{} stops at creation with {error}",
             parent.display()
         );
     }
     match fs::write(&arguments.output, &image) {
         Err(error) => bail!(
             PermissionDenied,
-            "{} does not write: {error}",
+            "{} stops at writing with {error}",
             arguments.output.display()
         ),
         Ok(()) => Ok(image.len()),
@@ -282,9 +281,9 @@ fn emit(arguments: &Arguments) -> Result<usize> {
 
 /// Runs one lowering and says whether it stood.
 ///
-/// The answer is an exit status because the caller is a compiler backend
-/// and no person: what it needs is whether the file it asked for
-/// exists, and anything said about why is said through `tracing`.
+/// The answer is an exit status because the caller is a compiler backend:
+/// it asks whether the file it named exists, and every reason travels
+/// through `tracing`.
 fn main() -> ExitCode {
     let arguments = Arguments::parse();
     if ::wasm_direct_core::tracing::subscriber::set_global_default(Report {
@@ -300,13 +299,13 @@ fn main() -> ExitCode {
                 let mut stream = ::std::io::stderr().lock();
                 let _written = writeln!(
                     stream,
-                    "ERROR: {} is not emitted: {error}",
+                    "ERROR: {} stops at emission with {error}",
                     arguments.output.display()
                 );
                 let _flushed = stream.flush();
             } else {
                 ::wasm_direct_core::tracing::error!(
-                    "{} is not emitted: {error}",
+                    "{} stops at emission with {error}",
                     arguments.output.display()
                 );
             }

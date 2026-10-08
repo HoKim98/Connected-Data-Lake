@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::model::{Candidate, Workload};
 
 /// What the availability observation reports for one vertex.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Availability {
     /// Nobody holds it and it answers healthy.
@@ -27,7 +27,7 @@ pub enum Availability {
 }
 
 impl Availability {
-    /// Whether a lease may take the vertex.
+    /// Whether the vertex is open to a lease.
     #[inline]
     pub const fn is_free(&self) -> bool {
         matches!(self, Self::Free | Self::Degraded { .. })
@@ -35,7 +35,7 @@ impl Availability {
 }
 
 /// One holder of a vertex.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "by", rename_all = "snake_case")]
 pub enum Holder {
     /// A polylogy lease.
@@ -73,7 +73,7 @@ pub enum Holder {
 
 /// How a lease hands the devices over.
 #[derive(
-    Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize,
+    Copy, Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum LeaseMode {
@@ -86,16 +86,16 @@ pub enum LeaseMode {
 
 /// The form a group of devices runs in.
 #[derive(
-    Clone,
     Copy,
+    Clone,
     Debug,
     Default,
-    Deserialize,
-    Eq,
-    Ord,
     PartialEq,
+    Eq,
     PartialOrd,
+    Ord,
     Serialize,
+    Deserialize,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Form {
@@ -137,7 +137,7 @@ impl Form {
 /// One BAR window of a leased device as its holder's kernel sees it: the
 /// host physical address in P form, the guest physical address (the IOVA
 /// under VFIO) in V form.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Window {
     pub bar: u32,
     pub bus_address: u64,
@@ -145,7 +145,7 @@ pub struct Window {
 }
 
 /// What a work asks for.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Demand {
     /// The accelerator class name.
     pub class: String,
@@ -387,7 +387,7 @@ impl Demand {
 }
 
 /// Where a Kubernetes-backed device sits.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KubeRef {
     /// The cluster vertex id.
     pub cluster: String,
@@ -404,7 +404,7 @@ pub struct KubeRef {
 }
 
 /// One card of a placement, in ring order.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PlacedDevice {
     pub id: String,
     /// The machine vertex id the card sits in.
@@ -426,7 +426,7 @@ pub struct PlacedDevice {
 }
 
 /// The answer to a demand.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Placement {
     pub class: String,
     pub machine: String,
@@ -447,7 +447,7 @@ pub struct Placement {
 }
 
 /// The binding a device had before a lease took it.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct PreviousBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver: Option<String>,
@@ -456,7 +456,7 @@ pub struct PreviousBinding {
 }
 
 /// One device a lease holds.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct LeasedDevice {
     pub id: String,
     #[serde(default)]
@@ -497,7 +497,7 @@ impl From<&PlacedDevice> for LeasedDevice {
 }
 
 /// The VM a lease runs.
-#[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct VmHandle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u32>,
@@ -509,7 +509,7 @@ pub struct VmHandle {
 
 /// Devices one holder owns until release or until the TTL runs out with the
 /// holder gone.
-#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Lease {
     /// Also the SMBIOS uuid of the lease's VM.
     pub id: String,

@@ -1,4 +1,4 @@
-//! Rust packet intrinsic declarations become native instructions, never calls.
+//! Rust packet intrinsic declarations become native instructions, zero calls.
 
 use inkwell::{
     attributes::{Attribute, AttributeLoc},
@@ -10,13 +10,9 @@ use inkwell::{
         InstructionValue,
     },
 };
-use polyasm_format::{
-    bank::IntegerFile,
-    operands::{self, OpCode},
-    register::Banked,
-};
+use polyasm_format::executable::OperandLayout;
 use polytime_core::Result;
-use polytime_machine_polyasm::Emitter;
+use polytime_machine_polyasm::PacketRow;
 use wasm_direct_core::error::bail;
 
 use super::{BasicOperand, Lowering};
@@ -27,42 +23,21 @@ pub(super) struct Call<'name, 'ctx> {
     pub order: usize,
 }
 
+/// Whether one callee names a packet intrinsic, read off `polyasm-format`'s
+/// one table of packet symbols.
 pub(crate) fn recognizes(name: &str) -> bool {
-    matches!(
-        name,
-        "__polyasm_packet_data_load8_abs"
-            | "__polyasm_packet_data_load8_ind"
-            | "__polyasm_packet_data_load16be_abs"
-            | "__polyasm_packet_data_load16be_ind"
-            | "__polyasm_packet_data_load32be_abs"
-            | "__polyasm_packet_data_load32be_ind"
-            | "__polyasm_packet_data_range"
-            | "__polyasm_packet_mac_load8_abs"
-            | "__polyasm_packet_mac_load8_ind"
-            | "__polyasm_packet_mac_load16be_abs"
-            | "__polyasm_packet_mac_load16be_ind"
-            | "__polyasm_packet_mac_load32be_abs"
-            | "__polyasm_packet_mac_load32be_ind"
-            | "__polyasm_packet_network_load8_abs"
-            | "__polyasm_packet_network_load8_ind"
-            | "__polyasm_packet_network_load16be_abs"
-            | "__polyasm_packet_network_load16be_ind"
-            | "__polyasm_packet_network_load32be_abs"
-            | "__polyasm_packet_network_load32be_ind"
-            | "__polyasm_packet_data_start"
-            | "__polyasm_packet_data_end"
-    )
+    ::polyasm_format::packet::by_symbol(name).is_some()
 }
 
-/// Validate before LLVM runs: a declaration with removable or non-exiting
-/// effects could already lose the access or the memory preceding it in LLVM.
+/// Checks the declarations before LLVM runs: a declaration with removable or
+/// non-exiting effects lets LLVM drop the access or the memory preceding it.
 pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
     let declared_layout = TargetData::create(
         module.get_data_layout().as_str().to_string_lossy().as_ref(),
     );
     for function in module.get_functions() {
         let name = function.get_name().to_string_lossy();
-        if !name.starts_with("__polyasm_packet_") {
+        if !name.starts_with(::polyasm_format::packet::SYMBOL_PREFIX) {
             continue;
         }
         if !recognizes(&name) {
@@ -366,10 +341,13 @@ pub(crate) fn validate(module: &Module<'_>, layout: &TargetData) -> Result<()> {
 }
 
 impl<'ctx> Lowering<'_, 'ctx> {
-    /// Every arm constructs the one dedicated instruction with named fields.
-    /// The declaration has unknown memory effects. The range predicate
-    /// continues on either answer; the load instructions may leave all guest
-    /// frames. Nothing here adds a call, a cleanup edge or LLVM attributes.
+    /// Lowers one packet intrinsic call into its one dedicated row.
+    ///
+    /// The row is `polytime-machine-polyasm`'s [`PacketRow`], the packet row
+    /// every frontend spells. The declaration has unknown memory effects. The
+    /// range predicate continues on either answer; the load instructions
+    /// leave every guest frame on an invalid range. The lowering adds zero
+    /// calls, cleanup edges and LLVM attributes.
     #[inline]
     pub(super) fn packet(&mut self, call: Call<'_, 'ctx>) -> Result<()> {
         let Call {
@@ -377,663 +355,91 @@ impl<'ctx> Lowering<'_, 'ctx> {
             order,
             name,
         } = call;
+        let Some(opcode) = ::polyasm_format::packet::by_symbol(name) else {
+            bail!(
+                InvalidData,
+                "the packet lowering received the unknown intrinsic {name}"
+            );
+        };
         let mut temporary = Vec::new();
         let context = self.operand(instruction, 0, &mut temporary)?;
         let context_held = self.holding(&[context]);
-        match name {
-            "__polyasm_packet_data_range" => {
+        let (operand, constant) = match opcode.operand_layout() {
+            OperandLayout::PacketAbsolute => {
+                (None, Some(displacement(instruction)?.cast_unsigned()))
+            }
+            OperandLayout::PacketIndirect => {
+                (Some(self.operand(instruction, 1, &mut temporary)?), None)
+            }
+            OperandLayout::PacketRange => {
                 let end = self.operand(instruction, 1, &mut temporary)?;
-                let Some(BasicValueEnum::IntValue(length)) = instruction
-                    .basic_operand(2)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet range requires a constant unsigned i32 length"
-                    );
-                };
-                let Some(length) = length
-                    .get_zero_extended_constant()
-                    .and_then(|value| u32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet range requires a constant unsigned i32 length"
-                    );
-                };
-                let held = self.holding(&[context, end]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketDataRange(operands::PacketDataRange {
-                        answer: Banked {
-                            register: answer,
-                            file: IntegerFile,
-                        },
-                        start: Banked {
-                            register: context,
-                            file: IntegerFile,
-                        },
-                        end: Banked {
-                            register: end,
-                            file: IntegerFile,
-                        },
-                        length,
-                    }),
-                )?;
+                (Some(end), Some(length(instruction)?))
             }
-            "__polyasm_packet_data_load8_abs" => {
-                let Some(BasicValueEnum::IntValue(displacement)) = instruction
-                    .basic_operand(1)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let Some(displacement) = displacement
-                    .get_sign_extended_constant()
-                    .and_then(|value| i32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketDataLoad8Abs(operands::PacketDataLoad8Abs {
-                        answer: Banked {
-                            register: answer,
-                            file: IntegerFile,
-                        },
-                        context: Banked {
-                            register: context,
-                            file: IntegerFile,
-                        },
-                        displacement,
-                    }),
-                )?;
-            }
-            "__polyasm_packet_data_load8_ind" => {
-                let offset = self.operand(instruction, 1, &mut temporary)?;
-                let held = self.holding(&[context, offset]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketDataLoad8Ind(operands::PacketDataLoad8Ind {
-                        answer: Banked {
-                            register: answer,
-                            file: IntegerFile,
-                        },
-                        context: Banked {
-                            register: context,
-                            file: IntegerFile,
-                        },
-                        offset: Banked {
-                            register: offset,
-                            file: IntegerFile,
-                        },
-                    }),
-                )?;
-            }
-            "__polyasm_packet_data_load16be_abs" => {
-                let Some(BasicValueEnum::IntValue(displacement)) = instruction
-                    .basic_operand(1)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let Some(displacement) = displacement
-                    .get_sign_extended_constant()
-                    .and_then(|value| i32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketDataLoad16BeAbs(
-                        operands::PacketDataLoad16BeAbs {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_data_load16be_ind" => {
-                let offset = self.operand(instruction, 1, &mut temporary)?;
-                let held = self.holding(&[context, offset]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketDataLoad16BeInd(
-                        operands::PacketDataLoad16BeInd {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            offset: Banked {
-                                register: offset,
-                                file: IntegerFile,
-                            },
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_data_load32be_abs" => {
-                let Some(BasicValueEnum::IntValue(displacement)) = instruction
-                    .basic_operand(1)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let Some(displacement) = displacement
-                    .get_sign_extended_constant()
-                    .and_then(|value| i32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketDataLoad32BeAbs(
-                        operands::PacketDataLoad32BeAbs {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_data_load32be_ind" => {
-                let offset = self.operand(instruction, 1, &mut temporary)?;
-                let held = self.holding(&[context, offset]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketDataLoad32BeInd(
-                        operands::PacketDataLoad32BeInd {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            offset: Banked {
-                                register: offset,
-                                file: IntegerFile,
-                            },
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_mac_load8_abs" => {
-                let Some(BasicValueEnum::IntValue(displacement)) = instruction
-                    .basic_operand(1)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let Some(displacement) = displacement
-                    .get_sign_extended_constant()
-                    .and_then(|value| i32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketMacLoad8Abs(operands::PacketMacLoad8Abs {
-                        answer: Banked {
-                            register: answer,
-                            file: IntegerFile,
-                        },
-                        context: Banked {
-                            register: context,
-                            file: IntegerFile,
-                        },
-                        displacement,
-                    }),
-                )?;
-            }
-            "__polyasm_packet_mac_load8_ind" => {
-                let offset = self.operand(instruction, 1, &mut temporary)?;
-                let held = self.holding(&[context, offset]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketMacLoad8Ind(operands::PacketMacLoad8Ind {
-                        answer: Banked {
-                            register: answer,
-                            file: IntegerFile,
-                        },
-                        context: Banked {
-                            register: context,
-                            file: IntegerFile,
-                        },
-                        offset: Banked {
-                            register: offset,
-                            file: IntegerFile,
-                        },
-                    }),
-                )?;
-            }
-            "__polyasm_packet_mac_load16be_abs" => {
-                let Some(BasicValueEnum::IntValue(displacement)) = instruction
-                    .basic_operand(1)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let Some(displacement) = displacement
-                    .get_sign_extended_constant()
-                    .and_then(|value| i32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketMacLoad16BeAbs(
-                        operands::PacketMacLoad16BeAbs {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_mac_load16be_ind" => {
-                let offset = self.operand(instruction, 1, &mut temporary)?;
-                let held = self.holding(&[context, offset]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketMacLoad16BeInd(
-                        operands::PacketMacLoad16BeInd {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            offset: Banked {
-                                register: offset,
-                                file: IntegerFile,
-                            },
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_mac_load32be_abs" => {
-                let Some(BasicValueEnum::IntValue(displacement)) = instruction
-                    .basic_operand(1)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let Some(displacement) = displacement
-                    .get_sign_extended_constant()
-                    .and_then(|value| i32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketMacLoad32BeAbs(
-                        operands::PacketMacLoad32BeAbs {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_mac_load32be_ind" => {
-                let offset = self.operand(instruction, 1, &mut temporary)?;
-                let held = self.holding(&[context, offset]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketMacLoad32BeInd(
-                        operands::PacketMacLoad32BeInd {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            offset: Banked {
-                                register: offset,
-                                file: IntegerFile,
-                            },
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_network_load8_abs" => {
-                let Some(BasicValueEnum::IntValue(displacement)) = instruction
-                    .basic_operand(1)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let Some(displacement) = displacement
-                    .get_sign_extended_constant()
-                    .and_then(|value| i32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketNetworkLoad8Abs(
-                        operands::PacketNetworkLoad8Abs {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_network_load8_ind" => {
-                let offset = self.operand(instruction, 1, &mut temporary)?;
-                let held = self.holding(&[context, offset]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketNetworkLoad8Ind(
-                        operands::PacketNetworkLoad8Ind {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            offset: Banked {
-                                register: offset,
-                                file: IntegerFile,
-                            },
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_network_load16be_abs" => {
-                let Some(BasicValueEnum::IntValue(displacement)) = instruction
-                    .basic_operand(1)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let Some(displacement) = displacement
-                    .get_sign_extended_constant()
-                    .and_then(|value| i32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketNetworkLoad16BeAbs(
-                        operands::PacketNetworkLoad16BeAbs {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_network_load16be_ind" => {
-                let offset = self.operand(instruction, 1, &mut temporary)?;
-                let held = self.holding(&[context, offset]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketNetworkLoad16BeInd(
-                        operands::PacketNetworkLoad16BeInd {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            offset: Banked {
-                                register: offset,
-                                file: IntegerFile,
-                            },
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_network_load32be_abs" => {
-                let Some(BasicValueEnum::IntValue(displacement)) = instruction
-                    .basic_operand(1)
-                    .and_then(|operand| operand.value())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let Some(displacement) = displacement
-                    .get_sign_extended_constant()
-                    .and_then(|value| i32::try_from(value).ok())
-                else {
-                    bail!(
-                        InvalidData,
-                        "a packet absolute access requires a constant i32 displacement"
-                    );
-                };
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketNetworkLoad32BeAbs(
-                        operands::PacketNetworkLoad32BeAbs {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            displacement,
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_network_load32be_ind" => {
-                let offset = self.operand(instruction, 1, &mut temporary)?;
-                let held = self.holding(&[context, offset]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketNetworkLoad32BeInd(
-                        operands::PacketNetworkLoad32BeInd {
-                            answer: Banked {
-                                register: answer,
-                                file: IntegerFile,
-                            },
-                            context: Banked {
-                                register: context,
-                                file: IntegerFile,
-                            },
-                            offset: Banked {
-                                register: offset,
-                                file: IntegerFile,
-                            },
-                        },
-                    ),
-                )?;
-            }
-            "__polyasm_packet_data_start" => {
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketDataStart(operands::PacketDataStart {
-                        answer: Banked {
-                            register: answer,
-                            file: IntegerFile,
-                        },
-                        context: Banked {
-                            register: context,
-                            file: IntegerFile,
-                        },
-                    }),
-                )?;
-            }
-            "__polyasm_packet_data_end" => {
-                let held = self.holding(&[context]);
-                let answer = self.define(instruction, order)?;
-                self.unhold(held);
-                Emitter::emit(
-                    &mut self.body,
-                    &OpCode::PacketDataEnd(operands::PacketDataEnd {
-                        answer: Banked {
-                            register: answer,
-                            file: IntegerFile,
-                        },
-                        context: Banked {
-                            register: context,
-                            file: IntegerFile,
-                        },
-                    }),
-                )?;
-            }
-            _ => bail!(
-                InvalidData,
-                "the packet lowering received an unknown intrinsic"
-            ),
-        }
+            _ => (None, None),
+        };
+        let held = match operand {
+            Some(operand) => self.holding(&[context, operand]),
+            None => self.holding(&[context]),
+        };
+        let answer = self.define(instruction, order)?;
+        self.unhold(held);
+        self.body.packet(PacketRow {
+            answer,
+            constant,
+            context,
+            opcode,
+            operand,
+        })?;
         self.unhold(context_held);
         self.discard(temporary);
         Ok(())
     }
+}
+
+/// Answers the constant `i32` displacement an absolute packet access carries
+/// as its second operand.
+fn displacement(instruction: InstructionValue<'_>) -> Result<i32> {
+    let Some(BasicValueEnum::IntValue(displacement)) = instruction
+        .basic_operand(1)
+        .and_then(|operand| operand.value())
+    else {
+        bail!(
+            InvalidData,
+            "a packet absolute access requires a constant i32 displacement"
+        );
+    };
+    let Some(displacement) = displacement
+        .get_sign_extended_constant()
+        .and_then(|value| i32::try_from(value).ok())
+    else {
+        bail!(
+            InvalidData,
+            "a packet absolute access requires a constant i32 displacement"
+        );
+    };
+    Ok(displacement)
+}
+
+/// Answers the constant unsigned `i32` length a packet range carries as its
+/// third operand.
+fn length(instruction: InstructionValue<'_>) -> Result<u32> {
+    let Some(BasicValueEnum::IntValue(length)) = instruction
+        .basic_operand(2)
+        .and_then(|operand| operand.value())
+    else {
+        bail!(
+            InvalidData,
+            "a packet range requires a constant unsigned i32 length"
+        );
+    };
+    let Some(length) = length
+        .get_zero_extended_constant()
+        .and_then(|value| u32::try_from(value).ok())
+    else {
+        bail!(
+            InvalidData,
+            "a packet range requires a constant unsigned i32 length"
+        );
+    };
+    Ok(length)
 }

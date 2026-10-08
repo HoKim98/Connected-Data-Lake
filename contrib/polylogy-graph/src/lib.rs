@@ -14,6 +14,10 @@
 //! The crate holds the model alone and calls no host operation; the probe
 //! fills it, the control plane acts on it, and a host build answers
 //! placement for the offload runtime from the same source.
+//!
+//! It is also the placement crate of polytime: [`placement`] holds every
+//! policy that implements `polytime_core::placement::Placement`, so a runtime
+//! that decides which machine a record runs on composes one of them.
 #![cfg_attr(feature = "works", feature(type_alias_impl_trait))]
 #![no_std]
 
@@ -29,6 +33,7 @@ pub mod id;
 pub mod lease;
 pub mod model;
 pub mod path;
+pub mod placement;
 pub mod plan;
 pub mod render;
 pub mod vertex;

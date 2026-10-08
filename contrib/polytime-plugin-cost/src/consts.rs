@@ -1,13 +1,13 @@
 //! Every constant this crate defines.
 //!
 //! Every price the cost plugin charges is a tuning choice, so every price
-//! is an option, and nothing in this crate reads a number that is not named
-//! here first. Naming each default exactly once is what keeps the value a
-//! flag falls back to and the value [`Default`] answers from drifting apart.
-//! The scale is deliberately relative: [`DEFAULT_SCALAR_PRICE`] is the unit,
-//! and every other price says how many register operations that class of
-//! work is worth. They are re-exported from `options`, so the public paths
-//! are unchanged.
+//! is an option, and every number this crate reads is named here first.
+//! Naming each default exactly once is what keeps the value a flag falls
+//! back to and the value [`Default`] answers equal. The scale is
+//! deliberately relative: [`DEFAULT_SCALAR_PRICE`] is the unit, and every
+//! other price says how many register operations that class of work is
+//! worth. They are re-exported from `options`, so the public paths stay as
+//! they are.
 
 /// The price charged per byte a memory access names.
 ///
@@ -45,16 +45,16 @@ pub const DEFAULT_OPERATOR_PRICE: u64 = DEFAULT_CALL_PRICE;
 
 /// The price of one transfer inside a body.
 ///
-/// Two units: a branch is more than a register operation, because it may not
-/// be predicted, but it stays within one body and touches no memory, so it is
-/// priced far under [`DEFAULT_CALL_PRICE`]. This is what a loop pays per
-/// turn on top of the work in its body.
+/// Two units: a branch is more than a register operation, because a
+/// predictor misses some of them, but it stays within one body and touches
+/// no memory, so it is priced far under [`DEFAULT_CALL_PRICE`]. This is what
+/// a loop pays per turn on top of the work in its body.
 pub const DEFAULT_CONTROL_PRICE: u64 = 2;
 
 /// The price charged for one frame of call depth.
 ///
-/// Charged per frame held, not per call made, so deep recursion is priced
-/// even when each individual call is cheap. Four units matches
+/// Charged per frame held rather than per call made, so deep recursion is
+/// priced even when each individual call is cheap. Four units matches
 /// [`DEFAULT_MEMORY_PRICE`], because what a live frame costs is the stack
 /// memory it keeps resident.
 pub const DEFAULT_DEPTH_PRICE: u64 = 4;
@@ -62,9 +62,9 @@ pub const DEFAULT_DEPTH_PRICE: u64 = 4;
 /// The price of one quotient or remainder.
 ///
 /// Twenty units, an order of magnitude over an ordinary integer operation.
-/// Division is the one integer instruction that is not pipelined on the
-/// hardware this targets, so it is the one that has to be priced apart from
-/// [`DEFAULT_SCALAR_PRICE`] rather than folded into it.
+/// Division is the one integer instruction left unpipelined on the hardware
+/// this targets, so it is the one priced apart from [`DEFAULT_SCALAR_PRICE`]
+/// rather than folded into it.
 pub const DEFAULT_DIVISION_PRICE: u64 = 20;
 
 /// The price of entering one body, charged once per record.
@@ -86,26 +86,26 @@ pub const DEFAULT_FLOAT_PRICE: u64 = 3;
 /// The price of one touch of linear memory or of the frame.
 ///
 /// Four units, four times a register operation, which is about what a hit in
-/// the nearest cache costs against an operation that never leaves the
-/// register file. It is the fixed part of an access; the part that grows with
-/// width is [`DEFAULT_ACCESS_BYTE_PRICE`].
+/// the nearest cache costs against an operation that stays in the register
+/// file. It is the fixed part of an access; the part that grows with width
+/// is [`DEFAULT_ACCESS_BYTE_PRICE`].
 pub const DEFAULT_MEMORY_PRICE: u64 = 4;
 
 /// The price of one integer operation on registers alone.
 ///
 /// One unit, and it is one because this is the unit: every other price in
 /// this module says how many register operations that class of work is worth.
-/// Anchoring the scale to the cheapest thing the machine can do keeps the
-/// table readable as ratios, because absolute cycles are something the
-/// plugin could not honestly claim to know.
+/// Anchoring the scale to the cheapest thing the machine does keeps the table
+/// readable as ratios, because absolute cycles are outside what the plugin
+/// honestly knows.
 pub const DEFAULT_SCALAR_PRICE: u64 = 1;
 
-/// Whether a body may run without being charged for its turn.
+/// Whether a body runs without being charged for its turn.
 ///
-/// False, because metering is the whole point of the plugin and an
-/// unmetered default would mean a program that is never priced still passed.
-/// Turning it on is an explicit choice a caller makes for a body it already
-/// trusts, never something a body inherits by saying nothing.
+/// False, because metering is the whole point of the plugin and an unmetered
+/// default would let a program pass unpriced. Turning it on is an explicit
+/// choice a caller makes for a body it already trusts, and a body inherits
+/// it by silence nowhere.
 pub const DEFAULT_UNMETERED: bool = false;
 
 /// The price of one lane-parallel operation.
@@ -119,8 +119,8 @@ pub const DEFAULT_VECTOR_PRICE: u64 = 6;
 
 /// The price a store pays on top of the bytes it names.
 ///
-/// Two units, charged to stores and not to loads, because a store dirties the
-/// line it lands on and eventually pays for writing it back, while a load
-/// that misses only pays once. It is the surcharge that makes a
-/// read-modify-write loop cost more than a read-only one over the same range.
+/// Two units, charged to stores alone, because a store dirties the line it
+/// lands on and eventually pays for writing it back, while a load that misses
+/// pays once. It is the surcharge that makes a read-modify-write loop cost
+/// more than a read-only one over the same range.
 pub const DEFAULT_WRITE_PRICE: u64 = 2;

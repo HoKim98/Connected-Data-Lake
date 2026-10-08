@@ -1,24 +1,46 @@
 //! Named checkpoint tensors connected to complete decoder-block math.
 
-use crate::{payload::Payload, source::Source};
 use wasm_direct_core::math::{
     block::Block, consts::*, decoder::Attention, feedforward::SwiGlu,
     weights::Encoding,
 };
 
+use crate::{payload::Payload, source::Source};
+
 /// Explicit architecture/exporter names, borrowed as given. A named optional
 /// norm exists in the checkpoint with the exact shape.
 pub struct Names<'a> {
+    /// The attention query projection.
     pub query: &'a str,
+
+    /// The attention key projection.
     pub key: &'a str,
+
+    /// The attention value projection.
     pub value: &'a str,
+
+    /// The attention output projection.
     pub output: &'a str,
+
+    /// The feed-forward gate projection.
     pub gate: &'a str,
+
+    /// The feed-forward up projection.
     pub up: &'a str,
+
+    /// The feed-forward down projection.
     pub down: &'a str,
+
+    /// The norm before attention, when the layer carries one.
     pub attention_norm: Option<&'a str>,
+
+    /// The norm before the feed-forward block, when the layer carries one.
     pub feedforward_norm: Option<&'a str>,
+
+    /// The per-head query norm, when the layer carries one.
     pub query_norm: Option<&'a str>,
+
+    /// The per-head key norm, when the layer carries one.
     pub key_norm: Option<&'a str>,
 }
 
@@ -115,6 +137,7 @@ impl<
     }
 }
 
+/// Resolves one matrix and holds it to its exact shape.
 fn matrix<'a, S: Source<'a>>(
     source: &mut S,
     name: &str,
@@ -124,6 +147,7 @@ fn matrix<'a, S: Source<'a>>(
     (*payload.dimensions() == dimensions).then_some(payload)
 }
 
+/// Decodes one optional norm vector of `WIDTH` finite values.
 fn norm<'a, const WIDTH: usize, S: Source<'a>>(
     source: &mut S,
     name: Option<&str>,

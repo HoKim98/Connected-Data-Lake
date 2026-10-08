@@ -41,18 +41,22 @@
 //! the records take the low indices under a fixed-width upper-case name and
 //! the imports follow in name order, which is why [`record_name`] pads.
 //!
-//! # Two ways in
+//! # Every `.poly` a frontend answers is written here
 //!
 //! [`encode`] is the whole road from a machine a backend directed. A frontend
 //! that lowered through [`crate::body`] has records with real names, a real
 //! ABI and read-only data beside them, so it builds its own [`Image`] and
-//! borrows only the envelope, through [`envelope`]. Both end in the same
+//! borrows only the envelope: [`envelope`] for an image alone, and
+//! [`sealed`] for an image and the sections it carries beside its executable
+//! one, a work lifecycle table among them. A frontend that also closes a
+//! semantic graph, the compiler's interchange link, writes its
+//! [`::polyasm::Module`] through [`module`]. Every road ends in the same
 //! bytes written by the same encoders.
 
 use ::alloc::string::String;
 use ::alloc::vec::Vec;
 use ::polyasm_format::{
-    Header,
+    Header, Section,
     container::Container,
     encode_container,
     executable::{
@@ -153,18 +157,38 @@ pub fn encode<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
 /// real names, a real ABI and read-only data beside them, and only it can say
 /// what those are. What it should not have to say a second time is the
 /// envelope, so this is the half it borrows.
+pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
+    sealed(built, &[executable(built)?], memory_bytes)
+}
+
+/// Encodes the executable section one built image is.
+///
+/// Apart from [`sealed`] because a frontend that measures its memory against
+/// the linked sections reads them before the container is written.
+pub fn executable(built: &Image) -> Result<Section> {
+    match executable::encode(built) {
+        Err(error) => {
+            bail!(InvalidData, "the emitted image does not verify: {error}")
+        }
+        Ok(section) => Ok(section),
+    }
+}
+
+/// Wraps one built image's sections in the container a `.poly` file is.
+///
+/// The executable section [`executable`] answers for `built` stands first,
+/// and every section the program carries beside it follows in the order
+/// given.
 ///
 /// The entry and the function count are read off the image and never taken as
 /// arguments. The linker stops at a header that disagrees with the section it
 /// wraps, and the way to be unable to write a disagreement is to have nowhere
 /// to write one.
-pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
-    let section = match executable::encode(built) {
-        Err(error) => {
-            bail!(InvalidData, "the emitted image does not verify: {error}")
-        }
-        Ok(section) => section,
-    };
+pub fn sealed(
+    built: &Image,
+    sections: &[Section],
+    memory_bytes: u64,
+) -> Result<Vec<u8>> {
     let Ok(functions) = u32::try_from(built.functions().len()) else {
         bail!(
             OutOfMemory,
@@ -180,9 +204,24 @@ pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
     let container = Container {
         domain: &[],
         header,
-        sections: ::core::slice::from_ref(&section),
+        sections,
     };
     match encode_container(container) {
+        Err(error) => {
+            bail!(InvalidData, "the container does not encode: {error}")
+        }
+        Ok(bytes) => Ok(bytes),
+    }
+}
+
+/// Writes one closed semantic module, its records, its sources and its
+/// sections, as the container a `.poly` file is.
+///
+/// The module states its own header: its entry, one function record per
+/// executable record, and its sources. `polyasm`'s encoder writes every
+/// record, field for field, the same records every reader reads.
+pub fn module(module: &::polyasm::Module) -> Result<Vec<u8>> {
+    match ::polyasm::Encoder.encode_structural(module) {
         Err(error) => {
             bail!(InvalidData, "the container does not encode: {error}")
         }

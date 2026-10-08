@@ -21,6 +21,18 @@ pub(crate) mod path {
     pub(crate) const DOTTED_COST: u64 = 1 << 20;
 }
 
+pub(crate) mod placement {
+    /// Calls between two placement lines.
+    pub(crate) const REPORT_EVERY: u64 = 256;
+
+    /// Weight the newest completed generation takes in
+    /// [`crate::placement::Reuse`].
+    pub(crate) const REUSE_DECAY: f64 = 1.0 / 64.0;
+
+    /// Weight of the newest sample in a running rate.
+    pub(crate) const SMOOTHING: f64 = 0.25;
+}
+
 pub(crate) mod plan {
     /// The relative margin under which two step times count as tied.
     pub(crate) const TIE: f64 = 1e-9;

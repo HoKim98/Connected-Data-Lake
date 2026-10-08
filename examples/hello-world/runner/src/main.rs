@@ -1,6 +1,11 @@
 //! Runs one hello-world work on the selected engine.
 
-use std::{fs, path::PathBuf};
+use std::{
+    ffi::{OsStr, OsString},
+    fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
 
 use clap::{Parser, ValueEnum};
 use wasm_direct_core::{
@@ -54,10 +59,50 @@ struct Args {
         env = "EXAMPLE_HELLO_WORLD_WORK"
     )]
     work: Work,
+
+    /// Cargo program that builds the guest when no module is named.
+    #[arg(long, env = "CARGO", default_value = "cargo")]
+    cargo: OsString,
+
+    /// Cargo target directory the guest builds into; a relative path
+    /// resolves against the repository root, and an omitted one names the
+    /// repository's `target` directory.
+    #[arg(long, env = "CARGO_TARGET_DIR")]
+    target_dir: Option<PathBuf>,
+}
+
+/// Builds the hello-world guest for `wasm32-unknown-unknown` in release
+/// mode and answers its module path.
+fn build_guest(cargo: &OsStr, target_dir: Option<PathBuf>) -> Result<PathBuf> {
+    let repository = wasm_direct_example_base::repository();
+    let target = match target_dir {
+        Some(path) if path.is_absolute() => path,
+        Some(path) => repository.join(path),
+        None => repository.join("target"),
+    };
+    let status = Command::new(cargo)
+        .current_dir(&repository)
+        .args([
+            "build",
+            "--release",
+            "--manifest-path",
+            "examples/hello-world/guest/Cargo.toml",
+            "--target",
+            "wasm32-unknown-unknown",
+        ])
+        .arg("--target-dir")
+        .arg(&target)
+        .status()?;
+    if !status.success() {
+        bail!(Other, "hello-world guest build failed")
+    }
+    Ok(target
+        .join("wasm32-unknown-unknown/release")
+        .join("wasm_direct_example_hello_world_guest.wasm"))
 }
 
 /// Reads the module file: a regular, non-empty file.
-fn read_module(path: &PathBuf) -> Result<Vec<u8>> {
+fn read_module(path: &Path) -> Result<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)?;
     // Cargo uplifts a guest artifact by hard-linking it out of `deps/`, so a
     // built module carries a second link; a regular file of any link count
@@ -76,7 +121,9 @@ cfg_select! {
     feature = "polytime" => {
         /// Runs the work on Polytime.
         async fn execute(bytes: &[u8], work: Work) -> Result<()> {
-            let module = wasm_direct_dylib_polytime::map_result(polytime::RuntimeWorkModule::decode(bytes))?;
+            let module = wasm_direct_dylib_polytime::map_result(
+                polytime::RuntimeWorkModule::decode(bytes),
+            )?;
             let mut ids = module.ids().collect::<Vec<_>>();
             ids.sort_unstable();
             if ids != [Work::Foo.id(), Work::BenchEmpty.id()] {
@@ -85,16 +132,20 @@ cfg_select! {
                     "hello-world PolyASM module has the wrong work inventory"
                 )
             }
-            // The host provider is fail-closed: Polytime carries its own runtime, so
-            // the guest reaches the core ABI only through the link stage.
+            // The host provider is fail-closed: Polytime carries its own
+            // runtime, so the guest reaches the core ABI only
+            // through the link stage.
             let host = wasm_direct_dylib_polytime::CorePortableHost::new()?;
-            let module = wasm_direct_dylib_polytime::map_result(module.with_host(host))?;
-            let template = wasm_direct_dylib_polytime::map_result(module.get(work.id()))?;
-            let instance = wasm_direct_dylib_polytime::map_result(template.instantiate())?;
+            let module =
+                wasm_direct_dylib_polytime::map_result(module.with_host(host))?;
+            let template =
+                wasm_direct_dylib_polytime::map_result(module.get(work.id()))?;
+            let instance =
+                wasm_direct_dylib_polytime::map_result(template.instantiate())?;
             let mut instance: TypedGuestWork<(), u32, _> = instance.typed()?;
-            // The common error carries only a category, so the PolyASM record that
-            // trapped is read back from the work, exactly as the ePipe and Q6 runners
-            // already report theirs.
+            // The common error carries only a category, so the PolyASM record
+            // that trapped is read back from the work, exactly as
+            // the ePipe and Q6 runners already report theirs.
             instance().await?;
             Ok(())
         }
@@ -122,10 +173,7 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     let module = match args.module {
         Some(path) => path,
-        None => wasm_direct_example_base::wasm(
-            "hello-world",
-            "wasm_direct_example_hello_world_guest",
-        )?,
+        None => build_guest(&args.cargo, args.target_dir)?,
     };
     let bytes = read_module(&module)?;
     execute(&bytes, args.work).await?;

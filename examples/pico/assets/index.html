@@ -44,7 +44,7 @@ table('polyasm',[['컨테이너',p.magic+' / '+p.pointer_bits+'-bit'],['공개 w
 table('guest-build',[['패키지',g.package+' '+g.package_release],['rustc',g.rustc],['컴파일러 호스트',g.compiler_host],['도구체인',g.toolchain],['코드 생성',g.backend+' '+g.backend_release],['타깃',g.target],['프로필',g.profile],['표준 환경',g.standard_library],['Cargo',g.cargo],['빌드 설정',g.flags],['소스',g.source]]);
 table('runtime',[['런타임',r.name],['rustc',r.rustc],['컴파일러',r.backend+' '+r.backend_release],['타깃',r.target],['링크',r.linkage],['실행 파일 크기',size(r.bytes)],['선택한 eDMA',e.active],['I/O 경로',e.operations],['io_uring',e.io_uring_status],['커널 적용',e.kernel_status],['커널 교체 후보',e.kernel_candidate],['교체 경로',e.kernel_upgrade_status],['시작 명령',b.launch]]);
 }
-const sourceList=[['cpuinfo','/proc/cpuinfo'],['kernel_build','/proc/version'],['cmdline','/proc/cmdline'],['meminfo','/proc/meminfo'],['process','/proc/self/status'],['mounts','/proc/mounts'],['partitions','/proc/partitions'],['filesystems','/proc/filesystems'],['modules','/proc/modules']];
+const sourceList=[['cpuinfo','/proc/cpuinfo'],['kernel_build','/proc/version'],['meminfo','/proc/meminfo'],['process','/proc/self/status'],['mounts','/proc/mounts'],['partitions','/proc/partitions'],['filesystems','/proc/filesystems'],['modules','/proc/modules']];
 sourceList.forEach(([key,path])=>{const d=document.createElement('details'),s=document.createElement('summary'),p=document.createElement('pre');s.textContent=path;p.id='raw-'+key;p.textContent='—';d.append(s,p);el('sources').append(d);});
 async function get(path){const r=await fetch(path,{cache:'no-store'});if(!r.ok)throw Error(path+' · HTTP '+r.status);return r.json();}
 async function refresh(){if(loading)return;loading=true;el('refresh').disabled=true;try{

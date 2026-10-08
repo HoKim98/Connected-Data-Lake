@@ -5,7 +5,6 @@ authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
-homepage = { workspace = true }
 include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
@@ -24,8 +23,8 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = ["std"]
-debug-counter = ["wasm-direct-core/debug-counter"]
 std = ["byte-unit/std", "serde/std", "wasm-direct-core/std"]
+debug-counter = ["wasm-direct-core/debug-counter"]
 tracing = ["wasm-direct-core/tracing"]
 tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 unwind = ["wasm-direct-core/unwind"]

@@ -5,13 +5,14 @@
 //! a tuning value is a constant like any other, so it is declared here and
 //! pointed at from the flag rather than written into the flag as a literal.
 
+use crate::options::Stopping;
+
 /// Whether a call naming a record in this image is bound directly.
 ///
-/// True, because binding is the one thing an ahead-of-time image knows that a
-/// just-in-time one cannot, every callee is already compiled, so the trampoline
-/// a lazy backend has to leave behind is unnecessary. It is a flag rather than
-/// a fact so that the just-in-time shape can be produced from the same walk and
-/// the two compared.
+/// True, because an ahead-of-time image holds every callee compiled beside its
+/// caller, so a call binds straight to its callee and skips the trampoline a
+/// lazy backend leaves behind. It is a flag so the same walk also produces the
+/// just-in-time shape and the two compare side by side.
 pub const BIND_DIRECT_CALLS: bool = true;
 
 /// Fixed byte size of one call-graph edge.
@@ -32,18 +33,18 @@ pub const HEADER_BYTES: usize = 24;
 /// The object magic.
 ///
 /// The four bytes `PAOT`, which is what a reader compares against before it
-/// trusts anything else in the file. It is the format's own number, not a
-/// choice made here twice.
+/// trusts anything else in the file. It is the format's own number, stated
+/// once.
 pub const MAGIC: [u8; 4] = *b"PAOT";
 
 /// The callee an edge carries on disk where it reached no record.
 ///
-/// This one is the object format's, not the program's: an edge occupies a
-/// fixed [`EDGE_BYTES`] on disk and its callee field is four bytes wide
-/// whether or not a record is bound, so the absent case has to have a
-/// spelling in those four bytes. In memory it is
-/// [`crate::object::Edge::callee`], an `Option`, and the sentinel exists only
-/// between the emitting and the reading of those bytes.
+/// This one belongs to the object format: an edge occupies a fixed
+/// [`EDGE_BYTES`] on disk and its callee field is four bytes wide for a bound
+/// and an unbound call alike, so the absent case takes a spelling in those
+/// four bytes. In memory it is [`crate::object::Edge::callee`], an `Option`,
+/// and the sentinel lives between the emitting and the reading of those
+/// bytes.
 pub const NO_RECORD: u32 = u32::MAX;
 
 /// Fixed byte size of one record index entry.
@@ -56,49 +57,64 @@ pub const RECORD_BYTES: usize = 12;
 /// Byte alignment each record's compiled body is placed at.
 ///
 /// Sixteen is the host instruction fetch granularity every target in this
-/// tree shares, so a body never begins in the middle of a fetch line. It is
-/// not a cache line: aligning to one would pad every small record for a
-/// locality a call already destroys.
+/// tree shares, so every body begins at the start of a fetch line. A cache
+/// line would pad every small record for a locality each call gives up
+/// anyway.
 pub const CODE_ALIGN: u32 = 16;
 
 /// Names how this backend reaches a body.
 ///
-/// "eager" and not the target, because a backend is hardware-neutral and has
-/// no target to name. It is the one word that distinguishes this policy from
-/// the lazy one it is built on.
+/// "eager", the policy, because a backend is hardware-neutral and the target
+/// stays with the machine. It is the one word that distinguishes this policy
+/// from the lazy one it is built on.
 pub const NAME: &str = "eager";
 
 /// Version stamped into the emitted object.
 ///
-/// One, because the object layout has had exactly one shape. A reader checks
-/// it before it trusts an offset, so this rises whenever a field moves.
+/// One, because the object layout holds exactly one shape. A reader checks it
+/// before it trusts an offset, so this rises whenever a field moves.
 pub const OBJECT_VERSION: u16 = 1;
 
-/// Records one image may carry.
+/// Whether a lay reports how far it has got.
+///
+/// False, so a compilation stays quiet until a runner asks for the report.
+pub const PROGRESS: bool = false;
+
+/// How many records a lay walks between two progress reports.
+///
+/// One thousand, so a guest of five thousand records reports five times and a
+/// guest of fifty reports once, at its first record.
+pub const PROGRESS_EVERY: usize = 1_000;
+
+/// The most records one image carries.
 ///
 /// Sixty-five thousand five hundred and thirty-six bounds the index a caller
-/// has to size before the first record is opened. Four thousand ninety-six
-/// stood here first and is described as far past what any guest in this tree
-/// carries, which the guests disprove: `demo-guest-epipe-fs` defines 4217
-/// records of the 4228 its image names, and
-/// `wasm-direct-example-polyasm-bench-guest` defines 5582 of 5588, so the old
-/// ceiling stopped both before a single record is opened. This one is above
-/// every guest measured here by an order of magnitude while still being a
-/// ceiling, so a malformed image is stopped and a real one is not.
+/// sizes before the first record is opened. `demo-guest-epipe-fs` defines
+/// 4217 records of the 4228 its image names, and
+/// `wasm-direct-example-polyasm-bench-guest` defines 5582 of 5588, so this
+/// ceiling stands an order of magnitude above every guest measured here: a
+/// malformed image stops at it and a real one passes.
 pub const RECORD_CAPACITY: u32 = 65_536;
 
 /// Bytes of scratch one record's compilation is given.
 ///
-/// One mebibyte is more than the widest record any guest here lowers to, and
-/// it bounds without allocating: what is not written is not
-/// occupied.
+/// One mebibyte exceeds the widest record any guest here lowers to, and it
+/// bounds by reservation: a byte occupies the scratch once a machine writes
+/// it.
 pub const RECORD_SCRATCH: usize = 1_048_576;
+
+/// What a compilation does at a record a walk stops.
+///
+/// [`Stopping::Fallback`], because a record left out keeps its place as a
+/// record: it is stepped where it stands, so one body the machine leaves
+/// unspelled costs that body its compilation alone.
+pub const STOPPING: Stopping = Stopping::Fallback;
 
 /// Virtual bytes the body of an uncompiled record occupies.
 ///
 /// Two, which is what the one instruction that stops every entry frames
-/// to: an opcode tag and its terminator. A record left out of one pass still
-/// has to be a record, and this is how wide that stand-in is spelled.
+/// to: an opcode tag and its terminator. A record left out of one pass keeps
+/// its place as a record, and this is the width of that stand-in.
 pub const STUB_ADVANCE: u16 = 2;
 
 /// Target triple the records are compiled for.

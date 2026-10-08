@@ -1,21 +1,57 @@
 [package]
 name = "wasm-direct-example-placement-online-guest"
-edition.workspace = true
-rust-version.workspace = true
-version.workspace = true
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+repository = { workspace = true }
+rust-version = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-test = false
 
 [features]
 default = []
-std = ["dep:wasm-direct-example-base", "wasm-direct-core/std"]
+std = [
+    "dep:polylogy-graph",
+    "dep:polytime",
+    "dep:serde-json",
+    "polylogy-graph/std",
+    "polytime/std",
+    "serde/std",
+    "serde-json/std",
+    "wasm-direct-core/serde-json",
+    "wasm-direct-core/std",
+    "wasm-direct-example-placement-cost-guest/std",
+]
+tracing = [
+    "polylogy-graph?/tracing",
+    "polytime?/tracing",
+    "wasm-direct-core/tracing",
+    "wasm-direct-example-placement-cost-guest/tracing",
+]
 unwind = ["wasm-direct-core/unwind"]
+# The work this guest publishes. A host that links the library alone leaves
+# it out, so its binary links zero guest imports.
+works = [
+    "std",
+    "wasm-direct-core/macros",
+    "wasm-direct-example-placement-cost-guest/stdio",
+]
 
 [dependencies]
-wasm-direct-core = { workspace = true, features = ["alloc", "macros"] }
-wasm-direct-example-base = { workspace = true, optional = true }
-
-[dev-dependencies]
-wasm-direct-example-base = { workspace = true }
+polylogy-graph = { workspace = true, optional = true }
+polytime = { workspace = true, optional = true }
+serde = { workspace = true, features = ["alloc", "derive"] }
+serde-json = { workspace = true, optional = true, features = ["alloc"] }
+wasm-direct-core = { workspace = true, features = ["alloc"] }
+wasm-direct-example-placement-cost-guest = { workspace = true }

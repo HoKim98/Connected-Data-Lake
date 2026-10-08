@@ -1,259 +1,267 @@
-//! Bounded operator workspace: disk hash partitions and chunked indexed probes.
-//! Even a single hot key can exceed memory; probe its left partition once per
-//! bounded right chunk. This trades extra I/O for a fixed row-buffer budget.
-#[cfg(test)]
-use crate::engine;
-use crate::engine::Joined;
+//! The disk-partitioned join under a fixed operator budget.
+//!
+//! Both relations of one snapshot partition by a multiplicative spread of
+//! their keys into 16 files each, NULL keys leaving at once. Each right
+//! partition then loads in chunks of as many rows as the budget holds, sorted
+//! by key, and its left partition streams past every chunk. A key hotter than
+//! the budget costs one more left pass per chunk and keeps the row buffer at
+//! its bound, so the operator trades I/O for a fixed memory budget.
+//!
+//! The budget covers the 34 partition buffers of the partitioning pass, the
+//! parser and control bytes, one output batch and the build chunk; what is
+//! left after the fixed part sizes the chunk. [`Stats::buffer_bound`]
+//! reports the bytes the operator holds at most.
+
+use alloc::{format, vec::Vec};
+use core::mem::size_of;
 use std::{
-    fs::{self, File, OpenOptions},
-    io::{self, BufRead, BufReader, BufWriter, Read, Write},
-    mem::size_of,
-    path::Path,
+    fs::{self, File},
+    io::{BufReader, BufWriter, Read, Write},
+    path::{Path, PathBuf},
+    time::Instant,
 };
-const PARTS: usize = 16;
-const BUFFER: usize = 4096;
-fn invalid(s: impl ToString) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, s.to_string())
+
+use ::serde::{Deserialize, Serialize};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::U64Primitive,
+    result::Result,
+};
+
+use crate::{
+    consts::{
+        link::BATCH_LIMIT,
+        spill::{
+            BUFFER, CONTROL_BYTES, PARTITION_SHIFT, PARTITIONS, ROW_BYTES,
+            SPREAD,
+        },
+    },
+    engine::{Joined, Side, Summary},
+    files,
+    measure::{Input, nanoseconds},
+    medium::Emit,
+    snapshot::{self, Metadata},
+};
+
+/// What one disk-partitioned join did.
+#[derive(
+    Copy,
+    Clone,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    Hash,
+    Serialize,
+    Deserialize,
+)]
+pub struct Stats {
+    /// Left rows of the snapshot.
+    pub left_rows: u64,
+    /// Right rows of the snapshot.
+    pub right_rows: u64,
+    /// Joined rows.
+    pub result_rows: u64,
+    /// Right chunks the build loaded.
+    pub right_chunks: u64,
+    /// Left rows the lookup passes read.
+    pub left_rows_read: u64,
+    /// The most rows one build chunk held.
+    pub max_build_rows: u64,
+    /// The operator buffer bytes the join holds at most.
+    pub buffer_bound: u64,
 }
-#[derive(Copy, Clone, Debug)]
+
+/// One partitioned row; NULL keys stay out of every partition.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 struct DiskRow {
     id: u64,
     key: u64,
     value: i64,
 }
+
+/// Answers the partition of `key`.
+#[inline]
 fn partition(key: u64) -> usize {
-    ((key.wrapping_mul(0x9e3779b97f4a7c15)) >> 60) as usize
+    usize::try_from(key.wrapping_mul(SPREAD) >> PARTITION_SHIFT).unwrap_or(0)
 }
-fn write_row(w: &mut impl Write, r: DiskRow) -> io::Result<()> {
-    w.write_all(&r.id.to_le_bytes())?;
-    w.write_all(&r.key.to_le_bytes())?;
-    w.write_all(&r.value.to_le_bytes())
+
+/// Writes one partitioned row.
+fn write_row(out: &mut impl Write, row: &DiskRow) -> Result<()> {
+    let mut bytes = [0; ROW_BYTES];
+    bytes[..8].copy_from_slice(&row.id.to_le_bytes());
+    bytes[8..16].copy_from_slice(&row.key.to_le_bytes());
+    bytes[16..].copy_from_slice(&row.value.to_le_bytes());
+    out.write_all(&bytes)?;
+    Ok(())
 }
-fn read_row(r: &mut impl Read) -> io::Result<Option<DiskRow>> {
-    let mut b = [0u8; 24];
-    if r.read(&mut b[..1])? == 0 {
-        return Ok(None);
+
+/// Reads one partitioned row, or `None` at the end of the partition.
+fn read_row(input: &mut impl Read) -> Result<Option<DiskRow>> {
+    let mut bytes = [0; ROW_BYTES];
+    let mut filled = 0;
+    while filled < ROW_BYTES {
+        let read = input.read(&mut bytes[filled..])?;
+        if read == 0 {
+            if filled == 0 {
+                return Ok(None);
+            }
+            bail!(UnexpectedEof, "a partial partitioned row")
+        }
+        filled = filled.saturating_add(read);
     }
-    r.read_exact(&mut b[1..])?;
+    let word = |at: usize| {
+        let mut word = [0; 8];
+        word.copy_from_slice(&bytes[at..at + 8]);
+        u64::from_le_bytes(word)
+    };
     Ok(Some(DiskRow {
-        id: u64::from_le_bytes(b[..8].try_into().unwrap()),
-        key: u64::from_le_bytes(b[8..16].try_into().unwrap()),
-        value: i64::from_le_bytes(b[16..].try_into().unwrap()),
+        id: word(0),
+        key: word(8),
+        value: word(16).cast_signed(),
     }))
 }
-fn writers(root: &Path, side: &str) -> io::Result<Vec<BufWriter<File>>> {
-    (0..PARTS)
-        .map(|p| {
-            Ok(BufWriter::with_capacity(
-                BUFFER,
-                OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(root.join(format!("{side}-{p}.rows")))?,
-            ))
+
+/// Answers the partition file of `side` number `index`.
+fn partition_path(root: &Path, side: Side, index: usize) -> PathBuf {
+    let side = match side {
+        Side::Left => "left",
+        Side::Right => "right",
+    };
+    root.join(format!("{side}-{index}.rows"))
+}
+
+/// Opens the partition writers of `side`.
+fn writers(root: &Path, side: Side) -> Result<Vec<BufWriter<File>>> {
+    (0..PARTITIONS)
+        .map(|index| {
+            let file = File::create_new(partition_path(root, side, index))?;
+            Ok(BufWriter::with_capacity(BUFFER, file))
         })
         .collect()
 }
-fn finish(w: Vec<BufWriter<File>>) -> io::Result<()> {
-    for mut f in w {
-        f.flush()?;
-        f.get_ref().sync_all()?;
+
+/// Flushes and syncs every partition writer.
+fn finish(writers: Vec<BufWriter<File>>) -> Result<()> {
+    for mut writer in writers {
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
     }
     Ok(())
 }
-fn increasing(previous: &mut Option<u64>, id: u64) -> io::Result<()> {
-    if previous.is_some_and(|p| id <= p) {
-        return Err(invalid(
-            "input row identities must be strictly increasing within each relation",
-        ));
+
+/// Partitions the snapshot at `input` into `root`.
+fn partition_snapshot(input: &Path, root: &Path) -> Result<Metadata> {
+    let file = BufReader::with_capacity(BUFFER, File::open(input)?);
+    let mut reader = snapshot::Reader::new(file)?;
+    let mut left = writers(root, Side::Left)?;
+    let mut right = writers(root, Side::Right)?;
+    let mut metadata = Metadata {
+        header: reader.header(),
+        left: 0,
+        right: 0,
+    };
+    while let Some((side, row)) = reader.next_row()? {
+        let (writers, count) = match side {
+            Side::Left => (&mut left, &mut metadata.left),
+            Side::Right => (&mut right, &mut metadata.right),
+        };
+        *count = count.saturating_add(1);
+        if let Some(key) = row.key {
+            let row = DiskRow {
+                id: row.id,
+                key,
+                value: row.value,
+            };
+            write_row(&mut writers[partition(key)], &row)?;
+        }
     }
-    *previous = Some(id);
-    Ok(())
-}
-fn partition_tsv(path: &Path, root: &Path, side: &str) -> io::Result<u64> {
-    let mut input = BufReader::with_capacity(BUFFER, File::open(path)?);
-    let mut out = writers(root, side)?;
-    let mut count = 0;
-    let mut previous = None;
-    loop {
-        let mut bytes = Vec::with_capacity(129);
-        let n = input.by_ref().take(129).read_until(b'\n', &mut bytes)?;
-        if n == 0 {
-            break;
-        }
-        if n > 128 {
-            return Err(invalid("TSV row exceeds 128-byte limit"));
-        }
-        let line = std::str::from_utf8(&bytes)
-            .map_err(invalid)?
-            .trim_end_matches(['\n', '\r']);
-        let f: Vec<_> = line.split('\t').collect();
-        if f.len() != 3 {
-            return Err(invalid("TSV row requires id, key or NULL, value"));
-        }
-        let id = f[0].parse().map_err(invalid)?;
-        increasing(&mut previous, id)?;
-        let value = f[2].parse().map_err(invalid)?;
-        if f[1] != "NULL" {
-            let key = f[1].parse().map_err(invalid)?;
-            write_row(&mut out[partition(key)], DiskRow { id, key, value })?;
-        }
-        count += 1;
-    }
-    finish(out)?;
-    Ok(count)
-}
-fn u64_read(r: &mut impl Read) -> io::Result<u64> {
-    let mut b = [0; 8];
-    r.read_exact(&mut b)?;
-    Ok(u64::from_le_bytes(b))
-}
-/// PCD1 snapshots can be consumed without building either in-memory table.
-fn partition_snapshot(path: &Path, root: &Path) -> io::Result<(u64, u64, i64)> {
-    let mut input = BufReader::with_capacity(BUFFER, File::open(path)?);
-    let mut magic = [0; 4];
-    input.read_exact(&mut magic)?;
-    if &magic != b"PCD1" {
-        return Err(invalid("invalid snapshot magic"));
-    }
-    let _sequence = u64_read(&mut input)?;
-    let _pipeline = u64_read(&mut input)?;
-    let minimum = u64_read(&mut input)? as i64;
-    let count = u64_read(&mut input)?;
-    let mut left = writers(root, "left")?;
-    let mut right = writers(root, "right")?;
-    let mut previous = [None, None];
-    let mut counts = [0, 0];
-    for _ in 0..count {
-        let mut flag = [0];
-        input.read_exact(&mut flag)?;
-        let side = usize::from(flag[0]);
-        if side > 1 {
-            return Err(invalid("snapshot contains non-upsert"));
-        }
-        let id = u64_read(&mut input)?;
-        increasing(&mut previous[side], id)?;
-        input.read_exact(&mut flag)?;
-        if flag[0] > 1 {
-            return Err(invalid("invalid null flag"));
-        }
-        let key = u64_read(&mut input)?;
-        if flag[0] == 0 && key != 0 {
-            return Err(invalid("noncanonical snapshot null key"));
-        }
-        let value = u64_read(&mut input)? as i64;
-        if flag[0] == 1 {
-            write_row(
-                &mut (if side == 0 { &mut left } else { &mut right })
-                    [partition(key)],
-                DiskRow { id, key, value },
-            )?;
-        }
-        counts[side] += 1;
-    }
-    let mut trailing = [0];
-    if input.read(&mut trailing)? != 0 {
-        return Err(invalid("trailing snapshot bytes"));
-    }
+    reader.finish()?;
     finish(left)?;
     finish(right)?;
-    Ok((counts[0], counts[1], minimum))
+    Ok(metadata)
 }
-#[derive(Debug)]
-pub struct Stats {
-    pub left_rows: u64,
-    pub right_rows: u64,
-    pub result_rows: u64,
-    pub right_chunks: u64,
-    pub probe_rows_read: u64,
-    pub max_build_rows: usize,
-    pub operator_buffer_bound: usize,
-}
-fn sizes(budget: usize, batch: usize) -> io::Result<(usize, usize)> {
-    if batch == 0 || batch > 65536 {
-        return Err(invalid("invalid batch"));
+
+/// Answers the build chunk rows and the buffer bound of `budget` bytes with
+/// `batch`-row output batches.
+pub fn sizes(budget: usize, batch: usize) -> Result<(usize, u64)> {
+    if batch == 0 || batch > BATCH_LIMIT {
+        bail!(InvalidInput, "a batch of {batch} rows")
     }
-    let output = batch
-        .checked_mul(size_of::<Joined>())
-        .ok_or_else(|| invalid("budget overflow"))?;
-    // Partition ingestion has 32 file buffers plus one reader. Query has two
-    // readers, one output buffer and a sort-in-place build chunk. Reserve the
-    // larger ingestion fixed space in both phases, plus 4 KiB parser/control.
-    let fixed = (2 * PARTS + 2) * BUFFER + 4096 + output;
-    let available = budget
-        .checked_sub(fixed)
-        .ok_or_else(|| invalid("operator budget too small"))?;
+    let output = batch.saturating_mul(size_of::<Joined>());
+    let buffers = PARTITIONS
+        .saturating_mul(2)
+        .saturating_add(2)
+        .saturating_mul(BUFFER);
+    let fixed = buffers.saturating_add(CONTROL_BYTES).saturating_add(output);
+    let Some(available) = budget.checked_sub(fixed) else {
+        bail!(InvalidInput, "a budget of {budget} bytes under {fixed}")
+    };
     let rows = available / size_of::<DiskRow>();
     if rows == 0 {
-        return Err(invalid("no build row fits budget"));
+        bail!(InvalidInput, "a budget of {budget} bytes holds zero rows")
     }
-    Ok((rows, fixed + rows * size_of::<DiskRow>()))
+    let bound = fixed.saturating_add(rows.saturating_mul(size_of::<DiskRow>()));
+    Ok((rows, bound.to_u64()))
 }
-fn query(
+
+/// Looks every left row of `root` up in its right chunks and hands the
+/// joined rows to `emit`.
+fn lookup(
     root: &Path,
     minimum: i64,
     budget: usize,
-    batch_rows: usize,
-    mut emit: impl FnMut(&[Joined]) -> io::Result<()>,
-) -> io::Result<Stats> {
-    let (capacity, bound) = sizes(budget, batch_rows)?;
+    batch: usize,
+    emit: Emit<'_>,
+) -> Result<Stats> {
+    let (capacity, buffer_bound) = sizes(budget, batch)?;
     let mut build = Vec::with_capacity(capacity);
-    let mut output = Vec::with_capacity(batch_rows);
+    let mut output = Vec::with_capacity(batch);
     let mut stats = Stats {
-        left_rows: 0,
-        right_rows: 0,
-        result_rows: 0,
-        right_chunks: 0,
-        probe_rows_read: 0,
-        max_build_rows: 0,
-        operator_buffer_bound: bound,
+        buffer_bound,
+        ..Stats::default()
     };
-    for p in 0..PARTS {
-        let mut right = BufReader::with_capacity(
-            BUFFER,
-            File::open(root.join(format!("right-{p}.rows")))?,
-        );
+    for index in 0..PARTITIONS {
+        let file = File::open(partition_path(root, Side::Right, index))?;
+        let mut right = BufReader::with_capacity(BUFFER, file);
         loop {
             build.clear();
             while build.len() < capacity {
                 match read_row(&mut right)? {
-                    Some(r) => build.push(r),
+                    Some(row) => build.push(row),
                     None => break,
                 }
             }
             if build.is_empty() {
                 break;
             }
-            stats.right_chunks += 1;
-            stats.max_build_rows = stats.max_build_rows.max(build.len());
-            build.sort_unstable_by_key(|r| (r.key, r.id));
-            let mut left = BufReader::with_capacity(
-                BUFFER,
-                File::open(root.join(format!("left-{p}.rows")))?,
-            );
-            while let Some(l) = read_row(&mut left)? {
-                stats.probe_rows_read += 1;
-                if l.value < minimum {
+            stats.right_chunks = stats.right_chunks.saturating_add(1);
+            stats.max_build_rows =
+                stats.max_build_rows.max(build.len().to_u64());
+            build.sort_unstable_by_key(|row| (row.key, row.id));
+            let file = File::open(partition_path(root, Side::Left, index))?;
+            let mut left = BufReader::with_capacity(BUFFER, file);
+            while let Some(row) = read_row(&mut left)? {
+                stats.left_rows_read = stats.left_rows_read.saturating_add(1);
+                if row.value < minimum {
                     continue;
                 }
-                let lo = build.partition_point(|r| r.key < l.key);
-                let hi = build.partition_point(|r| r.key <= l.key);
-                for r in &build[lo..hi] {
-                    let value = l
-                        .value
-                        .checked_mul(r.value)
-                        .ok_or_else(|| invalid("join product overflow"))?;
+                let low = build.partition_point(|built| built.key < row.key);
+                let high = build.partition_point(|built| built.key <= row.key);
+                for built in &build[low..high] {
+                    let value = row.value.checked_mul(built.value).ok_or_else(
+                        || error!(InvalidData, "join product overflow"),
+                    )?;
                     output.push(Joined {
-                        left_id: l.id,
-                        right_id: r.id,
-                        key: l.key,
+                        left_id: row.id,
+                        right_id: built.id,
+                        key: row.key,
                         value,
                     });
-                    stats.result_rows = stats
-                        .result_rows
-                        .checked_add(1)
-                        .ok_or_else(|| invalid("result count overflow"))?;
-                    if output.len() == batch_rows {
+                    stats.result_rows = stats.result_rows.saturating_add(1);
+                    if output.len() == batch {
                         emit(&output)?;
                         output.clear();
                     }
@@ -266,207 +274,88 @@ fn query(
     }
     Ok(stats)
 }
-pub fn snapshot_join(
+
+/// Joins the snapshot at `input` through the new scratch directory
+/// `scratch` under `budget` operator bytes, handing batches of at most
+/// `batch` rows to `emit`.
+pub fn join(
     input: &Path,
     scratch: &Path,
     budget: usize,
     batch: usize,
-    emit: impl FnMut(&[Joined]) -> io::Result<()>,
-) -> io::Result<Stats> {
+    emit: Emit<'_>,
+) -> Result<Stats> {
     sizes(budget, batch)?;
     fs::create_dir(scratch)?;
-    let (left, right, minimum) = partition_snapshot(input, scratch)?;
-    let mut stats = query(scratch, minimum, budget, batch, emit)?;
-    stats.left_rows = left;
-    stats.right_rows = right;
-    Ok(stats)
+    let metadata = partition_snapshot(input, scratch)?;
+    let stats = lookup(scratch, metadata.header.minimum, budget, batch, emit)?;
+    Ok(Stats {
+        left_rows: metadata.left,
+        right_rows: metadata.right,
+        ..stats
+    })
 }
-pub fn tsv_join(
-    left: &Path,
-    right: &Path,
-    scratch: &Path,
-    minimum: i64,
-    budget: usize,
-    batch: usize,
-    emit: impl FnMut(&[Joined]) -> io::Result<()>,
-) -> io::Result<Stats> {
-    sizes(budget, batch)?;
-    fs::create_dir(scratch)?;
-    let l = partition_tsv(left, scratch, "left")?;
-    let r = partition_tsv(right, scratch, "right")?;
-    let mut stats = query(scratch, minimum, budget, batch, emit)?;
-    stats.left_rows = l;
-    stats.right_rows = r;
-    Ok(stats)
+
+/// The request of one spill measurement.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Settings {
+    /// The relations.
+    pub input: Input,
+    /// Operator bytes.
+    pub budget: usize,
+    /// Joined rows per batch.
+    pub batch: usize,
+    /// The directory the measurement creates its own directory in.
+    pub root: PathBuf,
+    /// The observation file; absent selects standard output.
+    pub output: Option<PathBuf>,
 }
-pub fn command(args: &[String]) -> io::Result<bool> {
-    if args.get(1).map(String::as_str) != Some("spill-join") {
-        return Ok(false);
-    }
-    if args.len() != 7 {
-        return Err(invalid(
-            "spill-join SNAPSHOT.pcd NEW_SCRATCH_DIR OUTPUT.rows BUDGET_BYTES BATCH_ROWS",
-        ));
-    }
-    let budget = args[5].parse().map_err(invalid)?;
-    let batch = args[6].parse().map_err(invalid)?;
-    let mut output = BufWriter::with_capacity(
-        BUFFER,
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&args[4])?,
-    );
-    let stats = snapshot_join(
-        Path::new(&args[2]),
-        Path::new(&args[3]),
-        budget,
-        batch,
-        |rows| {
-            for r in rows {
-                output.write_all(&r.left_id.to_le_bytes())?;
-                output.write_all(&r.right_id.to_le_bytes())?;
-                output.write_all(&r.key.to_le_bytes())?;
-                output.write_all(&r.value.to_le_bytes())?;
-            }
-            Ok(())
-        },
+
+/// One spill observation.
+#[derive(
+    Copy, Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize,
+)]
+pub struct Observation {
+    /// Nanoseconds of partitioning, probing and consuming every row.
+    pub elapsed_ns: u64,
+    /// What the join did.
+    pub stats: Stats,
+    /// Distinct keys among the joined rows.
+    pub result_groups: u64,
+    /// The sum of every joined value.
+    pub result_sum: i128,
+    /// Operator bytes.
+    pub budget: usize,
+    /// Joined rows per batch.
+    pub batch: usize,
+}
+
+/// Measures one spill join and writes its observation line to `sink`.
+pub fn measure(settings: &Settings, sink: &mut dyn Write) -> Result<()> {
+    let root = files::fresh_directory(&settings.root, "spill")?;
+    let input = settings.input.snapshot_file(&root)?;
+    let scratch = root.join("partitions");
+    let mut summary = Summary::default();
+    let start = Instant::now();
+    let stats = join(
+        &input,
+        &scratch,
+        settings.budget,
+        settings.batch,
+        &mut |rows| summary.consume(rows),
     )?;
-    output.flush()?;
-    output.get_ref().sync_all()?;
-    println!("{stats:?}");
-    Ok(true)
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::engine::{Row, Store};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    fn root() -> std::path::PathBuf {
-        let p = wasm_direct_example_base::temporary_root().join(format!(
-            "spill-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::create_dir_all(&p).unwrap();
-        p
-    }
-    #[test]
-    fn skew_exceeds_build_capacity_and_matches_independent_nested_oracle() {
-        let root = root();
-        let mut s = Store::new();
-        for i in 0..61 {
-            s.left.put(Row {
-                id: i,
-                key: if i % 7 == 0 { None } else { Some(i % 3) },
-                value: i as i64 - 5,
-            });
-        }
-        for i in 0..317 {
-            s.right.put(Row {
-                id: i,
-                key: Some(i % 3),
-                value: (i % 5) as i64,
-            });
-        }
-        s.minimum = 3;
-        fs::write(root.join("input.pcd"), engine::encode(&s.snapshot()))
-            .unwrap();
-        let mut actual = Vec::new();
-        let batch = 7;
-        let budget = (2 * PARTS + 2) * BUFFER
-            + 4096
-            + batch * size_of::<Joined>()
-            + 11 * size_of::<DiskRow>();
-        let stats = snapshot_join(
-            &root.join("input.pcd"),
-            &root.join("scratch"),
-            budget,
-            batch,
-            |r| {
-                assert!(r.len() <= batch);
-                actual.extend_from_slice(r);
-                Ok(())
-            },
-        )
-        .unwrap();
-        let mut expected = Vec::new();
-        for l in s.left.rows.values() {
-            for r in s.right.rows.values() {
-                if l.value >= s.minimum && l.key.is_some() && l.key == r.key {
-                    expected.push(Joined {
-                        left_id: l.id,
-                        right_id: r.id,
-                        key: l.key.unwrap(),
-                        value: l.value * r.value,
-                    });
-                }
-            }
-        }
-        actual.sort();
-        expected.sort();
-        assert_eq!(actual, expected);
-        assert!(stats.right_chunks > PARTS as u64);
-        assert_eq!(stats.max_build_rows, 11);
-        assert!(stats.operator_buffer_bound <= budget);
-    }
-    #[test]
-    fn malformed_identity_and_truncation_rejected() {
-        let root = root();
-        fs::write(root.join("left"), "1\tNULL\t2\n1\t2\t3\n").unwrap();
-        fs::write(root.join("right"), "1\t2\t3\n").unwrap();
-        assert!(
-            tsv_join(
-                &root.join("left"),
-                &root.join("right"),
-                &root.join("scratch"),
-                i64::MIN,
-                200000,
-                1,
-                |_| Ok(())
-            )
-            .is_err()
-        );
-        fs::write(root.join("bad"), b"PCD1").unwrap();
-        assert!(
-            snapshot_join(
-                &root.join("bad"),
-                &root.join("bad-scratch"),
-                200000,
-                1,
-                |_| Ok(())
-            )
-            .is_err()
-        );
-    }
-    #[test]
-    fn overflow_and_consumer_failure_propagate() {
-        let root = root();
-        fs::write(root.join("left"), format!("1\t1\t{}\n", i64::MAX)).unwrap();
-        fs::write(root.join("right"), "1\t1\t2\n").unwrap();
-        let e = tsv_join(
-            &root.join("left"),
-            &root.join("right"),
-            &root.join("scratch"),
-            0,
-            200000,
-            1,
-            |_| Ok(()),
-        )
-        .unwrap_err();
-        assert!(e.to_string().contains("overflow"));
-        fs::write(root.join("left2"), "1\t1\t2\n").unwrap();
-        let e = tsv_join(
-            &root.join("left2"),
-            &root.join("right"),
-            &root.join("scratch2"),
-            0,
-            200000,
-            1,
-            |_| Err(invalid("sink failure")),
-        )
-        .unwrap_err();
-        assert!(e.to_string().contains("sink failure"));
-    }
+    let elapsed_ns = nanoseconds(start);
+    fs::remove_dir_all(&scratch)?;
+    let observation = Observation {
+        elapsed_ns,
+        stats,
+        result_groups: summary.groups.len().to_u64(),
+        result_sum: summary.sum,
+        budget: settings.budget,
+        batch: settings.batch,
+    };
+    ::serde_json::to_writer(&mut *sink, &observation)?;
+    sink.write_all(b"\n")?;
+    sink.flush()?;
+    Ok(())
 }

@@ -136,12 +136,12 @@ macro_rules! frontend {
             /// The language is the macro's, not a parameter, so a caller cannot
             /// ask a C frontend to read C++: the two are separate types and
             /// the choice is made when the frontend is named.
-            #[cfg_attr(feature = "tracing", ::tracing::instrument(
-                                                name = "c_translate",
-                                                level = tracing::Level::INFO,
-                                                skip(self, source),
-                                                err(Display),
-                                            ))]
+            #[::wasm_direct_core::tracing::instrument(
+                name = "c_translate",
+                level = Level::INFO,
+                skip(self, source),
+                err(Display),
+            )]
             fn translate(&self, source: &[u8]) -> Result<CIr> {
                 translate(&self.options, $language, source)
             }

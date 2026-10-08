@@ -12,6 +12,6 @@ pub fn abort() -> ! {
                 101,  // normal Rust `panic` return code
             )
         },
-        _ => ::core::intrinsics::abort(),
+        _ => ::core::intrinsics::abort_immediate(),
     }
 }

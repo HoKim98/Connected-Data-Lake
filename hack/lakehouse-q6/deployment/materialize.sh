@@ -1,4 +1,9 @@
 #!/bin/sh
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
+# Prohibit errors
 set -eu
 
 expected_node="${Q6_STORAGE_NODE:?set Q6_STORAGE_NODE in .env}"
@@ -29,4 +34,3 @@ esac
 
 chmod -R a-w /data/lakehouse/data /data/lakehouse/warehouse
 touch /data/control/MATERIALIZATION_COMPLETE
-

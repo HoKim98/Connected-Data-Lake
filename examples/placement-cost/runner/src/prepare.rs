@@ -1,94 +1,97 @@
-//! TPC-H input preparation, owned by the Rust runner rather than a script.
+//! TPC-H input: `tpchgen-cli` writes `lineitem` and `orders` as Parquet, and
+//! the placement-cost-parquet runner projects them into one snapshot.
+//!
+//! The left relation is `lineitem` keyed by `l_orderkey` with the
+//! `l_extendedprice` coefficients, the right one `orders` keyed by
+//! `o_orderkey` with the `o_totalprice` coefficients; both prices carry
+//! scale two, so a joined value carries scale four.
+
 use std::{
-    fs::{self, File, OpenOptions},
-    io,
+    fs::{self, File},
+    io::Write,
     path::{Path, PathBuf},
     process::{Command, Stdio},
 };
 
-fn run(mut command: Command, log: &Path) -> io::Result<()> {
-    let output: File =
-        OpenOptions::new().write(true).create_new(true).open(log)?;
+use clap::Args;
+use wasm_direct_core::{error::bail, result::Result};
+
+use crate::consts::{
+    DEFAULT_PARQUET, DEFAULT_SCALE, DEFAULT_TPCHGEN, GENERATION_LOG,
+    IMPORT_LOG, LINEITEM, ORDERS, PREPARED_SNAPSHOT,
+};
+
+/// The options of `prepare`.
+#[derive(Clone, Debug, Args)]
+pub(crate) struct Prepare {
+    /// TPC-H scale factor.
+    #[arg(long, env = "PLACEMENT_SCALE", default_value_t = DEFAULT_SCALE)]
+    scale: f64,
+
+    /// New directory receiving the Parquet files, the snapshot and the logs.
+    #[arg(long)]
+    output: PathBuf,
+
+    /// The TPC-H generator.
+    #[arg(long, env = "TPCHGEN_CLI", default_value = DEFAULT_TPCHGEN)]
+    tpchgen: PathBuf,
+
+    /// The placement-cost-parquet runner.
+    #[arg(
+        long,
+        env = "EXAMPLE_PLACEMENT_COST_PARQUET",
+        default_value = DEFAULT_PARQUET
+    )]
+    parquet: PathBuf,
+}
+
+/// Runs `command` with both output streams in the new file `log`.
+fn logged(mut command: Command, log: &Path) -> Result<()> {
+    let output = File::create_new(log)?;
     let status = command
+        .stdin(Stdio::null())
         .stdout(Stdio::from(output.try_clone()?))
         .stderr(Stdio::from(output))
         .status()?;
     if !status.success() {
-        return Err(io::Error::other(format!(
-            "input preparation failed ({status}); inspect {}",
-            log.display()
-        )));
+        bail!(Other, "{status}; the log is {}", log.display())
     }
     Ok(())
 }
 
-pub fn command(args: &[String]) -> io::Result<bool> {
-    if args.get(1).map(String::as_str) != Some("prepare-tpch") {
-        return Ok(false);
+impl Prepare {
+    /// Generates the Parquet files, imports them and writes the snapshot
+    /// path to `report`.
+    pub(crate) fn run(&self, report: &mut dyn Write) -> Result<()> {
+        if !self.scale.is_finite() || self.scale <= 0.0 {
+            bail!(InvalidInput, "scale factor {}", self.scale)
+        }
+        fs::create_dir(&self.output)?;
+        let mut generation = Command::new(&self.tpchgen);
+        generation
+            .args(["parquet", "-s", &self.scale.to_string()])
+            .args(["-T", "lineitem", "-T", "orders", "-n", "2"])
+            .args(["--compression", "UNCOMPRESSED", "--output-dir"])
+            .arg(&self.output)
+            .arg("--no-progress");
+        logged(generation, &self.output.join(GENERATION_LOG))?;
+
+        let snapshot = self.output.join(PREPARED_SNAPSHOT);
+        let [left, left_key, left_value] = LINEITEM;
+        let [right, right_key, right_value] = ORDERS;
+        let mut import = Command::new(&self.parquet);
+        import
+            .arg("--left")
+            .arg(self.output.join(left))
+            .args(["--left-key", left_key, "--left-value", left_value])
+            .arg("--right")
+            .arg(self.output.join(right))
+            .args(["--right-key", right_key, "--right-value", right_value])
+            .arg("--output")
+            .arg(&snapshot);
+        logged(import, &self.output.join(IMPORT_LOG))?;
+
+        writeln!(report, "{}", snapshot.display())?;
+        Ok(())
     }
-    if !(4..=6).contains(&args.len()) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "prepare-tpch SCALE NEW_OUTPUT_DIRECTORY [TPCHGEN_CLI] [PARQUET_RUNNER]",
-        ));
-    }
-    let scale = args[2]
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "scale must be finite and positive",
-            )
-        })?;
-    let output = Path::new(&args[3]);
-    let generator = args.get(4).map(String::as_str).unwrap_or("tpchgen-cli");
-    let adapter = args.get(5).map(PathBuf::from).unwrap_or(
-        wasm_direct_example_base::current_executable()?
-            .with_file_name("wasm-direct-example-placement-cost-parquet"),
-    );
-    fs::create_dir(output)?;
-    let mut generation = Command::new(generator);
-    generation
-        .args([
-            "parquet",
-            "-s",
-            &scale.to_string(),
-            "-T",
-            "lineitem",
-            "-T",
-            "orders",
-            "-n",
-            "2",
-            "--compression",
-            "UNCOMPRESSED",
-            "--output-dir",
-        ])
-        .arg(output)
-        .arg("--no-progress");
-    run(generation, &output.join("generation.log"))?;
-    let mut import = Command::new(adapter);
-    import
-        .arg("--left")
-        .arg(output.join("lineitem.parquet"))
-        .args([
-            "--left-key",
-            "l_orderkey",
-            "--left-value",
-            "l_extendedprice",
-            "--right",
-        ])
-        .arg(output.join("orders.parquet"))
-        .args([
-            "--right-key",
-            "o_orderkey",
-            "--right-value",
-            "o_totalprice",
-            "--output",
-        ])
-        .arg(output.join("selected.pcd"));
-    run(import, &output.join("import.log"))?;
-    println!("prepared {}", output.join("selected.pcd").display());
-    Ok(true)
 }

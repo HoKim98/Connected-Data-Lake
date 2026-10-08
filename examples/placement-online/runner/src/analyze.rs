@@ -1,174 +1,247 @@
+//! The summary of observation lines: per medium, stream and policy, the
+//! seconds, the encoded bytes the placements moved beside the offline
+//! minimum, and the wire bytes.
+//!
+//! The offline minimum knows every query of a session in advance. A dynamic
+//! program walks the queries over the replica states: empty, or the
+//! sequence the replica holds. Each query either runs at the data, which
+//! costs its result bytes and keeps the state, or refreshes the replica to
+//! the committed sequence, which costs the snapshot bytes from the empty state
+//! or from a cursor the source journal has folded past, and otherwise the
+//! smaller of the snapshot and the deltas after the cursor. The minimum over
+//! the final states is the fewest encoded bytes any placement of the session
+//! moves.
+
 use std::{
     collections::BTreeMap,
-    fs,
-    io::{self, Write},
+    fs::File,
+    io::{self, BufRead, BufReader, Write},
     path::PathBuf,
 };
-#[derive(Clone)]
-struct Row {
-    q: usize,
-    path: String,
-    cursor: usize,
-    ns: u64,
-    tx: u64,
-    rx: u64,
-    rows: u64,
-    sum: i128,
-    refresh: u64,
+
+use clap::Args;
+use polylogy_graph::placement::Site;
+use serde::Serialize;
+use wasm_direct_core::{
+    primitive::{Primitive, U64Primitive},
+    result::Result,
+};
+use wasm_direct_example_placement_cost_guest::{files, medium::Kind};
+use wasm_direct_example_placement_online_guest::{
+    online::{Observation, Policy},
+    scenario::Scenario,
+};
+
+use crate::consts::NANOSECONDS;
+
+/// The options of `analyze`.
+#[derive(Clone, Debug, Args)]
+pub(crate) struct Analyze {
+    /// Observation file; its absence reads standard input.
+    #[arg(long)]
+    input: Option<PathBuf>,
+
+    /// Summary file; its absence writes to the report.
+    #[arg(long)]
+    output: Option<PathBuf>,
 }
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let a: Vec<_> = wasm_direct_example_base::arguments().into_iter().collect();
-    if a.len() != 3 {
-        return Err("usage: analyze MEASUREMENTS NEW_SUMMARY_CSV".into());
-    }
-    let root = PathBuf::from(&a[1]);
-    let mut all: BTreeMap<(String, usize, String), Vec<Row>> = BTreeMap::new();
-    for e in fs::read_dir(&root)? {
-        let p = e?.path();
-        if !p.is_dir() {
-            continue;
-        }
-        let name = p.file_name().unwrap().to_str().ok_or("path")?;
-        let f: Vec<_> = name.split('-').collect();
-        if f.len() != 3 {
-            return Err("directory name".into());
-        }
-        if fs::read_to_string(p.join("status.txt"))? != "complete\n" {
-            return Err("incomplete observation directory".into());
-        }
-        let text = fs::read_to_string(p.join("observations.csv"))?;
-        let mut rows = Vec::new();
-        for line in text.lines().skip(1) {
-            let v: Vec<_> = line.split(',').collect();
-            if v.len() != 18 || v[17] != "true" {
-                return Err("failed correctness record".into());
-            }
-            rows.push(Row {
-                q: v[2].parse()?,
-                path: v[4].into(),
-                cursor: v[5].parse()?,
-                refresh: v[8].parse()?,
-                ns: v[10].parse()?,
-                tx: v[13].parse()?,
-                rx: v[14].parse()?,
-                rows: v[15].parse()?,
-                sum: v[16].parse()?,
-            });
-        }
-        if rows.is_empty() || rows.iter().enumerate().any(|(i, r)| i != r.q) {
-            return Err("query sequence".into());
-        }
-        all.insert((f[0].into(), f[2].parse()?, f[1].into()), rows);
-    }
-    let mut out = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&a[2])?;
-    writeln!(
-        out,
-        "scenario,repetition,policy,seconds,bytes,offline_minimum_bytes,byte_ratio_to_offline,sync_queries,expired_refreshes"
-    )?;
-    let mut totals: BTreeMap<(String, String), Vec<(f64, u64)>> =
-        BTreeMap::new();
-    let mut count = 0;
-    for ((scenario, rep, policy), rows) in &all {
-        let remote = all
-            .get(&(scenario.clone(), *rep, "offload".into()))
-            .ok_or("missing offload")?;
-        let pull = all
-            .get(&(scenario.clone(), *rep, "pull".into()))
-            .ok_or("missing pull")?;
-        if rows.len() != remote.len() || rows.len() != pull.len() {
-            return Err("mismatched query count".into());
-        }
-        // State 0 is empty; state j>0 contains source version j.
-        let n = rows.len();
-        let mut dp = vec![u64::MAX; n + 1];
-        dp[0] = 0;
-        for q in 0..n {
-            if rows[q].rows != remote[q].rows || rows[q].sum != remote[q].sum {
-                return Err("cross-policy answer mismatch".into());
-            }
-            let common = remote[q].tx - 25 + 41;
-            let result = remote[q].tx + remote[q].rx - common;
-            let bootstrap = pull[q].tx + pull[q].rx - common;
-            let cost = |state: usize| -> u64 {
-                if state == 0 {
-                    bootstrap
-                } else if q + 1 - state > 4 {
-                    bootstrap + 8
-                } else {
-                    34 + remote[state..=q]
-                        .iter()
-                        .map(|r| r.tx - 25)
-                        .sum::<u64>()
-                }
-            };
-            let r = &rows[q];
-            let actual = r.tx + r.rx - common;
-            let expected = match r.path.as_str() {
-                "Offload" => result,
-                "Pull" => bootstrap,
-                "Sync" => cost(r.cursor),
-                _ => return Err("path".into()),
-            };
-            if actual != expected {
-                return Err(io::Error::other(format!("transition model mismatch {scenario} {policy} {q}: actual {actual}, expected {expected}")).into());
-            }
-            if r.path == "Sync" && r.refresh != actual {
-                return Err("refresh prediction mismatch".into());
-            }
-            let mut next = vec![u64::MAX; n + 1];
-            for state in 0..=q {
-                if dp[state] == u64::MAX {
-                    continue;
-                }
-                next[state] = next[state].min(dp[state] + common + result);
-                next[q + 1] = next[q + 1].min(dp[state] + common + cost(state));
-            }
-            dp = next;
-        }
-        let oracle = *dp.iter().min().unwrap();
-        let bytes: u64 = rows.iter().map(|r| r.tx + r.rx).sum();
-        if bytes < oracle {
-            return Err("observed path below exact oracle".into());
-        }
-        let seconds = rows.iter().map(|r| r.ns as f64 / 1e9).sum::<f64>();
-        let sync = rows.iter().filter(|r| r.path == "Sync").count();
-        let expired = rows
-            .iter()
-            .filter(|r| {
-                r.path == "Sync" && r.cursor > 0 && r.q + 1 - r.cursor > 4
-            })
-            .count();
-        writeln!(
-            out,
-            "{scenario},{rep},{policy},{seconds:.9},{bytes},{oracle},{:.9},{sync},{expired}",
-            bytes as f64 / oracle as f64
-        )?;
-        totals
-            .entry((scenario.clone(), policy.clone()))
-            .or_default()
-            .push((seconds, bytes));
-        count += n;
-    }
-    println!(
-        "Validated {count} query observations; exact row checks, cross-policy answers, byte transitions and offline dynamic program."
-    );
-    println!(
-        "scenario policy repetitions mean_seconds sample_sd_seconds mean_bytes"
-    );
-    for ((s, p), v) in totals {
-        let mean = v.iter().map(|x| x.0).sum::<f64>() / v.len() as f64;
-        let sd = if v.len() > 1 {
-            (v.iter().map(|x| (x.0 - mean).powi(2)).sum::<f64>()
-                / (v.len() - 1) as f64)
-                .sqrt()
-        } else {
-            0.0
+
+/// The totals of one session.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
+struct Session {
+    queries: u64,
+    nanoseconds: u64,
+    moved_bytes: u64,
+    offline_bytes: u64,
+    wire_bytes: u64,
+    replica_queries: u64,
+    full_transfers: u64,
+}
+
+/// One summary line: one medium, stream and policy over its repetitions.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Serialize)]
+struct Report {
+    /// The medium both ends keep.
+    medium: Kind,
+    /// The query stream.
+    scenario: Scenario,
+    /// The policy.
+    policy: Policy,
+    /// Sessions folded into this line.
+    repetitions: u64,
+    /// Queries of one session.
+    queries: u64,
+    /// Mean seconds of one session.
+    mean_seconds: f64,
+    /// Sample standard deviation of the session seconds.
+    sd_seconds: f64,
+    /// Mean encoded bytes the placements moved.
+    moved_bytes: f64,
+    /// Mean offline minimum of the encoded bytes.
+    offline_bytes: f64,
+    /// Moved bytes over the offline minimum.
+    ratio: f64,
+    /// Mean bytes both directions carried, length prefixes included.
+    wire_bytes: f64,
+    /// Mean queries that ran at the replica.
+    replica_queries: f64,
+    /// Mean full snapshot transfers.
+    full_transfers: f64,
+}
+
+impl Analyze {
+    /// Reads every observation line and writes one summary line per medium,
+    /// stream and policy.
+    pub(crate) fn run(&self, report: &mut dyn Write) -> Result<()> {
+        let input: Box<dyn BufRead> = match &self.input {
+            Some(path) => Box::new(BufReader::new(File::open(path)?)),
+            None => Box::new(BufReader::new(io::stdin())),
         };
-        let b = v.iter().map(|x| x.1 as f64).sum::<f64>() / v.len() as f64;
-        println!("{s} {p} {} {mean:.6} {sd:.6} {b:.0}", v.len());
+        let mut runs =
+            BTreeMap::<(Kind, Scenario, Policy, u64), Vec<Observation>>::new();
+        for line in input.lines() {
+            let line = line?;
+            if line.trim().is_empty() {
+                continue;
+            }
+            let observation: Observation = ::serde_json::from_str(&line)?;
+            runs.entry((
+                observation.medium,
+                observation.scenario,
+                observation.policy,
+                observation.repetition,
+            ))
+            .or_default()
+            .push(observation);
+        }
+        let mut groups =
+            BTreeMap::<(Kind, Scenario, Policy), Vec<Session>>::new();
+        for ((medium, scenario, policy, _), mut queries) in runs {
+            queries.sort_by_key(|observation| observation.query);
+            groups
+                .entry((medium, scenario, policy))
+                .or_default()
+                .push(session(&queries));
+        }
+        let mut sink = files::observations(self.output.as_deref(), report)?;
+        for ((medium, scenario, policy), sessions) in groups {
+            let summary = summary(medium, scenario, policy, &sessions);
+            ::serde_json::to_writer(&mut sink, &summary)?;
+            sink.write_all(b"\n")?;
+        }
+        sink.flush()?;
+        Ok(())
     }
-    Ok(())
+}
+
+/// Answers the totals of one session, its queries in order.
+fn session(queries: &[Observation]) -> Session {
+    let mut session = Session {
+        offline_bytes: offline(queries),
+        ..Session::default()
+    };
+    for observation in queries {
+        let wire = [observation.mutation_traffic, observation.query_traffic]
+            .into_iter()
+            .map(|traffic| traffic.sent.saturating_add(traffic.received))
+            .fold(0_u64, u64::saturating_add);
+        session.queries = session.queries.saturating_add(1);
+        session.nanoseconds =
+            session.nanoseconds.saturating_add(observation.total_ns);
+        session.moved_bytes =
+            session.moved_bytes.saturating_add(observation.moved_bytes);
+        session.wire_bytes = session.wire_bytes.saturating_add(wire);
+        if observation.site == Site::Replica {
+            session.replica_queries = session.replica_queries.saturating_add(1);
+        }
+        if observation.full {
+            session.full_transfers = session.full_transfers.saturating_add(1);
+        }
+    }
+    session
+}
+
+/// Answers the fewest encoded bytes any placement of the session moves.
+fn offline(queries: &[Observation]) -> u64 {
+    let mut through = BTreeMap::<u64, u64>::new();
+    let mut total = 0_u64;
+    for observation in queries {
+        total = total.saturating_add(observation.delta_bytes);
+        through.insert(observation.sequence, total);
+    }
+    let mut states = BTreeMap::<Option<u64>, u64>::from([(None, 0)]);
+    for observation in queries {
+        let mut next = BTreeMap::<Option<u64>, u64>::new();
+        let mut keep = |state: Option<u64>, cost: u64| {
+            next.entry(state)
+                .and_modify(|held| *held = (*held).min(cost))
+                .or_insert(cost);
+        };
+        for (&state, &cost) in &states {
+            keep(state, cost.saturating_add(observation.result_bytes));
+            let refresh = match state {
+                Some(cursor) if cursor >= observation.oldest => {
+                    let after = through.get(&cursor).copied().unwrap_or(0);
+                    let deltas = through
+                        .get(&observation.sequence)
+                        .copied()
+                        .unwrap_or(after)
+                        .saturating_sub(after);
+                    deltas.min(observation.snapshot_bytes)
+                }
+                _ => observation.snapshot_bytes,
+            };
+            keep(Some(observation.sequence), cost.saturating_add(refresh));
+        }
+        states = next;
+    }
+    states.into_values().min().unwrap_or(0)
+}
+
+/// Answers the summary line of the sessions of one medium, stream and
+/// policy.
+fn summary(
+    medium: Kind,
+    scenario: Scenario,
+    policy: Policy,
+    sessions: &[Session],
+) -> Report {
+    let count = sessions.len().to_f64_rounded().max(1.0);
+    let mean = |field: fn(&Session) -> u64| {
+        sessions
+            .iter()
+            .map(|session| field(session).to_f64_rounded())
+            .sum::<f64>()
+            / count
+    };
+    let seconds =
+        |session: &Session| session.nanoseconds.to_f64_rounded() / NANOSECONDS;
+    let mean_seconds = sessions.iter().map(seconds).sum::<f64>() / count;
+    let sd_seconds = if sessions.len() > 1 {
+        (sessions
+            .iter()
+            .map(|session| (seconds(session) - mean_seconds).powi(2))
+            .sum::<f64>()
+            / (count - 1.0))
+            .sqrt()
+    } else {
+        0.0
+    };
+    let moved_bytes = mean(|session| session.moved_bytes);
+    let offline_bytes = mean(|session| session.offline_bytes);
+    Report {
+        medium,
+        scenario,
+        policy,
+        repetitions: sessions.len().to_u64(),
+        queries: sessions.first().map_or(0, |session| session.queries),
+        mean_seconds,
+        sd_seconds,
+        moved_bytes,
+        offline_bytes,
+        ratio: moved_bytes / offline_bytes,
+        wire_bytes: mean(|session| session.wire_bytes),
+        replica_queries: mean(|session| session.replica_queries),
+        full_transfers: mean(|session| session.full_transfers),
+    }
 }

@@ -229,7 +229,7 @@ fn resource_paths(resource: &Resource, paths: &mut Map<String, Value>) {
         .insert("parameters".to_string(), Value::Array(scope_params.clone()));
     paths.insert(base.clone(), Value::Object(collection));
 
-    let mut item_params = scope_params.clone();
+    let mut item_params = scope_params;
     item_params.insert(0, path_param("name"));
     let mut item = Map::new();
     item.insert(

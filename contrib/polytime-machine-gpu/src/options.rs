@@ -107,16 +107,3 @@ impl Default for GpuMachineOptions {
         }
     }
 }
-
-impl GpuMachineOptions {
-    /// Reads every option from the environment alone.
-    #[cfg(feature = "clap")]
-    #[inline]
-    #[::wasm_direct_core::tracing::instrument(
-        name = "gpu_machine_from_env",
-        level = Level::INFO,
-    )]
-    pub fn from_env() -> Self {
-        Self::parse_from([env!("CARGO_PKG_NAME")])
-    }
-}

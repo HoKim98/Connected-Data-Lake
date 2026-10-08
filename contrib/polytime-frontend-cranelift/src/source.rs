@@ -20,7 +20,7 @@ use ::alloc::{string::String, vec::Vec};
 use ::polytime_core::Result;
 use ::wasm_direct_core::error::bail;
 
-pub use crate::consts::{
+pub use crate::consts::polysrc::{
     BASE_LOCAL, END_KEYWORD, HOST_KEYWORD, RECORD_KEYWORD, REMARK_PREFIX,
     REPEAT_KEYWORD,
 };
@@ -378,12 +378,12 @@ fn statement(reader: &mut Reader, line: &str) -> Result<()> {
 }
 
 /// Reads one source unit.
-#[cfg_attr(feature = "tracing", ::tracing::instrument(
+#[::wasm_direct_core::tracing::instrument(
     name = "clif_read_source",
-    level = tracing::Level::INFO,
+    level = Level::INFO,
     skip(source),
     err(Display),
-))]
+)]
 pub fn read(source: &[u8]) -> Result<Unit> {
     let text = ::core::str::from_utf8(source)?;
     let mut reader = Reader::new();

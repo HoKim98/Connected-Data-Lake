@@ -1,36 +1,33 @@
 //! What a compilation asks of an execution environment.
 //!
-//! A [`Backend`] takes PolyASM bytecode and nothing else (a
+//! A [`Backend`] takes PolyASM bytecode alone (a
 //! [`crate::frontend::Frontend`] produces it), and abstracts the environment
-//! that will run it: ahead-of-time, just-in-time, an interpreter, a virtual
+//! that runs it: ahead-of-time, just-in-time, an interpreter, a virtual
 //! machine. It is **hardware-neutral**, and so is every crate that implements
-//! it: a backend walks PolyASM and directs the lowering, and never spells an
-//! instruction. An interpreting backend directs nothing and steps instead, and
-//! takes a [`crate::environment::Environment`] to say so, and no machine.
+//! it: a backend walks PolyASM and directs the lowering, and the machine
+//! spells every instruction. An interpreting backend steps in place of
+//! directing, and takes a [`crate::environment::Environment`] to say so.
 //!
-//! A backend is handed machines and not a machine. One image is meant to
-//! reach every device that is present, and the unit of that choice is a
-//! record, so [`Backend::compile`] walks a program asking a
+//! A backend is handed a set of machines. One image reaches every device that
+//! is present, and the unit of that choice is a record, so
+//! [`Backend::compile`] walks a program asking a
 //! [`crate::placement::Placement`] where each body goes and hands the record
 //! to whichever member of [`Backend::Machines`] came back.
 //!
-//! The set is an associated type and not a slice. `&mut [&mut dyn Machine]`
-//! cannot be written ([`Machine::REGISTERS`] and [`Machine::Emit`] are
-//! associated items, so no machine is object-safe), and a slice of one type is
-//! not a set of unlike machines at all. Naming the tuple as
-//! [`Backend::Machines`] is what makes which machines a compilation holds a
-//! fact about its type.
+//! The set is an associated type. [`Machine::REGISTERS`] and
+//! [`Machine::Emit`] are associated items, so every machine stays outside
+//! object safety and `&mut [&mut dyn Machine]` stays unwritable, and a slice
+//! of one type holds one kind of machine. Naming the tuple as
+//! [`Backend::Machines`] makes which machines a compilation holds a fact
+//! about its type.
 //!
 //! # What a walk is asked with
 //!
 //! Every method that walks a program takes exactly one argument, and it is a
 //! record: [`Extending`] where an extent is answered and [`Directing`] where a
-//! machine is directed. The four facts stood side by side as parameters at
-//! fourteen frames of this file, and two of them are borrows a reader tells
-//! apart by counting: nothing but the position said which borrow was the
-//! program and which was the plugin. Named, a call site spells `program:` and
-//! `plugin:` or does not compile, and a fact added to a walk reaches every
-//! implementation without one signature being re-typed.
+//! machine is directed. Each field carries its name, so a call site spells
+//! `program:` and `plugin:` to compile, and a fact added to a walk reaches
+//! every implementation through the record with every signature unchanged.
 
 use crate::{
     Result,
@@ -47,24 +44,23 @@ use ::wasm_direct_core::error::error;
 ///
 /// This is the whole of the difference between the strategies. An eager
 /// backend answers `Loaded` by opening every record and `Entered` by opening
-/// none, because nothing is left to open; a lazy one answers `Loaded` with
-/// nothing and `Entered` with the one record that is reached.
+/// zero, because the load opened them all; a lazy one answers `Loaded` with
+/// zero records and `Entered` with the one record that is reached.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Reach {
-    /// The program is loaded and nothing is entered yet.
+    /// The program is loaded and every record waits to be entered.
     Loaded,
-    /// This record is entered and the machine has no body for it.
+    /// This record is entered and the machine holds an empty body for it.
     Entered(u32),
 }
 
 /// Exactly what one program asks of a machine under one backend's policy.
 ///
-/// A machine may have no heap, so it has to be built large enough before the
-/// first record is opened. Neither side can answer that alone: only the
-/// backend knows how many records and directives survive its own decisions,
-/// and only the machine knows what a directive costs it. This is the half the
-/// backend knows, and it is exact, so a caller may
-/// assert on it.
+/// A machine runs without a heap, so it is built large enough before the
+/// first record is opened. The answer takes both sides: the backend knows how
+/// many records and directives survive its own decisions, and the machine
+/// knows what a directive costs it. This is the half the backend knows, and
+/// it is exact, so a caller asserts on it.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Extent {
     /// How many records would be opened.
@@ -77,20 +73,19 @@ pub struct Extent {
 
 /// One program, asked what walking it would cost.
 ///
-/// One argument and not four. The program and the plugin are both borrows, so
-/// a call that handed them in the other order type-checked the moment either
-/// type was reachable from the other, and the two that stand between them are
-/// a closed name and a third borrow read by position. Named fields cannot be
-/// handed over in the wrong order at all.
+/// One argument with four named fields. The program and the plugin are both
+/// borrows, and the two that stand between them are a closed name and a third
+/// borrow, so each one is handed over by its name and the order of the fields
+/// stays the type's.
 ///
 /// # Why the spelling of the program is a parameter
 ///
 /// `S` is what the program is spelled as, and it is the whole reason this is
-/// one record and not two. [`Reacher::extent`] is handed encoded bytes and
+/// one record. [`Reacher::extent`] is handed encoded bytes and
 /// [`Backend::extent_ir`] is handed the IR a frontend produced. Those are the
 /// same four facts about the same walk, differing in one type, so naming the
-/// spelling here leaves **one** shape where two stood, and a fact added to a
-/// walk is added once rather than twice in step.
+/// spelling here leaves **one** shape, and a fact added to a walk is added
+/// once.
 pub struct Extending<'a, S: ?Sized, G: Guard + ?Sized> {
     /// The program being walked, spelled as `S`.
     pub program: &'a S,
@@ -100,24 +95,23 @@ pub struct Extending<'a, S: ?Sized, G: Guard + ?Sized> {
 
     /// The stage that decides what is admitted.
     ///
-    /// Named over the IR a frontend produced rather than over any concrete
-    /// representation, and held by a type parameter so the boundary costs no
-    /// vtable. The plugin stage rewrites before a walk begins: what reaches
-    /// here is the transformed program.
+    /// Named over the IR a frontend produced, and held by a type parameter so
+    /// the boundary costs zero vtables. The plugin stage rewrites before a
+    /// walk begins: what reaches here is the transformed program.
     pub plugin: &'a G,
 
     /// What the machine that would receive the directives says of itself.
     ///
     /// A guard adds directives and a capability removes them, so an exact
-    /// answer needs both sides and not the plugin's alone.
+    /// answer takes both sides.
     pub capabilities: &'a Capabilities,
 }
 
 /// One program, directed onto one machine.
 ///
 /// The same four facts [`Extending`] carries with the machine standing where
-/// the capabilities do, because a walk that directs has the machine itself and
-/// does not have to be told what it says of itself. One argument for the same
+/// the capabilities do, because a walk that directs holds the machine itself
+/// and reads what it says of itself directly. One argument for the same
 /// reason, and the spelling of the program is a parameter for the same reason:
 /// [`Reacher::reach`] is handed bytes and [`Backend::reach_ir`] is handed the
 /// IR, and they are one shape.
@@ -135,34 +129,34 @@ pub struct Directing<'a, S: ?Sized, G: Guard + ?Sized, M: Machine + ?Sized> {
     pub machine: &'a mut M,
 }
 
-/// How a body is reached, which is everything a backend answers without a
-/// program.
+/// How a body is reached, which is everything a backend answers about a
+/// program it walks as bytes.
 ///
 /// A backend abstracts the environment a body runs in, and most of what it
-/// says about that environment has nothing to do with which program is being
+/// says about that environment is independent of which program is being
 /// compiled: what the strategy is called, what one walk would ask of a
-/// machine, how an encoded body is made runnable, and what one
-/// compilation answers. Only [`Backend::compile`], [`Backend::extent_ir`] and
-/// [`Backend::reach_ir`] read an [`Program`], and those three live on
+/// machine, how an encoded body is made runnable, and what one compilation
+/// answers. [`Backend::compile`], [`Backend::extent_ir`] and
+/// [`Backend::reach_ir`] read a [`Program`], and those three live on
 /// [`Backend`] with the two associated types written against it.
 ///
 /// This is the same split [`crate::machine::Emitter`] is, and it is here for
-/// the same reason: `P` is a parameter of [`Backend`], so a method that never
-/// mentions it cannot have it inferred from its own call, and every backend
-/// implements [`Backend`] for every `P`.
+/// the same reason: `P` is a parameter of [`Backend`], so a method that leaves
+/// it unmentioned gives inference nothing to solve from its own call, and
+/// every backend implements [`Backend`] for every `P`.
 pub trait Reacher {
     /// What one compilation answers.
     ///
     /// This is what lets ahead-of-time, just-in-time and interpretation stand
     /// under one trait: an ahead-of-time compilation answers an object, a
     /// just-in-time one answers where to enter, and an interpreter answers
-    /// `()` because it compiled nothing and that is the honest answer rather
-    /// than an empty artifact of some other shape.
+    /// `()` because stepping writes zero bytes and the unit says exactly that.
     type Artifact;
 
-    /// Names how this backend reaches a body, not what it reaches it on.
+    /// Names how this backend reaches a body.
     ///
-    /// A backend is hardware-neutral, so it has no target to name.
+    /// A backend is hardware-neutral, so the name states a policy and the
+    /// target stays with the machine.
     fn name(&self) -> &str;
 
     /// Answers exactly what [`Self::reach`] would ask of a machine.
@@ -187,50 +181,55 @@ pub trait Reacher {
 
 /// One compilation, asked about one program.
 ///
-/// Everything a backend answers without being handed a program is [`Reacher`],
-/// and this is the rest: the set of machines it drives, the policy that spreads
-/// a program over them, and the three methods that read an [`Program`]. The
-/// split is the same one [`crate::machine::Emitter`] and
-/// [`crate::machine::Machine`] are, made for the same reason, `P` is a
-/// parameter of this trait, so a method that never mentions it gives inference
-/// nothing to solve from, and a backend implementing this for every `P` left
-/// `backend.reach(..)` ambiguous with no way for a caller to say which `P` it
-/// meant.
+/// Everything a backend answers about bytes is [`Reacher`], and this is the
+/// rest: the set of machines it drives, the policy that spreads a program over
+/// them, and the three methods that read a [`Program`]. The split is the same
+/// one [`crate::machine::Emitter`] and [`crate::machine::Machine`] are, made
+/// for the same reason: `P` is a parameter of this trait, so a method that
+/// leaves it unmentioned gives inference nothing to solve from, and a backend
+/// implementing this for every `P` would leave `backend.reach(..)` ambiguous
+/// with every `P` open to the caller.
 pub trait Backend<P: Program + ?Sized = ()>: Reacher {
     /// The machines this backend drives, as one type.
     ///
     /// A tuple, whose members are each monomorphised, so which machines a
-    /// compilation holds is written in its type and a combination that does
-    /// not fit is a compile error, well before run time. `()` is
-    /// the empty set, which is what a backend that drives none names.
+    /// compilation holds is written in its type and a combination that misfits
+    /// is a compile error, well before run time. `()` is the empty set, which
+    /// is what a backend that drives zero machines names.
     type Machines: Machines<P>;
 
     /// The policy that decides where each record goes.
     ///
     /// Named by the backend for the same reason the machines are: a policy
-    /// answers an index into [`Self::Machines`], and the two have to be the
-    /// same set for that index to mean anything.
+    /// answers an index into [`Self::Machines`], and the two are the same set
+    /// for that index to mean anything.
     type Placement: Placement<P>;
 
     /// Compiles one whole program over one set of machines.
     ///
-    /// The record is the unit of placement, not the program: `placement` is
-    /// asked once per record, and the record is directed into whichever machine
-    /// came back. A record the placement leaves to the interpreter is directed
-    /// into no machine at all. That is not a stop, it is where a body goes
-    /// when nothing present can spell it, and it is what makes a placement
-    /// total.
-    fn compile(
+    /// The record is the unit of placement: `placement` is asked once per
+    /// record, and the record is directed into whichever machine came back.
+    /// A record the placement leaves to the interpreter stays out of every
+    /// machine, and the compilation goes on: that is where a body goes when
+    /// every machine present leaves it unspelled, and it is what makes a
+    /// placement total.
+    ///
+    /// The composed plugin arrives beside the machines, so what a guard has
+    /// established about a record reaches the placement as an established
+    /// attribute and what it
+    /// stops is stopped at the site a walk reaches.
+    fn compile<G>(
         &self,
-        compiling: Compiling<'_, P, Self>,
-    ) -> Result<Self::Artifact>;
+        compiling: Compiling<'_, P, G, Self>,
+    ) -> Result<Self::Artifact>
+    where
+        G: Guard + ?Sized;
 
     /// Answers exactly what [`Self::reach_ir`] would ask of a machine.
     ///
-    /// The same question as [`Self::extent`] asked of a program that is an
-    /// [`Program`] rather than bytes, which is what a frontend that never
-    /// encoded one hands over, and it is the same [`Extending`] at a different
-    /// spelling.
+    /// The same question as [`Self::extent`] asked of a program handed over
+    /// as a [`Program`], which is what a frontend hands over when it keeps the
+    /// IR, and it is the same [`Extending`] at a different spelling.
     #[inline]
     fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
     where
@@ -257,18 +256,16 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
         })
     }
 
-    /// Makes whatever [`Directing::reach`] names runnable, from the IR rather
-    /// than bytes.
+    /// Makes whatever [`Directing::reach`] names runnable, from the IR.
     ///
     /// This is the method that makes the pipeline what it claims to be. A
-    /// frontend answers `impl Program`; a backend walks that and nothing
-    /// else; and whether the program is ever a `.poly` file is the
-    /// implementor's business. The default is the whole reason
-    /// [`Program::encoded`] exists: a program that still is bytes is handed
-    /// to [`Self::reach`] unchanged, so a backend that has not been rewritten
-    /// against the trait still serves every IR that came from a file. One
-    /// that is built from an AST and never encoded is stopped here rather
-    /// than being silently miswalked.
+    /// frontend answers `impl Program`; a backend walks that alone; and
+    /// whether the program is ever a `.poly` file is the implementor's
+    /// business. The default is the whole reason [`Program::encoded`] exists:
+    /// a program that carries its bytes is handed to [`Self::reach`]
+    /// unchanged, so a backend that reads bytes serves every IR that came
+    /// from a file. A program built from an AST alone stops here with a
+    /// named error, and a backend that walks the IR directly overrides this.
     #[inline]
     fn reach_ir<G, M>(&self, directing: Directing<'_, P, G, M>) -> Result<usize>
     where
@@ -299,45 +296,54 @@ pub trait Backend<P: Program + ?Sized = ()>: Reacher {
 
 /// One whole program, over one set of machines, under one policy.
 ///
-/// Three borrows standing side by side, of which the machines and the policy
-/// are both read off [`Backend`]'s own associated types, so a call that handed
-/// them the other way round was stopped only because those two types happen
-/// today to differ. Named, the order is the type's.
-pub struct Compiling<'a, P: Program + ?Sized, B: Backend<P> + ?Sized> {
+/// Four borrows with their names, of which the machines and the policy are
+/// both read off [`Backend`]'s own associated types, so each is handed over
+/// by its name and the order is the type's.
+///
+/// The machines are borrowed exclusively, because a machine that writes its
+/// bytes as each directive arrives is written into by every record directed
+/// at it.
+pub struct Compiling<'a, P, G, B>
+where
+    P: Program + ?Sized,
+    G: Guard + ?Sized,
+    B: Backend<P> + ?Sized,
+{
     /// The program being compiled, whole.
     pub program: &'a P,
 
-    /// The machines this compilation may direct into.
-    pub machines: &'a B::Machines,
+    /// The composed plugin, consulted at every record and every site.
+    pub plugin: &'a G,
+
+    /// The machines this compilation directs into.
+    pub machines: &'a mut B::Machines,
 
     /// The policy asked once per record for where that record goes.
     pub placement: &'a B::Placement,
 }
 
-/// The backend that reaches nothing.
+/// The backend that reaches zero records.
 ///
-/// Stands where a backend has not been turned on, so nothing above needs a
-/// `cfg` to ask whether one exists. The unit type is that backend: it is
-/// the empty program, the identity of plugin chaining, and the
-/// placement that moves nothing, so naming a `NoopBackend` beside them would
-/// be inventing a second spelling for what `()` means.
+/// Stands where a backend is turned off, so every layer above composes
+/// without a `cfg`. The unit type is that backend: it is the empty program,
+/// the identity of plugin chaining, and the placement that keeps every record
+/// where it stands, so `()` is the one spelling of the empty backend.
 impl Reacher for () {
-    /// Nothing, because nothing is compiled.
+    /// The unit, because the empty backend compiles zero records.
     type Artifact = ();
 
     /// Names itself `"noop"`, so a log or a report that prints the assembled
-    /// backend shows that none is turned on rather than showing nothing.
+    /// backend shows that the empty backend is the one turned on.
     #[inline]
     fn name(&self) -> &str {
         "noop"
     }
 
     /// Reports a zero extent, so a caller sizing a buffer from it allocates
-    /// nothing.
+    /// zero bytes.
     ///
-    /// Answering a nonzero extent would make a caller reserve room for code
-    /// this backend will never write, and the reservation is the expensive
-    /// part.
+    /// A zero extent is exact here: the empty backend writes zero bytes, and
+    /// every reserved byte would be the expensive part.
     #[inline]
     fn extent<G>(&self, _extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
@@ -346,7 +352,7 @@ impl Reacher for () {
         Ok(Extent::default())
     }
 
-    /// Directs nothing and reports zero bytes written.
+    /// Directs zero records and reports zero records opened.
     #[inline]
     fn reach<G, M>(
         &self,
@@ -360,25 +366,28 @@ impl Reacher for () {
     }
 }
 
-/// The backend that compiles nothing, for the program it is handed.
+/// The backend that compiles zero records, for the program it is handed.
 impl<P: Program + ?Sized> Backend<P> for () {
-    /// No machines, because a backend that reaches nothing drives none.
+    /// The empty set, because the empty backend drives zero machines.
     type Machines = ();
-    /// The policy that moves nothing, which is the only one an empty set of
-    /// machines could be asked for.
+    /// The policy that keeps every record where it stands, which is the one
+    /// an empty set of machines takes.
     type Placement = ();
 
-    /// Compiles nothing and answers nothing.
+    /// Compiles zero records and answers the unit.
     ///
-    /// Succeeding rather than stopping keeps the absence of a backend out of
-    /// the error paths: a runtime assembled without one still type-checks and
-    /// still walks its program, and the stop lands where the guest is
-    /// actually entered.
+    /// Succeeding keeps the absence of a backend out of the error paths: a
+    /// runtime assembled with the empty backend still type-checks and still
+    /// walks its program, and the stop lands where the guest is actually
+    /// entered.
     #[inline]
-    fn compile(
+    fn compile<G>(
         &self,
-        _compiling: Compiling<'_, P, Self>,
-    ) -> Result<Self::Artifact> {
+        _compiling: Compiling<'_, P, G, Self>,
+    ) -> Result<Self::Artifact>
+    where
+        G: Guard + ?Sized,
+    {
         Ok(())
     }
 }
@@ -386,13 +395,12 @@ impl<P: Program + ?Sized> Backend<P> for () {
 /// An exclusive borrow is the backend it borrows.
 ///
 /// This and the boxed implementation below are what keep `dyn` a means of
-/// storage rather than one of passing: a runtime that must hold unlike
-/// backends together stores them as trait objects and still hands each one on
-/// by generic parameter, monomorphised at the boundary.
+/// storage: a runtime that holds unlike backends together stores them as trait
+/// objects and still hands each one on by generic parameter, monomorphised at
+/// the boundary.
 ///
-/// Every method is forwarded, including the two the trait gives defaults for.
-/// A borrow that inherited a default would answer differently from the
-/// backend it borrows.
+/// Every method is forwarded, including the two the trait gives defaults for,
+/// so a borrow answers exactly what the backend it borrows answers.
 impl<T> Reacher for &mut T
 where
     T: Reacher + ?Sized,
@@ -401,16 +409,16 @@ where
     type Artifact = T::Artifact;
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
     fn name(&self) -> &str {
         (**self).name()
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
     fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
@@ -420,8 +428,8 @@ where
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
     fn reach<G, M>(&self, directing: Directing<'_, [u8], G, M>) -> Result<usize>
     where
@@ -444,29 +452,32 @@ where
     type Placement = T::Placement;
 
     /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
+    /// borrowed implementation always defines one and the forwarding reaches
+    /// that definition.
     #[inline]
-    fn compile(
+    fn compile<G>(
         &self,
-        compiling: Compiling<'_, P, Self>,
-    ) -> Result<Self::Artifact> {
+        compiling: Compiling<'_, P, G, Self>,
+    ) -> Result<Self::Artifact>
+    where
+        G: Guard + ?Sized,
+    {
         let Compiling {
             program,
+            plugin,
             machines,
             placement,
         } = compiling;
         (**self).compile(Compiling {
             program,
+            plugin,
             machines,
             placement,
         })
     }
 
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override, the borrow
-    /// and the borrowed would disagree.
+    /// Forwarded in place of the default, so the borrow answers the
+    /// borrowed backend's own override and the two agree.
     #[inline]
     fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
     where
@@ -475,10 +486,8 @@ where
         (**self).extent_ir(extending)
     }
 
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override, the borrow
-    /// and the borrowed would disagree.
+    /// Forwarded in place of the default, so the borrow answers the
+    /// borrowed backend's own override and the two agree.
     #[inline]
     fn reach_ir<G, M>(&self, directing: Directing<'_, P, G, M>) -> Result<usize>
     where
@@ -501,16 +510,16 @@ where
     type Artifact = T::Artifact;
 
     /// Forwards to the value held. The trait requires this method, so the held
-    /// implementation always defines one and there is no default this could
-    /// accidentally inherit.
+    /// implementation always defines one and the forwarding reaches that
+    /// definition.
     #[inline]
     fn name(&self) -> &str {
         (**self).name()
     }
 
     /// Forwards to the value held. The trait requires this method, so the held
-    /// implementation always defines one and there is no default this could
-    /// accidentally inherit.
+    /// implementation always defines one and the forwarding reaches that
+    /// definition.
     #[inline]
     fn extent<G>(&self, extending: Extending<'_, [u8], G>) -> Result<Extent>
     where
@@ -520,8 +529,8 @@ where
     }
 
     /// Forwards to the value held. The trait requires this method, so the held
-    /// implementation always defines one and there is no default this could
-    /// accidentally inherit.
+    /// implementation always defines one and the forwarding reaches that
+    /// definition.
     #[inline]
     fn reach<G, M>(&self, directing: Directing<'_, [u8], G, M>) -> Result<usize>
     where
@@ -544,29 +553,32 @@ where
     type Placement = T::Placement;
 
     /// Forwards to the value held. The trait requires this method, so the held
-    /// implementation always defines one and there is no default this could
-    /// accidentally inherit.
+    /// implementation always defines one and the forwarding reaches that
+    /// definition.
     #[inline]
-    fn compile(
+    fn compile<G>(
         &self,
-        compiling: Compiling<'_, P, Self>,
-    ) -> Result<Self::Artifact> {
+        compiling: Compiling<'_, P, G, Self>,
+    ) -> Result<Self::Artifact>
+    where
+        G: Guard + ?Sized,
+    {
         let Compiling {
             program,
+            plugin,
             machines,
             placement,
         } = compiling;
         (**self).compile(Compiling {
             program,
+            plugin,
             machines,
             placement,
         })
     }
 
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override, the box and
-    /// the held would disagree.
+    /// Forwarded in place of the default, so the box answers the held
+    /// backend's own override and the two agree.
     #[inline]
     fn extent_ir<G>(&self, extending: Extending<'_, P, G>) -> Result<Extent>
     where
@@ -575,10 +587,8 @@ where
         (**self).extent_ir(extending)
     }
 
-    /// Forwarded rather than inherited. The trait supplies a default for this
-    /// method, so a blanket implementation that left it out would answer the
-    /// default while the value it wraps answers its own override, the box and
-    /// the held would disagree.
+    /// Forwarded in place of the default, so the box answers the held
+    /// backend's own override and the two agree.
     #[inline]
     fn reach_ir<G, M>(&self, directing: Directing<'_, P, G, M>) -> Result<usize>
     where

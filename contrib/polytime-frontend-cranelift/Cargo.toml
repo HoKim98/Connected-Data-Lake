@@ -10,30 +10,42 @@ include = ["Cargo.toml", "src/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
-rust-version = { workspace = true }
-homepage = { workspace = true }
 repository = { workspace = true }
+# The compiler's bootstrap builds this crate with its stage0 rustc: its final
+# publication runs the interchange link in process, with `polysrc` off.
+rust-version = "1.98"
 version = { workspace = true }
 
 [lints]
 workspace = true
 
 [features]
-default = []
+default = ["polysrc"]
+# The textual source frontend, raised through Cranelift's own IR builder and
+# mid-end, with its `clap` options struct. The interchange frontend reads the
+# compiler's objects alone and leaves it off, and so does the compiler.
+polysrc = ["dep:clap", "dep:cranelift-codegen", "dep:cranelift-frontend"]
 std = [
+    "polyasm-format/std",
+    "polyasm/std",
     "polytime-core/std",
     "polytime-machine-polyasm/std",
     "wasm-direct-core/std",
 ]
-tracing = ["dep:tracing", "polytime-core/tracing", "wasm-direct-core/tracing"]
+tracing = [
+    "polyasm/tracing",
+    "polytime-core/tracing",
+    "polytime-machine-polyasm/tracing",
+    "wasm-direct-core/tracing",
+]
 tracing-debug = [
-    "tracing",
     "polytime-core/tracing-debug",
+    "tracing",
     "wasm-direct-core/tracing-debug",
 ]
 
 [dependencies]
-clap = { workspace = true, features = [
+clap = { workspace = true, optional = true, features = [
     "derive",
     "env",
     "error-context",
@@ -41,27 +53,35 @@ clap = { workspace = true, features = [
     "std",
     "usage",
 ] }
-cranelift-codegen = { workspace = true, features = ["core", "x86"] }
-cranelift-frontend = { workspace = true, features = ["core"] }
+cranelift-codegen = { workspace = true, optional = true, features = [
+    "core",
+    "x86",
+] }
+cranelift-frontend = { workspace = true, optional = true, features = [
+    "core",
+] }
+polyasm = { workspace = true }
 polyasm-format = { workspace = true }
 polytime-core = { workspace = true }
 polytime-machine-polyasm = { workspace = true }
-tracing = { workspace = true, optional = true, features = ["attributes"] }
-# `clap` above is not optional and links `std`, which owns `panic_impl` and the
-# global allocator, so there is no configuration of this crate in which those
-# lang items lack an owner. `foreign-lang-items` hands them over. It is named
-# here rather than behind a feature because a feature would leave the empty
-# default this crate declares refusing to compile with E0152.
-wasm-direct-core = { workspace = true, features = ["alloc", "foreign-lang-items"] }
+# `polytime-machine-polyasm` links `std` through its `clap` options struct, so
+# `std` owns `panic_impl` and the global allocator in every configuration of
+# this crate and `foreign-lang-items` hands both over to it. `sys` ends a run
+# through the host's `exit`, the way every crate linking `std` ends one.
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "foreign-lang-items",
+    "sys",
+] }
 
 [dev-dependencies]
 cranelift-interpreter = { workspace = true }
 cranelift-reader = { workspace = true }
 criterion = { workspace = true }
-polyasm = { workspace = true }
 polytime-backend-interpret = { workspace = true }
 polytime-backend-jit = { workspace = true }
 
 [[bench]]
 name = "scenarios"
 harness = false
+required-features = ["polysrc"]
